@@ -24,6 +24,12 @@ if(ADVENTURERS_CLIENT)
     )
     FetchContent_MakeAvailable(raylib)
 
-    add_executable(adventurers client/main.cpp)
+    add_executable(adventurers client/main.cpp client/preview.cpp)
+    add_custom_target(preview_assets ALL
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${PROJECT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:adventurers>/assets"
+        VERBATIM
+    )
+    add_dependencies(adventurers preview_assets)
     target_link_libraries(adventurers PRIVATE adventure_core raylib)
 endif()

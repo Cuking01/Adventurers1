@@ -1,4 +1,5 @@
 #include "skill_points.hpp"
+#include "preview.hpp"
 #include <raylib.h>
 #include <array>
 #include <cmath>
@@ -42,7 +43,6 @@ bool button(int x, int y, int width, const char* label, bool enabled = true) {
 }
 
 void drawPanel(SkillPoints& points) {
-    ClearBackground(ink);
     DrawText("ADVENTURERS", 40, 32, 30, gold);
     DrawText("01  /  SKILL BUILD", 40, 74, 20, muted);
     DrawCircle(161, 251, 107, panel);
@@ -67,17 +67,45 @@ void drawPanel(SkillPoints& points) {
     DrawRectangle(712, 466, 128, 40, muted);
     if (button(714, 468, 124, "Reset") || IsKeyPressed(KEY_R)) points = {};
 }
+
+int run() {
+    Preview preview;
+    if (!preview.load()) {
+        TraceLog(LOG_ERROR, "Missing preview assets beside the executable");
+        return 1;
+    }
+    SkillPoints points;
+    bool panelOpen = false;
+    while (!WindowShouldClose()) {
+        if (IsKeyPressed(KEY_TAB)) panelOpen = !panelOpen;
+        if (!panelOpen) preview.update();
+
+        BeginDrawing();
+        ClearBackground(ink);
+        if (panelOpen) {
+            const int x = (GetScreenWidth() - 880) / 2;
+            const int y = (GetScreenHeight() - 540) / 2;
+            SetMouseOffset(-x, -y);
+            BeginMode2D({{float(x), float(y)}, {}, 0, 1});
+            drawPanel(points);
+            EndMode2D();
+            SetMouseOffset(0, 0);
+        } else {
+            preview.draw();
+        }
+        EndDrawing();
+    }
+    return 0;
+}
 } // namespace
 
 int main() {
-    InitWindow(880, 540, "Adventurers");
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+    InitWindow(1280, 720, "Adventurers");
     if (!IsWindowReady()) return 1;
+    SetWindowMinSize(880, 540);
     SetTargetFPS(60);
-    SkillPoints points;
-    while (!WindowShouldClose()) {
-        BeginDrawing();
-        drawPanel(points);
-        EndDrawing();
-    }
+    const int result = run();
     CloseWindow();
+    return result;
 }
