@@ -1,6 +1,7 @@
 #include "skill_points.hpp"
 #include "preview.hpp"
 #include <raylib.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string_view>
@@ -68,6 +69,36 @@ void drawPanel(SkillPoints& points) {
     if (button(714, 468, 124, "Reset") || IsKeyPressed(KEY_R)) points = {};
 }
 
+// The interval includes buffer swap and waiting. It is not GPU execution time.
+struct FrameHistory {
+    std::array<float, 180> intervals{};
+    int next = 0;
+    unsigned int frame = 0;
+
+    void record(float dt) {
+        ++frame;
+        intervals[next] = dt * 1000;
+        next = (next + 1) % intervals.size();
+    }
+
+    void draw(bool sync, int hz) const {
+        const float budget = 1000.f / (sync && hz > 0 ? hz : 60);
+        const float peak = *std::max_element(intervals.begin(), intervals.end());
+        DrawRectangle(12, 12, 384, 128, {18, 21, 38, 228});
+        const char* refresh = hz > 0 ? TextFormat("%d Hz", hz) : "-- Hz";
+        DrawText(TextFormat("%s   %s   %d FPS   max %.1f ms",
+                            sync ? "Sync" : "Cap 60", refresh, GetFPS(), peak), 24, 22, 18, paper);
+        const float last = intervals[(next + intervals.size() - 1) % intervals.size()];
+        DrawText(TextFormat("Frame %u   %.2f ms", frame, last), 24, 110, 18, paper);
+        DrawLine(24, 84, 384, 84, muted);
+        for (int i = 0; i < int(intervals.size()); ++i) {
+            const float ratio = intervals[(next + i) % intervals.size()] / budget;
+            const int h = int(std::round(std::min(ratio, 3.f) * 20));
+            DrawRectangle(24 + i*2, 104 - h, 2, h, ratio > 1.5f ? ORANGE : jade);
+        }
+    }
+};
+
 int run() {
     Preview preview;
     if (!preview.load()) {
@@ -76,7 +107,32 @@ int run() {
     }
     SkillPoints points;
     bool panelOpen = false;
+    bool sync = true;
+    bool showHistory = false;
+    FrameHistory history;
+    double nextMonitorCheck = 0;
+    int hz = -1;
     while (!WindowShouldClose()) {
+        if (IsKeyPressed(KEY_F3)) showHistory = !showHistory;
+        const bool toggle = IsKeyPressed(KEY_F4);
+        if (toggle) {
+            sync = !sync;
+            if (sync) SetWindowState(FLAG_VSYNC_HINT);
+            else ClearWindowState(FLAG_VSYNC_HINT);
+        }
+        int refresh = hz;
+        if (toggle || GetTime() >= nextMonitorCheck) {
+            refresh = GetMonitorRefreshRate(GetCurrentMonitor());
+            nextMonitorCheck = GetTime() + 1;
+        }
+        if (toggle || hz < 0 || refresh != hz) {
+            hz = refresh;
+            // Leave headroom for swap pacing while bounding work if the driver ignores sync.
+            SetTargetFPS(sync ? std::max(120, hz + hz/2) : 60);
+            history = {};
+        } else {
+            history.record(GetFrameTime());
+        }
         if (IsKeyPressed(KEY_TAB)) panelOpen = !panelOpen;
         if (!panelOpen) preview.update();
 
@@ -93,6 +149,7 @@ int run() {
         } else {
             preview.draw();
         }
+        if (showHistory) history.draw(sync, hz);
         EndDrawing();
     }
     return 0;
@@ -100,11 +157,10 @@ int run() {
 } // namespace
 
 int main() {
-    SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(1280, 720, "Adventurers");
     if (!IsWindowReady()) return 1;
     SetWindowMinSize(880, 540);
-    SetTargetFPS(60);
     const int result = run();
     CloseWindow();
     return result;

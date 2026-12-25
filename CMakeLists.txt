@@ -12,6 +12,10 @@ if(BUILD_TESTING)
     add_executable(skill_points_test tests/skill_points_test.cpp)
     target_link_libraries(skill_points_test PRIVATE adventure_core)
     add_test(NAME skill_points COMMAND skill_points_test)
+    add_executable(exchange_test tests/exchange_test.cpp)
+    target_include_directories(exchange_test PRIVATE client)
+    target_compile_features(exchange_test PRIVATE cxx_std_23)
+    add_test(NAME exchange COMMAND exchange_test)
 endif()
 
 if(ADVENTURERS_CLIENT)
@@ -24,7 +28,7 @@ if(ADVENTURERS_CLIENT)
     )
     FetchContent_MakeAvailable(raylib)
 
-    add_executable(adventurers client/main.cpp client/preview.cpp)
+    add_executable(adventurers client/main.cpp client/preview.cpp client/effects.cpp)
     add_custom_target(preview_assets ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${PROJECT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:adventurers>/assets"
