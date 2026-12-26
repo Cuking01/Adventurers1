@@ -17,6 +17,7 @@ public:
 
 private:
     Texture2D map_{};
+    Texture2D icePop_{};
     struct Pose {
         Texture2D texture;
         float heightRatio; // Cropped pose height relative to the idle sprite
@@ -32,11 +33,13 @@ private:
     int firstPose_, lastPose_, firstFrame_, lastFrame_, fraction_;
     bool interpolationAvailable_ = false;
     bool smooth_ = true;
-    void drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt) const;
+    void drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt, bool flip) const;
     Shader flash_{};
     Font damageFont_{};
+    demo::Teams teams_{};
     demo::Playback playback_{};
     float idleTime_ = 0;
+    std::array<int,2> preferred_{{-1,-1}};
     int rotation_ = 0;
     bool uniformEnemyFacing_ = true;
     bool bars_ = true;

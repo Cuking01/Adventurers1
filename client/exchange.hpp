@@ -1,6 +1,6 @@
 #pragma once
 
-#include <algorithm>
+#include "formation.hpp"
 
 namespace demo {
 // Seconds on a single presentation clock. No combat state is advanced by drawing.
@@ -14,6 +14,9 @@ constexpr float charge = landed - .10f;
 constexpr float release = charge + .50f;
 constexpr float recovered = release + .17f;
 constexpr float impact = release + .22f;
+constexpr float cutEnd = .78f;
+constexpr float ultimateRelease = cutEnd + .24f;
+constexpr float ultimateImpact = ultimateRelease + .44f;
 constexpr float numberLifetime = .96f;
 constexpr float finish = impact + numberLifetime;
 static_assert(launch < contact - swingLead && contact < retreat && retreat < charge &&
@@ -32,10 +35,10 @@ struct CastMotion {
     float lift; // Fraction of sprite height
 };
 
-constexpr CastMotion castMotion(float time) {
-    const float gather = ease(phase(time, charge, release - .12f));
-    const float thrust = ease(phase(time, release - .12f, release));
-    const float settle = ease(phase(time, release, recovered));
+constexpr CastMotion castMotion(float time, float start = charge, float fire = release) {
+    const float gather = ease(phase(time, start, fire - .12f));
+    const float thrust = ease(phase(time, fire - .12f, fire));
+    const float settle = ease(phase(time, fire, fire + (recovered-release)));
     const float back = gather - thrust;
     const float forward = thrust - settle;
     return {-3.f*back + 3.5f*forward, .035f*back + .012f*forward};
@@ -105,41 +108,76 @@ struct Exchange {
 };
 
 struct Shot {
-    bool enemyCaster;
-    int targetSlot;
+    bool enemyCaster = false;
+    int targetSlot = 0;
 };
 
+using Teams = std::array<adventure::Formation, 2>;
+
 struct Playback {
-    enum Mode { idle, exchange, single, tour };
+    enum Mode { idle, exchange, single, tour, melee, rain, ultimate, lethal };
     Mode mode = idle;
     Exchange clock{};
     Shot shot{};
-    int step = 0;
+    std::array<Shot, 2*adventure::Formation::capacity> queue{};
+    int step = 0, count = 0;
 
-    bool playing() const { return mode != idle && clock.playing(); }
+    float castStart() const { return mode == ultimate ? 0 : charge; }
+    float fireTime() const { return mode == ultimate ? ultimateRelease : release; }
+    float hitTime() const { return mode == ultimate ? ultimateImpact : impact; }
+    bool casting() const {
+        return usesMagic() && clock.time >= castStart() && clock.time < fireTime() + (recovered-release);
+    }
+    float duration() const {
+        if (mode == melee) return contact + numberLifetime;
+        if (mode == ultimate) return ultimateImpact + 1.65f;
+        return finish;
+    }
+    bool playing() const { return mode != idle && clock.time < duration(); }
+    bool usesBlade() const { return mode == exchange || mode == melee; }
+    bool usesMagic() const { return mode != idle && mode != melee; }
+    bool area() const { return mode == rain || mode == ultimate; }
+    int width() const { return mode == rain ? 3 : mode == ultimate ? 5 : 1; }
+    int damage() const { return mode == rain ? 152 : mode == ultimate ? 318 : frostDamage; }
+    float cost() const { return mode == rain ? .18f : mode == ultimate ? .40f : .15f; }
 
-    void fire(Shot selection) {
-        mode = single;
+    void start(Mode action, Shot selection) {
+        *this = {};
+        mode = action;
         shot = selection;
-        clock = {charge};
+        if (mode == ultimate) shot.targetSlot = 0;
+        if (usesMagic() && !usesBlade() && mode != ultimate) clock.time = charge;
     }
 
-    void tourStep(int index) {
-        // Follow each defending line from its upper end to its lower end.
-        constexpr Shot sequence[]{{false,1}, {false,0}, {false,2},
-                                  {true,0}, {true,1}, {true,2}};
-        fire(sequence[index]);
-        mode = tour;
-        step = index;
-    }
-
-    void advance(float dt) {
-        if (!playing() || clock.paused) return;
-        while (mode == tour && step < 5 && dt >= finish - clock.time) {
-            dt -= finish - clock.time;
-            tourStep(step + 1);
+    void startTour(const Teams& teams) {
+        *this = {};
+        for (bool enemy : {false, true}) {
+            const auto& defenders = teams[!enemy];
+            if (!teams[enemy].anyAlive()) continue;
+            for (int i = 0; i < defenders.size; ++i)
+                if (defenders.alive(i)) queue[count++] = {enemy, i};
         }
-        clock.advance(dt);
+        if (count) {
+            mode = tour;
+            shot = queue[0];
+            clock.time = charge;
+        }
+    }
+
+    void advance(float dt, Teams& teams, bool skip = false) {
+        if (!playing() || (clock.paused && !skip)) return;
+        if (skip) {
+            clock = {duration()};
+        } else {
+            while (mode == tour && step + 1 < count && dt >= finish - clock.time) {
+                dt -= finish - clock.time;
+                shot = queue[++step];
+                clock.time = charge;
+            }
+            clock.time = std::min(clock.time + dt, duration());
+        }
+        if (mode == lethal && clock.time >= impact)
+            teams[!shot.enemyCaster].fallen[shot.targetSlot] = true;
     }
 };
 } // namespace demo
