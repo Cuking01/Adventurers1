@@ -1,0 +1,143 @@
+#include "training.hpp"
+#include "legacy.hpp"
+#include <filesystem>
+#include <charconv>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+using namespace adventure;
+
+void writeReport(std::ostream& out, const Battle& b, bool color = false) {
+    constexpr std::array colors{"\033[0m", "\033[36m", "\033[33m", "\033[31m", "\033[35m"};
+    for (const auto& line : b.report()) {
+        const int ms = line.tick * (1000 / tickRate);
+        if (color) out << colors.at(static_cast<unsigned>(line.style));
+        out << '[' << ms / 1000 << '.' << std::setfill('0') << std::setw(3)
+            << ms % 1000 << "] " << line.text;
+        if (color) out << "\033[0m";
+        out << '\n';
+    }
+}
+
+unsigned number(std::string_view text) {
+    unsigned value{};
+    auto end = text.data() + text.size();
+    auto result = std::from_chars(text.data(), end, value);
+    if (result.ec != std::errc{} || result.ptr != end) throw std::invalid_argument("参数应为非负整数");
+    return value;
+}
+
+int simulate(int argc, char** argv) {
+    Options options;
+    std::string path;
+    bool color = false, historical = false, swap = false;
+    bool conditionalReserve = false, legacyOption = false;
+    unsigned size = 5;
+    std::string copperRanks = "00012", iceRanks = "00012";
+    auto config = std::filesystem::path(argv[0]).parent_path() / "skills.txt";
+    unsigned runs = 1;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg = argv[i];
+        if (arg == "--reserve-if-usable" || arg == "--size" || arg == "--config" ||
+            arg == "--copper" || arg == "--ice") legacyOption = true;
+        if (arg == "--reserve-if-usable") conditionalReserve = true;
+        else if (arg == "--color") color = true;
+        else if (arg == "--legacy") historical = true;
+        else if (arg == "--swap") swap = true;
+        else if (arg == "--size" && i+1 < argc) size = number(argv[++i]);
+        else if (arg == "--copper" && i+1 < argc) copperRanks = argv[++i];
+        else if (arg == "--ice" && i+1 < argc) iceRanks = argv[++i];
+        else if (arg == "--config" && i+1 < argc) config = argv[++i];
+        else if (arg == "--first" && i+1 < argc) {
+            std::string_view first = argv[++i];
+            if (first == "red") options.first = Side::red;
+            else if (first == "blue") options.first = Side::blue;
+            else throw std::invalid_argument("先手须为 red 或 blue");
+        }
+        else if (arg == "--seed" && i+1 < argc) options.seed = number(argv[++i]);
+        else if (arg == "--report" && i+1 < argc) path = argv[++i];
+        else if (arg == "--runs" && i+1 < argc) runs = number(argv[++i]);
+        else {
+            std::cout << "simulator [--legacy [--reserve-if-usable] [--size 1..5] [--copper 00012] [--ice 00012] [--config FILE] [--swap]] [--first red|blue] [--color] [--seed N] [--report FILE | --runs N]\n";
+            return arg == "--help" ? 0 : 2;
+        }
+    }
+    if (legacyOption && !historical) throw std::invalid_argument("英雄参数需与 --legacy 一起使用");
+    if (!runs || (runs > 1 && !path.empty())) throw std::invalid_argument("仅单局支持导出战报，局数必须为正");
+#ifdef _WIN32
+    if (color) {
+        auto console = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD mode{};
+        if (GetConsoleMode(console, &mode))
+            color = SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    }
+#endif
+    options.record = runs == 1;
+    std::array<unsigned, 4> results{};
+    if (size < 1 || size > Formation::capacity) throw std::invalid_argument("队伍人数应为 1 到 5");
+    std::vector<HeroSpec> red, blue;
+    Strategy strategy = training::choose;
+    if (historical) {
+        strategy = [conditionalReserve](const Battle& b, Side side) {
+            return legacy::choose(b, side, conditionalReserve);
+        };
+        std::ifstream file(config);
+        if (!file) throw std::runtime_error("无法读取技能配置 " + config.string());
+        heroes::Tuning tuning(file);
+        red.assign(size, heroes::copper(tuning, legacy::build(copperRanks)));
+        blue.assign(size, heroes::ice(tuning, legacy::build(iceRanks)));
+    } else {
+        red.push_back(training::guard());
+        blue.push_back(training::mage());
+    }
+    if (swap) std::swap(red, blue);
+    std::uint64_t totalTicks = 0;
+    for (unsigned i = 0; i < runs; ++i, ++options.seed) {
+        try {
+            Battle b(red, blue, options);
+            if (historical && options.record)
+                b.log(Style::info, "每队 " + std::to_string(size) + " 人，" +
+                      (swap ? "蓝方王者铜 " : "红方王者铜 ") + copperRanks +
+                      (swap ? "，红方冰棍 " : "，蓝方冰棍 ") + iceRanks +
+                      (conditionalReserve ? "，仅在人数和 MP 足够时预留 AP" : "，旧版预留 AP 策略"));
+            auto result = b.run(strategy, strategy);
+            totalTicks += b.tick();
+            ++results[static_cast<unsigned>(result)];
+            if (!options.record) continue;
+            writeReport(std::cout, b, color);
+            if (!path.empty()) {
+                std::ofstream file(path);
+                file.exceptions(std::ios::failbit | std::ios::badbit);
+                writeReport(file, b);
+                file.close();
+            }
+        } catch (...) {
+            std::cerr << "出错时种子为 " << options.seed << '\n';
+            throw;
+        }
+    }
+    if (runs > 1)
+        std::cout << runs << " 局，红胜 " << results[1] << "，蓝胜 " << results[2]
+                  << "，平局 " << results[3] << "，平均时长 " << double(totalTicks) / runs / tickRate << " 秒" << '\n';
+    return 0;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+    try { return simulate(argc, argv); }
+    catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

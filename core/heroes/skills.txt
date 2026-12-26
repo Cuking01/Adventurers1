@@ -1,0 +1,42 @@
+# 参数                      基础   强化   专精    时间单位为秒，比例用小数
+basic.atk                  1      1.08   1.22
+basic.ap                   100    97     92
+basic.crit                 0.10   0.13   0.20
+basic.cd                   0.5    0.5    0.5
+
+# 王者铜
+fortitude.reduction        0.03   0.035  0.045
+fortitude.duration         4      4.5    5.5
+charge.atk                 1      1.08   1.2
+charge.flat                20     50     100
+charge.break               0.20   0.28   0.40
+charge.duration            3      3.4    4
+charge.ap                  120    116    110
+charge.cd                  4      3.6    3
+taunt.duration             2      3      4
+taunt.ap                   50     45     40
+taunt.cd                   6      5.5    5
+gale.atk                   0.4    0.48   0.6
+gale.stack                 0.1    0.18   0.32
+gale.ap                    100    96     90
+gale.cd                    8      7      6
+gale.initial               1      0.5    0
+
+# 冰棍
+chill.slow                 0.01   0.014  0.02
+chill.duration             3      3.5    4.5
+chill.refund               20     25     40
+bolt.damage                800    865    980
+bolt.ap                    50     46     40
+bolt.mp                    300    300    300
+bolt.cd                    3      2.6    2
+rain.damage                330    365    425
+rain.ap                    60     55     50
+rain.mp                    360    360    360
+rain.cd                    7      6.25   5.5
+ultimate.damage            390    440    520
+ultimate.stun              0.5    0.6    0.8
+ultimate.ap                80     75     70
+ultimate.mp                800    800    800
+ultimate.cd                20     17.5   15
+ultimate.initial           10     5      0

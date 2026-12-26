@@ -1,24 +1,29 @@
 # Adventurers
 
-一款以五人小队、技能专精和战术编排为核心的自动战斗游戏。英雄的名字来自群友，保留原有的玩梗风格。目标平台为 Windows，日常开发也支持 Linux。
+一款以最多五人的小队、技能专精和战术编排为核心的自动战斗游戏。英雄的名字来自群友，保留原有的玩梗风格。目标平台为 Windows，日常开发也支持 Linux。
 
-**进入战场后按 B 播放交手演示。** 阳光加冰突进挥刀，命中王者铜后回跳，落地前敌方冰棍开始蓄力释放寒冰箭。整段约 2.5 秒，结束后保留资源变化。伤害、HP、MP 和 AP 使用演示数据。当前三人阵型用于验证演出，正式对局仍按 5v5 设计。
+**进入战场后按 B 播放交手演示。** 阳光加冰突进挥刀，命中王者铜后回跳，落地前敌方冰棍开始蓄力释放寒冰箭。整段约 2.5 秒，结束后保留资源变化。伤害、HP、MP 和 AP 使用演示数据。默认 5v5，双方可以各自调整至 1～5 人。预览用三名英雄重复站位，缺少演出角色时由首个存活位置临时换装。
 
-**点击任意一名英雄，就能看对面的冰棍向他发射寒冰箭。** 按 I 自动演示当前阵型的六条路线。按 R 换位再按 I，可以观察冰棍在其他位置的施法效果。三种阵型共 18 种组合，每一发独立重置示例资源。
+**试试减员后的冰雨术。** 双方都按从左上到右下的顺序编号。鼠标指向敌方第 3 人，按 D，等他退场后按住 Shift 左键点第 2 人。冰锥会落在第 2、3、4 格，仅第 2、4 人受到伤害。每次演出单独计算示例资源，阵亡空位会保留。
 
 ![Linux 实机战场预览](docs/field-preview.png)
 
 | 按键 | 操作 |
 | --- | --- |
 | B | 播放或从头重播，自动显示双方队伍 |
-| 鼠标左键 | 双方在场时点选目标，立即播放单发寒冰箭 |
-| I | 自动播放六发寒冰箭，先我方后敌方，各自从上到下选择目标 |
+| ← / →、↓ / ↑ | 分别减少 / 增加我方、敌方初始人数。人数改变时重置该队空位 |
+| 左键 / 右键 | 点任一方目标，对面发动寒冰箭 / 近战突袭 |
+| 中键 | 标记或取消优先出手的位置，同名英雄重复时可指定其中一名冰棍或阳光加冰 |
+| Shift + 左键 | 从点击位置起释放连续三格冰雨，可选空格，到队尾截止 |
+| Ctrl + 左键 | 向点击的一方释放冰棍大招，演示全体受击和眩晕 |
+| D | 鼠标指向角色播放致命一击，指向空位则复活 |
+| I | 寒冰箭依次射向所有存活目标，先我方施法再敌方施法 |
 | T | 切换阳光加冰普攻的光流插帧，默认开启。暂停时也可切换比较 |
 | P | 暂停或继续演出 |
-| Enter / Backspace | 跳到当前结算画面并停止连播 / 清除演出并恢复初始资源 |
+| Enter / Backspace | 跳到当前结算画面并停止连播 / 清除演出和标记，恢复资源并全员复活 |
 | 1 / 2 / 3 | 单独查看王者铜、冰棍、阳光加冰 |
 | 4 / 0 | 空地图 / 返回队伍 |
-| 空格（按住） | 演出外预览两名冰棍互相施法，松开回到待机 |
+| 空格（按住） | 演出外预览场上冰棍施法，松开回到待机 |
 | F（按住） | 演出外全队切回原侧身图和水平镜像，松开恢复当前模式。可同时按空格比较施法 |
 | C（按住） | 对比我方原来的自动待机朝向，松开恢复侧身 |
 | V | 切换敌方统一朝左下或自动朝向，仅影响待机和空格预览 |
@@ -32,6 +37,32 @@
 轮换站位、隐藏对方或切换到单人和空地图时会清除演出。Tab 打开加点面板期间演出暂停。伤害数字使用 [DejaVu Sans Bold Oblique](assets/fonts/DejaVu-LICENSE.txt)。
 
 Windows 共享目录中直接运行 `build/win/adventurers.exe`。构建时自动复制 [assets](assets)，如需移动程序，请保留旁边的同名资源目录。预览以 1920×1080 逻辑尺寸等比缩放，非 16:9 窗口暂时留边。
+
+## 无窗口对战
+
+**王者铜对冰棍** 使用 `--legacy` 运行旧版纯队策略。默认双方各五人，同队重复限于模拟实验。第一条命令重现旧测试的王者铜先手，第二条仅在人数和法力足够时为大招预留 AP，第三条让冰棍主寒冰箭、副冰雨术。
+
+```powershell
+.\build\win\simulator.exe --legacy --first red --seed 1 --color
+.\build\win\simulator.exe --legacy --first red --seed 1 --reserve-if-usable --report compare.txt
+.\build\win\simulator.exe --legacy --first red --ice 00210 --runs 1000
+```
+
+`--copper` 和 `--ice` 各接受五位数字，依次为被动、普攻、三个主动技能，默认均为 `00012`。每项 0～2，合计最多三点。`--size 1` 至 `--size 5` 设置双方人数，`--swap` 交换红蓝方。未指定先手则由种子决定。见[实测战报和对照结果](docs/legacy-match.md)。
+
+运行时从模拟器旁读取 `skills.txt`，也可用 `--config 文件路径` 指定副本。调参后重新运行即可。仓库中的[原始技能表](core/heroes/skills.txt)由 CMake 复制到构建目录，重新配置时可能覆盖本地改动。
+
+### 机制测试
+
+共享目录下用 PowerShell 执行以下命令。第一条在终端显示彩色战报，第二条同时保存纯文本，第三条关闭战报并汇总连续种子的结果。
+
+```powershell
+.\build\win\simulator.exe --seed 1 --color
+.\build\win\simulator.exe --seed 1 --report battle.txt
+.\build\win\simulator.exe --seed 1 --runs 1000
+```
+
+默认由红方荆棘守卫对战蓝方霜印术士。种子 1 可以看到致死反伤、阵亡通知和霜印回蓝。两名[测试英雄](simulator/training.cpp)只用于验证机制。图形客户端仍使用原来的演示数据。详见[战斗核心](docs/battle.md)。
 
 ## 构建
 
@@ -69,7 +100,7 @@ cmake -S . -B build/win -G Ninja -DCMAKE_SYSTEM_NAME=Windows \
 cmake --build build/win
 ```
 
-### 仅测试核心
+### 仅构建核心和模拟器
 
 无需显示器、raylib 或网络。
 
@@ -77,16 +108,19 @@ cmake --build build/win
 cmake -S . -B build/core -G Ninja -DADVENTURERS_CLIENT=OFF
 cmake --build build/core
 ctest --test-dir build/core --output-on-failure
+./build/core/simulator --seed 1
 ```
 
 ## 项目地图
 
 | 目录 | 职责 |
 | --- | --- |
-| [core](core) | 纯 C++ 规则，目前只有技能点 |
+| [core](core) | 纯 C++ 规则，包括技能点、阵型和无窗口战斗 |
+| [simulator](simulator) | 命令行入口、测试英雄和内置战术 |
 | [client](client) | raylib 窗口、输入和绘制 |
 | [tests](tests) | 无窗口规则测试 |
 | [docs/design.md](docs/design.md) | 构筑、行动调度、战术信息与待定问题 |
+| [docs/combat-review.md](docs/combat-review.md) | 旧版技能与状态核对、调度推演和容器建议 |
 | [docs/heroes.md](docs/heroes.md) | 旧版英雄、策略和数值差异 |
 | [docs/engineering.md](docs/engineering.md) | 模块边界、表现层、验证顺序与旧档索引 |
 

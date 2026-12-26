@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inter.net · 战场状态交互草图</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101729;color:#fff6dc;font:18px "Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+main{position:fixed;top:50%;left:50%;width:1440px;height:810px;background:url(../field-preview.png) center/cover;overflow:hidden}
+button{font:inherit;cursor:pointer;color:inherit;border:0;background:none}button:focus-visible{outline:3px solid #fff}
+#hint,aside,footer,.tip{background:linear-gradient(120deg,#212942f7,#11192ef7);box-shadow:0 4px 15px #1412275c,inset 0 0 0 1px #d4b678;border:2px solid #18172e;border-radius:11px}
+#hint,footer{position:absolute;padding:11px 20px;left:30px;display:flex;align-items:center;gap:19px;font-size:17px}
+#hint{top:26px}footer{bottom:25px}footer button{color:#f8d78b;padding:0 0 0 17px;border-left:1px solid #92866d}
+b,small{color:#ffda8d}small{letter-spacing:2px;font-size:16px}
+.unit{position:absolute;width:146px;height:215px;transform:translateX(-50%);padding:0}
+.unit:after{content:'';position:absolute;bottom:4px;left:22px;width:98px;height:29px;border-radius:50%;border:3px solid transparent}
+.unit:hover:after,.unit.active:after{border-color:#fff3a3;box-shadow:0 0 12px #ffca41,inset 0 0 13px #ffd952}
+.flags{position:absolute;top:-34px;left:0;right:0;display:flex;justify-content:center;gap:4px}
+.badge{display:inline-flex;align-items:center;gap:4px;color:var(--tint);background:#19213b;border:1px solid var(--tint);border-radius:8px;height:30px;padding:0 5px;font:bold 18px Georgia;box-shadow:0 1px 5px #0007}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.tip{display:none;position:absolute;left:132px;top:31px;min-width:190px;width:max-content;padding:12px 15px;font-size:16px;text-align:left;line-height:1.8;pointer-events:none}
+.enemy .tip{right:132px;left:auto}.unit:hover,.unit:focus-visible{z-index:2}.unit:not(.active):hover .tip,.unit:not(.active):focus-visible .tip{display:block}
+aside{width:438px;position:absolute;top:24px;right:24px;padding:18px 24px;z-index:4;border-radius:16px;box-shadow:0 12px 28px #10162e70,inset 0 0 0 1px #edce89;max-height:762px;overflow:auto}
+main:has(aside.left:not([hidden])) #hint, main:has(aside.left:not([hidden])) footer{left:auto;right:30px}aside.left{right:auto;left:24px}h1{font:700 34px "Noto Serif CJK SC",serif;margin:5px 0 15px}#close{position:absolute;right:18px;top:15px;font-size:29px;color:#efcc89}
+section{border-top:1px solid #fff3;margin-top:12px;padding-top:12px}
+.row,.stats,.tools{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.stats{font:bold 17px Georgia}.stats span:nth-child(1){color:#98e788}.stats span:nth-child(2){color:#77dafa}.stats span:nth-child(3){color:#ffda66}
+p{margin:5px 0;color:#cfdaef;line-height:1.45;font-size:16px}
+.item{margin-top:8px;padding:7px 12px;background:#ffffff0a;border-left:3px solid var(--tint);border-radius:3px}
+.item p{margin-bottom:0}.row>span{display:flex;align-items:center;gap:8px}.item .row>span{color:var(--tint)}
+.tools button{flex:1;background:#314163;border:1px solid #91a4c4;padding:9px 0;border-radius:7px;font-size:16px}
+.tools button:hover,footer button:hover{color:white;text-shadow:0 0 10px #ffe28b}.tools button:disabled{opacity:.5;cursor:default}
+#result{color:#ffda8d;margin-top:10px}.purple{color:#ebafff}strong{font-weight:500;color:#fff}
+</style>
+<main>
+<div id="hint"><b>Ⅱ　战斗暂停</b>状态交互草图 · 示例数值</div>
+<div id="field"></div>
+<footer>悬停速览　点击查阅　Esc 收起<button id="quick">查看阳光加冰</button><button id="reset">重置示例</button></footer>
+<aside hidden><button id="close" aria-label="关闭">×</button><div id="details"></div></aside>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+function resize(){$('main').style.transform='translate(-50%,-50%) scale('+Math.min(innerWidth/1440,innerHeight/810)+')'}
+onresize=resize;resize();
+const art={
+ potential:['#e1a7ff','M12 2 20 12 12 22 4 12Z M12 7 15 12 12 17 9 12Z'],
+ stun:['#ffd378','M12 2 15 9 22 9 16 14 18 21 12 17 6 21 8 14 2 9 9 9Z'],
+ chill:['#87e8ff','M12 2V22M3 7 21 17M3 17 21 7M9 4 12 7 15 4M9 20 12 17 15 20M3 10 7 9 6 5M18 19 17 15 21 14M3 14 7 15 6 19M18 5 17 9 21 10'],
+ guard:['#99edb4','M12 2 20 5V12Q20 18 12 22Q4 18 4 12V5Z M8 12 11 15 16 9']
+};
+const icon=k=>'<svg viewBox="0 0 24 24"><path d="'+art[k][1]+'"/></svg>';
+const badge=(k,n='')=>'<span class="badge" style="--tint:'+art[k][0]+'">'+icon(k)+n+'</span>';
+const names=['王者铜','冰棍','阳光加冰'];
+const roles=[0,1,2,0,1,1,2,0,1,2];
+const hp=[850,720,940,580,760],mp=[52,65,43,48,72],ap=[46,28,89,85,35];
+const samples=[
+ {kind:'stun',name:'眩晕',from:'冰棍',time:'0.6',tier:2,desc:'无法主动行动，暂停 AP 回复'},
+ {kind:'stun',name:'眩晕',from:'示例控制技',time:'0.3',tier:3,desc:'与其他眩晕独立计时'},
+ {kind:'chill',name:'冰寒',from:'冰棍',time:'2.3',tier:2,desc:'敏捷降低 6%',stacks:6},
+ {kind:'guard',name:'坚韧不屈',from:'自身',time:'3.2',tier:3,desc:'受到的伤害降低 9%',stacks:3,positive:true}
+];
+let selected=-1,units;
+function reset(){
+ units=roles.map((role,i)=>({role,energy:role===2?(i===2?36:12):null,
+ effects:({0:[3],2:[0,1,2],7:[3,2],8:[2]}[i]||[]).map(n=>samples[n])}));
+ show(selected);
+}
+function show(i,msg=''){
+ selected=i;
+ $('#field').innerHTML=units.map((u,j)=>{
+  const n=j%5,enemy=j>=5;
+  const x=(enemy?426:101.5)+102*n,y=(enemy?43:170)+45*n;
+  const seen=new Set(),marks=[];
+  for(const e of u.effects)if(!seen.has(e.kind)){marks.push(badge(e.kind,e.stacks));seen.add(e.kind)}
+  if(u.energy!==null)marks.push(badge('potential',u.energy));
+  return '<button data-unit="'+j+'" class="unit '+(enemy?'enemy ':'')+(i===j?'active':'')+'" style="left:'+x*1.5+'px;top:'+y*1.5+'px;height:'+(206+n*4.5)+'px">'+
+  '<span class="flags">'+marks.join('')+'</span><span class="tip"><b>'+names[u.role]+' · '+(enemy?'敌':'我')+(n+1)+'</b>'+
+  (u.energy===null?'':'<br>潜能　'+u.energy)+u.effects.map(e=>'<br>'+e.name+(e.stacks?' × '+e.stacks:'')+'　'+e.time+' 秒').join('')+'<br>点击查看详情</span></button>';
+ }).join('');
+ const panel=$('aside');panel.hidden=i<0;if(i<0)return;
+ panel.classList.toggle('left',i>=5);
+ const u=units[i],v=(i%5+(i>=5?3:0))%5,stun=u.effects.some(e=>e.kind==='stun');
+ $('#details').innerHTML='<small>'+(i>=5?'敌方':'我方')+'　/　'+(i%5+1)+' 号位</small><h1>'+names[u.role]+'</h1>'+
+ '<div class="stats"><span>HP '+hp[v]+'/1000</span><span>MP '+mp[v]+'/100</span><span>AP '+ap[v]+'/100</span></div>'+
+ (u.energy===null?'':'<section><div class="row"><span class="purple">'+icon('potential')+'潜能　'+u.energy+'</span><small>蛰伏</small></div><p>潜行期间积攒，强化下一次潜行普攻或刺杀。净化或驱散都不会移除潜能。</p></section>')+
+ '<section><div class="row"><b>当前效果　'+u.effects.length+'</b><small>'+(stun?'眩晕中':'未受硬控')+'</small></div>'+
+ (u.effects.map(e=>'<div class="item" style="--tint:'+art[e.kind][0]+'"><div class="row"><span>'+icon(e.kind)+e.name+(e.stacks?' × '+e.stacks:'')+'</span>'+e.time+' 秒</div><p>'+e.from+' · '+(e.tier===2?'中':'强')+(e.positive?'驱散':'净化')+' · '+(e.positive?'增益':'减益')+'</p><p>'+e.desc+'</p></div>').join('')||'<p>暂无持续效果</p>')+'</section>'+
+ '<section><div class="tools"><button data-tier="2">模拟中净化</button><button data-tier="3">模拟强净化</button><button id="undo">恢复示例</button></div><p id="result" aria-live="polite">'+(msg||'只清除该角色身上符合条件的负面效果。')+'</p></section>';
+}
+$('#field').onclick=e=>{const b=e.target.closest('button');show(b?Number(b.dataset.unit):-1)};
+$('#quick').onclick=()=>show(2);$('#reset').onclick=reset;$('#close').onclick=()=>show(-1);
+document.onkeydown=e=>{if(e.key==='Escape')show(-1)};
+$('#details').onclick=e=>{
+ if(e.target.id==='undo'){reset();return}
+ const tier=Number(e.target.dataset.tier);if(!tier)return;
+ const u=units[selected],before=u.effects.length;
+ u.effects=u.effects.filter(b=>b.positive||b.tier>tier);
+ show(selected,'移除 '+(before-u.effects.length)+' 个减益。'+(u.effects.some(b=>b.kind==='stun')?'仍有眩晕，无法行动。':'')+(u.energy!==null?'潜能保留 '+u.energy+' 点。':''));
+};
+reset();
+</script>
+</html>
