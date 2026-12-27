@@ -30,12 +30,15 @@ Tick Tuning::ticks(std::string_view key, int rank) const {
 }
 
 Skill basic(SkillId id, const Tuning& t, int rank) {
-    const auto multiplier = t.value("basic.atk", rank);
-    const auto crit = t.value("basic.crit", rank);
     return {id, "普通攻击", true, Target::enemy, t.value("basic.ap", rank), 0,
-            t.ticks("basic.cd", rank), [multiplier, crit](Battle& b, const Action& a) {
-        b.deal({a.actor, std::get<UnitId>(a.aim), a.skill, multiplier * b.hero(a.actor).stat(Stat::attack),
-                DamageType::physical, Origin::direct, crit});
-    }};
+            t.value("basic.cd", rank), rank};
 }
+
+void BasicAttack::strike(Battle& b, const Action& a) const {
+    DamageInfo hit{a.actor, std::get<UnitId>(a.aim), a.skill, multiplier * b.hero(a.actor).stat(Stat::attack),
+            DamageType::physical, Origin::direct, crit};
+    hit.basic = true;
+    b.deal(hit);
+}
+
 } // namespace adventure::heroes

@@ -4,7 +4,10 @@
 #include "formation.hpp"
 #include "pool.hpp"
 #include "trigger.hpp"
+#include <concepts>
+#include <memory>
 #include <random>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -20,44 +23,36 @@ using Aim = std::variant<UnitId, Tile, std::monostate>;
 struct Action { UnitId actor; SkillId skill; Aim aim; };
 using Strategy = std::function<std::optional<Action>(const Battle&, Side)>;
 
+struct CastRules {
+    bool ignoreStun = false, ignoreSilence = false, ignoreBlind = false;
+    bool ignoreTaunt = false, breaksStealth = true;
+};
+struct SkillCost { double ap, mp, cooldown; };
+struct CastEvent { Action action; SkillCost paid; };
 struct Skill {
     SkillId id;
     std::string name;
     bool basic;
     Target target;
     double ap, mp;
-    Tick cooldown;
-    std::function<void(Battle&, const Action&)> cast;
-    Tick initialCooldown = 0;
+    double cooldown; // Seconds, including sub-tick fractions.
+    int rank = 0;
+    double initialCooldown = 0;
+    CastRules rules{};
 };
-struct HeroSpec {
+struct HeroConfig {
     unsigned type;
     std::string name;
     double maxHp;
     Attributes stats;
     std::vector<Skill> skills;
-    std::function<void(Battle&, UnitId)> setup{};
     double initialMp = 100, initialAp = 100, maxAp = 100, maxMp = 100;
-};
-struct Hero {
-    Hero(UnitId id, const HeroSpec& spec, std::pmr::memory_resource* pool);
-    UnitId id;
-    HeroSpec spec;
-    double hp, mp, ap;
-    Effects effects;
-    std::vector<Tick> readyAt;
-    std::vector<std::optional<Tick>> lastCast;
-    std::size_t skillIndex(SkillId id) const;
-    double stat(Stat s) const { return effects.evaluate(s, spec.stats.at(static_cast<unsigned>(s))); }
-};
-struct Team {
-    Formation line{0};
-    std::vector<Hero> units;
+    int passiveRank = 0;
 };
 
 enum class DamageType { physical, magic, pure };
 enum class Origin { direct, indirect };
-struct Damage {
+struct DamageInfo {
     UnitId source, target;
     SkillId skill;
     double base;
@@ -66,13 +61,142 @@ struct Damage {
     double criticalChance = 0;
     Modifier modifier{};
     bool cancelled = false;
+    double penetration = 0, penetrationRatio = 0;
+    bool basic = false, area = false;
 };
 struct DamageResult {
-    Damage damage;
+    DamageInfo damage;
     double amount = 0, lost = 0;
     bool hit = false, critical = false, lethal = false;
 };
-struct Fatal { const Damage& damage; double saveHp = 0; };
+struct Fatal { const DamageInfo& damage; double saveHp = 0; };
+
+// Only the current hit owns callbacks. Results retain a value snapshot.
+struct DamageBuild {
+    DamageInfo& damage;
+    Trigger<const DamageResult>& addition;
+};
+
+class Damage final : public DamageInfo {
+    friend class Battle;
+    Battle& battle_;
+    const UnitId attacker_, victim_;
+    bool resolved_ = false;
+    Damage(Battle& battle, DamageInfo info, Trigger<const DamageResult>&& callbacks)
+        : DamageInfo(info), battle_(battle), attacker_(source), victim_(target),
+          addition(std::move(callbacks)) {}
+public:
+    Damage(const Damage&) = delete;
+    Damage(Damage&&) = delete;
+    Trigger<const DamageResult> addition;
+    DamageResult act();
+};
+
+struct HeroContext {
+    Battle& battle;
+    UnitId id;
+    const HeroConfig& config;
+    std::pmr::memory_resource* pool;
+};
+
+class Hero {
+    Battle& battle_;
+    std::vector<double> readyAt_; // Absolute logical seconds.
+    double remainingAt(std::size_t index) const;
+    friend class Battle;
+    struct QueryScope;
+    mutable const QueryScope* activeQuery_ = nullptr;
+    virtual void initialize() {}
+    virtual void cast(const Action&) = 0;
+    // Pure queries. The actor and skill are known, but the aim is not validated yet.
+    virtual CastRules rulesFor(const Action&, CastRules defaults) const { return defaults; }
+    virtual void adjustCost(const Action&, CostModifiers&) const {}
+    // Runs only after all standard checks, including the target.
+    virtual std::string_view extraCheck(const Action&) const { return {}; }
+    SkillCost evaluateCost(const Action&, const Skill&, std::vector<BuffId>* consume) const;
+
+protected:
+    explicit Hero(HeroContext context);
+    Battle& battle() { return battle_; }
+    const Battle& battle() const { return battle_; }
+
+public:
+    virtual ~Hero() = default;
+    Hero(const Hero&) = delete;
+    Hero& operator=(const Hero&) = delete;
+
+    const UnitId id;
+    const HeroConfig spec;
+    double hp, mp, ap;
+    Effects effects;
+    // Payment and cooldown are committed. The skill body has not run yet.
+    Trigger<const CastEvent> usedSkill;
+    // Intercept or modify this hit without redirecting it.
+    Trigger<Damage> beforeDamage;
+    // Decide saveHp without changing the victim's HP or life state, even indirectly.
+    Trigger<Fatal> beforeDeath;
+    // Confirmed death of this unit, before the battlefield-wide notification.
+    Trigger<const UnitId> died;
+    // Committed snapshot. Nested reactions can change the live battlefield.
+    Trigger<const DamageResult> damaged, dealt;
+    // Prepare only this hit. Do not retain the build context or spend hit charges.
+    Trigger<DamageBuild> buildDamage;
+    Damage makeDamage(UnitId target, SkillId skill, double base,
+                      DamageType type = DamageType::physical, Origin origin = Origin::direct,
+                      bool area = false);
+    SkillCost cost(const Action&) const;
+    double restoreAp(double amount);
+    double restoreMp(double amount);
+    double remainingCooldown(SkillId skill) const { return remainingAt(skillIndex(skill)); }
+    double reduceCooldown(SkillId skill, double seconds);
+    std::vector<std::optional<Tick>> lastCast;
+    std::size_t skillIndex(SkillId id) const;
+    double stat(Stat s) const;
+};
+
+struct HeroDeleter {
+    std::pmr::memory_resource* pool{};
+    void (*destroy)(Hero*, std::pmr::memory_resource*) noexcept = nullptr;
+    void operator()(Hero* hero) const noexcept { destroy(hero, pool); }
+};
+using HeroPtr = std::unique_ptr<Hero, HeroDeleter>;
+
+// Retain the concrete allocation size and alignment even through a Hero pointer.
+template<std::derived_from<Hero> T, class... Args>
+HeroPtr makeHero(HeroContext context, Args&&... args) {
+    auto* pool = context.pool;
+    std::pmr::polymorphic_allocator<> alloc(pool);
+    auto* instance = alloc.new_object<T>(context, std::forward<Args>(args)...);
+    return HeroPtr(instance, {pool, [](Hero* h, std::pmr::memory_resource* resource) noexcept {
+        std::pmr::polymorphic_allocator<>(resource).delete_object(static_cast<T*>(h));
+    }});
+}
+
+// The factory belongs to the reusable lineup, never to a running hero.
+struct HeroSpec : HeroConfig {
+    std::function<HeroPtr(HeroContext)> create;
+};
+
+class Team {
+    friend class Battle;
+    std::array<HeroPtr, Formation::capacity> slots_{};
+
+    Hero& at(int slot) {
+        if (!line.contains(slot)) throw std::out_of_range("unoccupied hero slot");
+        return *slots_[slot];
+    }
+
+public:
+    Formation line{0};
+    const Hero& at(int slot) const {
+        if (!line.contains(slot)) throw std::out_of_range("unoccupied hero slot");
+        return *slots_[slot];
+    }
+    auto units() const {
+        return std::views::iota(0, line.size)
+             | std::views::transform([this](int slot) -> const Hero& { return at(slot); });
+    }
+};
 
 enum class Outcome { running, red, blue, draw };
 enum class Style { info, action, damage, death, warning };
@@ -86,12 +210,22 @@ struct Options {
 };
 
 class Battle {
+    friend class Damage;
+    friend class Hero;
+    struct CastPlan {
+        std::size_t index{};
+        SkillCost cost{};
+        CastRules rules{};
+        std::vector<BuffId> consume;
+    };
+    std::string_view validate(Side, const Action&, CastPlan*) const;
+    DamageResult resolve(Damage& hit);
     BattlePool pool_; // Destroyed last, after all pmr clients.
+    Tick tick_ = 0;
     std::array<Team, 2> teams_;
     Options options_;
     std::mt19937 random_;
     Side first_;
-    Tick tick_ = 0;
     Outcome outcome_ = Outcome::running;
     bool stepping_ = false;
     int depth_ = 0;
@@ -105,31 +239,39 @@ class Battle {
 
 public:
     Battle(const std::vector<HeroSpec>& red, const std::vector<HeroSpec>& blue, Options options = {});
+    Battle(const Battle&) = delete;
+    Battle(Battle&&) = delete;
+    Battle& operator=(const Battle&) = delete;
+    Battle& operator=(Battle&&) = delete;
     Events events;
-    Trigger<Damage> beforeDamage;
-    Trigger<Fatal> beforeDeath;
-    Trigger<const DamageResult> damaged, dealt;
+    // Queued after death is locked, before final effect cleanup.
     Trigger<const UnitId> died;
 
+    // Only for committed game logic, never for previews or validation.
+    bool chance(double probability);
+    int randomInt(int low, int high); // Inclusive.
     Tick tick() const { return tick_; }
+    double seconds() const { return static_cast<double>(tick_) / tickRate; }
     Side active() const { return tick_ % 2 ? opposite(first_) : first_; }
     Outcome outcome() const { return outcome_; }
     const Team& team(Side side) const { return teams_.at(static_cast<unsigned>(side)); }
     bool alive(UnitId id) const { return team(id.side).line.alive(id.slot); }
-    const Hero& hero(UnitId id) const { return team(id.side).units.at(id.slot); }
-    Hero& hero(UnitId id) { return teams_.at(static_cast<unsigned>(id.side)).units.at(id.slot); }
+    const Hero& hero(UnitId id) const { return team(id.side).at(id.slot); }
+    Hero& hero(UnitId id) { return teams_.at(static_cast<unsigned>(id.side)).at(id.slot); }
 
     std::string label(UnitId id) const;
     void log(Style style, std::string text);
     bool recording() const { return options_.record; }
     const auto& report() const { return report_; }
-    bool canTarget(UnitId actor, UnitId target) const;
+    bool canTarget(UnitId actor, UnitId target, bool ignoreTaunt = false) const;
     std::vector<UnitId> area(Tile first, int width) const;
     // Empty means legal. The scheduler repeats this check after strategy selection.
     std::string_view rejection(Side side, const Action& action) const;
+    double restoreAp(UnitId id, double amount);
     double restoreMp(UnitId id, double amount);
     double heal(UnitId id, double amount);
-    DamageResult deal(Damage damage, std::function<void(const DamageResult&)> onHit = {});
+    Damage makeDamage(DamageInfo info);
+    DamageResult deal(DamageInfo damage, std::function<void(const DamageResult&)> onHit = {});
     Outcome step(const Strategy& strategy);
     Outcome run(const Strategy& red, const Strategy& blue);
 };

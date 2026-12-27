@@ -25,7 +25,7 @@ Targets findTargets(const Battle& b, UnitId actor) {
     Side enemy = opposite(actor.side);
     Targets result{{enemy, 0}, 0, 0, {}};
     const auto& team = b.team(enemy);
-    for (const auto& h : team.units) {
+    for (const auto& h : team.units()) {
         int hits = 0;
         for (int i = h.id.slot; i < h.id.slot + 3; ++i) hits += team.line.alive(i);
         if (hits > result.hits) {
@@ -43,11 +43,11 @@ Targets findTargets(const Battle& b, UnitId actor) {
 } // namespace
 
 std::optional<Action> choose(const Battle& b, Side side, bool conditionalReserve) {
-    const auto& units = b.team(side).units;
+    const auto units = b.team(side).units();
     auto actor = std::ranges::find_if(units, [&](const Hero& h) { return b.alive(h.id); });
     if (actor == units.end()) return {};
-    const auto targets = findTargets(b, actor->id);
-    const bool warrior = actor->spec.type == copperId;
+    const auto targets = findTargets(b, (*actor).id);
+    const bool warrior = (*actor).spec.type == copperId;
     auto legal = [&](const Action& a) { return b.rejection(side, a).empty(); };
 
     if (warrior) {
@@ -87,10 +87,9 @@ std::optional<Action> choose(const Battle& b, Side side, bool conditionalReserve
     // Preserve the old script's AP reserve even when fewer than three enemies remain.
     auto reserve = [&](const Hero& h, double threshold) {
         if (h.spec.type != iceId) return false;
-        auto index = h.skillIndex(ultimate);
-        if (conditionalReserve && (targets.alive < 3 || h.mp + epsilon < h.spec.skills[index].mp))
+        if (conditionalReserve && (targets.alive < 3 || h.mp + epsilon < h.cost({h.id, ultimate, std::monostate{}}).mp))
             return false;
-        return h.readyAt[index] <= b.tick() && h.ap < threshold;
+        return h.remainingCooldown(ultimate) == 0 && h.ap < threshold;
     };
     if (!warrior && targets.hits >= 2)
         for (const auto& h : units) {

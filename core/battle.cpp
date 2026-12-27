@@ -13,17 +13,52 @@ std::string displayNumber(double value) {
     return {buffer, end};
 }
 
-Hero::Hero(UnitId unit, const HeroSpec& config, std::pmr::memory_resource* pool)
-    : id(unit), spec(config), hp(spec.maxHp), mp(spec.initialMp), ap(spec.initialAp),
-      effects(pool), lastCast(spec.skills.size()) {
+Hero::Hero(HeroContext ctx)
+    : battle_(ctx.battle), id(ctx.id), spec(ctx.config), hp(spec.maxHp), mp(spec.initialMp), ap(spec.initialAp),
+      effects(ctx.pool, ctx.battle.tick_), usedSkill(ctx.pool), beforeDamage(ctx.pool),
+      beforeDeath(ctx.pool), died(ctx.pool), damaged(ctx.pool), dealt(ctx.pool), buildDamage(ctx.pool),
+      lastCast(spec.skills.size()) {
     if (!(hp >= epsilon && mp >= 0 && mp <= spec.maxMp && ap >= 0 && ap <= spec.maxAp))
         throw std::invalid_argument("invalid initial resources");
     for (const auto& skill : spec.skills) {
-        readyAt.push_back(skill.initialCooldown);
-        if (!skill.cast || skill.ap < 0 || skill.mp < 0 || skill.cooldown < 0 || skill.initialCooldown < 0 ||
+        readyAt_.push_back(skill.initialCooldown);
+        if (skill.ap < 0 || skill.mp < 0 || skill.cooldown < 0 || skill.initialCooldown < 0 ||
+            !std::isfinite(skill.cooldown) || !std::isfinite(skill.initialCooldown) ||
             std::ranges::count(spec.skills, skill.id, &Skill::id) != 1)
             throw std::invalid_argument("invalid skill");
     }
+}
+
+// A stack of active reads per hero catches indirect cycles across units without
+// allocating or maintaining a dependency graph. It never caches gameplay data.
+struct Hero::QueryScope {
+    const Hero& hero;
+    std::variant<Stat, SkillId> key;
+    const QueryScope* previous;
+
+    QueryScope(const Hero& h, std::variant<Stat, SkillId> query)
+        : hero(h), key(query), previous(h.activeQuery_) {
+        for (auto* p = previous; p; p = p->previous)
+            if (p->key == key)
+                throw std::logic_error("cyclic attribute or skill cost query: " + h.spec.name);
+        hero.activeQuery_ = this;
+    }
+    ~QueryScope() { hero.activeQuery_ = previous; }
+};
+
+double Hero::stat(Stat stat) const {
+    const QueryScope scope(*this, stat);
+    const double base = spec.stats.at(static_cast<unsigned>(stat));
+    Modifier total;
+    for (const auto& buff : effects.all()) {
+        for (const auto& adjustment : buff.adjustments) {
+            if (adjustment.stat != stat) continue;
+            total.combine(adjustment.modifier, buff.stacks);
+            if (adjustment.compute)
+                total.combine(adjustment.compute({battle(), *this, buff}), 1);
+        }
+    }
+    return std::max(0., total.apply(base));
 }
 
 std::size_t Hero::skillIndex(SkillId id) const {
@@ -35,23 +70,36 @@ std::size_t Hero::skillIndex(SkillId id) const {
 Battle::Battle(const std::vector<HeroSpec>& red, const std::vector<HeroSpec>& blue, Options options)
     : options_(options), random_(options.seed),
       first_(options.first ? *options.first : (random_() & 1 ? Side::blue : Side::red)),
-      events(&pool_), beforeDamage(&pool_), beforeDeath(&pool_), damaged(&pool_),
-      dealt(&pool_), died(&pool_) {
+      events(&pool_), died(&pool_) {
     if (options.limit <= 0) throw std::invalid_argument("invalid time limit");
     for (Side side : {Side::red, Side::blue}) {
         const auto& specs = side == Side::red ? red : blue;
         if (specs.empty() || specs.size() > Formation::capacity)
             throw std::invalid_argument("team size must be 1..5");
         auto& t = teams_[static_cast<unsigned>(side)];
-        t.units.reserve(specs.size());
-        for (const auto& spec : specs)
-            t.units.emplace_back(UnitId{side, t.line.size++}, spec, &pool_);
+        for (const auto& spec : specs) {
+            if (!spec.create) throw std::invalid_argument("missing hero factory");
+            const UnitId id{side, t.line.size};
+            auto hero = spec.create({*this, id, spec, &pool_});
+            if (!hero || hero->id != id || &hero->battle_ != this) throw std::invalid_argument("invalid hero instance");
+            t.slots_[id.slot] = std::move(hero);
+            ++t.line.size;
+        }
     }
     if (recording()) log(Style::info, "种子 " + std::to_string(options.seed) +
                         (first_ == Side::red ? "，红方先手" : "，蓝方先手"));
     for (auto& t : teams_)
-        for (auto& h : t.units)
-            if (h.spec.setup) h.spec.setup(*this, h.id);
+        for (int i = 0; i < t.line.size; ++i) t.at(i).initialize();
+}
+
+bool Battle::chance(double probability) {
+    // Preserve the combat stream: every positive chance consumes one draw.
+    return probability > 0 && random_() / 4294967296. < probability;
+}
+
+int Battle::randomInt(int low, int high) {
+    if (low > high) throw std::invalid_argument("empty random range");
+    return std::uniform_int_distribution<int>(low, high)(random_);
 }
 
 std::string Battle::label(UnitId id) const {
@@ -62,12 +110,12 @@ void Battle::log(Style style, std::string text) {
     if (recording()) report_.push_back({tick_, style, std::move(text)});
 }
 
-bool Battle::canTarget(UnitId actor, UnitId target) const {
+bool Battle::canTarget(UnitId actor, UnitId target, bool ignoreTaunt) const {
     if (!alive(actor) || actor.side == target.side || !alive(target)) return false;
     const auto& effects = hero(target).effects;
     if (effects.has(Kind::stealth)) return false;
-    if (effects.has(Kind::taunt)) return true;
-    for (const auto& h : team(target.side).units)
+    if (ignoreTaunt || effects.has(Kind::taunt)) return true;
+    for (const auto& h : team(target.side).units())
         if (alive(h.id) && h.effects.has(Kind::taunt) && !h.effects.has(Kind::stealth)) return false;
     return true;
 }
@@ -81,17 +129,70 @@ std::vector<UnitId> Battle::area(Tile first, int width) const {
     return result;
 }
 
+SkillCost Hero::evaluateCost(const Action& a, const Skill& skill, std::vector<BuffId>* consume) const {
+    const QueryScope scope(*this, skill.id);
+    CostModifiers total;
+    auto combine = [&](const CostModifiers& m, int stacks) {
+        total.ap.combine(m.ap, stacks);
+        total.mp.combine(m.mp, stacks);
+        total.cooldown.combine(m.cooldown, stacks);
+    };
+    for (const auto& buff : effects.all()) {
+        if (!buff.cost || (buff.cost->skill && *buff.cost->skill != skill.id)) continue;
+        if (buff.cost->compute) {
+            auto dynamic = buff.cost->compute({battle(), *this, buff}, a);
+            if (!dynamic) continue;
+            combine(*dynamic, 1);
+        }
+        combine(buff.cost->fixed, buff.stacks);
+        if (consume && buff.cost->consumeOnCast) consume->push_back(buff.id);
+    }
+    adjustCost(a, total);
+    const double cooldown = total.cooldown.apply(skill.cooldown);
+    if (!std::isfinite(cooldown)) throw std::overflow_error("cooldown out of range");
+    return {std::max(0., total.ap.apply(skill.ap)), std::max(0., total.mp.apply(skill.mp)),
+            std::max(0., cooldown)};
+}
+
+SkillCost Hero::cost(const Action& a) const {
+    if (a.actor != id) throw std::invalid_argument("wrong skill owner");
+    return evaluateCost(a, spec.skills[skillIndex(a.skill)], nullptr);
+}
+
+double Hero::remainingAt(std::size_t index) const {
+    const double left = readyAt_[index] - battle().seconds();
+    return left > epsilon ? left : 0.;
+}
+
+double Hero::reduceCooldown(SkillId skill, double seconds) {
+    const auto index = skillIndex(skill);
+    const auto left = remainingAt(index);
+    if (!(seconds > 0) || left == 0) return 0;
+    if (left - seconds <= epsilon) {
+        readyAt_[index] = battle().seconds();
+        return left;
+    }
+    readyAt_[index] -= seconds;
+    return seconds;
+}
+
 std::string_view Battle::rejection(Side side, const Action& a) const {
+    return validate(side, a, nullptr);
+}
+
+std::string_view Battle::validate(Side side, const Action& a, CastPlan* plan) const {
     if (a.actor.side != side || !alive(a.actor)) return "行动者无效";
     const auto& h = hero(a.actor);
     const auto& skills = h.spec.skills;
     auto skill = std::ranges::find(skills, a.skill, &Skill::id);
     if (skill == skills.end()) return "未知技能";
-    if (h.effects.has(Kind::stun)) return "眩晕";
-    if (skill->basic && h.effects.has(Kind::blind)) return "致盲";
-    if (!skill->basic && h.effects.has(Kind::silence)) return "沉默";
-    if (h.readyAt[skill - skills.begin()] > tick_) return "冷却中";
-    if (h.ap + epsilon < skill->ap || h.mp + epsilon < skill->mp) return "资源不足";
+    const auto rules = h.rulesFor(a, skill->rules);
+    if (!rules.ignoreStun && h.effects.has(Kind::stun)) return "眩晕";
+    if (!rules.ignoreBlind && skill->basic && h.effects.has(Kind::blind)) return "致盲";
+    if (!rules.ignoreSilence && !skill->basic && h.effects.has(Kind::silence)) return "沉默";
+    if (h.remainingAt(skill - skills.begin()) > 0) return "冷却中";
+    const auto cost = h.evaluateCost(a, *skill, plan ? &plan->consume : nullptr);
+    if (h.ap + epsilon < cost.ap || h.mp + epsilon < cost.mp) return "资源不足";
     if (skill->target == Target::none) {
         if (!std::holds_alternative<std::monostate>(a.aim)) return "无需指定目标";
     } else if (skill->target == Target::tile) {
@@ -100,33 +201,42 @@ std::string_view Battle::rejection(Side side, const Action& a) const {
             return "位置无效";
     } else {
         auto target = std::get_if<UnitId>(&a.aim);
-        if (!target || !canTarget(a.actor, *target)) return "目标不可选";
+        if (!target || !canTarget(a.actor, *target, rules.ignoreTaunt)) return "目标不可选";
     }
-    return {};
+    if (plan) {
+        plan->index = skill - skills.begin();
+        plan->cost = cost;
+        plan->rules = rules;
+    }
+    return h.extraCheck(a);
 }
 
 void Battle::act(Side side, const Action& a) {
-    if (auto reason = rejection(side, a); !reason.empty()) {
+    CastPlan plan;
+    if (auto reason = validate(side, a, &plan); !reason.empty()) {
         if (recording()) log(Style::warning, (side == Side::red ? "红方行动失败，" : "蓝方行动失败，")
                               + std::string(reason));
         return;
     }
     auto& h = hero(a.actor);
-    const auto& skills = h.spec.skills;
-    auto skill = std::ranges::find(skills, a.skill, &Skill::id);
-    h.ap = std::max(0., h.ap - skill->ap);
-    h.mp = std::max(0., h.mp - skill->mp);
-    h.lastCast[skill - skills.begin()] = tick_;
-    h.readyAt[skill - skills.begin()] = tick_ + skill->cooldown;
+    const auto& skill = h.spec.skills[plan.index];
+    const auto originalEffects = h.effects.latestId();
+    h.ap = std::max(0., h.ap - plan.cost.ap);
+    h.mp = std::max(0., h.mp - plan.cost.mp);
+    h.lastCast[plan.index] = tick_;
+    h.readyAt_[plan.index] = seconds() + plan.cost.cooldown;
     if (recording()) {
         auto description = label(h.id);
         if (auto unit = std::get_if<UnitId>(&a.aim)) description += " 对 " + label(*unit);
         if (auto tile = std::get_if<Tile>(&a.aim))
             description += " 对敌方第" + std::to_string(tile->slot + 1) + "格";
-        log(Style::action, description + " 使用「" + skill->name +
+        log(Style::action, description + " 使用「" + skill.name +
             "」，剩余 AP " + displayNumber(h.ap) + "，MP " + displayNumber(h.mp));
     }
-    skill->cast(*this, a);
+    for (auto id : plan.consume) h.effects.remove(id);
+    h.usedSkill.emit({a, plan.cost});
+    h.cast(a);
+    if (plan.rules.breaksStealth && originalEffects) h.effects.breakStealth(originalEffects);
 }
 
 double Battle::heal(UnitId id, double amount) {
@@ -135,6 +245,17 @@ double Battle::heal(UnitId id, double amount) {
     const double old = h.hp;
     h.hp = std::min(h.spec.maxHp, old + amount * h.effects.healingFactor());
     return h.hp - old;
+}
+
+double Hero::restoreAp(double amount) { return battle().restoreAp(id, amount); }
+double Hero::restoreMp(double amount) { return battle().restoreMp(id, amount); }
+
+double Battle::restoreAp(UnitId id, double amount) {
+    if (!alive(id) || amount <= 0) return 0;
+    auto& h = hero(id);
+    const double old = h.ap;
+    h.ap = std::min(h.spec.maxAp, old + amount);
+    return h.ap - old;
 }
 
 double Battle::restoreMp(UnitId id, double amount) {
@@ -147,12 +268,14 @@ double Battle::restoreMp(UnitId id, double amount) {
 
 void Battle::regen(Side side) {
     constexpr double interval = 2. / tickRate;
-    for (auto& h : teams_[static_cast<unsigned>(side)].units) {
+    auto& t = teams_[static_cast<unsigned>(side)];
+    for (int i = 0; i < t.line.size; ++i) {
+        auto& h = t.at(i);
         if (!alive(h.id)) continue;
         heal(h.id, h.stat(Stat::hpRegen) * interval);
         restoreMp(h.id, h.stat(Stat::mpRegen) * interval);
         if (!h.effects.has(Kind::stun))
-            h.ap = std::min(h.spec.maxAp, h.ap + h.stat(Stat::agility) * interval);
+            h.restoreAp(h.stat(Stat::agility) * interval);
     }
 }
 
@@ -176,7 +299,7 @@ Outcome Battle::step(const Strategy& strategy) {
     stepping_ = true;
     struct Reset { bool& flag; ~Reset() { flag = false; } } reset{stepping_};
     for (auto& t : teams_)
-        for (auto& h : t.units) h.effects.expire(tick_);
+        for (int i = 0; i < t.line.size; ++i) t.at(i).effects.expire(tick_);
     events.advance(tick_);
     if (finishPhase()) return outcome_;
     const auto side = active();

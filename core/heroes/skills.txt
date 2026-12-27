@@ -40,3 +40,28 @@ ultimate.ap                80     75     70
 ultimate.mp                800    800    800
 ultimate.cd                20     17.5   15
 ultimate.initial           10     5      0
+
+# 阳光加冰（试战值）
+ambush.regen               10     12     16
+ambush.cap                 30     30     30
+ambush.pen                 0.6    0.6    0.6
+ambush.apRefund            0.2    0.2    0.2
+ambush.cdRefund            0.04   0.04   0.04
+dagger.potential           5      5      5
+dagger.hidden              1.2    1.2    1.2
+assassinate.flat           20     60     130
+assassinate.atk            1.2    1.3    1.5
+assassinate.hidden         1.2    1.2    1.2
+assassinate.ap             100    97     92
+assassinate.cd             4      3.6    3
+conceal.ap                 30     27     22
+conceal.cd                 7      6.4    5.4
+conceal.duration           2      2.3    2.8
+conceal.maxAp              0      12     30
+hunt.ap                    40     36     30
+hunt.cd                    20     20     20
+hunt.threshold             45     30     15
+hunt.pen                   8      9      12
+hunt.apRefund              10     20     35
+hunt.cdRefund              5      7      10
+hunt.otherRefund           0.20   0.25   0.35

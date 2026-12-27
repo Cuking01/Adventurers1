@@ -40,6 +40,13 @@ Windows 共享目录中直接运行 `build/win/adventurers.exe`。构建时自�
 
 ## 无窗口对战
 
+**阳光加冰试战** 使用 `--sunshine` 指定五位加点，默认对战冰棍，传入 `--copper` 可改为对战王者铜。下面两场均为三对三，阳光加冰强化蛰伏、专精最终追猎。详见[英雄说明](docs/heroes/阳光加冰.md)。
+
+```powershell
+.\build\win\simulator.exe --sunshine 10002 --copper 00012 --size 3 --first red --seed 1 --color
+.\build\win\simulator.exe --sunshine 10002 --ice 00012 --size 3 --first red --seed 1 --color
+```
+
 **王者铜对冰棍** 使用 `--legacy` 运行旧版纯队策略。默认双方各五人，同队重复限于模拟实验。第一条命令重现旧测试的王者铜先手，第二条仅在人数和法力足够时为大招预留 AP，第三条让冰棍主寒冰箭、副冰雨术。
 
 ```powershell
@@ -121,7 +128,7 @@ ctest --test-dir build/core --output-on-failure
 | [tests](tests) | 无窗口规则测试 |
 | [docs/design.md](docs/design.md) | 构筑、行动调度、战术信息与待定问题 |
 | [docs/combat-review.md](docs/combat-review.md) | 旧版技能与状态核对、调度推演和容器建议 |
-| [docs/heroes.md](docs/heroes.md) | 旧版英雄、策略和数值差异 |
+| [docs/heroes.md](docs/heroes.md) | 英雄设计目录、旧版草稿与测试英雄 |
 | [docs/engineering.md](docs/engineering.md) | 模块边界、表现层、验证顺序与旧档索引 |
 
 旧项目保存在标签 `legacy/adventurers1`（提交 `c29b2f8`）。用 `git worktree add --detach ../Adventurers1-legacy legacy/adventurers1` 可在旁边查阅旧源码和设计图，不影响当前工作树。

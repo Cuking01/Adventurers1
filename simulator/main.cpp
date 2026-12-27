@@ -1,5 +1,6 @@
 #include "training.hpp"
 #include "legacy.hpp"
+#include "sunshine.hpp"
 #include <filesystem>
 #include <charconv>
 #include <fstream>
@@ -39,7 +40,9 @@ int simulate(int argc, char** argv) {
     Options options;
     std::string path;
     bool color = false, historical = false, swap = false;
-    bool conditionalReserve = false, legacyOption = false;
+    bool conditionalReserve = false, heroOption = false;
+    std::optional<std::string> sunshineRanks;
+    bool copperOption = false, iceOption = false;
     unsigned size = 5;
     std::string copperRanks = "00012", iceRanks = "00012";
     auto config = std::filesystem::path(argv[0]).parent_path() / "skills.txt";
@@ -47,8 +50,11 @@ int simulate(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "--reserve-if-usable" || arg == "--size" || arg == "--config" ||
-            arg == "--copper" || arg == "--ice") legacyOption = true;
-        if (arg == "--reserve-if-usable") conditionalReserve = true;
+            arg == "--copper" || arg == "--ice") heroOption = true;
+        if (arg == "--copper") copperOption = true;
+        if (arg == "--ice") iceOption = true;
+        if (arg == "--sunshine" && i+1 < argc) sunshineRanks = argv[++i];
+        else if (arg == "--reserve-if-usable") conditionalReserve = true;
         else if (arg == "--color") color = true;
         else if (arg == "--legacy") historical = true;
         else if (arg == "--swap") swap = true;
@@ -66,11 +72,18 @@ int simulate(int argc, char** argv) {
         else if (arg == "--report" && i+1 < argc) path = argv[++i];
         else if (arg == "--runs" && i+1 < argc) runs = number(argv[++i]);
         else {
-            std::cout << "simulator [--legacy [--reserve-if-usable] [--size 1..5] [--copper 00012] [--ice 00012] [--config FILE] [--swap]] [--first red|blue] [--color] [--seed N] [--report FILE | --runs N]\n";
+            std::cout << "simulator [--legacy | --sunshine 10002] [--reserve-if-usable] [--size 1..5] "
+                         "[--copper 00012] [--ice 00012] [--config FILE] [--swap] [--first red|blue] "
+                         "[--color] [--seed N] [--report FILE | --runs N]\n";
             return arg == "--help" ? 0 : 2;
         }
     }
-    if (legacyOption && !historical) throw std::invalid_argument("英雄参数需与 --legacy 一起使用");
+    if (sunshineRanks && (historical || (iceOption && copperOption)))
+        throw std::invalid_argument("--sunshine 请选择 --ice 或 --copper 作为对手，不与 --legacy 混用");
+    if (heroOption && !historical && !sunshineRanks)
+        throw std::invalid_argument("英雄参数需与 --legacy 或 --sunshine 一起使用");
+    if (sunshineRanks && copperOption && conditionalReserve)
+        throw std::invalid_argument("--reserve-if-usable 仅适用于冰棍");
     if (!runs || (runs > 1 && !path.empty())) throw std::invalid_argument("仅单局支持导出战报，局数必须为正");
 #ifdef _WIN32
     if (color) {
@@ -85,15 +98,19 @@ int simulate(int argc, char** argv) {
     if (size < 1 || size > Formation::capacity) throw std::invalid_argument("队伍人数应为 1 到 5");
     std::vector<HeroSpec> red, blue;
     Strategy strategy = training::choose;
-    if (historical) {
-        strategy = [conditionalReserve](const Battle& b, Side side) {
+    const auto hunterSide = swap ? Side::blue : Side::red;
+    if (historical || sunshineRanks) {
+        strategy = [conditionalReserve, hunters = sunshineRanks.has_value(), hunterSide](const Battle& b, Side side) {
+            if (hunters && side == hunterSide) return simulation::chooseSunshine(b, side);
             return legacy::choose(b, side, conditionalReserve);
         };
         std::ifstream file(config);
         if (!file) throw std::runtime_error("无法读取技能配置 " + config.string());
         heroes::Tuning tuning(file);
-        red.assign(size, heroes::copper(tuning, legacy::build(copperRanks)));
-        blue.assign(size, heroes::ice(tuning, legacy::build(iceRanks)));
+        red.assign(size, sunshineRanks ? heroes::sunshine(tuning, legacy::build(*sunshineRanks))
+                                       : heroes::copper(tuning, legacy::build(copperRanks)));
+        blue.assign(size, sunshineRanks && copperOption ? heroes::copper(tuning, legacy::build(copperRanks))
+                                                        : heroes::ice(tuning, legacy::build(iceRanks)));
     } else {
         red.push_back(training::guard());
         blue.push_back(training::mage());
@@ -103,6 +120,10 @@ int simulate(int argc, char** argv) {
     for (unsigned i = 0; i < runs; ++i, ++options.seed) {
         try {
             Battle b(red, blue, options);
+            if (sunshineRanks && options.record)
+                b.log(Style::info, "每队 " + std::to_string(size) + " 人，" +
+                      (swap ? "蓝方阳光加冰 " : "红方阳光加冰 ") + *sunshineRanks +
+                      " 对 " + (copperOption ? "王者铜 " + copperRanks : "冰棍 " + iceRanks));
             if (historical && options.record)
                 b.log(Style::info, "每队 " + std::to_string(size) + " 人，" +
                       (swap ? "蓝方王者铜 " : "红方王者铜 ") + copperRanks +

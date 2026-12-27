@@ -1,4 +1,7 @@
 #include "legacy.hpp"
+#include "heroes/copper.hpp"
+#include "heroes/ice.hpp"
+#include "heroes/sunshine_ice.hpp"
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -22,6 +25,9 @@ void warrior(const Tuning& t) {
     auto i = ice(t, legacy::build("00012"));
     Battle game({w}, {i, i, i, i}, redFirst);
     auto& hero = game.hero(a);
+    CHECK(dynamic_cast<Copper*>(&hero) && dynamic_cast<IceStick*>(&game.hero(b)));
+    CHECK(hero.spec.skills[hero.skillIndex(taunt)].rank == 1);
+    CHECK(hero.spec.skills[hero.skillIndex(gale)].rank == 2);
     CHECK(hero.spec.type == 0x101 && hero.spec.maxAp == 200);
     CHECK(!game.rejection(a.side, {a, taunt, b}).empty());
     game.step([](auto& b, Side side) { return legacy::choose(b, side); });
@@ -64,7 +70,7 @@ void frost(const Tuning& t) {
     caster.ap = 150;
     cast(game, {a, ultimate, std::monostate{}});
     CHECK(caster.mp == 200 && caster.ap == 80);
-    for (auto& target : game.team(b.side).units) {
+    for (auto& target : game.team(b.side).units()) {
         CHECK(target.effects.has(Kind::stun));
         CHECK(target.effects.find(Kind::chill, a)->stacks == 2);
         CHECK(std::abs(target.stat(Stat::agility) - 70 * .98) < epsilon);
@@ -96,8 +102,18 @@ void frost(const Tuning& t) {
     Battle rainGame({i}, {w, w, w, w}, redFirst);
     rainGame.hero(a).ap = 100;
     rainGame.deal({a, c, 0, 5000});
-    rainGame.beforeDamage.add([](Damage& d) { if (d.target == b) d.cancelled = true; });
+    rainGame.hero(b).beforeDamage.add([](Damage& d) { d.cancelled = true; });
+    int built = 0, landed = 0;
+    rainGame.hero(a).buildDamage.add([&](DamageBuild& build) {
+        CHECK(build.damage.skill == rain && build.damage.area && !build.damage.basic);
+        ++built;
+        build.addition.add([&](const DamageResult& hit) {
+            CHECK(rainGame.hero(hit.damage.target).effects.has(Kind::chill));
+            ++landed;
+        }, priority::finish);
+    });
     cast(rainGame, {a, rain, Tile{b.side, 0}});
+    CHECK(built == 2 && landed == 1);
     CHECK(!rainGame.hero(b).effects.has(Kind::chill));
     CHECK(rainGame.hero({b.side, 2}).effects.has(Kind::chill));
     CHECK(rainGame.hero({b.side, 3}).hp == w.maxHp);
@@ -125,6 +141,7 @@ void resources(const Tuning& t) {
 
     for (auto [ranks, refund] : {std::pair{"00000", 20}, {"10000", 25}, {"20000", 40}}) {
         Battle hit({ice(t, legacy::build(ranks))}, {tank}, redFirst);
+        CHECK(hit.hero(a).spec.passiveRank == ranks[0] - '0');
         hit.hero(a).ap = 100;
         hit.hero(b).hp = 1;
         cast(hit, {a, bolt, b});
@@ -132,10 +149,144 @@ void resources(const Tuning& t) {
     }
 }
 
+void advanceTo(Battle& game, Tick tick) {
+    while (game.tick() < tick) CHECK(game.step({}) == Outcome::running);
+}
+
+void stealth(const Tuning& t) {
+    auto hunter = sunshine(t, legacy::build("00012"));
+    Battle game({hunter}, {ice(t, {})}, redFirst);
+    auto& h = dynamic_cast<SunshineIce&>(game.hero(a));
+    CHECK(h.spec.type == 0x103 && h.spec.maxAp == 192 && h.ap == 60);
+    auto& e = h.effects;
+    e.add({Kind::stun, b, 100, 0, Sign::negative, Strength::strong});
+    e.add({Kind::silence, b, 100});
+    e.add({Kind::wound, b, 100});
+    const Action hide{a, conceal, std::monostate{}};
+    h.ap = 0;
+    CHECK(game.rejection(a.side, hide) == "资源不足" && e.has(Kind::stun));
+    h.ap = 60;
+    cast(game, hide);
+    CHECK(e.has(Kind::stealth) && !e.has(Kind::stun) && !e.has(Kind::silence) && e.has(Kind::wound));
+    CHECK(!game.canTarget(b, a));
+    advanceTo(game, 40);
+    e.add({Kind::stealth, b, 160});
+    advanceTo(game, 100);
+    CHECK(h.potential() == 25 && h.consumedPotential() == 0);
+    CHECK(e.purge(Sign::positive, Strength::strong, {Kind::stealth}) == 1);
+    advanceTo(game, 120);
+    CHECK(h.potential() == 25);
+    e.add({Kind::stealth, a, 180});
+    advanceTo(game, 160);
+    CHECK(h.potential() == 35);
+    game.hero(b).beforeDamage.add([](Damage& hit) {
+        CHECK(hit.basic && hit.penetration == 18);
+    });
+    cast(game, {a, dagger, b});
+    CHECK(h.potential() == 10 && h.consumedPotential() == 30 && !e.has(Kind::stealth));
+    CHECK(h.ap == h.spec.maxAp - 100 + 6);
+
+    Battle dodge({hunter}, {ice(t, {})}, redFirst);
+    auto& attacker = dynamic_cast<SunshineIce&>(dodge.hero(a));
+    dodge.hero(b).beforeDamage.add([](Damage& hit) { hit.cancelled = true; });
+    cast(dodge, hide);
+    advanceTo(dodge, 60);
+    cast(dodge, {a, dagger, b});
+    CHECK(attacker.potential() == 0 && attacker.consumedPotential() == 15);
+    CHECK(!attacker.effects.has(Kind::stealth));
+
+    Battle expires({hunter}, {ice(t, {})}, redFirst);
+    auto& idle = dynamic_cast<SunshineIce&>(expires.hero(a));
+    idle.effects.add({Kind::stun, b, 120, 0, Sign::negative, Strength::undispellable});
+    cast(expires, hide);
+    CHECK(idle.effects.has(Kind::stun));
+    advanceTo(expires, 94);
+    CHECK(!idle.effects.has(Kind::stealth) && idle.potential() == 23);
+
+}
+
+void pursuit(const Tuning& t) {
+    auto spec = sunshine(t, legacy::build("10002"));
+    auto enemy = copper(t, {});
+    constexpr UnitId ally{Side::red, 1};
+    Battle game({spec, spec}, {enemy, enemy, enemy}, redFirst);
+    auto& h = dynamic_cast<SunshineIce&>(game.hero(a));
+    const Action mark{a, hunt, c};
+    CHECK(game.rejection(a.side, mark) == "累计消耗潜能不足");
+    game.hero(b).effects.add({Kind::taunt, b, 500});
+    cast(game, {a, conceal, std::monostate{}});
+    advanceTo(game, 52);
+    CHECK(game.rejection(a.side, {a, dagger, c}) == "目标不可选");
+    const Action strike{a, assassinate, c};
+    auto& victim = game.hero(c);
+    const auto hide = victim.effects.add({Kind::stealth, c, 100});
+    CHECK(game.rejection(a.side, strike) == "目标不可选");
+    victim.effects.remove(hide);
+    double penetration = 0;
+    victim.beforeDamage.add([&](Damage& d) { penetration = d.penetration; });
+    cast(game, strike);
+    CHECK(std::abs(h.consumedPotential() - 15.6) < epsilon);
+    CHECK(std::abs(penetration - 9.36) < epsilon);
+    CHECK(std::abs(h.remainingCooldown(assassinate) - (4 - .624 - .025)) < epsilon);
+    advanceTo(game, 54);
+    cast(game, mark);
+    CHECK(h.prey() == c);
+    h.ap = h.spec.maxAp;
+    h.reduceCooldown(hunt, 20);
+    CHECK(game.rejection(a.side, {a, hunt, b}) == "猎物尚未阵亡");
+    CHECK(game.rejection(a.side, {a, dagger, c}).empty());
+    CHECK(game.rejection(a.side, {a, dagger, UnitId{Side::blue, 2}}) == "目标不可选");
+    CHECK(!game.canTarget(ally, c));
+    advanceTo(game, 56);
+    h.effects.add({Kind::stealth, a, 120});
+    advanceTo(game, 76);
+    cast(game, {a, dagger, c});
+    CHECK(std::abs(penetration - (12 + 6 * .6)) < epsilon);
+    CHECK(h.potential() == 5 && h.consumedPotential() > 15);
+    const auto save = victim.beforeDeath.add([](Fatal& f) { f.saveHp = 1; });
+    CHECK(!game.deal({ally, c, 1, 5000, DamageType::pure}).lethal);
+    CHECK(h.prey() == c);
+    victim.beforeDeath.remove(save);
+    const double cd = h.remainingCooldown(conceal);
+    const double ap = h.ap;
+    bool notified = false;
+    game.died.add([&](UnitId target) {
+        CHECK(target == c && !h.prey());
+        CHECK(std::abs(h.ap - ap - 35) < epsilon);
+        CHECK(std::abs(h.remainingCooldown(conceal) - cd * .65) < epsilon);
+        notified = true;
+    });
+    game.deal({ally, c, 1, 2, DamageType::pure});
+    CHECK(!notified && h.prey() == c);
+    game.step({});
+    CHECK(notified && game.rejection(a.side, {a, hunt, b}).empty());
+}
+
+void huntRewards(const Tuning& t) {
+    for (bool mutual : {false, true}) {
+        Battle game({sunshine(t, legacy::build("10002"))}, {ice(t, {}), ice(t, {})}, redFirst);
+        auto& h = dynamic_cast<SunshineIce&>(game.hero(a));
+        cast(game, {a, conceal, std::monostate{}});
+        advanceTo(game, 60);
+        cast(game, {a, assassinate, b});
+        advanceTo(game, 62);
+        cast(game, {a, hunt, b});
+        auto cd = h.remainingCooldown(hunt);
+        auto ap = h.ap;
+        game.deal({a, b, 1, 9999});
+        if (mutual) game.deal({b, a, 1, 9999});
+        game.step({});
+        CHECK(!h.prey());
+        CHECK(std::abs(h.ap - ap - (mutual ? 0 : 35)) < epsilon);
+        CHECK(std::abs(h.remainingCooldown(hunt) - (cd - (mutual ? 0 : 10) -
+            (mutual ? 0 : .025))) < epsilon);
+    }
+}
+
 void builds(const Tuning& t) {
     auto base = ice(t, legacy::build("00210"));
     Battle game({base}, {copper(t, {})}, redFirst);
-    CHECK(game.hero(a).readyAt[game.hero(a).skillIndex(ultimate)] == 400);
+    CHECK(game.hero(a).remainingCooldown(ultimate) == 10);
     CHECK(base.skills[1].ap == 40);
     try { legacy::build("00022"); CHECK(false); } catch (const std::invalid_argument&) {}
     try { legacy::build("03000"); CHECK(false); } catch (const std::invalid_argument&) {}
@@ -152,6 +303,9 @@ int main() {
         builds(tuning);
         warrior(tuning);
         frost(tuning);
+        stealth(tuning);
+        pursuit(tuning);
+        huntRewards(tuning);
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

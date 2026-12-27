@@ -22,6 +22,8 @@ public:
     explicit Trigger(std::pmr::memory_resource* pool = std::pmr::get_default_resource())
         : listeners_(pool) {}
 
+    bool empty() const { return listeners_.empty(); }
+
     Id add(Callback callback, std::int32_t priority = priority::normal) {
         auto pos = listeners_.begin();
         while (pos != listeners_.end() && pos->priority >= priority) ++pos;

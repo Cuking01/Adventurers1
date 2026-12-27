@@ -52,6 +52,81 @@ void pool() {
     CHECK(upstream.live == 0);
 }
 
+static_assert(std::is_abstract_v<Hero> && std::has_virtual_destructor_v<Hero>);
+static_assert(std::same_as<std::ranges::range_reference_t<decltype(std::declval<const Team&>().units())>,
+                           const Hero&>);
+
+struct Life {
+    int alive = 0;
+    std::vector<UnitId> initialized;
+};
+
+class alignas(64) Probe final : public Hero {
+    Life& life_;
+public:
+    int casts = 0;
+    Probe(HeroContext ctx, Life& life)
+        : Hero(ctx), life_(life) { ++life_.alive; }
+    ~Probe() override { --life_.alive; }
+private:
+    void initialize() override {
+        CHECK(life_.alive == 3 && battle().hero(c).id == c);
+        life_.initialized.push_back(id);
+    }
+    void adjustCost(const Action& action, CostModifiers& cost) const override {
+        if (auto target = std::get_if<UnitId>(&action.aim); target && target->slot == 1) cost.ap.add += 1;
+    }
+    std::string_view extraCheck(const Action& action) const override {
+        if (auto target = std::get_if<UnitId>(&action.aim); target && target->slot == 1)
+            return "未解锁";
+        return {};
+    }
+    void cast(const Action&) override { ++casts; }
+};
+
+void heroLifetime() {
+    Life life;
+    auto spec = guard();
+    spec.create = [&](HeroContext ctx) {
+        return makeHero<Probe>(ctx, life);
+    };
+    Accounting upstream;
+    {
+        Battle owner({guard()}, {mage()});
+        BattlePool resource(&upstream);
+        auto ptr = spec.create({owner, a, spec, &resource});
+        CHECK(reinterpret_cast<std::uintptr_t>(ptr.get()) % alignof(Probe) == 0);
+        CHECK(upstream.live >= 1 && life.alive == 1);
+        const auto allocated = upstream.live;
+        ptr.reset();
+        CHECK(upstream.live < allocated && life.alive == 0);
+    }
+    CHECK(upstream.live == 0);
+    {
+        Battle game({spec}, {spec, spec}, redFirst);
+        CHECK(life.initialized == std::vector<UnitId>{a, b, c});
+        auto* first = &game.hero(a);
+        CHECK(first->cost({a, 0x1101, c}).ap == 43);
+        CHECK(game.rejection(a.side, {a, 0x1101, c}) == "未解锁");
+        game.step(choose);
+        CHECK(dynamic_cast<const Probe&>(*first).casts == 1);
+        CHECK(dynamic_cast<const Probe&>(game.hero(b)).casts == 0);
+        game.deal({b, a, 1, 999, DamageType::pure});
+        CHECK(game.step({}) == Outcome::blue);
+        CHECK(!game.alive(a) && first == &game.hero(a) && life.alive == 3);
+        try { (void)game.hero({a.side, 1}); CHECK(false); } catch (const std::out_of_range&) {}
+    }
+    CHECK(life.alive == 0);
+    auto invalid = spec;
+    invalid.initialMp = -1;
+    try { Battle partial({spec}, {invalid}); CHECK(false); }
+    catch (const std::invalid_argument&) {}
+    CHECK(life.alive == 0);
+    Battle demo({guard()}, {mage()});
+    CHECK(dynamic_cast<TrainingGuard*>(&demo.hero(a)));
+    CHECK(dynamic_cast<TrainingMage*>(&demo.hero(b)));
+}
+
 void triggers() {
     Trigger<std::string> t;
     auto skip = t.add([](auto& s) { s += 'X'; });
@@ -129,11 +204,38 @@ void turns() {
     actor.ap = 24 - epsilon/2;
     Action attack{a, h.skills[1].id, b};
     cast.step([&](const Battle&, Side) { return attack; });
-    CHECK(actor.ap == 0 && actor.readyAt[1] == 24);
+    CHECK(actor.ap == 0 && std::abs(actor.remainingCooldown(attack.skill) - .575) < epsilon);
     actor.ap = 100;
     CHECK(cast.rejection(a.side, attack) == "冷却中");
     while (cast.tick() < 24) cast.step({});
     CHECK(cast.rejection(a.side, attack).empty());
+}
+
+void fractionalCooldown() {
+    auto spec = guard();
+    spec.skills[0].initialCooldown = .04;
+    spec.skills[0].cooldown = .235;
+    Battle game({spec}, {mage()}, redFirst);
+    auto& actor = game.hero(a);
+    const Action shield{a, 0x1101, b};
+    const auto left = [&] { return actor.remainingCooldown(shield.skill); };
+    game.step({});
+    CHECK(std::abs(left() - .015) < epsilon && game.rejection(a.side, shield) == "冷却中");
+    game.step({});
+    CHECK(left() == 0);
+    Buff bonus{Kind::trainingMark, a, 10};
+    bonus.cost = SkillAdjustment{.skill = shield.skill, .fixed = {.cooldown = {.subtract = .015}}};
+    actor.effects.add(bonus);
+    CHECK(std::abs(actor.cost(shield).cooldown - .22) < epsilon);
+    game.step([&](const Battle&, Side) { return shield; });
+    CHECK(std::abs(left() - .195) < epsilon);
+    for (int i = 0; i < 3; ++i) actor.reduceCooldown(shield.skill, .04);
+    CHECK(std::abs(left() - .075) < epsilon);
+    while (game.tick() < 6) {
+        CHECK(game.rejection(a.side, shield) == "冷却中");
+        game.step({});
+    }
+    CHECK(left() == 0 && game.rejection(a.side, shield).empty());
 }
 
 void effects() {
@@ -163,13 +265,13 @@ void effects() {
            {{Stat::attack, {.add = 3}}, {Stat::agility, {.decrease = .1}}}});
     CHECK(e.find(Kind::trainingMark, b)->stacks == 2 && e.find(Kind::trainingMark, a)->stacks == 1);
     CHECK(e.purge(Sign::negative, Strength::strong) == 0);
-    CHECK(e.evaluate(Stat::attack, 10) == 16 && e.evaluate(Stat::agility, 10) == 8);
+    CHECK(game.hero(b).stat(Stat::attack) == 30 && game.hero(b).stat(Stat::agility) == 31 * .8);
     e.add({Kind::wound, a, 9, 0, Sign::negative, Strength::medium, 1, .2});
     e.add({Kind::wound, a, 5, 0, Sign::negative, Strength::medium, 1, .6});
     game.hero(b).hp = 10;
     CHECK(game.heal(b, 10) == 4);
     e.expire(5);
-    CHECK(game.heal(b, 10) == 8 && e.evaluate(Stat::attack, 10) == 10);
+    CHECK(game.heal(b, 10) == 8 && game.hero(b).stat(Stat::attack) == 24);
     e.add({Kind::unstoppable, b, 9, 0, Sign::positive});
     CHECK(!e.add({Kind::blind, a, 8}) && e.has(Kind::wound));
 }
@@ -178,28 +280,241 @@ void damage() {
     auto h = mage();
     h.stats[static_cast<unsigned>(Stat::armor)] = 100;
     Battle game({h}, {h}, redFirst);
-    auto dodge = game.beforeDamage.add([](Damage& d) { d.cancelled = true; }, priority::intercept);
+    auto dodge = game.hero(b).beforeDamage.add([](Damage& d) { d.cancelled = true; }, priority::intercept);
     int modifiers = 0;
-    game.beforeDamage.add([&](Damage&) { ++modifiers; }, priority::modify);
+    game.hero(b).beforeDamage.add([&](Damage&) { ++modifiers; }, priority::modify);
     CHECK(!game.deal({a, b, 1, 100}, [](auto&) { CHECK(false); }).hit);
     CHECK(!modifiers);
-    game.beforeDamage.remove(dodge);
+    game.hero(b).beforeDamage.remove(dodge);
     CHECK(game.deal({a, b, 1, 100}).lost == 50);
-    game.beforeDamage.add([](Damage& d) { d.modifier.decrease += .25; });
+    game.hero(b).beforeDamage.add([](Damage& d) { d.modifier.decrease += .25; });
     CHECK(game.deal({a, b, 1, 100, DamageType::pure}).lost == 75);
     double hp = game.hero(b).hp;
-    game.beforeDeath.add([](Fatal& fatal) { fatal.saveHp = 1; });
+    game.hero(b).beforeDeath.add([](Fatal& fatal) { fatal.saveHp = 1; });
     auto saved = game.deal({a, b, 1, 1000});
     CHECK(!saved.lethal && saved.lost == hp - 1 && game.hero(b).hp == 1);
+}
+
+void castRules() {
+    auto spec = guard();
+    spec.skills[0].rules = {.ignoreStun = true, .ignoreSilence = true, .ignoreTaunt = true};
+    spec.stats[static_cast<unsigned>(Stat::mpRegen)] = 0;
+    Battle game({spec}, {mage(), mage()}, redFirst);
+    auto& h = game.hero(a);
+    Action shield{a, 0x1101, c};
+    game.hero(b).effects.add({Kind::taunt, b, 100});
+    CHECK(!game.canTarget(a, c));
+    h.effects.add({Kind::stun, b, 100});
+    h.effects.add({Kind::silence, b, 100});
+    CHECK(game.rejection(a.side, {a, 0x1102, b}) == "眩晕");
+    auto hidden = game.hero(c).effects.add({Kind::stealth, c, 10});
+    CHECK(game.rejection(a.side, shield) == "目标不可选");
+    game.hero(c).effects.remove(hidden);
+
+    Buff discount{Kind::trainingMark, a, 100};
+    discount.cost = SkillAdjustment{shield.skill, {{.subtract = 10}, {.decrease = .5},
+                                     {.decrease = .2}}, true};
+    const auto coupon = h.effects.add(discount);
+    const auto stealth = h.effects.add({Kind::stealth, a, 100});
+    h.mp = 11;
+    h.ap = 32;
+    int uses = 0, builds = 0;
+    h.usedSkill.add([&](const CastEvent& use) {
+        CHECK(++uses == 1 && builds == 0 && use.action.skill == shield.skill);
+        CHECK(use.paid.ap == 32 && use.paid.mp == 12 && use.paid.cooldown == 2);
+        CHECK(h.ap == 0 && h.mp == 0 && std::abs(h.remainingCooldown(shield.skill) - 2) < epsilon && h.lastCast[0] == 2);
+        CHECK(!h.effects.find(coupon) && h.effects.find(stealth));
+        h.effects.add({Kind::stealth, a, 100});
+    });
+    h.buildDamage.add([&](DamageBuild& hit) {
+        CHECK(uses == 1 && h.effects.find(stealth));
+        ++builds;
+        hit.addition.add([](const DamageResult&) { CHECK(false); });
+    });
+    game.hero(c).beforeDamage.add([](Damage& hit) { hit.cancelled = true; });
+    for (int i = 0; i < 10; ++i) {
+        CHECK(h.cost(shield).mp == 12 && h.cost({a, 0x1102, b}).ap == 25);
+        CHECK(game.rejection(a.side, shield) == "资源不足");
+    }
+    auto chooseShield = [&](const Battle&, Side) { return shield; };
+    game.step(chooseShield);
+    CHECK(!uses && !builds && h.effects.find(coupon) && h.effects.find(stealth));
+    game.step({});
+    h.mp = 12;
+    game.step(chooseShield);
+    CHECK(uses == 1 && builds == 1 && !game.hero(c).effects.has(Kind::stun));
+    CHECK(!h.effects.find(stealth) && h.effects.has(Kind::stealth));
+    CHECK(h.cost(shield).cooldown == 2.5 && std::abs(h.remainingCooldown(shield.skill) - 1.975) < epsilon);
+    CHECK(h.restoreAp(120) == 100 && game.restoreAp(a, 10) == 0);
+    CHECK(h.reduceCooldown(shield.skill, .5) == .5 && std::abs(h.remainingCooldown(shield.skill) - 1.475) < epsilon);
+    CHECK(std::abs(h.reduceCooldown(shield.skill, 2.5) - 1.475) < epsilon);
+    game.step({});
+    CHECK(!h.reduceCooldown(shield.skill, 1) && h.remainingCooldown(shield.skill) == 0 && h.lastCast[0] == 2);
+}
+
+void queries() {
+    Battle game({guard()}, {mage(), mage()}, redFirst);
+    auto& h = game.hero(a);
+    auto& source = game.hero(b);
+    Buff effect{Kind::trainingMark, b, 100};
+    effect.stacks = 2;
+    effect.adjustments = {
+        {.stat = Stat::attack, .compute = [](const EffectQuery& q) {
+            return Modifier{.add = q.battle.hero(q.buff.source).stat(Stat::armor) +
+                                    q.buff.stacks * q.buff.stacks};
+        }},
+        {.stat = Stat::agility, .modifier = {.add = source.stat(Stat::armor)}}
+    };
+    effect.cost = SkillAdjustment{
+        .skill = 0x1101, .consumeOnCast = true,
+        .compute = [](const EffectQuery& q, const Action& action) -> std::optional<CostModifiers> {
+            auto target = std::get_if<UnitId>(&action.aim);
+            if (!target || *target != q.buff.source) return std::nullopt;
+            return CostModifiers{.ap = {.subtract = q.owner.stat(Stat::attack) / 2}};
+        }
+    };
+    const auto id = h.effects.add(effect);
+    CHECK(h.stat(Stat::attack) == 41 && h.stat(Stat::agility) == 60);
+    source.effects.add({Kind::armorBreak, a, 50, 0, Sign::negative, Strength::medium,
+                        1, 0, {{Stat::armor, {.subtract = 5}}}});
+    CHECK(h.stat(Stat::attack) == 36 && h.stat(Stat::agility) == 60);
+
+    Buff recursive{Kind::trainingMark, a, 100};
+    recursive.adjustments.push_back({.stat = Stat::armor, .compute = [](const EffectQuery& q) {
+        return Modifier{.add = q.battle.hero(q.buff.source).stat(Stat::attack)};
+    }});
+    auto cycle = source.effects.add(recursive);
+    try { (void)h.stat(Stat::attack); CHECK(false); }
+    catch (const std::logic_error& e) { CHECK(std::string_view(e.what()).starts_with("cyclic")); }
+    CHECK(source.effects.remove(cycle));
+    Action discounted{a, 0x1101, b};
+    Action ordinary{a, 0x1101, c};
+    for (int i = 0; i < 10; ++i) {
+        CHECK(h.cost(discounted).ap == 24 && h.cost(ordinary).ap == 42);
+        CHECK(game.rejection(a.side, discounted).empty());
+    }
+
+    Battle replay({guard()}, {mage(), mage()}, redFirst);
+    CHECK(!game.chance(0));
+    for (int i = 0; i < 64; ++i) {
+        CHECK(game.chance(.35) == replay.chance(.35));
+        int roll = game.randomInt(-2, 6);
+        CHECK(roll >= -2 && roll <= 6 && roll == replay.randomInt(-2, 6));
+    }
+    CHECK(game.chance(1) && game.randomInt(4, 4) == 4);
+    try { game.randomInt(1, 0); CHECK(false); } catch (const std::invalid_argument&) {}
+
+    // A different victim and an unrelated ally never receive these callbacks.
+    auto before = source.beforeDamage.add([](Damage&) { CHECK(false); });
+    auto after = source.damaged.add([](const DamageResult&) { CHECK(false); });
+    source.dealt.add([](const DamageResult&) { CHECK(false); });
+    source.usedSkill.add([](const CastEvent&) { CHECK(false); });
+    game.step([&](const Battle&, Side) { return ordinary; });
+    CHECK(h.ap == 58 && h.effects.find(id));
+    game.step({});
+    h.reduceCooldown(discounted.skill, 2.5);
+    game.hero(c).beforeDamage.add([](Damage&) { CHECK(false); });
+    // Remove the isolation probes before targeting their owner.
+    source.beforeDamage.remove(before);
+    source.damaged.remove(after);
+    source.effects.remove(source.effects.find(Kind::armorBreak, a)->id);
+    CHECK(h.cost(discounted).ap == 21.5);
+    game.step([&](const Battle&, Side) { return discounted; });
+    CHECK(!h.effects.find(id));
+    CHECK(h.stat(Stat::attack) == 22 && h.stat(Stat::agility) == 30);
+}
+
+void effectLifetime() {
+    Battle game({mage()}, {mage()}, redFirst);
+    auto& effects = game.hero(a).effects;
+    std::string trace;
+    effects.changed.add([&](const EffectEvent& e) {
+        switch (e.change) {
+        case EffectChange::applied: trace += e.boundary ? '+' : 'a'; break;
+        case EffectChange::purged:
+            CHECK(!effects.find(e.instance.id));
+            trace += e.boundary ? '-' : 'p';
+            if (trace == "+ap") effects.add({Kind::stun, b, 1});
+            break;
+        case EffectChange::expired: CHECK(e.boundary); trace += 'x'; break;
+        case EffectChange::death:
+            CHECK(!effects.add({Kind::stun, b, 100}));
+            trace += 'd';
+            break;
+        default: CHECK(false);
+        }
+    });
+    CHECK(!effects.add({Kind::stun, b, 0}));
+    effects.add({Kind::stun, b, 10});
+    effects.add({Kind::stun, b, 10});
+    // Only add one replacement while removing the original pair.
+    effects.purge(Sign::negative, Strength::strong);
+    CHECK(trace == "+apap" && effects.all().size() == 1);
+    game.step({});
+    game.step({});
+    CHECK(trace == "+apapx");
+    effects.add({Kind::taunt, a, 40});
+    game.deal({b, a, 1, 999});
+    game.step({});
+    CHECK(trace.ends_with("+d") && effects.all().empty());
+}
+
+void damageBuild() {
+    static_assert(!std::is_move_constructible_v<Damage> && std::copyable<DamageResult>);
+    auto spec = mage();
+    spec.stats[static_cast<unsigned>(Stat::armor)] = 30;
+    Battle game({mage()}, {spec}, redFirst);
+    auto& target = game.hero(b);
+    target.effects.add({Kind::armorBreak, a, 20, 0, Sign::negative, Strength::medium,
+                        1, 0, {{Stat::armor, {.decrease = .2}}}});
+    std::string order;
+    auto& actor = game.hero(a);
+    auto listener = actor.buildDamage.add([&](DamageBuild& build) {
+        CHECK(build.damage.target == b && build.damage.penetration == 0);
+        order += 'B';
+        build.addition.add([&](const DamageResult& hit) {
+            CHECK(hit.damage.penetration == 10);
+            order += 'A';
+        });
+    });
+    game.hero(b).damaged.add([&](auto&) { order += 'H'; });
+    game.hero(a).dealt.add([&](auto&) { order += 'D'; });
+    auto damage = actor.makeDamage(b, 42, 114);
+    CHECK(order == "B");
+    damage.penetration = 10;
+    damage.addition.add([&](auto&) { order += 'S'; });
+    damage.addition.add([&](auto&) { order += 'P'; }, priority::modify);
+    CHECK(std::abs(damage.act().lost - 100) < epsilon && order == "BPASHD");
+    try { damage.act(); CHECK(false); } catch (const std::logic_error&) {}
+    actor.buildDamage.remove(listener);
+    CHECK(std::abs(game.deal({a, b, 42, 124}).lost - 100) < epsilon);
+    CHECK(target.stat(Stat::armor) == 24);
+    auto next = actor.makeDamage(b, 42, 11);
+    next.penetrationRatio = .5;
+    next.penetration = 2;
+    CHECK(std::abs(next.act().lost - 10) < epsilon);
+
+    target.hp = 10;
+    game.hero(b).beforeDeath.add([&](Fatal& fatal) {
+        game.deal({a, b, 1, 3, DamageType::pure});
+        fatal.saveHp = 1;
+    });
+    try { game.deal({a, b, 1, 10, DamageType::pure}); CHECK(false); }
+    catch (const std::logic_error& e) {
+        CHECK(std::string_view(e.what()) == "beforeDeath changed victim HP or life state");
+    }
 }
 
 void deaths() {
     Battle game({mage()}, {mage()}, redFirst);
     game.hero(a).hp = game.hero(b).hp = 10;
     std::string trace;
-    game.damaged.add([&](const DamageResult& hit) {
-        CHECK(hit.lethal && !game.alive(hit.damage.target));
-        if (hit.damage.origin == Origin::indirect) { trace += 'R'; return; }
+    game.hero(a).damaged.add([&](const DamageResult& hit) {
+        CHECK(hit.lethal && !game.alive(a) && hit.damage.origin == Origin::indirect);
+        trace += 'R';
+    });
+    game.hero(b).damaged.add([&](const DamageResult& hit) {
+        CHECK(hit.lethal && !game.alive(b) && hit.damage.origin == Origin::direct);
         trace += 'H';
         CHECK(!game.heal(b, 10));
         CHECK(!game.deal({a, b, 1, 42}).hit);
@@ -237,7 +552,7 @@ void combo() {
     CHECK(game.step({}) == Outcome::blue && strikes == 1);
 
     Battle loop({mage()}, {mage()});
-    loop.damaged.add([&](const DamageResult& r) { loop.deal(r.damage); });
+    loop.hero(b).damaged.add([&](const DamageResult& r) { loop.deal(r.damage); });
     try { loop.deal({a, b, 7, 1}); CHECK(false); }
     catch (const std::runtime_error& e) { CHECK(std::string_view(e.what()) == "damage depth exceeded"); }
 }
@@ -260,11 +575,17 @@ void simulate() {
 int main() {
     try {
         pool();
+        heroLifetime();
         triggers();
         queue();
         turns();
+        fractionalCooldown();
         effects();
         damage();
+        castRules();
+        queries();
+        effectLifetime();
+        damageBuild();
         deaths();
         combo();
         simulate();
