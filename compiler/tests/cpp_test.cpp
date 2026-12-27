@@ -387,12 +387,89 @@ void constantOperators() {
         int main(){}
     )cpp",
            "requires a constexpr definition");
-    reject(R"cpp(
+    check(R"cpp(
         struct Box { int n; constexpr int* operator()() { return &n; } };
         constexpr int n = *Box{3}();
+        int main(){return n;}
+    )cpp",
+          3);
+}
+
+void constantPointers() {
+    // Full-expression temporaries can be used by a nested call but cannot
+    // supply the target of a later dereference. Alias checks follow the
+    // pointee, including when a pointer was passed to a reference helper.
+    reject(R"cpp(
+        struct Box { int n; constexpr int* data() { return &n; } };
+        constexpr int run() { auto p = Box{2}.data(); return *p; }
+        constexpr int result = run();
         int main(){}
     )cpp",
-           "unsupported constexpr return type");
+           "dangling pointer");
+    reject(R"cpp(
+        struct Box { int n; constexpr int* data() { return &n; } };
+        constexpr int& get(int* p) { return *p; }
+        constexpr int run() { int& x = get(Box{2}.data()); return x; }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference");
+    reject(R"cpp(
+        constexpr void leak(int*& p) { int value = 3; p = &value; }
+        constexpr int run() { int* p = nullptr; leak(p); return *p; }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        constexpr int run() {
+            int* p = nullptr;
+            { int cells[2] = {4,5}; p = cells + 1; }
+            return *p;
+        }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct Cost { int n; };
+        constexpr int* leak(Cost c) { return &c.n; }
+        constexpr int result = *leak(Cost{4});
+        int main(){}
+    )cpp",
+           "dangling constexpr pointer return");
+    reject(R"cpp(
+        constexpr int* local() { int a[] = {4,5}; return a; }
+        constexpr int result = *local();
+        int main(){}
+    )cpp",
+           "dangling constexpr pointer return");
+    auto invalid = [](std::string body, std::string_view message) {
+        reject("constexpr int run() { int a[] = {2, 3}; " + body + " } constexpr int n = run(); int main(){}",
+               message);
+    };
+    invalid("int* p = nullptr; return *p;", "null pointer");
+    invalid("return *(a + 2);", "past-the-end");
+    invalid("return *(a + 3);", "pointer arithmetic out of bounds");
+    invalid("return *(a - 1);", "pointer arithmetic out of bounds");
+    invalid("return *(a + 18446744073709551615u);", "pointer arithmetic out of bounds");
+    invalid("return *(a - (-9223372036854775807 - 1));", "pointer arithmetic out of bounds");
+    invalid("int b[] = {3,4}; return a - b;", "same array");
+    invalid("int b[] = {3,4}; return a < b;", "same array");
+    invalid("const int* p = a; *p = 7; return *p;", "modification of const variable");
+    invalid("return int(a + 1);", "invalid constant conversion");
+    invalid("return *static_cast<int*>(123);", "invalid constant conversion");
+    reject("constexpr int data[] = {1,2}; constexpr const int* p = data; int main(){}",
+           "pointer cannot escape constant evaluation");
+    reject("constexpr int data[] = {1,2}; constexpr auto p = &data[0]; int main(){}",
+           "pointer cannot escape constant evaluation");
+    reject(R"cpp(
+        struct Pair { int a, b; };
+        constexpr int run() { Pair x{1,2}; int* p = &x.a; return p[1]; }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "past-the-end");
 }
 
 void reentrantStatic(unsigned level) {
@@ -457,6 +534,7 @@ int main() {
     constantValues();
     constantConversions();
     constantOperators();
+    constantPointers();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

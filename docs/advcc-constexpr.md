@@ -94,6 +94,35 @@ int main() { return choose(initial, 1); }
 
 函数的局部变量和按值形参不能通过返回引用离开函数，即使该形参直接使用调用前创建的临时对象存储。像 `std::min(3, 5)` 这样从临时实参获得的引用，可以在当前表达式中立即读取或传给另一个函数。把这个结果绑定到存活更久的局部引用会报错。
 
+## 指针与算法
+
+一次求值中可以对局部对象和只读常量取地址，也可用指针遍历内建数组、字符串字面量及 std::array。下面先修改数组副本，再用迭代器找出最优选项的下标。
+
+~~~cpp
+#include <algorithm>
+#include <array>
+
+constexpr std::array<int, 4> scores{2, 4, 6, 8};
+
+constexpr int best(int bonus) {
+    auto values = scores;
+    int* next = values.data() + 1;
+    next[1] += bonus;
+    auto winner = std::max_element(values.begin(), values.end());
+    return winner - values.data();
+}
+
+static_assert(best(1) == 3);
+static_assert(best(4) == 2);
+int main() { return best(4); }
+~~~
+
+指针记录所属对象和所在位置。数组元素的地址保留原数组的范围，记录里一个字段的地址只能访问这个字段。允许形成数组尾后指针，解引用时必须回到有效区间。指针相减或比较先后次序时必须属于同一范围。差值以元素为单位。求值器检查空指针解引用、越界偏移、只读写入，以及局部变量离开作用域或临时对象过期后继续解引用的情况。
+
+函数可以通过指针修改调用方的存储，也可返回指向调用方对象或只读表的指针。指针编号只在本次求值内有效。跨求值保存非空指针、把地址转换成整数、在记录或数组里保存指针以及对指针变量再取地址都不支持。若要把查找结果留给运行期，可以像上例一样保存下标。
+
+已对照 C++20 测试 std::array 的 data、begin、end 和 fill，以及 find、count、copy、transform、max_element、iota、accumulate 和 inner_product 等算法。需要比较器时可以传入 constexpr 函数对象。例如二分查找可以显式传入比较器，避开当前脚本库默认重载内部使用的 Lambda。
+
 ## 参数与复制
 
 advcc 从左到右计算实参。假设 `box.n` 起初是 3，`bump(box)` 会将它增加到 4。在 `score(box, bump(box))` 中，第一个形参若为 `Box`，看到的是 3。若为 `const Box&`，进入函数时看到的是 4。为兼容原生 C++ 编译器，建议先完成修改，再单独调用评分函数。
@@ -104,8 +133,8 @@ advcc 从左到右计算实参。假设 `box.n` 起初是 3，`bump(box)` 会将
 
 ## 边界与诊断
 
-常量求值暂不支持一般指针运算、动态分配、执行闭包、返回右值引用，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。可以按下标访问 std::array，常量求值中依赖 data、begin、end 之类指针接口的算法仍有限制。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配、执行闭包、返回右值引用，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换和引用等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。

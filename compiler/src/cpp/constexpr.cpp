@@ -20,6 +20,22 @@ struct Place {
     // An alias returned by a call may outlive the call but not the
     // full-expression containing its temporary receiver or argument.
     bool temporaryReference = false;
+    Index lifetime = none;
+    Index address = 0; // address of an element, preserving its array bounds
+};
+
+// Only the evaluator knows these handles. The VM never sees a pointer into
+// this arena. A single object has an implicit one-element range.
+struct Cursor {
+    Place owner;
+    Index index = 0;
+    bool elements = false;
+    Index count() const { return elements ? owner.type->count : 1; }
+};
+
+struct Lifetime {
+    bool alive = true;
+    bool bound = false;
 };
 
 struct Argument {
@@ -40,6 +56,12 @@ struct Frame {
     std::vector<Local> locals;
     Place self;
     std::vector<Place> borrowed;
+    std::vector<Index> owned;
+    Index firstLocal = 0;
+    bool canReturnAddress() const {
+        auto result = active->type->sub;
+        return result->tag == Tag::Reference || result->pointer() || result->tag == Tag::Auto;
+    }
     Ty staticContext{};
     Ty context() const { return self.type ? self.type : staticContext; }
     std::optional<Argument> result;
@@ -52,8 +74,18 @@ struct Frame {
 
     struct Scope {
         Frame& frame;
+        std::vector<Lifetime>& lives;
+        bool function = false;
         std::size_t start = frame.locals.size();
-        ~Scope() { frame.locals.resize(start); }
+        std::size_t mark = frame.owned.size();
+        ~Scope() {
+            frame.locals.resize(start);
+            // Return conversion and by-value copy run before scope exit.
+            if (frame.result && !function) return;
+            for (auto i = mark; i < frame.owned.size(); ++i)
+                lives[frame.owned[i]].alive = false;
+            frame.owned.resize(mark);
+        }
     };
 };
 
@@ -98,6 +130,28 @@ class Evaluator {
     };
     std::vector<Cell> cells;
     std::unordered_map<E, ConstantObject> strings;
+    std::unordered_map<std::string, Literal> integralGlobals;
+    std::vector<Cursor> pointers;
+    std::vector<Lifetime> lives;
+    std::vector<Index> temporaries;
+
+    struct Expression {
+        Evaluator& ev;
+        std::size_t start = ev.temporaries.size();
+        ~Expression() {
+            for (auto i = start; i < ev.temporaries.size(); ++i) {
+                auto& life = ev.lives[ev.temporaries[i]];
+                if (!life.bound) life.alive = false;
+            }
+            ev.temporaries.resize(start);
+        }
+    };
+
+    void own(Frame& frame, Place place) {
+        if (place.lifetime == none || lives[place.lifetime].bound) return;
+        lives[place.lifetime].bound = true;
+        frame.owned.push_back(place.lifetime);
+    }
 
     // Charge storage as well as expressions. In particular a loop declaring
     // large arrays cannot exceed the budget even if it never reads them.
@@ -117,14 +171,20 @@ class Evaluator {
     bool truth(E e, Frame& frame, bool execute = true) {
         if (!execute) return false;
         auto x = operand(e, frame, true, t.boolean, true);
-        return castConstant(t, e->token, x, t.boolean).bits != 0;
+        return cast(e->token, x, t.boolean).bits != 0;
     }
 
     Place storage(Ty type, const Token& at);
     Place string(E e);
     Ty bound(const Variable& var);
     Place part(Place base, Ty type, Index offset, const Token& at);
-    Place element(Place base, Word index, const Token& at);
+    Place element(Place base, Word index, const Token& at, bool addressable = false);
+    Index remember(Cursor cursor, const Token& at);
+    const Cursor& cursor(Literal ptr, const Token& at) const;
+    Literal pointer(Place object, const Token& at, bool execute, bool elements = false);
+    Place dereference(Literal ptr, const Token& at, bool execute);
+    Literal pointerArithmetic(const Token& at, Literal a, Literal b, bool execute);
+    Literal cast(const Token& at, Literal value, Ty type) const;
     Place receiver(E member, Frame& frame, bool execute);
     Place field(Place base, std::string_view name, const Frame& frame, const Token& at);
     void construct(Place dest, E init, Frame& frame, const Token& at, bool zero);
@@ -151,7 +211,7 @@ class Evaluator {
     std::optional<Argument> overloaded(const Token& at, std::string symbol, Argument first,
                                        std::vector<Argument> rest, Frame& frame, bool execute);
 
-    Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
+    Literal binary(const Token& at, Literal a, Literal b, bool execute);
     Argument operation(E e, Frame& frame, bool execute);
     Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
@@ -181,7 +241,12 @@ class Evaluator {
         Frame frame;
         frame.staticContext = context;
         frame.active = active;
-        return operand(e, frame, true, target, allowExplicit);
+        auto value = operand(e, frame, true, target, allowExplicit);
+        if (value.type->pointer() && value.bits) {
+            if (target && t.plain(target) == t.boolean) return cast(e->token, value, t.boolean);
+            fail(e->token, "non-null pointer cannot escape constant evaluation");
+        }
+        return value;
     }
     ConstantObject object(Variable& var);
 };
@@ -191,7 +256,11 @@ Place Evaluator::storage(Ty type, const Token& at) {
     charge(at, n);
     auto start = Index(cells.size());
     cells.resize(cells.size() + n);
-    return {type, start};
+    Place result{type, start};
+    result.lifetime = Index(lives.size());
+    temporaries.push_back(result.lifetime);
+    lives.emplace_back();
+    return result;
 }
 
 Place Evaluator::string(E e) {
@@ -225,26 +294,127 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
         result.frozen = base.frozen.subspan(offset, width);
     if (base.category != Category::lvalue) result.category = Category::subobject;
     result.temporaryReference = base.temporaryReference;
+    result.lifetime = base.lifetime;
     return result;
 }
 
-Place Evaluator::element(Place base, Word index, const Token& at) {
+Place Evaluator::element(Place base, Word index, const Token& at, bool addressable) {
     if (base.type->tag != Tag::Array) fail(at, "constant subscript requires an array");
     if (index >= base.type->count) fail(at, "array subscript out of bounds in constant expression");
     auto stride = unit.cells(base.type->sub, at.location);
-    return part(base, base.type->sub, Index(index * stride), at);
+    auto result = part(base, base.type->sub, Index(index * stride), at);
+    if (addressable) result.address = remember({base, Index(index), true}, at);
+    return result;
 }
 
-// A method has an implicit object, not a VM pointer. Explicit this->member
-// refers to the same object. Other pointer expressions need a lifetime model.
-Place Evaluator::receiver(E member, Frame& frame, bool execute) {
-    auto operand = member->args[0];
-    if (member->token.text == "->") {
-        if (!frame.self.type || operand->form != Form::name || operand->token.text != "this")
-            fail(member->token, "unsupported pointer in constant expression");
-        return frame.self;
+Index Evaluator::remember(Cursor value, const Token& at) {
+    if (value.owner.lifetime == none && value.owner.frozen.empty())
+        fail(at, "address of non-constant object in constant expression");
+    charge(at);
+    pointers.push_back(value);
+    return Index(pointers.size());
+}
+
+const Cursor& Evaluator::cursor(Literal ptr, const Token& at) const {
+    if (!ptr.type->pointer() || !ptr.bits || ptr.bits > pointers.size())
+        fail(at, "invalid or null pointer in constant expression");
+    auto& value = pointers[ptr.bits - 1];
+    auto lifetime = value.owner.lifetime;
+    if (lifetime != none && !lives[lifetime].alive) fail(at, "dangling pointer in constant expression");
+    return value;
+}
+
+Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool elements) {
+    auto type = elements ? object.type->sub : object.type;
+    if (type->pointer() || type->tag == Tag::Function || type->tag == Tag::Void)
+        fail(at, "unsupported constexpr pointer target");
+    auto result = t.pointer(type);
+    if (!execute) return {result, 0};
+    auto id = elements ? 0 : object.address;
+    if (!id) id = remember({object, 0, elements}, at);
+    return {result, id};
+}
+
+Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
+    if (!ptr.type->pointer()) fail(at, "expected a pointer in constant expression");
+    if (!execute) return {ptr.type->sub};
+    auto value = cursor(ptr, at);
+    if (value.index >= value.count()) fail(at, "dereference of past-the-end pointer in constant expression");
+    auto result = value.elements ? element(value.owner, value.index, at) : value.owner;
+    result.type = ptr.type->sub;
+    result.category = Category::lvalue;
+    result.address = Index(ptr.bits);
+    if (result.lifetime != none && !lives[result.lifetime].bound) result.temporaryReference = true;
+    return result;
+}
+
+Literal Evaluator::cast(const Token& at, Literal value, Ty type) const {
+    if (value.type->pointer() && value.bits) {
+        if (at.text == "reinterpret_cast") fail(at, "reinterpret_cast in constant expression");
+        (void)cursor(value, at);
     }
-    auto base = address(operand, frame, execute);
+    if (type->pointer() && value.type->pointer()) {
+        auto from = value.type->sub, to = type->sub;
+        if (t.plain(from) != t.plain(to) || (readOnly(from) && !readOnly(to)))
+            fail(at, "invalid constexpr pointer conversion");
+        return {t.plain(type), value.bits};
+    }
+    return castConstant(t, at, value, type);
+}
+
+Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool execute) {
+    const auto& op = at.text;
+    if (op == "+" && a.type->integral()) std::swap(a, b);
+    if ((op == "+" || op == "-") && a.type->pointer() && b.type->integral()) {
+        if (!execute || !b.bits) return a;
+        auto value = cursor(a, at);
+        auto type = b.type->tag == Tag::Enum ? b.type->sub : b.type;
+        bool negative = type->tag == Tag::Int && (b.bits >> 63);
+        auto distance = negative ? Word{} - b.bits : b.bits;
+        bool retreat = negative != (op == "-");
+        if (distance > (retreat ? value.index : value.count() - value.index))
+            fail(at, "pointer arithmetic out of bounds in constant expression");
+        if (retreat)
+            value.index -= Index(distance);
+        else
+            value.index += Index(distance);
+        return {a.type, remember(value, at)};
+    }
+
+    bool equality = op == "==" || op == "!=";
+    bool difference = op == "-";
+    if (equality && a.type->integral() && !a.bits) a.type = t.null;
+    if (equality && b.type->integral() && !b.bits) b.type = t.null;
+    if ((!a.type->pointer() && a.type != t.null) || (!b.type->pointer() && b.type != t.null) ||
+        (!equality && !difference && op != "<" && op != ">" && op != "<=" && op != ">="))
+        fail(at, "invalid pointer operands in constant expression");
+    if (a.type->pointer() && b.type->pointer() && t.plain(a.type->sub) != t.plain(b.type->sub))
+        fail(at, "incompatible pointer types in constant expression");
+    if (!execute) return {difference ? t.integer : t.boolean, 0};
+    if (!a.bits || !b.bits) {
+        if (a.bits) (void)cursor(a, at);
+        if (b.bits) (void)cursor(b, at);
+        if (equality) return {t.boolean, (a.bits == b.bits) == (op == "==")};
+        if (difference && !a.bits && !b.bits && a.type->pointer() && b.type->pointer()) return {t.integer, 0};
+        fail(at, "invalid null pointer comparison or difference in constant expression");
+    }
+    auto& x = cursor(a, at);
+    auto& y = cursor(b, at);
+    bool same = x.elements == y.elements && x.owner.first == y.owner.first &&
+                x.owner.frozen.data() == y.owner.frozen.data() && x.count() == y.count();
+    if (!same) {
+        if (equality && x.index < x.count() && y.index < y.count()) return {t.boolean, op == "!="};
+        fail(at, "constant pointer operation requires positions in the same array");
+    }
+    if (difference) return {t.integer, Word(x.index) - Word(y.index)};
+    return binary(at, {t.natural, x.index}, {t.natural, y.index}, true);
+}
+
+Place Evaluator::receiver(E member, Frame& frame, bool execute) {
+    auto object = member->args[0];
+    auto base = member->token.text == "->"
+                    ? dereference(operand(object, frame, execute), member->token, execute)
+                    : address(object, frame, execute);
     if (base.type->tag != Tag::Record) fail(member->token, "expected an object for member access");
     return base;
 }
@@ -306,10 +476,14 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             if (global.name.text != name) continue;
             auto type = bound(global);
             if (execute && type->readOnly && type->integral() && global.init) {
-                auto temp = storage(type, at);
-                auto value = castConstant(t, at, run(global.init, nullptr, nullptr, type), type);
-                cells[temp.first] = {value.bits, true};
-                return temp;
+                // Repeated reads denote the same object, including when
+                // a local pointer keeps its address across statements.
+                auto it = integralGlobals.find(name);
+                if (it == integralGlobals.end()) {
+                    auto value = cast(at, run(global.init, nullptr, nullptr, type), type);
+                    it = integralGlobals.emplace(name, value).first;
+                }
+                return {type, none, {&it->second.bits, 1}};
             }
             return {type};
         }
@@ -319,6 +493,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
 
 Literal Evaluator::read(Place src, const Token& at, bool execute) const {
     if (!execute) return {t.plain(src.type), 0};
+    if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
     if (!src.frozen.empty()) return {t.plain(src.type), src.frozen.front()};
     if (src.first == none) fail(at, "read of non-constant global in constant expression");
@@ -334,6 +509,10 @@ Literal Evaluator::scalar(Argument arg, const Token& at, bool execute) const {
 
 Argument Evaluator::converted(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
                               bool allowExplicit) {
+    if (value.type()->tag == Tag::Array && (!target || !target->reference())) {
+        if (!value.place.type) fail(at, "expected an array object");
+        return {pointer(value.place, at, execute, true)};
+    }
     if (value.type()->tag != Tag::Record) return value;
     if (target) {
         auto type = target->reference() ? target->sub : target;
@@ -398,6 +577,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign) {
 
 void Evaluator::transfer(Place dest, Argument arg, const Token& at, bool assign) {
     auto src = arg.place;
+    if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (!src.type || t.plain(src.type) != t.plain(dest.type))
         fail(at, "constant object transfer requires matching types");
     if (dest.first == none) fail(at, "constant expression may only modify local variables");
@@ -417,8 +597,12 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, bool assign)
 Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
     // A complete prvalue already owns its storage. A subobject of a temporary
     // still needs a distinct result and the usual special-member checks.
-    if (source.place.category == Category::temporary && t.plain(source.place.type) == t.plain(type))
-        return {type, source.place.first};
+    if (source.place.category == Category::temporary && t.plain(source.place.type) == t.plain(type)) {
+        auto value = source.place;
+        value.type = type;
+        value.category = Category::lvalue;
+        return value;
+    }
     auto dest = storage(type, at);
     transfer(dest, source, at);
     return dest;
@@ -439,7 +623,9 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     // Constructors see a non-const this, even when the destination is const.
     // In-class defaults see this but never the caller's locals or the constructor's parameters.
     Frame child, defaults;
-    child.self = defaults.self = Place{record.type, dest.first};
+    Frame::Scope call{child, lives, true};
+    child.self = defaults.self = dest;
+    child.self.type = defaults.self.type = record.type;
     const Function* ctor = nullptr;
     auto count = init ? init->args.size() : 0;
     if (record.constructors) {
@@ -524,6 +710,7 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
     Step step(*this, at);
     auto type = dest.type;
     if (type->tag == Tag::Array) {
+        if (type->sub->pointer()) fail(at, "arrays of pointers in constant expressions are not supported");
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
             auto source = string(init).frozen;
             if (source.size() > type->count) fail(at, "string does not fit including its terminator");
@@ -544,8 +731,9 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
         return;
     }
     if (!init && !zero) return; // default-initialized scalar, unreadable until assigned
-    if (!type->numeric() && type->tag != Tag::Enum) fail(at, "unsupported constexpr object type");
-    auto value = init ? castConstant(t, at, operand(init, frame, true, type), type) : Literal{type, 0};
+    if (!type->numeric() && !type->pointer() && type->tag != Tag::Enum)
+        fail(at, "unsupported constexpr object type");
+    auto value = init ? cast(at, operand(init, frame, true, type), type) : Literal{type, 0};
     cells[dest.first] = {value.bits, true};
 }
 
@@ -559,6 +747,8 @@ ConstantObject Evaluator::object(Variable& var) {
     if (var.type->tag == Tag::Auto) {
         auto value = argument(var.init, frame, true);
         var.type = t.qualified(value.type());
+        if (var.type->pointer() || var.type->tag == Tag::Array)
+            fail(var.name, "pointer cannot escape constant evaluation");
         if (var.type->tag != Tag::Record) {
             if (!var.type->numeric() && var.type->tag != Tag::Enum)
                 fail(var.name, "unsupported constexpr auto type");
@@ -581,6 +771,7 @@ ConstantObject Evaluator::object(Variable& var) {
 }
 
 void Evaluator::declare(const Variable& var, Frame& frame) {
+    Expression init{*this};
     if (var.flags.internal || var.flags.external || !var.bindings.empty())
         fail(var.name, "expected an automatic variable in constant expression");
     if (auto it = unit.constantObjects.find(var.name.text); it != unit.constantObjects.end()) {
@@ -588,14 +779,15 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         return;
     }
     auto type = bound(var);
-    if (type->reference() || type->tag == Tag::Auto) {
+    if (type->reference() || type->undeduced()) {
         if (!var.init) fail(var.name, "missing initializer");
         bind(frame, var, argument(var.init, frame, true), frame);
         return;
     }
-    if (!type->numeric() && !type->object() && type->tag != Tag::Enum)
+    if (!type->numeric() && !type->pointer() && !type->object() && type->tag != Tag::Enum)
         fail(var.name, "unsupported local type in constant expression");
     auto place = storage(type, var.name);
+    own(frame, place);
     frame.locals.push_back({var.name.text, place});
     if (var.init || type->object())
         initialize(place, var.init, frame, var.name, false);
@@ -612,6 +804,8 @@ Argument Evaluator::capture(Place place, const Token& at, bool execute) const {
 }
 
 Argument Evaluator::argument(E e, Frame& frame, bool execute) {
+    if (e->form == Form::name && e->token.text == "this" && frame.self.type)
+        return {pointer(frame.self, e->token, execute)};
     if (e->form == Form::call) return call(e, frame, execute);
     if (e->form == Form::index) return subscript(e, frame, execute);
     if (e->form == Form::conditional) return conditional(e, frame, execute);
@@ -642,11 +836,19 @@ Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
         auto index = argument(e->args[1], frame, execute);
         if (auto value = overloaded(e->token, "[]", base, {index}, frame, execute)) return *value;
     }
+    if (base.type()->pointer()) {
+        auto index = operand(e->args[1], frame, execute);
+        if (!index.type->integral()) fail(e->token, "array subscript must be integral");
+        auto add = e->token;
+        add.text = "+";
+        auto ptr = pointerArithmetic(add, scalar(base, e->token, execute), index, execute);
+        return capture(dereference(ptr, e->token, execute), e->token, execute);
+    }
     if (base.type()->tag != Tag::Array || !base.place.type)
         fail(e->token, "constant subscript requires an array or operator[]");
     auto index = operand(e->args[1], frame, execute);
     if (!index.type->integral()) fail(e->token, "array subscript must be integral");
-    auto place = element(base.place, execute ? index.bits : 0, e->token);
+    auto place = element(base.place, execute ? index.bits : 0, e->token, execute);
     return capture(place, e->token, execute);
 }
 
@@ -695,17 +897,23 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     Ty type = ref ? param.type->sub : param.type;
     if (type->tag == Tag::Auto)
         type = t.qualified(arg.type(), type->readOnly || (ref && readOnly(arg.type())));
+    if (type->pointer() && type->sub->tag == Tag::Auto) {
+        if (!arg.type()->pointer()) fail(param.name, "expected a pointer initializer");
+        auto sub = t.qualified(arg.type()->sub, type->sub->readOnly || readOnly(arg.type()->sub));
+        type = t.qualified(t.pointer(sub), type->readOnly);
+    }
     if (ref && arg.place.type && t.plain(arg.place.type) == t.plain(type)) {
         // A reference returned by an operator does not extend the lifetime
         // of a temporary receiver. A call parameter only lasts for this call.
-        if (&frame == &caller && arg.place.temporaryReference)
+        if (&frame == &caller && arg.place.temporaryReference && arg.place.lifetime >= frame.firstLocal)
             fail(param.name, "dangling constexpr reference to a temporary");
         if (readOnly(arg.place.type) && !readOnly(type)) fail(param.name, "reference discards const");
         if (param.type->tag == Tag::Reference && !readOnly(type) && !arg.lvalue())
             fail(param.name, "non-const reference requires an lvalue");
         arg.place.type = type;
+        if (&frame == &caller && !arg.lvalue()) own(frame, arg.place);
         if (&frame != &caller) {
-            if (frame.active->type->sub->tag == Tag::Reference) frame.borrowed.push_back(arg.place);
+            if (frame.canReturnAddress()) frame.borrowed.push_back(arg.place);
             arg.place.temporaryReference = false;
         }
         arg.place.category = Category::lvalue;
@@ -714,24 +922,35 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     }
     if (ref && !readOnly(type)) fail(param.name, "expected a local variable for reference");
     if (type->tag == Tag::Record) {
-        frame.locals.push_back({param.name.text, byValue(type, arg, param.name)});
+        auto place = byValue(type, arg, param.name);
+        own(frame, place);
+        frame.locals.push_back({param.name.text, place});
         return;
     }
-    if (!type->numeric() && type->tag != Tag::Enum) fail(param.name, "unsupported constexpr parameter type");
+    if (!type->numeric() && !type->pointer() && type->tag != Tag::Enum)
+        fail(param.name, "unsupported constexpr parameter type");
     if (!arg.value.type) fail(param.name, "expected an initialized constant scalar argument");
-    auto x = castConstant(t, param.name, arg.value, type);
+    auto x = cast(param.name, arg.value, type);
+    if (&frame != &caller && frame.active->type->sub->tag == Tag::Reference && x.type->pointer() && x.bits)
+        frame.borrowed.push_back(cursor(x, param.name).owner);
     auto slot = storage(type, param.name);
+    if (!ref || &frame == &caller) own(frame, slot);
     cells[slot.first] = {x.bits, true};
-    if (ref && &frame != &caller && frame.active->type->sub->tag == Tag::Reference)
-        frame.borrowed.push_back({type, slot.first, {}, Category::temporary});
+    if (ref && &frame != &caller && frame.canReturnAddress()) {
+        slot.category = Category::temporary;
+        frame.borrowed.push_back(slot);
+        slot.category = Category::lvalue;
+    }
     if (!param.name.text.empty()) frame.locals.push_back({param.name.text, slot});
 }
 
-Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) const {
+Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) {
+    if (a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null)
+        return pointerArithmetic(at, a, b, execute);
     auto plan = arithmetic(t, at, a.type, b.type);
     if (!execute) return {plan.result, 0};
-    auto x = castConstant(t, at, a, plan.lhs).bits;
-    auto y = castConstant(t, at, b, plan.rhs).bits;
+    auto x = cast(at, a, plan.lhs).bits;
+    auto y = cast(at, b, plan.rhs).bits;
     if (plan.swap) std::swap(x, y);
     auto bits = adventure::vm::evaluate(plan.op, x, y);
     if (!bits) fail(at, "undefined arithmetic in constant expression");
@@ -776,7 +995,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         op.text.pop_back();
         rhs = binary(op, before, rhs, true);
     }
-    auto after = castConstant(t, at, rhs, slot.type);
+    auto after = cast(at, rhs, slot.type);
     cells[slot.first] = {after.bits, true};
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
@@ -788,6 +1007,27 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     if (op == "++" || op == "--" ||
         (op.ends_with('=') && op != "!=" && op != "==" && op != "<=" && op != ">="))
         return modify(e, frame, execute);
+    // Built-in &a[i] and &*p form an address, even at the end of the range.
+    // Probe the base's type without re-evaluating its side effects. Keep the
+    // usual overload path when a class can define its own operator&.
+    auto access = e->args[0];
+    if (execute && op == "&" && e->form == Form::unary &&
+        (access->form == Form::index || (access->form == Form::unary && access->token.text == "*"))) {
+        auto type = argument(access->args[0], frame, false).type();
+        auto key = at;
+        key.text = "operator&";
+        if ((type->pointer() || type->tag == Tag::Array) &&
+            (type->sub->tag != Tag::Record ||
+             (!methodOwner({type->sub}, key).type && !unit.names.contains(key.text) &&
+              !unit.adlNames.contains(key.text)))) {
+            auto pos = operand(access->args[0], frame, true);
+            if (access->form == Form::unary) return {pos};
+            auto index = operand(access->args[1], frame, true);
+            if (!index.type->integral()) fail(at, "array subscript must be integral");
+            key.text = "+";
+            return {pointerArithmetic(key, pos, index, true)};
+        }
+    }
     auto first = argument(e->args[0], frame, execute);
     auto number = [&](Argument arg) {
         return scalar(converted(arg, frame, at, execute, nullptr), at, execute);
@@ -795,11 +1035,16 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     auto boolean = [&](Argument arg) {
         if (!execute) return false;
         auto x = scalar(converted(arg, frame, at, true, t.boolean, true), at, true);
-        return castConstant(t, at, x, t.boolean).bits != 0;
+        return cast(at, x, t.boolean).bits != 0;
     };
     if (e->form != Form::binary) {
         if (auto result = overloaded(at, op, first, {}, frame, execute)) return *result;
         if (op == "!") return {{t.boolean, !boolean(first)}};
+        if (op == "&") {
+            if (!first.lvalue()) fail(at, "address of a temporary in constant expression");
+            return {pointer(first.place, at, execute)};
+        }
+        if (op == "*") return capture(dereference(number(first), at, execute), at, execute);
         auto x = number(first);
         if (x.type->numeric()) {
             auto promoted = common(t, x.type, t.integer);
@@ -958,6 +1203,7 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
                       const std::vector<Argument>& args) {
     child.active = &fn;
+    child.firstLocal = Index(lives.size());
     if (!unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
     bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
@@ -1030,17 +1276,21 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
         return {{result, 0}};
     }
     if (!result->numeric() && result->tag != Tag::Enum && result->tag != Tag::Record && result != t.unit &&
-        result != t.deduced && !reference)
+        result != t.deduced && !result->pointer() && !reference)
         fail(name, "unsupported constexpr return type");
 
     Frame child;
+    Frame::Scope scope{child, lives, true};
     if (fn.method()) child.self = self;
     enter(child, frame, name, fn, args);
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
     if (result == t.unit && !child.result) return {{t.unit, 0}};
     if (!child.result) fail(name, "missing return value in constexpr call");
-    if (result == t.deduced) result = t.plain(child.result->type());
+    if (result == t.deduced) {
+        result = t.plain(child.result->type());
+        if (child.result->type()->tag == Tag::Array) result = t.pointer(child.result->type()->sub);
+    }
     if (result->tag == Tag::Record) {
         auto value = byValue(result, *child.result, name);
         value.category = Category::temporary;
@@ -1048,12 +1298,24 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
     }
     if (reference) return returnedReference(child, result->sub, name);
     auto value = converted(*child.result, child, name, true, result);
-    return {castConstant(t, name, scalar(value, name, true), result)};
+    auto returned = cast(name, scalar(value, name, true), result);
+    if (result->pointer() && returned.bits) {
+        auto id = cursor(returned, name).owner.lifetime;
+        if (id != none) {
+            bool borrowed =
+                std::ranges::any_of(child.borrowed, [&](auto owner) { return owner.lifetime == id; });
+            if ((!borrowed && id >= child.firstLocal) ||
+                std::find(child.owned.begin(), child.owned.end(), id) != child.owned.end())
+                fail(name, "dangling constexpr pointer return");
+        }
+    }
+    return {returned};
 }
 
 // Index order alone cannot prove that a cell predates a call: a by-value
 // parameter may take over a prvalue's existing storage. Only an immutable
-// table, this object or a reference parameter can supply a lasting alias.
+// table, this object or storage borrowed from the caller can supply a
+// lasting alias, including the range reached via a pointer argument.
 Argument Evaluator::returnedReference(const Frame& frame, Ty type, const Token& name) {
     const auto& value = *frame.result;
     auto source = value.place;
@@ -1069,7 +1331,7 @@ Argument Evaluator::returnedReference(const Frame& frame, Ty type, const Token& 
             if (owner.first == none || owner.first > source.first) continue;
             auto extent = unit.cells(owner.type, name.location);
             if (width > extent || source.first - owner.first > extent - width) continue;
-            source.temporaryReference = owner.temporaryReference || owner.category != Category::lvalue;
+            source.temporaryReference |= owner.temporaryReference || owner.category != Category::lvalue;
             return capture(source, name, true);
         }
     }
@@ -1098,15 +1360,20 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
         if (!target->numeric()) fail(e->token, "incompatible conditional operands");
         if (!execute) return {{target, 0}};
         auto chosen = converted(yes ? a : b, frame, e->token, true, target);
-        return {castConstant(t, e->token, scalar(chosen, e->token, true), target)};
+        return {cast(e->token, scalar(chosen, e->token, true), target)};
     }
-    auto lhs = scalar(a, e->token, yes);
-    auto rhs = scalar(b, e->token, execute && !yes);
+    auto lhs = scalar(converted(a, frame, e->token, yes, nullptr), e->token, yes);
+    auto rhs = scalar(converted(b, frame, e->token, execute && !yes, nullptr), e->token, execute && !yes);
     auto chosen = yes ? lhs : rhs;
     if (lhs.type == rhs.type) return {chosen};
+    if (lhs.type->pointer() || rhs.type->pointer()) {
+        auto target = lhs.type->pointer() ? lhs.type : rhs.type;
+        if (rhs.type->pointer() && readOnly(rhs.type->sub)) target = rhs.type;
+        return {execute ? cast(e->token, chosen, target) : Literal{target, 0}};
+    }
     if (!lhs.type->numeric() || !rhs.type->numeric()) fail(e->token, "incompatible conditional operands");
     auto result = common(t, lhs.type, rhs.type);
-    return {execute ? castConstant(t, e->token, chosen, result) : Literal{result, 0}};
+    return {execute ? cast(e->token, chosen, result) : Literal{result, 0}};
 }
 
 Literal Evaluator::expr(E e, Frame& frame, bool execute) {
@@ -1129,11 +1396,11 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     case Form::construct:
     case Form::convert:
         if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
-        if (e->args.size() <= 1 && (e->type->numeric() || e->type->tag == Tag::Enum)) {
+        if (e->args.size() <= 1 && (e->type->numeric() || e->type->pointer() || e->type->tag == Tag::Enum)) {
             if (!execute) return {t.plain(e->type), 0};
             auto x =
                 e->args.empty() ? Literal{t.integer, 0} : operand(e->args[0], frame, true, e->type, true);
-            return castConstant(t, at, x, e->type);
+            return cast(at, x, e->type);
         }
         break;
     case Form::size:
@@ -1151,13 +1418,20 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
 Flow Evaluator::statement(S s, Frame& frame) {
     Step step(*this, s->token);
     auto branch = [&](S body) {
-        Frame::Scope scope{frame};
+        Frame::Scope scope{frame, lives};
         return statement(body, frame);
     };
-    auto test = [&] { return !s->expr || truth(s->expr, frame); };
+    auto test = [&] {
+        Expression condition{*this};
+        return !s->expr || truth(s->expr, frame);
+    };
+    auto discard = [&](E expr) {
+        Expression guard{*this};
+        if (expr) argument(expr, frame, true);
+    };
     switch (s->kind) {
     case Stmt::block: {
-        Frame::Scope scope{frame};
+        Frame::Scope scope{frame, lives};
         for (auto child : s->body)
             if (auto flow = statement(child, frame); flow != Flow::normal) return flow;
         break;
@@ -1167,7 +1441,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
             declare(var, frame);
         break;
     case Stmt::expression:
-        if (s->expr) argument(s->expr, frame, true);
+        discard(s->expr);
         break;
     case Stmt::ret:
         if (s->expr) {
@@ -1189,28 +1463,33 @@ Flow Evaluator::statement(S s, Frame& frame) {
         return Flow::stop;
     case Stmt::test:
     case Stmt::switch_: {
-        Frame::Scope scope{frame};
+        Frame::Scope scope{frame, lives};
         if (s->init) statement(s->init, frame);
         if (!s->variables.empty()) declare(s->variables.front(), frame);
-        if (s->kind == Stmt::switch_)
-            return switchBody(s->body.front(), frame, operand(s->expr, frame, true));
+        if (s->kind == Stmt::switch_) {
+            auto key = [&] {
+                Expression condition{*this};
+                return operand(s->expr, frame, true);
+            }();
+            return switchBody(s->body.front(), frame, key);
+        }
         if (s->ifConsteval || test()) return branch(s->body[0]);
         if (s->body.size() == 2) return branch(s->body[1]);
         break;
     }
     case Stmt::loop:
     case Stmt::doWhile: {
-        Frame::Scope scope{frame};
+        Frame::Scope scope{frame, lives};
         if (s->init) statement(s->init, frame);
         const bool post = s->kind == Stmt::doWhile;
         for (;;) {
-            Frame::Scope iteration{frame};
+            Frame::Scope iteration{frame, lives};
             if (!s->variables.empty()) declare(s->variables.front(), frame);
             if (!post && !test()) break;
             auto flow = branch(s->body.front());
             if (flow == Flow::ret) return flow;
             if (flow == Flow::stop) break;
-            if (s->update) argument(s->update, frame, true);
+            discard(s->update);
             if (post && !test()) break;
         }
         break;
@@ -1219,15 +1498,15 @@ Flow Evaluator::statement(S s, Frame& frame) {
         if (!test()) fail(s->token, "static assertion failed");
         break;
     case Stmt::range: {
-        Frame::Scope outer{frame};
+        Frame::Scope outer{frame, lives};
         if (s->init) statement(s->init, frame);
         auto source = address(s->expr, frame, true);
         if (source.type->tag != Tag::Array) fail(s->token, "expected an array in constexpr range loop");
         const auto& var = s->variables.front();
         if (!var.bindings.empty()) fail(var.name, "unsupported constexpr structured binding");
         for (Index i = 0; i < source.type->count; ++i) {
-            Frame::Scope scope{frame};
-            auto item = element(source, i, s->token);
+            Frame::Scope scope{frame, lives};
+            auto item = element(source, i, s->token, true);
             bind(frame, var, capture(item, s->token, true), frame);
             auto flow = statement(s->body.front(), frame);
             if (flow == Flow::ret) return flow;
