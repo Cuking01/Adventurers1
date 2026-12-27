@@ -165,6 +165,120 @@ void conditionalEffects() {
     });
 }
 
+void shortCircuit() {
+    for (bool any : {false, true}) {
+        Module m;
+        m.globals = {17};
+        auto& f = m.functions.emplace_back(any ? "or" : "and", Type::i64);
+        Id rhs = f.addBlock(), test = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        Id left = f.parameter(0, Type::i64), divisor = f.parameter(0, Type::i64);
+        Id address = f.emit(0, {Kind::global, Type::pointer, 1});
+        Id two = f.constant(0, 2), five = f.constant(0, 5);
+        Edge done{test, {five, left, two}}, more{rhs};
+        f.branch(0, left, any ? done : more, any ? more : done);
+        f.emit(rhs, {Kind::store, Type::unit, 0, {address, five}});
+        Id right = f.compute(rhs, Op::UDIV, Type::i64, {two, divisor});
+        f.jump(rhs, test, {two, right, five});
+        Id x = f.parameter(test, Type::i64), cond = f.parameter(test, Type::i64),
+           y = f.parameter(test, Type::i64);
+        f.branch(test, cond, {yes, {y, x}}, {no, {x, y}});
+        for (Id b : {yes, no}) {
+            Id a = f.parameter(b, Type::i64), c = f.parameter(b, Type::i64);
+            f.ret(b, f.compute(b, Op::SUB, Type::i64, {a, c}));
+        }
+
+        compare(m, 4, [&](const auto& program) {
+            for (Word value : {Word{0}, Word{1}, Word{1} << 63, ~Word{0}}) {
+                bool skipped = (value != 0) == any;
+                for (Word d : {0, 1, 7}) {
+                    vm::Machine machine(program);
+                    auto frame = machine.entryFrame();
+                    frame[1] = value;
+                    frame[2] = d;
+                    auto result = machine.execute();
+                    CHECK(machine.memory()[1] == (skipped ? 17u : 5u));
+                    if (!skipped && !d)
+                        CHECK(result.fault == vm::Fault::divideByZero);
+                    else {
+                        const bool positive = skipped ? !any : d == 1;
+                        CHECK(result && frame[0] == (positive ? Word(3) : -Word(3)));
+                    }
+                }
+            }
+        });
+        CHECK(f.blocks[0].end.yes.block == (any ? yes : rhs));
+        CHECK(f.blocks[0].end.no.block == (any ? rhs : no));
+        CHECK(f.blocks[rhs].end.value == right);
+    }
+}
+
+void branchArguments() {
+    Module m;
+    auto& f = m.functions.emplace_back("two arms to one test", Type::i64);
+    Id test = f.addBlock(), caught = f.addBlock(), done = f.addBlock();
+    Id input = f.parameter(0, Type::i64), fixed = f.constant(0, 42);
+    f.branch(0, input, {test, {input}}, {test, {fixed}});
+    Id p = f.parameter(test, Type::i64);
+    f.branch(test, p, {done, {p}}, {caught});
+    f.blocks[caught].end = {End::trap, fixed};
+    f.ret(done, f.parameter(done, Type::i64));
+    compare(m, 2, [&](const auto& program) {
+        CHECK(run(program, {0}) == 42);
+        CHECK(run(program, {49}) == 49);
+    });
+    CHECK(f.blocks[0].end.yes.arguments == std::vector<Id>{input});
+    CHECK(f.blocks[0].end.no.arguments == std::vector<Id>{fixed});
+    CHECK(f.blocks[test].end.kind == End::missing && f.blocks[caught].end.kind == End::missing);
+}
+
+void partialShortcut() {
+    Module m;
+    auto& f = m.functions.emplace_back("only one known arm", Type::i64);
+    Id test = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+    Id x = f.parameter(0, Type::i64), y = f.parameter(0, Type::i64);
+    f.branch(0, x, {test, {x}}, {test, {y}});
+    f.branch(test, f.parameter(test, Type::i64), {yes}, {no});
+    f.ret(yes, f.constant(yes, 1));
+    f.ret(no, f.constant(no, 0));
+    compare(m, 4, [&](const auto& program) {
+        for (Word a : {0, 1})
+            for (Word b : {0, 1})
+                CHECK(run(program, {a, b}) == (a || b));
+    });
+    CHECK(f.blocks[0].end.yes.block == yes && f.blocks[0].end.no.block == test);
+}
+
+void retainedTests() {
+    for (int reason = 0; reason < 3; ++reason) {
+        Module m;
+        auto& f = m.functions.emplace_back("cannot skip test", Type::i64);
+        Id test = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        Id input = f.parameter(0, Type::i64), other = f.parameter(0, Type::i64);
+        f.branch(0, input, {test, {input}}, {test, {other}});
+        Id p = f.parameter(test, Type::i64);
+        Edge positive{yes};
+        Id result = input;
+        if (reason == 0) {
+            result = p; // used outside its defining block
+        } else if (reason == 1) {
+            f.compute(test, Op::UDIV, Type::i64, {p, other}); // may trap
+        } else {
+            // A narrow edge may not duplicate an arbitrarily wide copy.
+            for (int i = 0; i < 10; ++i) {
+                result = f.parameter(yes, Type::i64);
+                positive.arguments.push_back(p);
+            }
+        }
+        f.branch(test, p, std::move(positive), {no});
+        f.ret(yes, result);
+        f.ret(no, other);
+        verify(m);
+        CHECK(!simplifyCFG(f));
+        verify(m);
+        if (reason == 1) run(lower(m), {1, 0}, vm::Fault::divideByZero);
+    }
+}
+
 void mergedParameterInSuccessor() {
     Module m;
     auto& f = m.functions.emplace_back("external use of merged parameter", Type::i64);
@@ -196,7 +310,7 @@ void randomGraphs() {
         return machine.entryFrame()[0];
     };
     std::mt19937 rng(0xadcc);
-    for (int trial = 0; trial < 128; ++trial) {
+    for (int trial = 0; trial < 512; ++trial) {
         Module m;
         auto& f = m.functions.emplace_back("generated CFG", Type::i64);
         constexpr Id count = 20;
@@ -248,6 +362,22 @@ void longChains() {
         CHECK(machine.execute() && machine.entryFrame()[0] == length + 17);
     });
 }
+
+void repeatedTests() {
+    Module m;
+    auto& f = m.functions.emplace_back("long chain of tests", Type::i64);
+    Id tail = 0, value = f.parameter(0, Type::i64), no = f.addBlock(), yes = f.addBlock();
+    for (int i = 0; i < 2048; ++i) {
+        Id next = f.addBlock();
+        f.branch(tail, value, {next, {value}}, {no});
+        value = f.parameter(next, Type::i64);
+        tail = next;
+    }
+    f.branch(tail, value, {yes, {value}}, {no});
+    f.ret(yes, f.parameter(yes, Type::i64));
+    f.ret(no, f.constant(no, 1));
+    compare(m, 3, [](const auto& program) { CHECK(run(program, {0}) == 1 && run(program, {12}) == 12); });
+}
 } // namespace
 
 int main() {
@@ -257,8 +387,13 @@ int main() {
     loopAndBreak();
     jumpCycle();
     conditionalEffects();
+    shortCircuit();
+    branchArguments();
+    partialShortcut();
+    retainedTests();
     mergedParameterInSuccessor();
     randomGraphs();
     longChains();
+    repeatedTests();
     std::cout << "CFG cleanup checks passed\n";
 }

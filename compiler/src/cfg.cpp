@@ -7,7 +7,7 @@ namespace {
 
 // A first-discovery order puts every dominator before its uses. This pass
 // doesn't need to construct a dominator tree or a full predecessor list.
-std::vector<Id> reachable(const Function& f) {
+void refreshOrder(Function& f, std::vector<Id>& previous) {
     std::vector<Id> order{0};
     std::vector<bool> seen(f.blocks.size());
     seen[0] = true;
@@ -19,22 +19,33 @@ std::vector<Id> reachable(const Function& f) {
             order.push_back(to);
         }
     }
-    return order;
+    // Remove newly dead terminators as well as instructions. Otherwise
+    // dumps can retain references to values subsequently folded away.
+    for (Id b : previous)
+        if (!seen[b]) f.blocks[b] = {};
+    previous = std::move(order);
 }
 
-bool bypassJumps(Function& f, std::vector<Id>& order) {
-    enum State : unsigned char { keep, candidate, active, forward };
+bool bypassForwarders(Function& f, std::vector<Id>& order) {
+    enum State : unsigned char { keep, candidate, active, forward, test };
     std::vector<State> state(f.blocks.size(), keep);
     std::vector<Id> owner(f.nodes.size(), none);
+    bool hasTest = false;
     for (Id b : order) {
         const auto& block = f.blocks[b];
-        if (!b || !block.code.empty() || block.end.kind != End::jump || block.end.yes.block == b) continue;
-        state[b] = candidate;
+        if (!b || !block.code.empty()) continue;
+        if (block.end.kind == End::jump && block.end.yes.block != b)
+            state[b] = candidate;
+        else if (block.end.kind == End::branch) {
+            state[b] = test;
+            hasTest = true;
+        } else
+            continue;
         for (Id p : block.parameters)
             owner[p] = b;
     }
     // A block parameter can be used directly by a dominated block. Only
-    // parameters confined to the outgoing edge can disappear by composition.
+    // parameters confined to this terminator can disappear by composition.
     for (Id b : order) {
         auto use = [&](Id id) {
             if (id != none && owner[id] != none && owner[id] != b) state[owner[id]] = keep;
@@ -51,12 +62,16 @@ bool bypassJumps(Function& f, std::vector<Id>& order) {
 
     // Outgoing arguments are parallel copies. Resolve every parameter
     // against the unmodified incoming edge, even for a backedge permutation.
-    auto redirect = [&](Edge& e) {
-        if (e.block == none || state[e.block] != forward) return;
-        Edge result = f.blocks[e.block].end.yes;
+    auto resolve = [&](const Edge& e, Id id) {
+        return owner[id] == e.block ? e.arguments[f.nodes[id].data] : id;
+    };
+    auto redirect = [&](Edge& e, Edge result) {
         for (Id& arg : result.arguments)
-            if (owner[arg] == e.block) arg = e.arguments[f.nodes[arg].data];
+            arg = resolve(e, arg);
         e = std::move(result);
+    };
+    auto bypass = [&](Edge& e) {
+        if (e.block != none && state[e.block] == forward) redirect(e, f.blocks[e.block].end.yes);
     };
     std::vector<Id> path;
     for (Id b : order) {
@@ -72,7 +87,7 @@ bool bypassJumps(Function& f, std::vector<Id>& order) {
             Id id = path.back();
             path.pop_back();
             auto& block = f.blocks[id];
-            redirect(block.end.yes);
+            bypass(block.end.yes);
             if (state[id] == keep) continue;
             // Bound growth per incoming edge. A wide join after a long
             // chain of narrow jumps must not cost width * chain length.
@@ -81,14 +96,44 @@ bool bypassJumps(Function& f, std::vector<Id>& order) {
     }
     for (Id b : order) {
         if (state[b] == forward) continue;
-        redirect(f.blocks[b].end.yes);
-        redirect(f.blocks[b].end.no);
+        bypass(f.blocks[b].end.yes);
+        bypass(f.blocks[b].end.no);
     }
-    return std::erase_if(order, [&](Id b) {
-               if (state[b] != forward) return false;
-               f.blocks[b] = {};
-               return true;
-           }) != 0;
+    const auto removed = std::erase_if(order, [&](Id b) {
+        if (state[b] != forward) return false;
+        f.blocks[b] = {};
+        return true;
+    });
+    if (!hasTest) return removed != 0;
+
+    // On the short-circuit edge of a && b or a || b, the result of
+    // testing a again is already known. Skip just that edge's empty test.
+    // The other predecessor still evaluates b, including any side effects.
+    // Visit successors first where possible, without chasing cycles.
+    bool threaded = false;
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        auto& end = f.blocks[*it].end;
+        for (Edge* e : {&end.yes, &end.no}) {
+            if (e->block == none || e->block == *it || state[e->block] != test) continue;
+            const auto& next = f.blocks[e->block].end;
+            Id condition = resolve(*e, next.value);
+            bool taken;
+            if (end.kind == End::branch && condition == end.value)
+                taken = e == &end.yes;
+            else if (f.nodes[condition].kind == Kind::constant)
+                taken = f.nodes[condition].data != 0;
+            else
+                continue;
+            const auto& out = taken ? next.yes : next.no;
+            if (out.block == e->block || out.arguments.size() > e->arguments.size() + 8) continue;
+            redirect(*e, out);
+            threaded = true;
+        }
+    }
+    // Threading can make whole subgraphs unreachable and expose new
+    // dominators. Refresh both the block set and the order for mergeChains.
+    if (threaded) refreshOrder(f, order);
+    return threaded || removed != 0;
 }
 
 bool mergeChains(Function& f, const std::vector<Id>& order) {
@@ -137,12 +182,13 @@ bool mergeChains(Function& f, const std::vector<Id>& order) {
 
 bool simplifyCFG(Function& f) {
     if (f.blocks.size() == 1) return false;
-    auto order = reachable(f);
+    std::vector<Id> order;
+    refreshOrder(f, order);
     bool changed = false;
     // Merging can expose identical arms and new forwarding blocks. Bound
     // rounds so deeply nested diamonds cannot require quadratic rescans.
     for (int round = 0; round < 4 && order.size() > 1; ++round) {
-        bool progress = bypassJumps(f, order);
+        bool progress = bypassForwarders(f, order);
         progress |= mergeChains(f, order);
         if (!progress) break;
         changed = true;

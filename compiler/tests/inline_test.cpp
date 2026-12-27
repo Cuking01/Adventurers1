@@ -250,6 +250,83 @@ void recursion() {
     }
 }
 
+void wrapperLimits() {
+    // Keep many values live until the reduction. Inlining into a caller
+    // with another large call would increase that call's frame offset.
+    auto setup = [](unsigned terms, bool sibling = false) {
+        Module m;
+        auto& entry = m.functions.emplace_back("wrapper", i64);
+        Id x = entry.parameter(0, i64);
+        Id value = entry.emit(0, {Kind::call, i64, 1, {x}});
+        if (sibling) value = entry.emit(0, {Kind::call, i64, 2, {value}});
+        entry.ret(0, value);
+        auto& g = m.functions.emplace_back("many live values", i64);
+        Id a = g.parameter(0, i64);
+        std::vector<Id> inputs;
+        for (unsigned i = 1; i <= terms; ++i)
+            inputs.push_back(g.compute(0, Op::ADD, i64, {a, g.constant(0, i)}));
+        Id result = inputs.front();
+        for (unsigned i = 1; i < terms; ++i)
+            result = g.compute(0, Op::XOR, i64, {result, inputs[i]});
+        g.ret(0, result);
+        if (sibling) {
+            auto& h = m.functions.emplace_back("needs stack space", i64);
+            h.locals = 48;
+            h.ret(0, h.parameter(0, i64));
+        }
+        return m;
+    };
+
+    auto m = setup(16); // exactly 48 IR instructions including return
+    auto original = lower(m);
+    checkInline(m);
+    CHECK(!count(m.functions[0]));
+    auto expanded = lower(m);
+    for (Word x : {Word(0), Word(11), ~Word(0)})
+        CHECK(run(original, x) == run(expanded, x));
+
+    auto over = setup(17);
+    checkInline(over, false);
+    auto local = setup(15);
+    local.functions[1].locals = 1;
+    checkInline(local, false);
+    auto shared = setup(15);
+    auto& take = shared.functions.emplace_back("callback", pointer);
+    take.ret(0, take.emit(0, {Kind::function, pointer, 1}));
+    checkInline(shared, false);
+
+    auto pressure = setup(15, true);
+    checkInline(pressure, false);
+    auto program = lower(pressure);
+    vm::Machine tight(program, {.words = 60});
+    tight.entryFrame()[1] = 33;
+    CHECK(tight.execute() && tight.entryFrame()[0] == run(program, 33));
+}
+
+void mediumChain() {
+    // Each helper below is larger than a short wrapper. Only the root can
+    // consume the extra allowance, even with a single use at every step.
+    Module m;
+    auto& caller = m.functions.emplace_back("root", i64);
+    caller.ret(0, caller.emit(0, {Kind::call, i64, 1, {caller.parameter(0, i64)}}));
+    constexpr Id length = 128;
+    for (Id level = 1; level <= length; ++level) {
+        auto& f = m.functions.emplace_back("helper", i64);
+        Id x = f.parameter(0, i64);
+        for (Id i = 0; i < 17; ++i)
+            x = f.compute(0, i % 2 ? Op::XOR : Op::ADD, i64, {x, f.constant(0, level + i)});
+        if (level != length) x = f.emit(0, {Kind::call, i64, level + 1, {x}});
+        f.ret(0, x);
+    }
+    auto program = lower(m);
+    checkInline(m);
+    CHECK(count(m.functions[0]) == 1);
+    CHECK(size(m.functions[0]) > 32);
+    for (Id i = 1; i < length; ++i)
+        CHECK(count(m.functions[i]) == 1 && size(m.functions[i]) == 36);
+    CHECK(run(program, 38) == run(lower(m), 38));
+}
+
 void growthLimit() {
     Module m;
     auto& f = m.functions.emplace_back("large", i64);
@@ -277,6 +354,8 @@ int main() {
     indirect();
     objects();
     recursion();
+    wrapperLimits();
+    mediumChain();
     growthLimit();
     std::cout << "IR inlining checks passed\n";
 }

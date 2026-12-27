@@ -7,9 +7,13 @@
 namespace advcc::ir {
 namespace {
 
+constexpr std::size_t smallBody = 32;
+constexpr std::size_t wrapperBody = 48, wrapperGrowth = 44;
+
 struct Body {
     std::vector<Id> order; // reachable blocks, in reverse postorder
     std::size_t references = 0;
+    std::size_t callSites = 0;
     bool recursive = false;
     bool eligible = false;
     std::size_t instructions = 0;
@@ -31,6 +35,8 @@ std::vector<Id> bottomUp(const Module& m, std::vector<Body>& bodies) {
             for (Id id : f.blocks[b].code) {
                 const Node& node = f.nodes[id];
                 if (node.kind == Kind::function) ++bodies[node.data].references;
+                if (node.kind == Kind::call || node.kind == Kind::callIndirect || node.kind == Kind::system)
+                    ++body.callSites;
                 Id target;
                 if (node.kind == Kind::call) {
                     target = Id(node.data);
@@ -123,7 +129,9 @@ bool privateStorage(const Function& f, const Body& body) {
 }
 
 void summarize(const Function& f, Body& body) {
-    if (body.recursive || !body.references || f.locals > 32 || body.instructions > 32) return;
+    if (body.recursive || !body.references || f.locals > 32) return;
+    const auto limit = body.references == 1 && !f.locals ? wrapperBody : smallBody;
+    if (body.instructions > limit) return;
     for (Id b : body.order) {
         const auto& block = f.blocks[b];
         if (block.end.kind == End::ret) ++body.returns;
@@ -149,8 +157,7 @@ struct Budget {
         // function later can recover almost the full cost.
         const auto overhead = site.inputs.size() + 2 + (callee.result != Type::unit);
         const auto extra = body.instructions > overhead ? body.instructions - overhead : 0;
-        if (extra > (body.references == 1 ? 30u : 8u) || extra > growth || extra > module.growth)
-            return false;
+        if ((body.references != 1 && extra > 8) || extra > growth || extra > module.growth) return false;
         growth -= extra;
         module.growth -= extra;
         work -= body.work;
@@ -250,7 +257,11 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
     for (Id i : order) {
         auto& f = m.functions[i];
         Body& info = bodies[i];
-        Budget budget{std::clamp<std::size_t>(info.instructions / 2, 32, 256),
+        // A short wrapper can expose e.g. the captured values of a closure.
+        // Keep the usual size limits if another call could inherit a much
+        // larger caller frame from the temporary values of this callee.
+        const bool wrapper = info.callSites == 1 && info.instructions <= 16 && !info.recursive;
+        Budget budget{std::clamp<std::size_t>(info.instructions / 2, wrapper ? wrapperGrowth : 32, 256),
                       std::clamp<std::size_t>(info.instructions * 3, 128, 1024)};
         const auto originalLocals = f.locals;
         bool changed = false;
@@ -269,7 +280,8 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
                     const Id target = Id(n.data);
                     const auto& callee = m.functions[target];
                     const auto& body = bodies[target];
-                    if (callee.locals <= 64 - (f.locals - originalLocals) &&
+                    if ((wrapper || body.instructions <= smallBody) &&
+                        callee.locals <= 64 - (f.locals - originalLocals) &&
                         callee.locals <= none - f.locals && budget.select(n, callee, body, module)) {
                         current = clone.expand(f, current, id, callee, body);
                         changed = true;
