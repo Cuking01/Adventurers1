@@ -280,7 +280,7 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             auto op = take();
             Index count = 0;
             if (!at("]")) {
-                const auto n = evaluateConstant(unit, expr(2));
+                const auto n = evaluateConstant(unit, expr(2), enclosingClass());
                 if (!n.type->integral() || !n.bits || n.bits >= none) fail(op, "invalid array bound");
                 count = Index(n.bits);
             }
@@ -420,7 +420,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 fail(d.name, "constexpr requires an initializer");
             if (spec.staticInit && v.init) {
                 if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
-                (void)evaluateConstant(unit, v.init, nullptr, nullptr, v.type);
+                (void)evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
             }
             if (spec.constant && !v.type->reference()) {
                 if (!globalScope) {
@@ -432,7 +432,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 if (v.type->object() || v.type->tag == Tag::Auto) {
                     prepareConstantObject(unit, v);
                 } else if (v.init) {
-                    auto x = evaluateConstant(unit, v.init, nullptr, nullptr, v.type);
+                    auto x = evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
                     unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
                 }
             }

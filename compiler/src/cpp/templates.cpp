@@ -39,7 +39,7 @@ void Parser::closeAngle() {
 TemplateArgument Parser::templateArgument() {
     if (startsType()) return {typeId()};
     auto save = std::exchange(angle, true);
-    auto value = evaluateConstant(unit, expr(2));
+    auto value = evaluateConstant(unit, expr(2), enclosingClass());
     angle = save;
     if (!value.type->integral() && value.type->tag != Tag::Enum)
         fail(peek(), "expected an integral template argument");

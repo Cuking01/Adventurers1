@@ -135,6 +135,12 @@ std::string Parser::lexicalName(const std::string& name) const {
     return name;
 }
 
+Ty Parser::enclosingClass() const {
+    for (auto i = names.rbegin(); i != names.rend(); ++i)
+        if (i->owner) return i->owner;
+    return nullptr;
+}
+
 // Inside a class template, Box denotes this specialization while Box<U>
 // names the primary template even when Box lives inside a namespace.
 std::string Parser::templateName(const std::string& name) const {
@@ -249,7 +255,7 @@ void Parser::enumeration() {
     while (!eat("}")) {
         auto item = identifier();
         if (eat("=")) {
-            auto x = evaluateConstant(unit, expr(2));
+            auto x = evaluateConstant(unit, expr(2), enclosingClass());
             if (!x.type->integral()) fail(item, "expected integer enumerator");
             next = x.bits;
         }

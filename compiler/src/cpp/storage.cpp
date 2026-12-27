@@ -29,7 +29,7 @@ E Parser::allocation() {
         expect("]");
         std::vector<Index> bounds;
         while (eat("[")) {
-            auto n = evaluateConstant(unit, expr(2));
+            auto n = evaluateConstant(unit, expr(2), enclosingClass());
             if (!n.type->integral() || !n.bits || n.bits >= none) fail(token, "invalid inner array bound");
             if (bounds.size() == 128) fail(token, "too many array dimensions");
             bounds.push_back(Index(n.bits));
