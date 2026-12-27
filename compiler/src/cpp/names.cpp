@@ -1,6 +1,8 @@
 #include "numeric.hpp"
 #include "parser.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 
 // Associated namespaces of records, their bases, template arguments and
@@ -88,6 +90,22 @@ std::string Parser::resolveName(const std::string& name) const {
     return result;
 }
 
+namespace {
+// Keep the receiver implicit. Qualifying with the enclosing namespace
+// here would hide the member and may even turn a comparison into a
+// template argument list before the generator has a chance to resolve it.
+bool hasMember(const Unit& unit, Ty owner, const std::string& name) {
+    const auto& rec = unit.record(owner);
+    auto qualified = owner->name + "::" + name;
+    if (unit.functionTemplates.contains(qualified)) return true;
+    for (auto fn : rec.methods)
+        if (fn->special == Special::ordinary && fn->name.text == qualified) return true;
+    for (const auto& field : rec.fields)
+        if (field.var.name.text == name) return true;
+    return std::ranges::any_of(rec.bases, [&](auto b) { return hasMember(unit, b.type, name); });
+}
+} // namespace
+
 std::string Parser::lexicalName(const std::string& name) const {
     auto head = name.substr(0, name.find("::"));
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
@@ -97,6 +115,7 @@ std::string Parser::lexicalName(const std::string& name) const {
         for (Ty owner = i->owner; owner; owner = unit.record(owner).enclosing) {
             auto full = owner->name + "::" + name;
             if (known(full) || known(owner->name + "::" + head)) return full;
+            if (head == name && hasMember(unit, owner, name)) return name;
         }
     }
     for (auto prefix = space; !prefix.empty();) {
