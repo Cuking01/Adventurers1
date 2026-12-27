@@ -40,6 +40,23 @@ std::optional<Base> Unit::base(Ty derived, Ty target) const {
     return result;
 }
 
+// Each inheritance edge belongs to the class that declares it. A method
+// of D cannot cross B's private edge just because D derives from B. The
+// offset identifies the selected path after a qualified lookup in a diamond.
+bool Unit::accessibleBase(Ty derived, Base target, const Function* active, Ty context) const {
+    if (target.offset == none) return false;
+    if (target.access == Access::public_) return true;
+    auto visit = [&](auto&& walk, Ty type, Index offset) -> bool {
+        if (type->name == target.type->name) return offset == 0;
+        for (auto edge : record(type).bases) {
+            if (edge.offset > offset || !accessible(type, edge.access, active, context)) continue;
+            if (walk(walk, edge.type, offset - edge.offset)) return true;
+        }
+        return false;
+    };
+    return visit(visit, derived, target.offset);
+}
+
 void Unit::layout(Record& owner) {
     // A derived class inherits a virtual destructor even without spelling
     // one. It needs its own override to destroy members and adjust 'this'
@@ -168,7 +185,8 @@ void Generator::installTables(Value object) {
 
 Value Generator::adjust(Value object, Base to, const Token& at) {
     if (to.offset == none) fail(at, "ambiguous base class");
-    if (!accessible(object.type, to.access)) fail(at, "inaccessible base class");
+    if (!unit.accessibleBase(object.type, to, active, inDefaultMember ? self.type : staticContext))
+        fail(at, "inaccessible base class");
     auto addr = offset(object.id, to.offset);
     subobject(object, addr);
     return {t.qualified(to.type, object.type->readOnly), addr, object.place, object.expiring};

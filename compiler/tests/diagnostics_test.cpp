@@ -30,6 +30,19 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{int n=2;}; struct B:private A{};struct D:B{int read() const{return n;}}; int main(){return "
+     "D{}.read();}",
+     "inaccessible base"},
+    {"struct A{int n=2;};struct B:private A{};struct D:B{int read() const{const A* p=this;return p->n;}}; "
+     "int main(){D d;return d.read();}",
+     "inaccessible base"},
+    {"struct A{int f(){return 3;}}; struct B:private A{};struct D:B{using A::f;};int main(){}",
+     "inaccessible base in using"},
+    {"struct A{}; struct B:private A{}; B* cast(A* a){return static_cast<B*>(a);} int main(){}",
+     "inaccessible base"},
+    {"template<class F>struct W:F{using F::operator();};int main(){int x=5;auto f=[x]{return "
+     "x;};W<decltype(f)> w{f};auto [n]=w;return n;}",
+     "decompose lambda"},
     {"template<class T> typename T::score pick(T v){return 2;} int main(){return pick(2);}",
      "no matching function"},
     {"template<class T> int pick(T v){typename T::missing x; return x;} int pick(double){return 2;} int "

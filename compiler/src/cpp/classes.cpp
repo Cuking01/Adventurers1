@@ -143,6 +143,8 @@ void Parser::memberUsing(Record& owner, Access visibility) {
             fail(name, "expected a base class in using-declaration");
         auto path = unit.base(owner.type, base);
         if (!path || path->offset == none) fail(name, "expected an unambiguous base in using-declaration");
+        if (!unit.accessibleBase(owner.type, *path, nullptr, owner.type))
+            fail(name, "inaccessible base in using-declaration");
         auto full = base->name + "::" + name.text;
         if (auto it = unit.aliases.find(full); it != unit.aliases.end()) {
             auto [alias, added] = unit.aliases.emplace(owner.type->name + "::" + name.text, it->second);

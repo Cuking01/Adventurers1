@@ -424,6 +424,7 @@ struct Unit {
     std::optional<Base> base(Ty derived, Ty target) const;
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
+    bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;
 };
 
 [[noreturn]] inline void fail(const Token& token, std::string message) {

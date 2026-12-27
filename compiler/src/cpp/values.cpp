@@ -106,12 +106,18 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
             if (!related && (!strips || explicitCast) && at.text != "reinterpret_cast") {
                 if (auto b = unit.base(x.type->sub, to->sub)) {
                     if (b->offset == none) fail(at, "ambiguous base class");
-                    if (!accessible(x.type->sub, b->access)) fail(at, "inaccessible base class");
+                    if (!unit.accessibleBase(x.type->sub, *b, active,
+                                             inDefaultMember ? self.type : staticContext))
+                        fail(at, "inaccessible base class");
                     return {to, adjustPointer(x.id, b->offset)};
                 }
                 if (explicitCast) {
                     if (auto b = unit.base(to->sub, x.type->sub)) {
                         if (b->offset == none) fail(at, "ambiguous base class");
+                        if (at.text == "static_cast" &&
+                            !unit.accessibleBase(to->sub, *b, active,
+                                                 inDefaultMember ? self.type : staticContext))
+                            fail(at, "inaccessible base class");
                         return {to, adjustPointer(x.id, Word(0) - b->offset)};
                     }
                 }

@@ -77,6 +77,7 @@ void Generator::decompose(const Variable& var) {
         pending.pop_back();
         const auto& rec = unit.record(current);
         if (!rec.fields.empty()) {
+            if (rec.lambda) fail(var.name, "cannot decompose lambda captures");
             if (owner) fail(var.name, "structured binding members must come from one subobject");
             owner = current;
         }
