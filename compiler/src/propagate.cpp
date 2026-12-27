@@ -179,12 +179,7 @@ void finishProgram(Compilation& result) {
         callbacks = !args.callbacks.empty();
         args.rewrite(result.passes);
     }
-    // Known callbacks now have a direct symbol operand. Resolve first so
-    // one simplification pass folds both dead branches and unused symbols.
-    if (callbacks) resolveCallbacks(m, result.passes);
-    verify(m);
-    simplify(m, result.passes);
-    verify(m);
+    optimizeSpecializedCalls(result, callbacks);
     retryTailCalls(m, result.passes);
     pruneFunctions(result);
 }

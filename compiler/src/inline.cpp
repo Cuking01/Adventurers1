@@ -160,10 +160,13 @@ bool safeValue(const Function& f, const Node& n) {
 
 // A previously opaque callback may now be a direct arithmetic leaf.
 // Bound inspection at each site and never follow another call edge.
-bool simpleLeaf(const Function& f) {
+bool simpleLeaf(const Function& f, bool allowIndirectReads = false) {
     const auto& entry = f.blocks.front();
-    return !f.locals && entry.end.kind == End::ret && entry.code.size() <= smallBody &&
-           std::ranges::all_of(entry.code, [&](Id id) { return safeValue(f, f.nodes[id]); });
+    if (f.locals || entry.end.kind != End::ret || entry.code.size() > smallBody) return false;
+    return std::ranges::all_of(entry.code, [&](Id id) {
+        const auto& n = f.nodes[id];
+        return (allowIndirectReads && n.kind == Kind::load) || safeValue(f, n);
+    });
 }
 
 void eliminateTailRecursion(Module& m, Id index, std::vector<PassReport>& reports, bool retry) {
@@ -364,7 +367,7 @@ struct Budget {
     std::size_t work;
     Index locals = 64;
 
-    bool select(const Node& site, const Function& callee, const Body& body, Budget& module) {
+    bool select(const Node& site, const Function& callee, const Body& body, Budget& module, bool leafOnly) {
         if (!body.eligible || body.work > work || body.work > module.work || callee.locals > locals)
             return false;
         // A call saves argument moves, CALL/RET and (usually) a result move.
@@ -372,7 +375,11 @@ struct Budget {
         // function later can recover almost the full cost.
         const auto overhead = site.inputs.size() + 2 + (callee.result != Type::unit);
         const auto extra = body.instructions > overhead ? body.instructions - overhead : 0;
-        if ((body.references != 1 && extra > 8) || extra > growth || extra > module.growth) return false;
+        if ((body.references != 1 && extra > (leafOnly ? 0u : 8u)) || extra > growth || extra > module.growth)
+            return false;
+        // A simple callback may read a reference to the caller's current
+        // record. Clone loads in place, keeping address checks and order.
+        if (leafOnly && !simpleLeaf(callee, true)) return false;
         growth -= extra;
         module.growth -= extra;
         work -= body.work;
@@ -465,10 +472,12 @@ struct Clone {
 struct Inliner {
     Budget module{};
     std::vector<Budget> budgets;
-    void run(Module& m, std::vector<PassReport>& reports, const Sites* sites = nullptr);
+    void run(Module& m, std::vector<PassReport>& reports, const Sites* sites = nullptr,
+             const Compilation* closed = nullptr);
 };
 
-void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* sites) {
+void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* sites,
+                  const Compilation* closed) {
     std::vector<Body> bodies(m.functions.size());
     auto order = bottomUp(m, bodies);
     if (!sites) {
@@ -478,6 +487,16 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
         module = {std::clamp<std::size_t>(total / 2, 128, 3072),
                   std::clamp<std::size_t>(total * 2, 256, 32768)};
         budgets.resize(bodies.size());
+    } else if (closed) {
+        // Ordinary budgets expired before pruning and renumbering. Give
+        // newly resolved leaf callbacks a smaller, separate allowance.
+        module = {32, 1024, 0};
+        budgets.assign(bodies.size(), Budget{8, 128, 0});
+        // A retained callback cannot recover its body size from pruning.
+        ++bodies[m.entry].references;
+        if (closed->initializer != none) ++bodies[closed->initializer].references;
+        for (Index cell : closed->functionCells)
+            if (Word address = m.globals[cell]) ++bodies[functionNumber(address) - 1].references;
     }
     Clone clone;
     for (Id i : order) {
@@ -512,7 +531,7 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
                     const auto& callee = m.functions[target];
                     const auto& body = bodies[target];
                     if ((wrapper || body.instructions <= smallBody) && callee.locals <= none - f.locals &&
-                        budget.select(n, callee, body, module)) {
+                        budget.select(n, callee, body, module, closed != nullptr)) {
                         current = clone.expand(f, current, id, callee, body);
                         changed = true;
                         continue;
@@ -526,15 +545,28 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
             auto before = info.instructions;
             info.instructions = size(f);
             info.order = CFG(f).order;
-            reports.push_back({f.name, "inline", before, info.instructions});
+            reports.push_back({f.name, closed ? "callback-inline" : "inline", before, info.instructions});
         }
         summarize(f, info);
     }
 }
 } // namespace
 
-void detail::resolveCallbacks(Module& m, std::vector<PassReport>& reports) {
-    resolve(m, reports);
+void detail::optimizeSpecializedCalls(Compilation& result, bool callbacks) {
+    auto& m = result.module;
+    Sites sites;
+    if (callbacks) resolve(m, result.passes, &sites);
+    // Drop unused function symbols before counting remaining references.
+    verify(m);
+    simplify(m, result.passes);
+    verify(m);
+    if (sites.empty()) return;
+    const auto start = result.passes.size();
+    Inliner{}.run(m, result.passes, &sites, &result);
+    if (result.passes.size() != start) {
+        simplify(m, result.passes);
+        verify(m);
+    }
 }
 
 void detail::retryTailCalls(Module& m, std::vector<PassReport>& reports) {

@@ -74,7 +74,10 @@ void dispatch() {
     auto open = script(source, false), closed = script(source);
     CHECK(arity(open, "pick") == 4 && indirect(open, "pick") && !reports(open, "arguments"));
     CHECK(arity(closed, "pick") == 2 && !indirect(closed, "pick") && reports(closed, "direct"));
-    CHECK(arity(closed, "score") == 2 && arity(closed, "decide") == 2);
+    CHECK(arity(open, "score") == 2 && arity(closed, "decide") == 2);
+    CHECK(reports(closed, "callback-inline") && !reports(open, "callback-inline"));
+    CHECK(std::ranges::find(closed.module.functions, "score", &Function::name) ==
+          closed.module.functions.end());
     auto a = lower(open.module), b = lower(closed.module);
     CHECK(b.code.size() < a.code.size());
     vm::Machine before(a), after(b);
@@ -105,6 +108,127 @@ void dispatch() {
         external.entryFrame()[4] = y;
         CHECK(external.execute() && external.entryFrame()[0] == pick(2, x, y));
     }
+}
+
+void callbackLoads() {
+    // The incoming pointer can alias the global modified before the call.
+    // The load can also fault and must precede the next write.
+    const std::string source = R"(
+        using Rate=U (*)(const U*,U);
+        U trace=0;
+        U score(const U* p,U x){return *p*31+x;}
+        U pick(Rate rate,const U* p,U x){
+            U sum=0;
+            for(U i=0;i<5;++i){
+                trace=x+i;
+                U cost=rate(p,x);
+                trace^=cost;
+                if(cost&1) sum+=trace;
+                else sum^=cost;
+            }
+            return sum;
+        }
+        U decide(const U* p,U x){
+            U a=pick(score,p,x);
+            U b=pick(score,p,x+1);
+            return a+b+trace;
+        }
+    )";
+    auto open = script(source, false), closed = script(source);
+    CHECK(reports(closed, "callback-inline") && closed.module.globals.size() == 1);
+    auto pick = [](Word x, Word& trace) {
+        Word sum = 0;
+        for (Word i = 0; i < 5; ++i) {
+            trace = x + i;
+            Word cost = trace * 31 + x;
+            trace ^= cost;
+            if (cost & 1)
+                sum += trace;
+            else
+                sum ^= cost;
+        }
+        return sum;
+    };
+    for (const auto* c : {&open, &closed}) {
+        vm::Machine machine(lower(c->module));
+        auto frame = machine.entryFrame();
+        for (Word x : {Word(0), Word(31), Word(1) << 63, ~Word(0)}) {
+            Word trace = 0;
+            Word a = pick(x, trace), b = pick(x + 1, trace);
+            frame[1] = 1;
+            frame[2] = x;
+            CHECK(machine.execute() && frame[0] == a + b + trace && machine.memory()[1] == trace);
+            frame[1] = ~Word(0);
+            CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == x);
+        }
+    }
+}
+
+void callbackLimits() {
+    // Force specialization at the closed stage. Repeating a larger leaf
+    // would increase code size. A tiny leaf still consumes work per site.
+    const std::string prefix = R"(
+        using Rate=U (*)(U,U);
+        U trace=0;
+        U pick(Rate rate,U x,U y){
+    )";
+    auto make = [&](std::string body, unsigned count, bool retained = false) {
+        std::string source = prefix;
+        for (unsigned i = 0; i < count; ++i)
+            source += "x=rate(x,y);";
+        if (count == 1)
+            for (unsigned i = 0; i < 24; ++i)
+                source += "x=x*5+y;";
+        source += "return x;} U score(U x,U y){" + body + "}";
+        if (retained) source += " Rate saved=score;";
+        return script(source + R"(
+            U decide(U x,U y){
+                U first=pick(score,x,y);
+                U second=pick(score,y,x);
+                return first+second+trace;
+            }
+        )");
+    };
+    const std::string large = "x=x*31+y; x^=x>>5; x=x*13+y; return x^(x>>7);";
+    auto one = make(large, 1), repeated = make(large, 48), saved = make(large, 1, true);
+    CHECK(reports(one, "callback-inline"));
+    CHECK(!saved.functionCells.empty() && arity(saved, "score") == 2);
+    CHECK(functionNumber(saved.module.globals[saved.functionCells.front()]) == find(saved, "score") + 1);
+    for (const auto* c : {&repeated, &saved}) {
+        CHECK(reports(*c, "direct") && !reports(*c, "callback-inline"));
+    }
+    auto small = make("return x+y;", 48);
+    CHECK(reports(small, "callback-inline") && arity(small, "score") == 2);
+    auto run = [](const Compilation& c) {
+        vm::Machine machine(lower(c.module));
+        machine.entryFrame()[1] = 23;
+        machine.entryFrame()[2] = 17;
+        CHECK(machine.execute());
+        return machine.entryFrame()[0];
+    };
+    auto fold = [](Word x, Word y) {
+        for (int i = 0; i < 24; ++i)
+            x = x * 5 + y;
+        return x;
+    };
+    auto iterate = [](Word x, Word y, unsigned count) {
+        while (count--) {
+            x = x * 31 + y;
+            x ^= x >> 5;
+            x = x * 13 + y;
+            x ^= x >> 7;
+        }
+        return x;
+    };
+    const auto expected = fold(iterate(23, 17, 1), 17) + fold(iterate(17, 23, 1), 23);
+    CHECK(run(one) == expected && run(saved) == expected);
+    CHECK(run(repeated) == iterate(23, 17, 48) + iterate(17, 23, 48));
+    CHECK(run(small) == 49 * (23 + 17));
+    auto effect = make("trace+=x;return x+y;", 1), divide = make("return x/y;", 1);
+    for (const auto* c : {&effect, &divide})
+        CHECK(reports(*c, "direct") && !reports(*c, "callback-inline"));
+    CHECK(run(effect) == fold(40, 17) + fold(40, 23) + 40);
+    CHECK(run(divide) == fold(1, 17) + fold(0, 23));
 }
 
 void recursion() {
@@ -369,6 +493,7 @@ void linkedCallback() {
             auto c = advcc::link(plan, {"team", "decide"}, level);
             CHECK(arity(c, "lib::score") == (level == 2 ? 1u : 2u));
             CHECK(indirect(c, "lib::score") == (level != 2 || input != Type::u64));
+            CHECK(reports(c, "callback-inline") == (level == 2 && input == Type::u64));
             vm::Machine m(lower(c.module, level != 0));
             Word expected = 73;
             m.entryFrame()[1] = expected;
@@ -384,6 +509,8 @@ void linkedCallback() {
 
 int main() {
     dispatch();
+    callbackLoads();
+    callbackLimits();
     recursion();
     closedTail();
     exposedFunctions();

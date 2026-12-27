@@ -171,3 +171,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，无捕获 Lambda 支持初始化常量函数指针、泛型目标签名和一元加号取址。同步补充 tuple_cat、pair 与 array 的互操作和常量求值中的引用赋值。Lambda、元组专项分别有 81、159 个双编译器程序通过，合并后共 30 项 CTest、984 个三档程序通过。见 docs/advcc-lambda.md 和 docs/advcc-tuple.md。
 - 2026-12-28，8066bb3 的 1208 个三档程序通过 GCC、Clang UBSan 运行对照及两种 advcc 构建的同档映像核对，其中 336 个也对照脚本头文件。Clang 环境中 std::expected 仍仅测脚本头。
 - 2026-12-28，加入常用 decltype 表达式 SFINAE 和 std::declval 探测，补充私有名字、重载、ADL、间接回调与不完整类型用例。原 960 份冻结语料的三档 ADVM 保持不变。合并后 30 项 CTest、1002 个三档程序通过。见 docs/advcc-sfinae.md。
+- 2026-12-28，O2 在固定实参传播后，按剩余引用和代码增长预算内联新确定的短回调。4544 份策略各 128 次决策通过专项对照，其中固定实参样例总预算从 25,861,989 降至 23,267,429。主树合并后 30 项 CTest、1006 个三档程序通过。见 docs/advcc-callback-inline.md。
