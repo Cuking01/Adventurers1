@@ -130,6 +130,47 @@ void conditions() {
     reject("int main(){if(int i=1){} return i;}", "undeclared");
 }
 
+void captures() {
+    // The dialect gives closure fields a deterministic order. C++17 does
+    // not guarantee the same order for independent capture initializers.
+    check(R"cpp(
+        struct Value { int n; };
+        int main() {
+            Value v{3};
+            auto read = [v, saved = ++v.n] { return v.n * 10 + saved; };
+            return read() * 10 + v.n;
+        }
+    )cpp",
+          344);
+    check(R"cpp(
+        int trace = 0;
+        struct Token {
+            int n;
+            Token(int x) : n(x) {}
+            Token(const Token& from) : n(from.n) { trace = trace * 10 + n; }
+            ~Token() { trace = trace * 10 + n; }
+        };
+        int main() {
+            Token a{1}, b{2}, c{3};
+            {
+                auto read = [=, first = b] { return c.n + first.n + a.n + c.n; };
+                if (read() != 9 || trace != 231) return -1;
+            }
+            return trace;
+        }
+    )cpp",
+          231132);
+    reject("int main(){int x=1; auto f=[x,&x]{return x;};}", "duplicate lambda capture");
+    reject("int main(){int x=1; auto f=[=,x]{return x;};}", "duplicates the capture default");
+    reject("int main(){int x=1; auto f=[&, &x]{return x;};}", "duplicates the capture default");
+    reject("int main(){auto f=[x=1](int x){return x;};}", "conflicts");
+    reject("int main(){auto f=[&x=1]{return x;};}", "requires an lvalue");
+    reject("int main(){auto f=[this]{return 1;};}", "outside a member");
+    reject("int x; int main(){auto f=[x]{return x;};}", "automatic variable");
+    reject("int x; int main(){int x=2; auto f=[]{return x;}; return f();}", "was not captured");
+    reject("int main(){int x=2; auto f=[]{return [=]{return x;}();}; return f();}", "was not captured");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -188,6 +229,7 @@ void stateful(unsigned level) {
 int main() {
     sequencing();
     conditions();
+    captures();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

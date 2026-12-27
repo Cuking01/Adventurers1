@@ -285,9 +285,8 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
 Value Generator::call(E e, Value destination) {
     E callee = e->args[0];
     auto name = callee->token;
-    auto local = [&](const auto& scope) { return scope.contains(name.text); };
     Value base{};
-    bool named = callee->form == Form::name && (inDefaultMember || std::ranges::none_of(scopes, local));
+    bool named = callee->form == Form::name && !localName(name.text);
     if (named && tx.functions.contains(name.text) &&
         std::ranges::all_of(tx.functions.at(name.text),
                             [](auto& target) { return target.syntax->flags.immediate; })) {

@@ -10,8 +10,7 @@ E Generator::functionName(E expr) const {
     if (expr->form != Form::name) return nullptr;
     auto& name = expr->token.text;
     if (!tx.functions.contains(name) && !unit.functionTemplates.contains(name)) return nullptr;
-    if (!inDefaultMember && std::ranges::any_of(scopes, [&](auto& scope) { return scope.contains(name); }))
-        return nullptr;
+    if (localName(name)) return nullptr;
     return expr;
 }
 

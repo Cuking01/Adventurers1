@@ -9,6 +9,7 @@ E Parser::lambda() {
     auto result = unit.make(Form::lambda, expect("["));
     auto& lambda = unit.lambdas.emplace_back();
     result->lambda = &lambda;
+    std::set<std::string> captured;
     if (at("=") || (at("&") && (peek(1).text == "," || peek(1).text == "]"))) {
         lambda.captureDefault = take().text.front();
         if (!at("]")) expect(",");
@@ -18,10 +19,17 @@ E Parser::lambda() {
             bool ref = eat("&");
             bool copySelf = !ref && eat("*");
             auto name = copySelf || at("this") ? expect("this") : identifier();
-            if (std::ranges::any_of(lambda.captures, [&](auto& item) { return item.name.text == name.text; }))
-                fail(name, "duplicate lambda capture");
+            if (!captured.insert(name.text).second) fail(name, "duplicate lambda capture");
             E init = name.text == "this" ? nullptr : initializer();
             if (ref && name.text == "this") fail(name, "invalid this capture");
+            if (!init && name.text != "this" && lambda.captureDefault == (ref ? '&' : '='))
+                fail(name, "explicit capture duplicates the capture default");
+            // constexpr locals use an internal key also used by references
+            // in the body. Keep the spelling for duplicate-name diagnostics.
+            if (!init && name.text != "this") {
+                auto resolved = resolveName(name.text);
+                if (resolved.starts_with("$constant")) name.text = std::move(resolved);
+            }
             lambda.captures.push_back({name, init, ref, copySelf});
         } while (eat(","));
         expect("]");
@@ -31,7 +39,9 @@ E Parser::lambda() {
         names.back().locals.insert(capture.name.text);
     if (eat("(")) lambda.parameters = parameters(true);
     for (auto& param : lambda.parameters)
-        names.back().locals.insert(param.name.text);
+        if (!param.name.text.empty() &&
+            (captured.contains(param.name.text) || !names.back().locals.insert(param.name.text).second))
+            fail(param.name, "lambda parameter conflicts with another parameter or capture");
     lambda.mutable_ = eat("mutable");
     eat("constexpr");
     eat("noexcept");
@@ -41,34 +51,107 @@ E Parser::lambda() {
 }
 
 namespace {
-// Only capture odr-used locals. In particular, an unused object with a
-// destructor must not gain an observable extra copy from an implicit capture.
+// Collect free names before laying out the closure. Nested capture initializers
+// belong to the enclosing scope, but the new bindings belong to the nested body.
+// Type queries and references across a [] boundary need lexical name lookup,
+// never an extra copy of the object.
 struct Uses {
-    std::map<std::string, Token> names;
-    void expression(E e) {
-        if (!e || e->form == Form::size || e->form == Form::align) return;
-        if (e->form == Form::name) names.try_emplace(e->token.text, e->token);
+    Unit& unit;
+    std::vector<const Token*> evaluated;
+    std::map<std::string_view, const Token*> other;
+    std::set<std::string_view> bound;
+    std::vector<std::string_view> stack;
+    std::size_t depth = 0;
+    explicit Uses(Unit& unit) : unit(unit) {}
+
+    struct Scope {
+        Uses& uses;
+        std::size_t mark = uses.stack.size();
+        ~Scope() {
+            while (uses.stack.size() > mark) {
+                uses.bound.erase(uses.stack.back());
+                uses.stack.pop_back();
+            }
+        }
+    };
+    void bind(const Token& name) {
+        if (bound.insert(name.text).second) stack.push_back(name.text);
+    }
+    void use(const Token& name, bool needed) {
+        if (bound.contains(name.text)) return;
+        auto& pending = other.try_emplace(name.text, &name).first->second;
+        if (needed && pending) {
+            evaluated.push_back(&name);
+            pending = nullptr;
+        }
+    }
+    void type(Ty t) {
+        for (; t; t = t->sub) {
+            if (t->tag == Tag::Query) expression(unit.queries.at(t->count), false);
+            for (auto param : t->parameters)
+                type(param);
+        }
+    }
+    void expression(E e, bool needed) {
+        if (!e) return;
+        if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
+        type(e->type);
+        if (e->form == Form::size || e->form == Form::align) needed = false;
+        if (e->form == Form::name) use(e->token, needed);
         if (e->form == Form::lambda) {
             for (auto& capture : e->lambda->captures) {
                 if (capture.init)
-                    expression(capture.init);
+                    expression(capture.init, needed);
                 else
-                    names.try_emplace(capture.name.text, capture.name);
+                    use(capture.name, needed);
             }
-            if (e->lambda->captureDefault) statement(e->lambda->body);
+            body(*e->lambda, needed);
         }
         for (auto a : e->args)
-            expression(a);
+            expression(a, needed);
+        --depth;
     }
-    void statement(S s) {
+    void statement(S s, bool needed) {
         if (!s) return;
-        expression(s->expr);
-        expression(s->update);
-        for (auto& var : s->variables)
-            expression(var.init);
-        statement(s->init);
-        for (auto child : s->body)
-            statement(child);
+        if (s->kind == Stmt::declarations) {
+            variables(s->variables, needed);
+            return;
+        }
+        if (s->kind == Stmt::case_) {
+            statement(s->body.front(), needed);
+            return;
+        }
+        Scope scope{*this};
+        statement(s->init, needed);
+        if (s->kind == Stmt::range) expression(s->expr, needed);
+        variables(s->variables, needed);
+        if (s->kind != Stmt::range) expression(s->expr, needed);
+        expression(s->update, needed);
+        for (auto child : s->body) {
+            if (s->kind == Stmt::block)
+                statement(child, needed);
+            else {
+                Scope branch{*this};
+                statement(child, needed);
+            }
+        }
+    }
+    void variables(const std::vector<Variable>& vars, bool needed) {
+        for (auto& var : vars) {
+            type(var.type);
+            if (var.bindings.empty()) bind(var.name);
+            expression(var.init, needed);
+            for (auto& item : var.bindings)
+                bind(item);
+        }
+    }
+    void body(const Lambda& lambda, bool needed) {
+        Scope scope{*this};
+        for (auto& capture : lambda.captures)
+            bind(capture.name);
+        variables(lambda.parameters, false);
+        type(lambda.result);
+        statement(lambda.body, needed && lambda.captureDefault);
     }
 };
 
@@ -98,86 +181,127 @@ Value Generator::captureThis(const Token& at) {
     return {captured->type->sub, read(*captured, at).id, true};
 }
 
-Value Generator::lambda(E e) {
+const Translation::LexicalBinding* Generator::lexicalBinding(const std::string& name) const {
+    if (!active || !active->owner) return nullptr;
+    auto closure = tx.closureBindings.find(active->owner);
+    if (closure == tx.closureBindings.end()) return nullptr;
+    auto found = closure->second.find(name);
+    return found == closure->second.end() ? nullptr : &found->second;
+}
+
+bool Generator::localName(const std::string& name) const {
+    if (!inDefaultMember && std::ranges::any_of(scopes, [&](auto& scope) { return scope.contains(name); }))
+        return true;
+    return lexicalBinding(name) ||
+           (self.type && unit.record(self.type).lambda && memberOwner(self.type, name, false));
+}
+
+Ty Generator::closureType(E e) {
+    auto& cache = active ? closures : tx.globalClosures;
+    if (auto it = cache.find(e); it != cache.end()) return it->second;
+
     auto& lambda = *e->lambda;
     auto captured = lambda.captures;
-    if (lambda.captureDefault) {
-        Uses uses;
-        uses.statement(lambda.body);
-        for (auto& capture : lambda.captures)
-            uses.names.erase(capture.name.text);
-        for (auto& param : lambda.parameters)
-            uses.names.erase(param.name.text);
-        auto parent = captureThis(e->token);
-        bool needsThis = false;
-        for (auto& [name, token] : uses.names) {
-            if (std::ranges::any_of(scopes, [&](auto& scope) { return scope.contains(name); }) ||
-                (self.type && unit.record(self.type).lambda && memberOwner(self.type, name, false))) {
+    bool hasThis = std::ranges::any_of(captured, [](auto& c) { return c.name.text == "this"; });
+    auto parent = captureThis(e->token);
+    auto local = [&](const Token& token) -> std::optional<Value> {
+        if (!inDefaultMember)
+            for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
+                if (auto it = i->find(token.text); it != i->end()) return it->second;
+        if (self.type && unit.record(self.type).lambda) return field(self, token);
+        return {};
+    };
+
+    Uses uses(unit);
+    uses.body(lambda, true);
+    std::map<std::string, Translation::LexicalBinding> bindings;
+    auto observe = [&](const Token& token, bool needed) {
+        auto& name = token.text;
+        if (!needed && unit.constants.contains(name)) return;
+        if (auto v = local(token)) {
+            if (needed && v->staticStorage == none)
                 captured.push_back({token, nullptr, lambda.captureDefault == '&'});
-            } else if (parent.type && (name == "this" || hasMethod(parent.type, name) ||
-                                       memberOwner(parent.type, name, false)))
-                needsThis = true;
+            else
+                bindings.emplace(name, Translation::LexicalBinding{v->type, v->declared, v->staticStorage});
+        } else if (auto binding = lexicalBinding(name)) {
+            bindings.emplace(name, *binding);
+        } else if (parent.type && !hasThis) {
+            if (needed &&
+                (name == "this" || hasMethod(parent.type, name) || memberOwner(parent.type, name, false))) {
+                auto receiver = token;
+                receiver.text = "this";
+                captured.push_back({receiver});
+                hasThis = true;
+            } else if (name == "this") {
+                bindings.emplace(name, Translation::LexicalBinding{t.pointer(parent.type), nullptr, none});
+            } else if (auto member = field(parent, token)) {
+                bindings.emplace(name, Translation::LexicalBinding{member->type, member->declared, none});
+            }
         }
-        if (needsThis &&
-            std::ranges::none_of(captured, [](auto& item) { return item.name.text == "this"; })) {
-            auto token = e->token;
-            token.text = "this";
-            captured.push_back({token});
-        }
-    }
-    std::vector<Variable> fields;
-    std::vector<Value> values;
+    };
+    for (auto token : uses.evaluated)
+        observe(*token, true);
+    for (auto& [name, token] : uses.other)
+        if (token) observe(*token, false);
+
+    Token className = e->token;
+    className.text = "$lambda" + std::to_string(unit.records.size());
+    auto type = t.get({Tag::Record, nullptr, false, 0, className.text});
+    auto& rec = unit.records.try_emplace(type->name, className, type).first->second;
+    rec.lambda = &lambda;
+    rec.lexicalFunction = active;
     for (auto& item : captured) {
         auto name = item.name;
-        Value v;
+        Ty fieldType;
         if (name.text == "this") {
-            v = captureThis(name);
-            if (!v.type) fail(name, "this capture outside a member function");
-            if (!item.copySelf) v = {t.pointer(v.type), v.id};
+            if (!parent.type) fail(name, "this capture outside a member function");
+            fieldType = item.copySelf ? parent.type : t.pointer(parent.type);
             name.text = "$this";
-        } else
-            v = item.init ? eval(item.init) : lookup(name);
-        if (item.byRef && !v.place) fail(name, "reference capture requires an lvalue");
-        Ty type = v.type;
-        if (item.byRef)
-            type = t.reference(type);
-        else if (item.init) {
-            v = read(v, name);
-            type = t.plain(v.type);
+        } else if (item.init) {
+            if (item.byRef) {
+                auto value = inspect(item.init);
+                if (!value.lvalue()) fail(name, "reference capture requires an lvalue");
+                fieldType = t.reference(value.type);
+            } else {
+                fieldType = storageType({name, t.deduced, item.init}, t.deduced);
+                if (fieldType == t.unit) fail(name, "cannot capture a void expression");
+            }
+        } else {
+            auto value = local(name);
+            if (!value || value->staticStorage != none)
+                fail(name, "expected an automatic variable for lambda capture");
+            fieldType = item.byRef ? t.reference(value->type) : value->type;
         }
-        fields.push_back({name, type});
-        values.push_back(v);
+        rec.fields.push_back({{name, fieldType, item.init}, 0});
     }
-    Ty type;
-    auto& localClosures = active ? closures : tx.globalClosures;
-    if (auto it = localClosures.find(e); it != localClosures.end())
-        type = it->second;
-    else {
-        Token name = e->token;
-        name.text = "$lambda" + std::to_string(unit.records.size());
-        type = t.get({Tag::Record, nullptr, false, 0, name.text});
-        localClosures.emplace(e, type);
-        auto& rec = unit.records.try_emplace(type->name, name, type).first->second;
-        rec.lambda = &lambda;
-        rec.lexicalFunction = active;
-        for (auto& field : fields)
-            rec.fields.push_back({field, 0});
-        unit.layout(rec);
-    }
-    auto& rec = unit.record(type);
-    Id dest = temporary(type, e->token);
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        auto& member = rec.fields[i];
-        auto addr = offset(dest, member.offset);
-        auto& var = member.var;
+    unit.layout(rec);
+    if (!bindings.empty()) tx.closureBindings.emplace(type, std::move(bindings));
+    cache.emplace(e, type);
+    return type;
+}
+
+Value Generator::lambda(E e, Value destination) {
+    auto type = closureType(e);
+    if (unevaluated) return {type, constant(0, t.pointer(type))};
+    bool direct = destination.type && t.plain(destination.type) == type;
+    auto dest = direct ? destination.id : temporary(type, e->token);
+    // Finish each field before evaluating the next initializer. In particular,
+    // a later initializer may modify an object already captured by value.
+    for (auto& [var, position] : unit.record(type).fields) {
+        auto addr = offset(dest, position);
+        if (var.init) {
+            initialize(addr, var.type, var.init, var.name);
+            continue;
+        }
+        auto value = var.name.text == "$this" ? captureThis(var.name) : lookup(var.name);
         if (var.type->object())
-            copy(addr, var.type, values[i], var.name);
-        else if (var.type->reference())
-            store(addr, values[i].id);
+            copy(addr, var.type, value, var.name);
+        else if (var.type->reference() || var.name.text == "$this")
+            store(addr, value.id);
         else
-            store(addr, convert(values[i], var.type, var.name).id);
+            store(addr, convert(value, var.type, var.name).id);
     }
-    schedule({type, dest}, e->token);
+    if (!direct) schedule({type, dest}, e->token);
     return {type, dest};
 }
 

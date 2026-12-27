@@ -36,6 +36,14 @@ struct Translation {
     std::size_t declared{}, allocated{};
     std::set<const Variable*> pending;
     std::map<E, Ty> globalClosures;
+    struct LexicalBinding {
+        Ty type;
+        Ty declared;
+        Index staticStorage;
+    };
+    // Static locals and names used only for type queries are visible to the
+    // generated call operator without occupying a slot in the closure.
+    std::map<Ty, std::map<std::string, LexicalBinding>> closureBindings;
     void allocate(Variable& var);
     std::set<std::string> layoutDone;
 
@@ -54,7 +62,8 @@ struct Value {
     bool place = false;
     bool expiring = false;
     Ty declared{};
-    bool nullConstant = false; // retained for overload resolution in unevaluated operands
+    bool nullConstant = false;  // retained for overload resolution in unevaluated operands
+    Index staticStorage = none; // address of the static declaration, including reference cells
     bool lvalue() const { return place && !expiring; }
 };
 
@@ -123,7 +132,10 @@ class Generator {
     std::size_t depth{};
     bool unevaluated = false;
     std::map<E, Ty> closures;
-    Value lambda(E e);
+    Value lambda(E e, Value destination = {});
+    Ty closureType(E e);
+    const Translation::LexicalBinding* lexicalBinding(const std::string& name) const;
+    bool localName(const std::string& name) const;
     Value captureThis(const Token& at);
     Callable closureFunction(Record& record, const std::vector<Value>& args, const Token& at);
     Value callClosure(Value closure, E call, Value destination);

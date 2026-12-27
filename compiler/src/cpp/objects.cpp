@@ -196,6 +196,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             return construct(dest, type, init->args[1], at, subobject);
         }
         auto v = init->form == Form::call          ? call(init, {type, dest})
+                 : init->form == Form::lambda      ? lambda(init, {type, dest})
                  : init->form == Form::conditional ? conditional(init, {type, dest})
                                                    : eval(init);
         if (v.id == dest) return;

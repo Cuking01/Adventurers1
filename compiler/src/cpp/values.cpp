@@ -129,16 +129,26 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
 
 Value Generator::lookup(const Token& token) {
     const auto& name = token.text;
-    if (name == "this" && self.type) {
-        auto object = captureThis(token);
-        if (!object.type) fail(token, "this was not captured");
-        return {t.pointer(object.type), object.id};
-    }
     if (!inDefaultMember)
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             auto it = i->find(name);
             if (it != i->end()) return it->second;
         }
+    if (auto binding = lexicalBinding(name)) {
+        auto [type, declared, storage] = *binding;
+        if (storage == none) {
+            if (!unevaluated) fail(token, "'" + name + "' was not captured");
+            return {type, constant(0, t.pointer(type)), name != "this", false, declared};
+        }
+        auto addr = address(storage, true);
+        if (declared && declared->reference()) addr = load(addr, declared);
+        return {type, addr, true, false, declared, false, storage};
+    }
+    if (name == "this" && self.type) {
+        auto object = captureThis(token);
+        if (!object.type) fail(token, "this was not captured");
+        return {t.pointer(object.type), object.id};
+    }
     if (self.type) {
         if (auto member = field(self, token)) return *member;
         if (unit.record(self.type).lambda) {
@@ -246,7 +256,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     const auto start = Index(globals.size() + 1);
     globals.resize(globals.size() + n);
     auto target = address(start, true);
-    if (!type->reference()) define(var.name, {type, target, true});
+    if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
     if (staticArray(start, type, var.init, var.name)) return;
     if (!var.init && !type->object()) {
         if (type->reference() || type->readOnly) fail(var.name, "object requires an initializer");
@@ -278,7 +288,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     store(guard, constant(2, t.integer));
     go(ready);
     block = ready;
-    if (type->reference()) define(var.name, {type->sub, load(target, type), true, false, type});
+    if (type->reference()) define(var.name, {type->sub, load(target, type), true, false, type, false, start});
 }
 
 void Generator::local(const Variable& var) {
