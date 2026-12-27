@@ -1,5 +1,5 @@
 #pragma once
-#include <cstdint>
+#include <__adv_bit_cast>
 
 namespace std {
 // All exposed unsigned script integers are 64 bits wide.
@@ -8,21 +8,40 @@ constexpr bool has_single_bit(uint64_t x) {
 }
 
 constexpr int popcount(uint64_t x) {
-    int n = 0;
-    while (x != 0) {
-        x &= x - 1;
-        ++n;
-    }
-    return n;
+    // Count each pair, then each nibble and byte. Multiplication adds the
+    // eight byte counts into the high byte without any inter-byte carries.
+    x -= (x >> 1) & 0x5555555555555555ULL;
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0fULL;
+    return static_cast<int>((x * 0x0101010101010101ULL) >> 56);
+}
+
+// Fill all positions below the highest set bit. Keep the cost bounded
+// even for a full word on the VM, which has no native bit-count operation.
+constexpr uint64_t __adv_low_mask(uint64_t x) {
+    x |= x >> 1;
+    x |= x >> 2;
+    x |= x >> 4;
+    x |= x >> 8;
+    x |= x >> 16;
+    x |= x >> 32;
+    return x;
 }
 
 constexpr int bit_width(uint64_t x) {
-    int n = 0;
-    while (x != 0) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
+    return popcount(__adv_low_mask(x));
+}
+
+constexpr uint64_t bit_floor(uint64_t x) {
+    uint64_t mask = __adv_low_mask(x);
+    return mask - (mask >> 1);
+}
+
+constexpr uint64_t bit_ceil(uint64_t x) {
+    if (x <= 1) return 1;
+    // An unrepresentable power above 2^63 wraps to zero by definition
+    // in the script library. Do not shift a word by its full width.
+    return __adv_low_mask(x - 1) + 1;
 }
 
 constexpr int countl_zero(uint64_t x) {
@@ -30,14 +49,12 @@ constexpr int countl_zero(uint64_t x) {
 }
 
 constexpr int countr_zero(uint64_t x) {
-    if (x == 0) return 64;
-    int n = 0;
-    while ((x & 1) == 0) {
-        x >>= 1;
-        ++n;
-    }
-    return n;
+    // Mask just the zero bits below the lowest one. For x == 0 all bits count.
+    return popcount((x - 1) & ~x);
 }
+
+constexpr int countl_one(uint64_t x) { return countl_zero(~x); }
+constexpr int countr_one(uint64_t x) { return countr_zero(~x); }
 
 constexpr uint64_t rotl(uint64_t x, int distance) {
     unsigned n = static_cast<unsigned>(distance) & 63u;

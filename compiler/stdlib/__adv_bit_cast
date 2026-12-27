@@ -1,0 +1,18 @@
+#pragma once
+#include <cstdint>
+#ifndef __ADVCC__
+#include <type_traits>
+#endif
+
+namespace std {
+template<class To, class From>
+constexpr To bit_cast(const From& value) {
+#ifdef __ADVCC__
+    return __adv_bit_cast(To{}, value);
+#else
+    static_assert(sizeof(To) == 8 && (is_integral_v<To> || is_same_v<remove_cv_t<To>, double>));
+    static_assert(sizeof(From) == 8 && (is_integral_v<From> || is_same_v<remove_cv_t<From>, double>));
+    return __builtin_bit_cast(To, value);
+#endif
+}
+}

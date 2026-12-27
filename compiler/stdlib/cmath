@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_bit_cast>
 
 namespace std {
 // The script branch uses VM operations only. Keep host builtins behind
@@ -16,4 +17,53 @@ inline bool isnan(double x) { return __builtin_isnan(x); }
 inline bool isinf(double x) { return __builtin_isinf(x); }
 inline bool isfinite(double x) { return __builtin_isfinite(x); }
 #endif
+
+constexpr bool signbit(double x) {
+    return (std::bit_cast<uint64_t>(x) >> 63) != 0;
+}
+
+constexpr double copysign(double magnitude, double sign) {
+    constexpr uint64_t signMask = 0x8000000000000000ULL;
+    auto bits = std::bit_cast<uint64_t>(magnitude) & ~signMask;
+    return std::bit_cast<double>(bits | (std::bit_cast<uint64_t>(sign) & signMask));
+}
+
+constexpr bool isnormal(double x) {
+    auto exponent = (std::bit_cast<uint64_t>(x) >> 52) & 0x7ffu;
+    return exponent != 0 && exponent != 0x7ffu;
+}
+
+enum class __adv_rounding { toward_zero, down, up, nearest };
+
+constexpr double __adv_round_bits(double x, __adv_rounding mode) {
+    constexpr uint64_t signMask = 0x8000000000000000ULL;
+    auto bits = std::bit_cast<uint64_t>(x);
+    auto sign = bits & signMask;
+    auto magnitude = bits & ~signMask;
+    auto exponent = magnitude >> 52;
+    // A binary64 value with exponent at least 1023 + 52 has no fraction
+    // to discard. This also preserves infinities and NaN payloads.
+    if (magnitude == 0 || exponent >= 1075) return x;
+
+    bool grow = (mode == __adv_rounding::up && sign == 0) ||
+                (mode == __adv_rounding::down && sign != 0);
+    if (exponent < 1023) {
+        // For |x| < 1 the magnitude rounds to 0 or 1. Test the exponent
+        // directly so the predecessor of 0.5 is never rounded up by x + 0.5.
+        bool one = grow || (mode == __adv_rounding::nearest && exponent == 1022);
+        return std::bit_cast<double>(sign | (one ? 0x3ff0000000000000ULL : 0ULL));
+    }
+
+    uint64_t unit = uint64_t(1) << (1075 - exponent);
+    uint64_t fraction = magnitude & (unit - 1);
+    if (fraction == 0) return x;
+    magnitude -= fraction;
+    if (grow || (mode == __adv_rounding::nearest && fraction >= unit / 2)) magnitude += unit;
+    return std::bit_cast<double>(sign | magnitude);
+}
+
+constexpr double trunc(double x) { return __adv_round_bits(x, __adv_rounding::toward_zero); }
+constexpr double floor(double x) { return __adv_round_bits(x, __adv_rounding::down); }
+constexpr double ceil(double x) { return __adv_round_bits(x, __adv_rounding::up); }
+constexpr double round(double x) { return __adv_round_bits(x, __adv_rounding::nearest); }
 }

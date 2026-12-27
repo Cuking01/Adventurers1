@@ -122,3 +122,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，按声明继承关系的类逐层检查基类访问，处理友元和菱形继承的限定路径。禁止通过解构读取闭包基类的捕获。独立 26 项 CTest、637 个三档程序通过，另有 40 个 GCC 与 Clang UBSan 对照。
 - 2026-12-28，编译期求值支持带数据的多个非虚基类、调用组合闭包、限定路径和声明重载。与运行时共用 using 候选和逐层继承检查。独立 26 项 CTest、652 个三档程序通过，115 个 GCC 与 Clang UBSan 对照覆盖 31 个脚本头测试。见 docs/advcc-constexpr.md。
 - 2026-12-28，新增嵌套类模板、成员别名模板和静态变量模板，按内外层实参分离状态。独立 26 项 CTest、661 个三档程序通过。另有 45 个 GCC 与 Clang UBSan 对照，含 14 个脚本头测试。见 docs/advcc-templates.md。
+- 2026-12-28，脚本头 bit 和 cmath 增加位模式转换、位计数、幂边界、符号与可复现的取整。专项抽检 131072 组位模式。独立 26 项 CTest、671 个三档程序通过，24 个 GCC 和 Clang UBSan 对照包含 23 个脚本头测试。用法与边界见 docs/advcc-bit.md。

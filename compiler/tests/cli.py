@@ -117,6 +117,10 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
+    bit_types = Path(__file__).resolve().parent / "corpus" / "bit" / "types.cpp"
+    for case in range(1, 11):
+        run("--check", f"-DREJECT_CASE={case}", bit_types, fails=True,
+            contains="bit_cast requires a 64-bit integer or double")
     lifetime = Path(__file__).resolve().parent / "corpus" / "functional" / "lifetime.cpp"
     for case in range(1, 11):
         message = "modifiable lvalue" if case in (6, 7, 8) else "deleted function"
