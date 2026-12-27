@@ -1,0 +1,146 @@
+"""Exercise the differential runner without requiring a native toolchain."""
+from contextlib import closing, redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import differential as diff
+
+
+class RunnerTests(unittest.TestCase):
+    def test_default_jobs(self):
+        for count in (1, 2, 16):
+            with patch.object(diff.os, "sched_getaffinity", return_value=range(count), create=True):
+                self.assertEqual(diff.default_jobs(), min(4, count))
+        with patch.object(diff.os, "sched_getaffinity", side_effect=OSError, create=True), \
+                patch.object(diff.os, "cpu_count", return_value=None):
+            self.assertEqual(diff.default_jobs(), 1)
+
+    def test_ordered_window(self):
+        # Make the first job wait for a later job. No sleeps or assumptions about
+        # thread startup times, and never exhaust the input on early exit.
+        ready = threading.Event()
+        produced = []
+
+        def cases():
+            for i in range(100):
+                produced.append(i)
+                yield diff.Fixture(str(i), Path(str(i)), "c++17")
+
+        def worker(case):
+            if case.name == "0":
+                self.assertTrue(ready.wait(timeout=5))
+            elif case.name == "1":
+                ready.set()
+            return diff.Result(case)
+
+        with closing(diff.ordered(cases(), worker, 2)) as results:
+            self.assertEqual([next(results).case.name for _ in range(3)], ["0", "1", "2"])
+        self.assertLess(len(produced), 100)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.corpus = Path(directory.name)
+        self.drivers = []
+
+    def fixture(self, suite, name):
+        path = self.corpus / suite / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#include <array>\nint main() {return 3;}\n", encoding="utf-8")
+
+    def command(self, args, *, timeout, **kwargs):
+        """Pretend each compiler returns the source length. Never share outputs."""
+        self.assertEqual(timeout, 9)
+        tool = args[0]
+        if "-fsyntax-only" in args:
+            return subprocess.CompletedProcess(args, int(tool == "older"))
+        if len(args) == 1:
+            return subprocess.CompletedProcess(args, 0, Path(tool).read_text(encoding="ascii"))
+        if "-c" in args:
+            self.drivers.append(tool)
+            Path(args[-1]).write_text(tool, encoding="ascii")
+            return subprocess.CompletedProcess(args, 0, "")
+        native = tool in ("cc", "older")
+        source = Path(args[-4] if native else args[-1])
+        text = source.read_text(encoding="utf-8")
+        value = str(len(text))
+        if native:
+            self.assertEqual(Path(args[-3]).read_text(encoding="ascii"), tool)
+            self.assertIn("-fsanitize=undefined", args)
+            if source.name == "slow.cpp":
+                raise subprocess.TimeoutExpired(args, timeout)
+            if source.parent.name == "expected" and tool == "older":
+                self.assertIn("-nostdinc++", args)
+        if "-o" in args:
+            payload = value if native else args[1] + value
+            if tool == "peer" and source.name == "generated_17.cpp" and args[1] == "-O1":
+                payload += "!"
+            with Path(args[args.index("-o") + 1]).open("x", encoding="ascii") as out:
+                out.write(payload)
+        return subprocess.CompletedProcess(args, 0, value)
+
+    def invoke(self, jobs, *opts):
+        self.drivers.clear()
+        args = ["differential", "--jobs", str(jobs), "--suite", "all", "--generated", "0",
+                "--verbose", "--ubsan", "--timeout", "9", "--cxx", "cc", "--cxx", "cc", *opts]
+        out, err = StringIO(), StringIO()
+        with patch.object(sys, "argv", args), patch.object(diff, "CORPUS", self.corpus), \
+                patch.object(diff, "SUITES", sorted(p.name for p in self.corpus.iterdir())), \
+                patch.object(diff.shutil, "which", return_value="available"), \
+                patch.object(subprocess, "run", self.command), redirect_stdout(out), redirect_stderr(err):
+            status = diff.main()
+        return status, out.getvalue(), err.getvalue()
+
+    def test_serial_equivalence(self):
+        for suite in ("basic", "expected", "allocator"):
+            self.fixture(suite, "example.cpp")
+        opts = ["--check-headers", "--cxx", "older", "--seed", "0x40", "--generated", "4"]
+        serial = self.invoke(1, *opts, "--compare-advcc", "peer")
+        concurrent = self.invoke(3, *opts, "--peer-advcc", "peer")
+        self.assertEqual(serial, concurrent)
+        status, out, err = concurrent
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.drivers, ["cc", "older"])
+        self.assertIn("PASS generated_67.cpp", out)
+        self.assertIn("2 cases also compiled", out)
+        self.assertIn("7/7 cases passed", out)
+        self.assertIn("older: native std::expected unavailable", out)
+
+    def test_fail_fast_and_keep_going(self):
+        for name in ("a.cpp", "slow.cpp", "z.cpp"):
+            self.fixture("basic", name)
+        opts = ["--peer-advcc", "peer", "--seed", "17", "--generated", "2"]
+        status, out, err = self.invoke(4, *opts)
+        self.assertEqual(status, 1)
+        self.assertIn("1/2 cases passed", out)
+        self.assertIn("FAIL basic/slow.cpp", err)
+        self.assertIn("timed out", err)
+        self.assertNotIn("generated_", err)
+        status, out, err = self.invoke(4, *opts, "--keep-going")
+        self.assertEqual(status, 1)
+        self.assertIn("3/5 cases passed", out)
+        self.assertLess(err.index("FAIL basic/slow.cpp"), err.index("FAIL generated_17.cpp"))
+        self.assertIn("-O1 ADVM differs at byte", err)
+        self.assertIn(diff.generate(17), err)
+        self.assertIn("PASS generated_18.cpp", out)
+
+    def test_native_only_and_invalid_options(self):
+        self.fixture("basic", "test.cpp")
+        status, out, err = self.invoke(2, "--native-only")
+        self.assertEqual(status, 0, err)
+        self.assertIn("native-only", out)
+        self.assertNotIn("advcc -O0", out)
+        for args in [(0,), (2, "--timeout", "nan"), (2, "--native-only", "--peer-advcc", "peer")]:
+            with self.subTest(args=args), self.assertRaises(SystemExit) as caught:
+                self.invoke(*args)
+            self.assertEqual(caught.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

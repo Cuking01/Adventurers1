@@ -132,11 +132,14 @@ if(BUILD_TESTING)
         if(Python3_Interpreter_FOUND)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
+            add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_test.py")
             if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
                 add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"
                     --suite all --check-headers)
+                set_tests_properties(advcc_differential PROPERTIES PROCESSORS 4)
                 include(CMakePushCheckState)
                 include(CheckCXXSourceCompiles)
                 cmake_push_check_state(RESET)
