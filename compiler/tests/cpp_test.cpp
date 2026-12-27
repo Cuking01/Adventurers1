@@ -606,6 +606,23 @@ void constantPointers() {
            "past-the-end");
 }
 
+void staticInitialization() {
+    reject("int main(){constinit int i=3;}", "requires static storage");
+    reject("struct S{constinit int i;};int main(){}", "requires static storage");
+    reject("constexpr constinit int i=1;int main(){}", "cannot be constexpr");
+    reject("struct S{static constinit int i;};int S::i=4;int main(){}", "requires constinit");
+    reject("extern int i;extern constinit int i;int i=4;int main(){}", "requires constinit");
+    reject("int f(){return 1;}constinit int a[]={1,f()};int main(){}", "requires a constexpr definition");
+    reject("struct S{int n;S(int i):n(i){}};constinit S s(2);int main(){}",
+           "requires a constexpr definition");
+    reject("struct S{int n;int x=5;};constinit S s;int main(){}", "uninitialized element");
+    reject("int f(int n){static constinit auto x=n;return x;}int main(){return f(1);}", "non-constant local");
+    reject("int n;constinit int x=n;int main(){}", "non-constant global");
+    reject("constinit int n=3;static_assert(n==3);int main(){}", "non-constant global");
+    reject("constinit const int n;int main(){}", "requires an initializer");
+    reject("constinit int& ref=1;int main(){}", "matching lvalue");
+}
+
 void constantMove() {
     reject(R"cpp(
         constexpr int&& leak() { int value = 3; return static_cast<int&&>(value); }
@@ -1062,6 +1079,7 @@ int main() {
     constantOperators();
     constantInheritance();
     constantPointers();
+    staticInitialization();
     constantMove();
     constantLambdas();
     constantCaptures();

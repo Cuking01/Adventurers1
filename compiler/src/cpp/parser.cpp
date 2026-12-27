@@ -576,7 +576,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     if (!globalScope && base->tag == Tag::Auto &&
         (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
-        if (spec.internal || spec.external || spec.constant)
+        if (spec.internal || spec.external || spec.constant || spec.staticInit)
             fail(start, "invalid structured binding specifier");
         if (at("&") || at("&&")) base = types.reference(base, take().text == "&&");
         Variable var{expect("["), base};
@@ -627,6 +627,8 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 if (member == unit.staticMembers.end() || member->second.type != d.type)
                     fail(d.name, "no matching static member declaration");
                 if (member->second.defined) fail(d.name, "static data member redefinition");
+                if (member->second.staticInit && !spec.staticInit)
+                    fail(d.name, "definition of constinit static member requires constinit");
                 member->second.defined = true;
             }
             if (spec.attributes && spec.attributes->nodiscard)
@@ -637,10 +639,6 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (!discarded && d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
-            if (!discarded && spec.staticInit && v.init) {
-                if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
-                (void)evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
-            }
             if (!discarded && spec.constant && !v.type->reference()) {
                 if (!globalScope) {
                     auto key = "$constant" + std::to_string(unit.uniqueName++);

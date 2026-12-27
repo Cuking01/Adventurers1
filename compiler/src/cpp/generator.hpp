@@ -20,6 +20,7 @@ struct Global {
     Ty type;
     Index address;
     const Variable* syntax;
+    bool requiresStaticInit{};
 };
 struct Translation {
     Unit& unit;
@@ -311,6 +312,7 @@ class Generator {
           f(std::move(name), result->object() || result->undeduced() ? ir::Type::unit : wordType(result)),
           result(result) {}
     ir::Function body(Function& syntax);
+    void initializeStaticImage(Index start, const Variable& var, Ty type);
     void initializeGlobal(const Variable& var);
     void staticAddresses(const Variable& var, std::size_t first);
     void finishInitializer();

@@ -361,6 +361,7 @@ struct StaticMember {
     Ty type;
     Access access;
     bool defined;
+    bool staticInit{};
 };
 
 struct Literal {
@@ -575,6 +576,7 @@ Ty registerClosure(Unit& unit, E expr, const Function* context, std::vector<Fiel
 Function& ordinaryClosureCall(Unit& unit, Record& closure, const Token& at);
 Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr,
                          Ty target = nullptr, bool allowExplicit = false);
+ConstantObject evaluateStaticImage(Unit& unit, Variable variable, const Function* active, Ty context);
 void prepareConstantObject(Unit& unit, Variable& variable);
 void prepareConstantDeclaration(Unit& unit, Variable& variable, Ty context);
 void parse(Unit& unit, std::vector<Token> tokens);

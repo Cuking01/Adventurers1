@@ -388,7 +388,7 @@ class Evaluator {
         frame.staticContext = context;
         return typeContext(frame).resolve(type, at);
     }
-    ConstantObject object(Variable& var);
+    ConstantObject object(Variable& var, const Function* active = nullptr, Ty context = nullptr);
 };
 
 Place Evaluator::storage(Ty type, const Token& at) {
@@ -1508,12 +1508,25 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
     cells[dest.first] = Cell::scalar(value);
 }
 
-ConstantObject Evaluator::object(Variable& var) {
+ConstantObject Evaluator::object(Variable& var, const Function* active, Ty context) {
     Frame frame;
+    frame.active = active;
+    frame.staticContext = context;
     if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
         frame.staticContext = it->second.owner;
     var.type = bound(var);
-    if (!var.init && var.type->tag != Tag::Record) fail(var.name, "constexpr object requires an initializer");
+    if (!var.init && var.type->tag != Tag::Record && !var.flags.staticInit)
+        fail(var.name, "constexpr object requires an initializer");
+    bool zero = false;
+    if (!var.init && var.flags.staticInit) {
+        auto element = var.type;
+        while (element->tag == Tag::Array)
+            element = element->sub;
+        // Scalars with static storage start at zero. A class constructor
+        // must still supply every required member of its constant result.
+        zero = element->tag != Tag::Record;
+        if (zero && readOnly(element)) fail(var.name, "const object requires an initializer");
+    }
     Place dest;
     if (var.type->undeduced()) {
         auto value = argument(var.init, frame, true);
@@ -1531,7 +1544,9 @@ ConstantObject Evaluator::object(Variable& var) {
             dest = byValue(var.type, value, var.name);
     } else {
         dest = storage(var.type, var.name);
-        initialize(dest, var.init, frame, var.name, false);
+        initialize(dest, var.init, frame, var.name, zero);
+        if (var.flags.staticInit && var.type->tag == Tag::Reference)
+            cells[dest.first].borrow = Borrow::pointer;
     }
     ConstantObject result{var.type, {}};
     auto count = unit.cells(var.type, var.name.location);
@@ -2941,6 +2956,10 @@ Ty Parser::resolveDeclaredType(Ty type, const Token& at) const {
 
 Literal Parser::templateValue(E expression) const {
     return Evaluator(unit, substituting).run(expression, enclosingClass());
+}
+
+ConstantObject evaluateStaticImage(Unit& unit, Variable variable, const Function* active, Ty context) {
+    return Evaluator(unit).object(variable, active, context);
 }
 
 void prepareConstantObject(Unit& unit, Variable& variable) {

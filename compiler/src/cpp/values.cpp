@@ -372,6 +372,21 @@ void Generator::allowSkippedDeclaration(Id id) {
     code.pop_back();
 }
 
+// constinit checks the complete object at translation time. The resulting
+// cells are writable unless the declared type itself is const. They precede
+// dynamic initialization in every instance, including block-scope statics.
+void Generator::initializeStaticImage(Index start, const Variable& var, Ty type) {
+    auto resolved = var;
+    resolved.type = type;
+    auto image = evaluateStaticImage(unit, std::move(resolved), active, staticContext);
+    if (image.cells.size() != unit.cells(type, var.name.location))
+        fail(var.name, "inconsistent constinit object size");
+    auto first = start - 1;
+    std::copy(image.cells.begin(), image.cells.end(), module().globals.begin() + first);
+    tx.materializePointers(first, image, var.name);
+    tx.materializeFunctions(first, type, var.name);
+}
+
 void Generator::staticLocal(const Variable& var, Ty type) {
     type = storageType(var, type);
     auto& globals = module().globals;
@@ -382,6 +397,12 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     auto target = address(start, true);
     if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
+    if (var.flags.staticInit) {
+        initializeStaticImage(start, var, type);
+        if (type->reference())
+            define(var.name, {type->sub, load(target, type), true, false, type, false, start});
+        return;
+    }
     if (staticArray(start, type, var.init, var.name)) return;
     if (!var.init && !type->object()) {
         if (type->reference() || type->readOnly) fail(var.name, "object requires an initializer");
@@ -472,7 +493,7 @@ void Generator::local(const Variable& var) {
 
 void Translation::allocate(Variable& v) {
     if (!pending.insert(&v).second) fail(v.name, "recursive global type deduction");
-    if (v.flags.external && (v.init || v.flags.constant || v.flags.staticInit || v.type->undeduced()))
+    if (v.flags.external && (v.init || v.flags.constant || v.type->undeduced()))
         fail(v.name, "external data import needs an explicit type and no initializer");
     Generator probe(*this, "$global", unit.types.unit);
     if (v.flags.constant && unit.pendingConstants.contains(v.name.text)) probe.completeConstant(v);
@@ -485,12 +506,18 @@ void Translation::allocate(Variable& v) {
         // An extern declaration in a shared header may name a definition
         // from this same translation unit. Keep its initializer at the
         // definition site, and retain the most complete array declaration.
+        if (!v.flags.external && data.requiresStaticInit && !v.flags.staticInit)
+            fail(v.name, "definition of constinit variable requires constinit");
         const auto old = data.type;
         const bool array = old->tag == Tag::Array && v.type->tag == Tag::Array && old->sub == v.type->sub;
         if (v.flags.internal || (old != v.type && !(array && (!old->count || !v.type->count))))
             fail(v.name, "conflicting declaration of '" + v.name.text + "'");
-        if (!v.flags.external || (array && !old->count && v.type->count)) data = {v.type, data.address, &v};
+        if (!v.flags.external || (array && !old->count && v.type->count)) {
+            data.type = v.type;
+            data.syntax = &v;
+        }
     }
+    data.requiresStaticInit |= v.flags.staticInit;
     if (!v.flags.external && (!v.flags.constant || v.type->reference())) storage(data);
     pending.erase(&v);
 }

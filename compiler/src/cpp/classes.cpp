@@ -369,7 +369,9 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             if (function(std::move(d), spec, &owner)) return;
             continue;
         }
-        bool deduceConstant = spec.internal && spec.constant && d.type->tag == Tag::Auto;
+        if (spec.staticInit && (!spec.internal || spec.constant))
+            fail(d.name, "constinit requires static storage and cannot be constexpr");
+        bool deduceConstant = spec.internal && (spec.constant || spec.staticInit) && d.type->tag == Tag::Auto;
         if (d.type->tag == Tag::Void || (d.type->undeduced() && !deduceConstant))
             fail(d.name, "invalid member type");
         if (spec.virtual_ || spec.explicit_) fail(d.name, "invalid data member specifier");
@@ -379,7 +381,8 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             Variable v{d.name, d.type, initializer(), spec};
             bool definition = spec.constant || spec.inlined || v.init;
             if (!unit.staticMembers
-                     .emplace(d.name.text, StaticMember{owner.type, d.type, visibility, definition})
+                     .emplace(d.name.text,
+                              StaticMember{owner.type, d.type, visibility, definition, spec.staticInit})
                      .second)
                 fail(d.name, "duplicate static data member");
             unit.names.insert(d.name.text);

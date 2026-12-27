@@ -367,6 +367,37 @@ void mutablePointers() {
     }
 }
 
+void constantInitialization() {
+    auto bank = object("constinit int table[2]={2,3}; int twice(int x){return 2*x;}", {"table", "twice"});
+    auto client = object(R"(
+        extern constinit int table[2];
+        extern int twice(int);
+        struct Plan { int* first; int* end; int (*call)(int); };
+        constinit Plan plan{table,table+2,twice};
+        constinit int& counter=table[1];
+        int decide() {
+            static constinit int calls = 4;
+            static constinit int* cursor = table + 1;
+            if (&counter!=cursor || cursor+1!=plan.end) return -1;
+            ++calls;
+            return plan.call(++counter + *plan.first) + calls;
+        }
+    )",
+                         {"decide"});
+    CHECK(client.initializer == ir::none && bank.initializer == ir::none);
+    CHECK(client.globalCells.size() == 3 && client.pastEndCells.size() == 1);
+    CHECK(client.functionCells.size() == 1);
+    CHECK(client.module.globals.size() == 8); // two import cells, four named cells, two statics, no guards
+    const std::array plan{
+        LinkInstance{"client", &client, {{"table", {"bank", "table"}}, {"twice", {"bank", "twice"}}}},
+        LinkInstance{"bank", &bank}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"client", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 17);
+        CHECK(vm.run({}) && vm.result() == 20);
+    }
+}
+
 void memberPointers() {
     auto provider = object(contract + R"(
         int Bid::*key = &Bid::score;
@@ -611,6 +642,7 @@ int main() {
     initializationPhases();
     constantPointers();
     mutablePointers();
+    constantInitialization();
     memberPointers();
     methodPointers();
     adjustedMethods();

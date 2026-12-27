@@ -176,3 +176,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，脚本库新增整数版 from_chars 与 to_chars、string_view::contains 和字符集合查找，覆盖 2 至 36 进制和溢出后的位置。主树合并后 30 项 CTest、1031 个三档程序通过。41 个双编译器专项程序、4655 组整数输入和 1000 组随机字符串查询通过对照。见 docs/advcc-charconv.md 和 docs/advcc-string-view.md。
 - 2026-12-28，冻结 af67ed6，GCC Release 和 Clang ASan、UBSan 各通过 30 项 CTest、1031 个三档程序。扩大至 1327 个程序后，双宿主编译器生成的 VM 文件三档逐字节相同，与 GCC、Clang 执行结果相同。其中 390 个另测脚本头，Clang 的宿主标准库缺少 expected。Windows x64 在 Wine 下和 Android arm64 平板均通过 6 组样例三档文件对照，包含重复实例的数据指针和回调。
 - 2026-12-28，常量指针可指向运行期可变的全局对象和跨模块数据。分离存储身份与读取时机，检查数组、子对象、继承路径及跨模块尾后地址。30 项 CTest、1035 个三档程序和 64 个双编译器专项程序通过。
+- 2026-12-28，constinit 增加数组、聚合、记录构造、回调、全局数据指针及直接绑定静态对象的左值引用。支持函数静态变量、模板实例和静态数据成员，验证链接后无运行期初始化函数和首次调用标志。补充 13 项诊断。30 项 CTest、1041 个三档程序、100 个 GCC 与 Clang 专项对照通过。见 docs/advcc-constexpr.md。
