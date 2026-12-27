@@ -337,6 +337,7 @@ class Evaluator {
         frame.staticContext = context;
         frame.active = active;
         auto value = operand(e, frame, true, target, allowExplicit);
+        if (target && target->memberPointer()) return cast(e->token, value, target, &frame);
         if (value.type->pointer() && value.bits) {
             if (target && t.plain(target) == t.boolean) return cast(e->token, value, t.boolean);
             fail(e->token, "non-null pointer cannot escape constant evaluation");
@@ -454,6 +455,13 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
     if (value.type->pointer() && value.bits) {
         if (at.text == "reinterpret_cast") fail(at, "reinterpret_cast in constant expression");
         (void)cursor(value, at);
+    }
+    if (type->memberPointer() && value.type->memberPointer()) {
+        bool explicitCast = at.text == "static_cast" || at.text == "const_cast" || at.text == "(";
+        auto delta =
+            unit.memberAdjustment(value.type, type, at, explicitCast, frame ? frame->active : nullptr,
+                                  frame ? frame->context() : nullptr);
+        return {t.plain(type), value.bits ? value.bits + delta : 0};
     }
     if (type->pointer() && value.type->pointer()) {
         auto from = value.type->sub, to = type->sub;
@@ -905,7 +913,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
     Step step(*this, at);
     if (assign && readOnly(type)) fail(at, "assignment to a const object in constant expression");
     if (type->tag == Tag::Array) return checkCopy(type->sub, at, assign, expiring, immutable);
-    if (type->numeric() || type->pointer() || type->tag == Tag::Enum) return;
+    if (type->numeric() || type->pointer() || type->memberPointer() || type->tag == Tag::Enum) return;
     if (type->tag != Tag::Record) fail(at, "unsupported constexpr copy type");
     auto& rec = unit.record(type);
     bool moving = expiring && !immutable;
@@ -1230,7 +1238,7 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
         return;
     }
     if (!init && !zero) return; // default-initialized scalar, unreadable until assigned
-    if (!type->numeric() && !type->pointer() && type->tag != Tag::Enum)
+    if (!type->numeric() && !type->pointer() && !type->memberPointer() && type->tag != Tag::Enum)
         fail(at, "unsupported constexpr object type");
     auto value = init ? cast(at, operand(init, frame, true, type), type, &frame) : Literal{type, 0};
     cells[dest.first] = Cell::scalar(value);
@@ -1249,7 +1257,7 @@ ConstantObject Evaluator::object(Variable& var) {
         if (var.type->pointer() || var.type->tag == Tag::Array)
             fail(var.name, "pointer cannot escape constant evaluation");
         if (var.type->tag != Tag::Record) {
-            if (!var.type->numeric() && var.type->tag != Tag::Enum)
+            if (!var.type->numeric() && !var.type->memberPointer() && var.type->tag != Tag::Enum)
                 fail(var.name, "unsupported constexpr auto type");
             return {var.type, {scalar(value, var.name, true).bits}};
         }
@@ -1289,7 +1297,8 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         bind(frame, var, argument(var.init, frame, true), frame);
         return;
     }
-    if (!type->numeric() && !type->pointer() && !type->object() && type->tag != Tag::Enum)
+    if (!type->numeric() && !type->pointer() && !type->memberPointer() && !type->object() &&
+        type->tag != Tag::Enum)
         fail(var.name, "unsupported local type in constant expression");
     auto place = storage(type, var.name);
     own(frame, place);
@@ -1465,7 +1474,7 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
         frame.locals.push_back({param.name.text, place});
         return;
     }
-    if (!type->numeric() && !type->pointer() && type->tag != Tag::Enum)
+    if (!type->numeric() && !type->pointer() && !type->memberPointer() && type->tag != Tag::Enum)
         fail(param.name, "unsupported constexpr parameter type");
     if (!arg.value.type) fail(param.name, "expected an initialized constant scalar argument");
     auto x = cast(param.name, arg.value, type, &caller);
@@ -1622,6 +1631,27 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     // Probe the base's type without re-evaluating its side effects. Keep the
     // usual overload path when a class can define its own operator&.
     auto access = e->args[0];
+    if (op == "&" && e->form == Form::unary) {
+        if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
+    }
+    if (op == ".*" || op == "->*") {
+        auto input = argument(access, frame, execute);
+        auto object = op == ".*" ? input.place : dereference(scalar(input, at, execute), at, execute);
+        if (!object.type) fail(at, "expected an object for data member access");
+        auto member = scalar(argument(e->args[1], frame, execute), at, execute);
+        auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context());
+        auto type = member.type->sub;
+        if (object.type->readOnly) type = t.qualified(type);
+        if (!execute) {
+            Place result{type};
+            if (object.category != Category::lvalue) result.category = Category::xvalue;
+            return {{}, result};
+        }
+        if (!member.bits) fail(at, "null data member pointer in constant expression");
+        Word offset = member.bits - memberBias + path.offset;
+        if (offset >= none) fail(at, "invalid data member offset");
+        return capture(part(object, type, Index(offset), at), at, true);
+    }
     if (execute && op == "&" && e->form == Form::unary &&
         ((access->form == Form::index && access->args.size() == 2) ||
          (access->form == Form::unary && access->token.text == "*"))) {
@@ -1697,6 +1727,14 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     }
     auto a = number(first);
     auto b = number(second);
+    if (a.type->memberPointer() || b.type->memberPointer()) {
+        if (op != "==" && op != "!=") fail(at, "invalid data member pointer operands");
+        auto type = unit.commonMember(a.type, b.type, at);
+        if (!execute) return {{t.boolean, 0}};
+        auto x = cast(at, a, type, &frame);
+        auto y = cast(at, b, type, &frame);
+        return {{t.boolean, (x.bits == y.bits) == (op == "==")}};
+    }
     if (a.type->pointer() && b.type->pointer() && a.type != b.type &&
         (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=")) {
         auto common = commonPointer(unit, a.type, b.type, at);
@@ -2051,7 +2089,8 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
         return {{result, 0}};
     }
     if (!result->numeric() && result->tag != Tag::Enum && result->tag != Tag::Record && result != t.unit &&
-        result != t.deduced && result != t.exact && !result->pointer() && !result->reference())
+        result != t.deduced && result != t.exact && !result->pointer() && !result->memberPointer() &&
+        !result->reference())
         fail(name, "unsupported constexpr return type");
 
     Frame child;
@@ -2158,6 +2197,10 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     auto rhs = scalar(converted(b, frame, e->token, execute && !yes, nullptr), e->token, execute && !yes);
     auto chosen = yes ? lhs : rhs;
     if (lhs.type == rhs.type) return {chosen};
+    if (lhs.type->memberPointer() || rhs.type->memberPointer()) {
+        auto target = unit.commonMember(lhs.type, rhs.type, e->token);
+        return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
+    }
     if (lhs.type->pointer() || rhs.type->pointer()) {
         auto target = commonPointer(unit, lhs.type, rhs.type, e->token);
         return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
@@ -2187,7 +2230,8 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     case Form::construct:
     case Form::convert:
         if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
-        if (e->args.size() <= 1 && (e->type->numeric() || e->type->pointer() || e->type->tag == Tag::Enum)) {
+        if (e->args.size() <= 1 && (e->type->numeric() || e->type->pointer() || e->type->memberPointer() ||
+                                    e->type->tag == Tag::Enum)) {
             if (!execute) return {t.plain(e->type), 0};
             auto x =
                 e->args.empty() ? Literal{t.integer, 0} : operand(e->args[0], frame, true, e->type, true);

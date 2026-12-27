@@ -44,6 +44,11 @@ class InterfaceType {
             key += "[" + std::to_string(type->count) + "]";
             append(type->sub);
             break;
+        case Tag::MemberPointer:
+            key += "member";
+            record(unit.memberClass(type));
+            append(type->sub);
+            break;
         case Tag::Reference:
         case Tag::RReference:
         case Tag::Pointer:

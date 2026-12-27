@@ -155,7 +155,12 @@ struct Deduction {
         for (std::size_t i = pos; i < pattern.size(); ++i) {
             auto& op = pattern[i].text;
             if (op == "const" && !pointer) cv = true;
-            if (op == "*") {
+            if (op == "*" && i >= pos + 2 && pattern[i - 1].text == "::") {
+                if (!actual->memberPointer() || !bind(pattern[i - 2].text, {unit.memberClass(actual)}))
+                    return false;
+                pointer = true;
+                actual = actual->sub;
+            } else if (op == "*") {
                 if (!actual->pointer()) return false;
                 pointer = true;
                 actual = actual->sub;
@@ -167,7 +172,7 @@ struct Deduction {
                 i += 2;
             }
         }
-        if (cv && actual->reference()) return false;
+        if (cv && (actual->reference() || (!top && actual->tag == Tag::Function))) return false;
         if (cv) actual = t.plain(actual);
         if (nested.empty()) {
             // A constructor's T&& does not forward when T belongs to

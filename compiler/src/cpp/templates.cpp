@@ -30,8 +30,8 @@ TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param
     if (!type) return arg;
     if (param.typeParameter) {
         type = previous[*param.typeParameter].type;
-        if (!type->integral() && type->tag != Tag::Enum)
-            fail(param.name, "dependent template parameter requires integral type");
+        if (!type->integral() && !type->memberPointer() && type->tag != Tag::Enum)
+            fail(param.name, "dependent template parameter requires integral type or member pointer");
     }
     if (type->tag == Tag::Auto) return arg;
     auto converted = castConstant(types, param.name, {arg.type, *arg.value}, type);
@@ -53,8 +53,9 @@ TemplateArgument Parser::templateArgument() {
     auto save = std::exchange(angle, true);
     auto value = evaluateConstant(unit, expr(2), enclosingClass());
     angle = save;
-    if (!value.type->integral() && value.type->tag != Tag::Enum)
-        fail(peek(), "expected an integral template argument");
+    if (!value.type->integral() && !value.type->memberPointer() && value.type->tag != Tag::Enum &&
+        value.type != types.null)
+        fail(peek(), "expected an integral or member pointer template argument");
     return {value.type, value.bits};
 }
 
@@ -176,8 +177,17 @@ void Parser::templateHead(Pattern& decl) {
                 }
             }
             type = dependent ? types.deduced : specifier();
-            if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
-                fail(start, "only integral template parameters are supported");
+            if (memberPointerStart()) {
+                auto owner = specifier();
+                if (owner->tag != Tag::Record || type == types.unit)
+                    fail(start, "invalid member pointer type");
+                expect("::");
+                expect("*");
+                type = types.memberPointer(owner, type);
+            }
+            if (!type->integral() && !type->memberPointer() && type->tag != Tag::Auto &&
+                type->tag != Tag::Enum)
+                fail(start, "expected an integral or member pointer template parameter");
         }
         if (decl.variadic()) fail(peek(), "template parameter pack must be last");
         bool pack = eat("...");
@@ -343,7 +353,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             take();
         }
         if (at("operator")) {
-            if (peek(1).kind == TokenKind::string) fail(peek(), "literal operator templates are not supported");
+            if (peek(1).kind == TokenKind::string)
+                fail(peek(), "literal operator templates are not supported");
             decl.name = operatorName();
         } else {
             if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
@@ -581,8 +592,9 @@ Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<Tem
             auto resolved = param;
             resolved.valueType = type.typeId();
             if (!type.end()) fail(type.peek(), "unexpected template parameter type suffix");
-            if (!resolved.valueType->integral() && resolved.valueType->tag != Tag::Enum)
-                fail(param.name, "dependent template parameter requires integral type");
+            if (!resolved.valueType->integral() && !resolved.valueType->memberPointer() &&
+                resolved.valueType->tag != Tag::Enum)
+                fail(param.name, "dependent template parameter requires integral type or member pointer");
             item.arguments.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
         }
     }

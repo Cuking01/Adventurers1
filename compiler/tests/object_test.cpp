@@ -76,6 +76,8 @@ void interfaces() {
     mismatch("int f(int& p){return p;}", "extern int g(int*);");
     mismatch("struct Bid{int score,slot;}; Bid f;", "struct Bid{int slot,score;}; extern Bid g;");
     mismatch("int f[2][3];", "extern int g[3][2];");
+    mismatch("struct Bid{int score,slot;}; int Bid::*f;", "struct Bid{int slot,score;}; extern int Bid::*g;");
+    mismatch("struct Bid{int score;}; int Bid::*f;", "struct Bid{int score;}; extern const int Bid::*g;");
 }
 
 const std::string contract = "struct Bid { int slot; int score; };\n";
@@ -293,6 +295,33 @@ void staticBindings() {
     rejects([&] { advcc::link(cyclic, {"team", "decide"}); });
 }
 
+void memberPointers() {
+    auto provider = object(contract + R"(
+        int Bid::*key = &Bid::score;
+        int Bid::*select(bool score) { return score ? key : &Bid::slot; }
+    )",
+                           {"key", "select"});
+    auto caller = object(contract + R"(
+        extern int Bid::*key;
+        extern int Bid::*select(bool);
+        int decide() {
+            Bid bid{9, 42};
+            bid.*key += bid.*select(false);
+            return bid.*select(true);
+        }
+    )",
+                         {"decide"});
+    CHECK(provider.globalCells.empty() && provider.functionCells.empty());
+    const std::array modules{
+        LinkInstance{"team", &caller, {{"key", {"member", "key"}}, {"select", {"member", "select"}}}},
+        LinkInstance{"member", &provider}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance machine(buildImage(advcc::link(modules, {"team", "decide"}, level), level != 0));
+        CHECK(machine.initialize() && machine.run({}));
+        CHECK(machine.result() == 51);
+    }
+}
+
 void initializationPhases() {
     // The address and callback are visible to earlier dynamic initializers.
     // The extern declaration must not pull the definition of tail forward.
@@ -358,6 +387,7 @@ int main() {
     headerDeclarations();
     staticBindings();
     initializationPhases();
+    memberPointers();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

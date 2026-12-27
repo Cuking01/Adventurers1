@@ -122,7 +122,7 @@ class Parser {
     void specialMember(Record& owner, Flags spec);
     void friendDeclaration(Record& owner);
     Ty qualifier(const Token& name) const;
-    void member(Record& owner, Access visibility);
+    void member(Record& owner, Access visibility, std::vector<Variable*>* delayed = nullptr);
     void memberUsing(Record& owner, Access visibility);
 
     struct Decl {
@@ -138,7 +138,9 @@ class Parser {
         bool constant = false;
         Index count = 0;
         std::vector<Variable> parameters{};
+        Ty owner{};
     };
+    bool memberPointerStart(std::size_t offset = 0) const;
 
     enum class TypeUse { ordinary, expression, controlHeader, typeId };
     bool startsType(std::size_t offset = 0, TypeUse use = TypeUse::ordinary) const;

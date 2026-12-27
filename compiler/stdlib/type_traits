@@ -59,6 +59,19 @@ template<class T> struct is_reference<T&&> : true_type {};
 template<class T> struct is_pointer : false_type {};
 template<class T> struct is_pointer<T*> : true_type {};
 template<class T> struct is_pointer<T* const> : true_type {};
+template<class T> struct is_function : bool_constant<!is_const<const T>::value && !is_reference<T>::value> {};
+template<class T> struct __adv_member_info {
+    static constexpr bool member = false;
+    static constexpr bool function = false;
+};
+template<class T, class C> struct __adv_member_info<T C::*> {
+    static constexpr bool member = true;
+    static constexpr bool function = is_function<T>::value;
+};
+template<class T> struct is_member_pointer : bool_constant<__adv_member_info<remove_cv_t<T>>::member> {};
+template<class T> struct is_member_function_pointer : bool_constant<__adv_member_info<remove_cv_t<T>>::function> {};
+template<class T> struct is_member_object_pointer : bool_constant<
+    is_member_pointer<T>::value && !is_member_function_pointer<T>::value> {};
 template<class T> struct is_array : false_type {};
 template<class T, size_t N> struct is_array<T[N]> : true_type {};
 template<class T> struct is_void : bool_constant<is_same_v<remove_cv_t<T>, void>> {};
@@ -76,6 +89,10 @@ template<class T> inline constexpr bool is_lvalue_reference_v = is_lvalue_refere
 template<class T> inline constexpr bool is_rvalue_reference_v = is_rvalue_reference<T>::value;
 template<class T> inline constexpr bool is_reference_v = is_reference<T>::value;
 template<class T> inline constexpr bool is_pointer_v = is_pointer<T>::value;
+template<class T> inline constexpr bool is_function_v = is_function<T>::value;
+template<class T> inline constexpr bool is_member_pointer_v = is_member_pointer<T>::value;
+template<class T> inline constexpr bool is_member_function_pointer_v = is_member_function_pointer<T>::value;
+template<class T> inline constexpr bool is_member_object_pointer_v = is_member_object_pointer<T>::value;
 template<class T> inline constexpr bool is_array_v = is_array<T>::value;
 template<class T> inline constexpr bool is_void_v = is_void<T>::value;
 template<class T> inline constexpr bool is_integral_v = is_integral<T>::value;

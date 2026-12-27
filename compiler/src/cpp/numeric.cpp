@@ -154,7 +154,8 @@ void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word>
     if (!to->numeric()) return;
     const bool toBool = to->tag == Tag::Bool;
     const bool toDouble = to->tag == Tag::Double;
-    const bool fromPointer = from->pointer() || from->tag == Tag::Array || from->tag == Tag::Function;
+    const bool fromPointer =
+        from->memberPointer() || from->pointer() || from->tag == Tag::Array || from->tag == Tag::Function;
     if (fromPointer) {
         if (!toBool) return;
     } else if (from->tag == Tag::Double) {
@@ -214,6 +215,7 @@ Literal castConstant(Types& t, const Token& token, Literal x, Ty to) {
         (token.text == "static_cast" || token.text == "(" || token.text == "{"))
         return {to, x.bits};
     if (to == t.boolean && x.type != t.unit) return {to, truth(x)};
+    if (to->memberPointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (to->pointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (t.plain(x.type) == to) return {to, x.bits};
     if (!x.type->numeric() || !to->numeric()) fail(token, "invalid constant conversion");

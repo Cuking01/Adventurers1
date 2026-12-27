@@ -39,6 +39,15 @@ bool keyword(std::string_view s) {
 std::vector<Token> Parser::dependentValueType(const Pattern& decl) {
     if (decl.parameters.empty() || (at("typename") && peek(2).text != "::" && peek(2).text != "<")) return {};
     auto start = pos;
+    // Retain the whole M C::* type until both earlier template
+    // parameters have been bound, including a concrete M such as int.
+    if (peek().kind == TokenKind::identifier && peek(1).kind == TokenKind::identifier &&
+        peek(2).text == "::" && peek(3).text == "*") {
+        pos += 4;
+        std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
+        result.push_back({TokenKind::end, {}, peek().location});
+        return result;
+    }
     bool namedType = eat("typename");
     if (peek().kind != TokenKind::identifier || keyword(peek().text)) {
         pos = start;
@@ -97,7 +106,8 @@ Token Parser::identifier() {
 Token Parser::qualifiedName() {
     eat("::");
     auto name = at("operator") ? operatorName() : identifier();
-    while (eat("::")) {
+    while (at("::") && peek(1).text != "*") {
+        take();
         eat("template");
         if (at("operator")) {
             name.text += "::" + operatorName().text;
@@ -119,6 +129,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             ++next;
             while (peek(next).text == "(")
                 ++next;
+            if (memberPointerStart(next)) return true;
             if (!oneOf(peek(next).text, {"*", "&", "&&"})) return false;
             while (oneOf(peek(next).text, {"*", "&", "&&", "const"}))
                 ++next;
@@ -372,13 +383,22 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
                                           std::vector<TemplateArgument>* explicitArgs) {
     Depth guard(*this);
     std::vector<Layer> left, result;
-    while (at("*") || at("&") || at("&&")) {
+    while (at("*") || at("&") || at("&&") || memberPointerStart()) {
+        if (left.size() >= 128) fail(peek(), "too many pointer declarators");
+        if (!at("*") && !at("&") && !at("&&")) {
+            auto name = peek();
+            auto owner = specifier();
+            if (owner->tag != Tag::Record) fail(name, "member pointer requires a class");
+            expect("::");
+            expect("*");
+            left.push_back({Tag::MemberPointer, name, eat("const"), 0, {}, types.plain(owner)});
+            continue;
+        }
         auto op = take();
         Tag tag = op.text == "*" ? Tag::Pointer : op.text == "&" ? Tag::Reference : Tag::RReference;
         left.push_back({tag, op, tag == Tag::Pointer && eat("const")});
-        if (left.size() > 128) fail(op, "too many pointer declarators");
     }
-    if (at("(") && !(allowUnnamed && (startsType(1) || peek(1).text == ")"))) {
+    if (at("(") && !(allowUnnamed && ((startsType(1) && !memberPointerStart(1)) || peek(1).text == ")"))) {
         take();
         result = layers(name, allowUnnamed, abstract, explicitArgs);
         expect(")");
@@ -430,6 +450,11 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
             i->tag != Tag::RReference)
             fail(i->token, "invalid declarator applied to reference");
         switch (i->tag) {
+        case Tag::MemberPointer:
+            if (base->tag == Tag::Void) fail(i->token, "pointer to void member");
+            if (base->tag == Tag::Function) fail(i->token, "member function pointers are not supported");
+            base = types.qualified(types.memberPointer(i->owner, base), i->constant);
+            break;
         case Tag::Pointer:
             base = types.qualified(types.pointer(base), i->constant);
             break;
@@ -551,7 +576,8 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (function(std::move(d), spec, owner)) return nullptr;
         } else {
             if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
-            if (d.type->undeduced() && d.type->tag != Tag::Auto && !d.type->reference() && !d.type->pointer())
+            if (d.type->undeduced() && d.type->tag != Tag::Auto && !d.type->reference() &&
+                !d.type->pointer() && !d.type->memberPointer())
                 fail(d.name, "unsupported auto declarator");
             if (spec.immediate) fail(d.name, "consteval requires a function");
             if (spec.staticInit && (spec.constant || (!globalScope && !spec.internal)))

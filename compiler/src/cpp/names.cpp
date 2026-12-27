@@ -14,6 +14,11 @@ std::set<std::string> Unit::associated(const std::string& name, std::vector<Ty> 
         auto type = types.back();
         types.pop_back();
         if (!type || !visited.insert(type).second) continue;
+        if (type->memberPointer()) {
+            types.push_back(memberClass(type));
+            types.push_back(type->sub);
+            continue;
+        }
         if (type->pointer() || type->reference() || type->tag == Tag::Array || type->tag == Tag::Function) {
             types.push_back(type->sub);
             types.insert(types.end(), type->parameters.begin(), type->parameters.end());

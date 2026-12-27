@@ -54,13 +54,24 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
             result.grade = Grade::promotion;
         return result;
     }
-    if (to == t.boolean && from->pointer()) {
+    if (to == t.boolean && (from->pointer() || from->memberPointer())) {
         result.grade = Grade::pointerBool;
         return result;
     }
-    if (!to->pointer()) return {};
+    if (!to->pointer() && !to->memberPointer()) return {};
     if (from == t.null || arg.nullConstant) {
         result.target = t.null; // no preference among unrelated null pointer conversions
+        return result;
+    }
+    if (to->memberPointer()) {
+        if (!from->memberPointer() || t.plain(from->sub) != t.plain(to->sub) ||
+            (readOnly(from->sub) && !readOnly(to->sub)))
+            return {};
+        result.addsConst |= readOnly(to->sub) && !readOnly(from->sub);
+        if (from->name == to->name)
+            result.grade = Grade::exact;
+        else if (!unit.base(unit.memberClass(to), unit.memberClass(from)))
+            return {};
         return result;
     }
     if (from->tag == Tag::Record && to->sub->tag == Tag::Function && unit.record(from).lambda &&
@@ -119,6 +130,13 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
         return a.addsConst ? 1 : -1;
     if (a.grade == Grade::conversion) {
         Ty first = a.target, second = b.target;
+        if (first->memberPointer() && second->memberPointer() && first->name != second->name) {
+            // Member pointers convert from a base to a derived class, so
+            // the less derived of two viable destinations is nearer.
+            auto x = unit.memberClass(first), y = unit.memberClass(second);
+            if (unit.base(x, y)) return 1;
+            if (unit.base(y, x)) return -1;
+        }
         if (first->pointer() && second->pointer()) {
             first = first->sub;
             second = second->sub;

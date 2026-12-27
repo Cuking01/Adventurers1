@@ -63,7 +63,7 @@ Value Generator::asBool(Value value, const Token& at, bool flip) {
         Id eq = op(Op::FEQ, ir::Type::mask, {x.id, constant(0, t.real)});
         return comparison(eq, !flip);
     }
-    if (!x.type->integral() && !x.type->pointer() && x.type != t.null)
+    if (!x.type->integral() && !x.type->pointer() && !x.type->memberPointer() && x.type != t.null)
         fail(at, "cannot use '" + describe(x.type) + "' as a condition");
     return comparison(op(flip ? Op::EQ : Op::NE, ir::Type::mask, {x.id, constant(0, t.integer)}));
 }
@@ -101,6 +101,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         if (code == Op::MOV && wordType(x.type) == wordType(to)) return {to, x.id};
         return {to, op(code, to, {x.id})};
     }
+    if (to->memberPointer()) return convertMember(x, to, at, explicitCast);
     if (to->pointer()) {
         if (x.type == t.null) return {to, x.id};
         if (x.type->pointer()) {

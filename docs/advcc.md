@@ -133,3 +133,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，按方言的整数范围与 binary64 精度检查列表初始化窄化，统一局部声明的常量和类型查询记录。独立 28 项 CTest 与 713 个三档程序通过。78 个 GCC 与 Clang UBSan 对照含 20 个脚本头用例，两套原生编译器和三档 advcc 均拒绝 30 个窄化反例。另检查 3968 组整数的精确表示边界。见 docs/advcc-initialization.md。
 - 2026-12-28，b9b96e3 的两套 Linux 构建用 GCC、Clang 和 UBSan 交叉验证 883 个程序，含 184 个生成用例，246 个另用脚本头。三档优化映像逐字节一致。Clang 的原生标准库没有可用的 expected，相关程序由 GCC 原生头和两套脚本头覆盖。
 - 2026-12-28，增加函数内 goto 与标签，覆盖逆向跳转析构、循环与分支作用域、未执行的常量求值分支和非法跳转诊断。独立 28 项 CTest 与 735 个三档程序通过，82 个双编译器重点对照，另有 24 个 GCC 与 Clang 均拒绝的非法程序。见 docs/advcc-goto.md。
+- 2026-12-28，修正泛型 Lambda 中条件表达式对标签和捕获的误判。新增数据成员指针、模板非类型实参、跨模块签名与 invoke、mem_fn、apply 支持。独立 28 项 CTest、750 个三档程序通过。56 个 GCC 与 Clang UBSan 专项对照中 45 个另用脚本头，另有 20 个双方均拒绝的反例。见 docs/advcc-functional.md。

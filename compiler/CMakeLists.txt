@@ -57,6 +57,7 @@ add_library(advcc_cpp STATIC
     src/cpp/inheritance.cpp
     src/cpp/lambda.cpp
     src/cpp/lifetime.cpp
+    src/cpp/member_pointer.cpp
     src/cpp/lists.cpp
     src/cpp/names.cpp
     src/cpp/numeric.cpp

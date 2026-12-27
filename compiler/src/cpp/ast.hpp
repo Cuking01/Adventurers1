@@ -17,6 +17,10 @@ using ir::Op;
 using ir::Word;
 using Signed = std::int64_t;
 
+// A cast from Derived::* to a non-first Base::* can produce a negative
+// offset. Bias by the full object-size range so -1 cannot collide with null.
+inline constexpr Word memberBias = Word{1} << 32;
+
 // Types are interned for one translation unit. CV qualifiers belong to a
 // specific declarator layer: const T* and T* const have different trees.
 enum class Tag {
@@ -30,6 +34,7 @@ enum class Tag {
     Auto,
     Query,
     Pointer,
+    MemberPointer,
     Reference,
     RReference,
     Array,
@@ -69,6 +74,7 @@ struct Type {
     }
     bool numeric() const { return integral() || tag == Tag::Double; }
     bool pointer() const { return tag == Tag::Pointer; }
+    bool memberPointer() const { return tag == Tag::MemberPointer; }
     bool object() const { return tag == Tag::Record || tag == Tag::Array; }
 };
 
@@ -87,6 +93,7 @@ class Types {
     Ty deduced = get({Tag::Auto});
     Ty exact = get({Tag::Auto, nullptr, false, 0, "decltype(auto)"});
     Ty pointer(Ty to) { return get({Tag::Pointer, to}); }
+    Ty memberPointer(Ty owner, Ty to) { return get({Tag::MemberPointer, to, false, 0, owner->name}); }
     Ty reference(Ty to, bool rv = false);
     Ty qualified(Ty type, bool readOnly = true);
     Ty plain(Ty type) { return qualified(type, false); }
@@ -460,6 +467,12 @@ struct Unit {
 
     Index cells(Ty type, const Location& where) const;
     std::optional<Base> base(Ty derived, Ty target) const;
+    Ty memberClass(Ty member) const { return records.at(member->name).type; }
+    std::optional<Literal> memberAddress(E name, const Function* active, Ty context);
+    Ty commonMember(Ty a, Ty b, const Token& at);
+    Word memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, const Function* active,
+                          Ty context);
+    Base memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context) const;
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;

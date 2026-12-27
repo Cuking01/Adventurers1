@@ -3,9 +3,30 @@
 #include <utility>
 
 namespace std {
+template<class F, class T>
+constexpr decltype(auto) __adv_project(F member, T&& target) {
+    if constexpr (is_pointer_v<remove_cvref_t<T>>) return (target->*member);
+    else return (std::__adv_unwrap(std::forward<T>(target)).*member);
+}
+
 template<class F, class... Args>
 constexpr decltype(auto) invoke(F&& fn, Args&&... args) {
-    return std::forward<F>(fn)(std::forward<Args>(args)...);
+    if constexpr (is_member_object_pointer_v<remove_cvref_t<F>>)
+        return std::__adv_project(fn, std::forward<Args>(args)...);
+    else return std::forward<F>(fn)(std::forward<Args>(args)...);
+}
+
+template<class M>
+struct __adv_member_fn {
+    M member;
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const {
+        return std::invoke(member, std::forward<Args>(args)...);
+    }
+};
+template<class T, class C>
+constexpr auto mem_fn(T C::*member) {
+    return __adv_member_fn<T C::*>{member};
 }
 
 template<class T>

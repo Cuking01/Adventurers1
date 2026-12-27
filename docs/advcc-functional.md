@@ -50,13 +50,39 @@ int main() {
 
 逻辑仿函数的实参在进入调用前已经求值。有短路需求时直接写 `&&` 或 `||`。比较不同对象地址时，排序结果不适合作为跨平台的决策依据。
 
+## 用数据成员选择字段
+
+```cpp
+#include <functional>
+
+struct State { int hp, mp; };
+template<auto Field> int read(const State& s) { return s.*Field; }
+
+int main() {
+    State s{70, 24};
+    int State::*field = &State::mp;
+    std::invoke(field, std::ref(s)) -= 6;
+    auto hp = std::mem_fn(&State::hp);
+    return hp(&s) + read<&State::mp>(s);
+}
+```
+
+返回 88。字段本身可以是数组、记录或指针。直接用 `object.*field`、`pointer->*field`，或通过 `std::invoke`、`std::mem_fn`、`std::apply` 访问。调用辅助函数接受对象、原生指针和引用包装器。`<type_traits>` 可用 `is_member_pointer`、`is_member_object_pointer`、`is_member_function_pointer` 和 `is_function` 及对应的 `_v`。不支持把自定义智能指针当作调用目标。
+
+- 取址时检查访问权。普通字段通过 `&C::name` 取得，引用成员不允许取成员指针。继承的字段以声明它的类为准。基类成员指针可转换到具有可访问且无歧义基类的派生类，逆向需显式转换。只能把转换结果应用到实际具有该成员的对象。
+- 成员指针支持零初始化、判空、相等比较、条件表达式和常量求值。取字段前需要排除空值。常量求值会诊断解引用空值，运行期和普通指针一样由脚本保证有效性。
+- 数据成员指针在 VM 占一个单元。0 表示空，其他值表示字段的单元偏移加 2 的 32 次方。逆向转换可能生成负偏移，偏移 -1 也必须能与空值区分。类内依赖字段地址的静态常量等布局完成后再求值。
+- 模块接口同时检查所属记录布局和字段类型。偏移不需要全局地址重定位。跨模块的记录仍受模块接口限制。
+
+对应回归在 compiler/tests/corpus/member_pointers 和 compiler/tests/object_test.cpp。
+
 ## 范围与验证
 
-这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function`、成员指针调用和 `std::bind`。未实现完整的约束及条件异常规范。`not_fn` 将内部对象按左值调用，支持可写和只读两种调用方式。
+这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function`、非静态成员函数指针和 `std::bind`。未实现完整的约束及条件异常规范。`not_fn` 将内部对象按左值调用，支持可写和只读两种调用方式。
 
 `compiler/tests/corpus/functional` 包含 C++17 正例和由 `compiler/tests/cli.py` 启用的负例，覆盖临时对象、只读写入、重载取址和引用重绑。
 
 ```sh
-python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite tuple --cxx g++ --cxx clang++ --check-headers --ubsan
+python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite tuple --suite member_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
 python3 compiler/tests/cli.py --advcc build/advcc/advcc
 ```

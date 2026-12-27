@@ -10,6 +10,13 @@ Value Generator::binary(const Token& token, Value a, Value b) {
     if (a.type->tag == Tag::Enum && a.type == b.type &&
         (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">="))
         a.type = b.type = a.type->sub;
+    if (a.type->memberPointer() || b.type->memberPointer()) {
+        if (s != "==" && s != "!=") fail(token, "invalid data member pointer operands");
+        auto type = unit.commonMember(a.type, b.type, token);
+        auto x = convert(a, type, token);
+        auto y = convert(b, type, token);
+        return comparison(op(s == "==" ? Op::EQ : Op::NE, ir::Type::mask, {x.id, y.id}));
+    }
     if (a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null) {
         if (s == "+" && a.type->integral()) std::swap(a, b);
         if (a.type->pointer() && (s == "+" || s == "-") && b.type->integral()) {
@@ -141,6 +148,8 @@ Value Generator::conditional(E e, Value destination) {
         if (a.type != b.type) {
             if (a.type->numeric() && b.type->numeric())
                 type = common(t, a.type, b.type);
+            else if (a.type->memberPointer() || b.type->memberPointer())
+                type = unit.commonMember(a.type, b.type, at);
             else if (a.type->pointer() || b.type->pointer())
                 type = commonPointer(unit, a.type, b.type, at);
         }
@@ -159,6 +168,10 @@ Value Generator::conditional(E e, Value destination) {
 
 Value Generator::unary(E e) {
     const auto& at = e->token;
+    if (at.text == "&") {
+        if (auto m = unit.memberAddress(e->args.front(), active, inDefaultMember ? self.type : staticContext))
+            return {m->type, constant(m->bits, m->type)};
+    }
     auto v = eval(e->args.front());
     if (v.type->tag == Tag::Record) {
         std::vector<Value> rest;
@@ -285,6 +298,7 @@ Value Generator::evaluate(E e) {
     case Form::conditional:
         return conditional(e);
     case Form::binary: {
+        if (s == ".*" || s == "->*") return memberAccess(e);
         if (s == ",") {
             discard(args[0]);
             return eval(args[1]);

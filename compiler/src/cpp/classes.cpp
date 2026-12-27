@@ -6,6 +6,35 @@
 
 namespace advcc::cpp {
 
+namespace {
+void staticConstant(Unit& unit, Ty owner, Variable& v) {
+    if (v.type->object() || v.type->tag == Tag::Auto) {
+        prepareConstantObject(unit, v);
+        unit.staticMembers.at(v.name.text).type = v.type;
+    } else if (v.init) {
+        auto x = evaluateConstant(unit, v.init, owner, nullptr, v.type);
+        unit.constants[v.name.text] = castConstant(unit.types, v.name, x, v.type);
+    }
+}
+
+// Member offsets depend on all the base subobjects and even virtual
+// functions declared later in this class. Never freeze a provisional offset.
+bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed) {
+    if (!init) return false;
+    if (init->form == Form::unary && init->token.text == "&" && init->args.front()->form == Form::name &&
+        init->args.front()->token.text.starts_with(owner->name + "::"))
+        return true;
+    if (init->form == Form::name) {
+        for (auto p : delayed)
+            if (init->token.text == p->name.text || owner->name + "::" + init->token.text == p->name.text)
+                return true;
+    }
+    for (auto arg : init->args)
+        if (needsLayout(arg, owner, delayed)) return true;
+    return false;
+}
+} // namespace
+
 Token Parser::operatorName() {
     auto name = expect("operator");
     if (peek().kind == TokenKind::string) {
@@ -83,6 +112,7 @@ void Parser::record(Ty enclosing) {
     expect("{");
     Scope classScope(*this, type);
     auto outerInstance = std::exchange(instance, nullptr);
+    std::vector<Variable*> delayed;
     auto visibility = initial;
     while (!eat("}")) {
         if (end()) fail(name, "unterminated class");
@@ -124,10 +154,12 @@ void Parser::record(Ty enclosing) {
         if (abbreviatedTemplate())
             templateDeclaration(&owner, visibility, true);
         else
-            member(owner, visibility);
+            member(owner, visibility, &delayed);
     }
     instance = outerInstance;
     unit.layout(owner);
+    for (auto v : delayed)
+        staticConstant(unit, type, *v);
     expect(";");
 }
 
@@ -315,7 +347,7 @@ void Parser::specialMember(Record& owner, Flags spec) {
     }
 }
 
-void Parser::member(Record& owner, Access visibility) {
+void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* delayed) {
     auto spec = flags();
     spec.access = visibility;
     if (at("~") || (at(owner.name.text) && peek(1).text == "(") || (at("operator") && startsType(1)))
@@ -342,14 +374,14 @@ void Parser::member(Record& owner, Access visibility) {
                 fail(d.name, "duplicate static data member");
             unit.names.insert(d.name.text);
             if (!definition) continue;
-            if (spec.constant && (v.type->object() || deduceConstant)) {
-                prepareConstantObject(unit, v);
-                unit.staticMembers.at(d.name.text).type = v.type;
-            } else if (spec.constant && v.init) {
-                auto x = evaluateConstant(unit, v.init, owner.type, nullptr, v.type);
-                unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
+            auto& stored = unit.globals.emplace_back(std::move(v));
+            if (spec.constant) {
+                if (delayed && ((d.type->memberPointer() && d.type->name == owner.type->name) ||
+                                needsLayout(stored.init, owner.type, *delayed)))
+                    delayed->push_back(&stored);
+                else
+                    staticConstant(unit, owner.type, stored);
             }
-            unit.globals.push_back(std::move(v));
         } else {
             if (std::ranges::any_of(owner.fields,
                                     [&](auto& item) { return item.var.name.text == d.name.text; }))

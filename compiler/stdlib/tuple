@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <utility>
 
 namespace std {
@@ -194,7 +195,7 @@ constexpr Result make_from_tuple(T&& entries) {
 
 template<class F, class T, size_t... I>
 constexpr decltype(auto) __adv_apply(F&& f, [[maybe_unused]] T&& entries, index_sequence<I...>) {
-    return std::forward<F>(f)(std::get<I>(std::forward<T>(entries))...);
+    return std::invoke(std::forward<F>(f), std::get<I>(std::forward<T>(entries))...);
 }
 template<class F, class T>
 constexpr decltype(auto) apply(F&& f, T&& entries) {

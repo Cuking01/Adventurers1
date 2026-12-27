@@ -33,6 +33,7 @@ ir::Type wordType(Ty type) {
         return ir::Type::unit;
     case Tag::Double:
         return ir::Type::f64;
+    case Tag::MemberPointer:
     case Tag::UInt:
         return ir::Type::u64;
     case Tag::Bool:
@@ -61,7 +62,7 @@ std::string describe(Ty type) {
     if (type->readOnly) {
         auto t = *type;
         t.readOnly = false;
-        if (type->pointer()) return describe(&t) + " const";
+        if (type->pointer() || type->memberPointer()) return describe(&t) + " const";
         return "const " + describe(&t);
     }
     switch (type->tag) {
@@ -83,6 +84,8 @@ std::string describe(Ty type) {
         return "decltype(...)";
     case Auto:
         return type->name.empty() ? "auto" : type->name;
+    case MemberPointer:
+        return describe(type->sub) + " " + type->name + "::*";
     case Pointer:
         return describe(type->sub) + "*";
     case Reference:
