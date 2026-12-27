@@ -270,6 +270,12 @@ Value Generator::evaluate(E e) {
         if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
             auto rhs = s == "=" && functionName(args[1]) ? read(contextual(args[1], typeOf(args[0])), at)
                                                          : rvalue(args[1]);
+            // Built-in assignment evaluates the right operand, including a
+            // potentially stateful conversion, before evaluating the left.
+            if (s == "=" && rhs.type->tag == Tag::Record) {
+                auto target = typeOf(args[0]);
+                if (!target->object()) rhs = convert(rhs, target, at);
+            }
             auto lhs = eval(args[0]);
             if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
             if (s != "=") {

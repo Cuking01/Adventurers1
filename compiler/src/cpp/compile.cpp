@@ -7,7 +7,8 @@ namespace {
 std::optional<Literal> staticValue(Unit& unit, const Variable& v, Ty context) {
     if (v.type->object() || v.type->reference() || !v.init) return std::nullopt;
     try {
-        return castConstant(unit.types, v.name, evaluateConstant(unit, v.init, context), v.type);
+        return castConstant(unit.types, v.name, evaluateConstant(unit, v.init, context, nullptr, v.type),
+                            v.type);
     } catch (const Error&) {
         if (v.flags.constant) throw;
         return std::nullopt;

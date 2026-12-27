@@ -23,7 +23,7 @@ bool Generator::staticArray(Index index, Ty type, E init, const Token& at) {
     std::vector<Word> image(unit.cells(type, at.location));
     auto fill = [&](auto& visit, Ty ty, E value, Index offset) -> bool {
         if (ty->tag != Tag::Array) {
-            image[offset] = castConstant(t, at, evaluateConstant(unit, value), ty).bits;
+            image[offset] = castConstant(t, at, evaluateConstant(unit, value, nullptr, nullptr, ty), ty).bits;
             return true;
         }
         if (auto literal = characterInitializer(t, ty, value)) {

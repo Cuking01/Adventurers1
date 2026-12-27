@@ -241,6 +241,84 @@ void constantValues() {
            "non-constant global");
 }
 
+void constantConversions() {
+    // Conversion is part of evaluating the argument. It can mutate the
+    // object before the following argument, for constructors as for calls.
+    check(R"cpp(
+        struct Count {
+            int n;
+            constexpr operator int() { return ++n; }
+        };
+        struct Pair {
+            int n;
+            constexpr Pair(int a, int b) : n(10 * a + b) {}
+        };
+        constexpr int take(int a, int b) { return 10 * a + b; }
+        constexpr int run() {
+            Count c{1};
+            int first = take(c, ++c.n);
+            Pair pair(c, ++c.n);
+            return first * 100 + pair.n;
+        }
+        constexpr int answer = run();
+        static_assert(answer == 2345);
+        int main(){return run();}
+    )cpp",
+          2345);
+    check(R"cpp(
+        struct Box { int n; constexpr operator int&(){ return n; } };
+        constexpr int read(int& n){return n;}
+        constexpr int n = read(Box{4});
+        int main(){return n;}
+    )cpp",
+          4);
+    reject("struct A{operator int() const{return 1;}}; constexpr int n=A{}; int main(){}",
+           "requires a constexpr definition");
+    reject("struct A{constexpr explicit operator bool() const{return true;}}; constexpr bool b=A{}; int "
+           "main(){}",
+           "no matching conversion");
+    reject("struct A{constexpr operator int() const=delete;}; constexpr int n=A{}; int main(){}",
+           "requires a constexpr definition");
+    reject("class A{constexpr operator int() const{return 2;}}; constexpr int n=A{}; int main(){}",
+           "inaccessible member function");
+    reject(R"cpp(
+        struct A {
+            constexpr operator int() const{return 2;}
+            constexpr operator double() const{return 1.;}
+        };
+        constexpr int n=A{}+1;
+        int main(){}
+    )cpp",
+           "ambiguous conversion");
+    reject(R"cpp(
+        struct A {int n; constexpr operator int(){return ++n;}};
+        constexpr A a{3};
+        constexpr int n=a;
+        int main(){}
+    )cpp",
+           "no matching conversion");
+    reject(R"cpp(
+        struct A {constexpr operator int&() const{int value=4;return value;}};
+        constexpr int n=A{};
+        int main(){}
+    )cpp",
+           "dangling constexpr conversion reference");
+    reject(R"cpp(
+        struct A {int n; constexpr operator int&(){return n;}};
+        constexpr int run(){int& x=A{2}; return x;}
+        constexpr int n=run();
+        int main(){}
+    )cpp",
+           "dangling constexpr conversion reference");
+    reject(R"cpp(
+        struct A {int n;constexpr operator int()const{return n;}};
+        struct B : A {};
+        constexpr int n=B{};
+        int main(){}
+    )cpp",
+           "unsupported constexpr class");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -301,6 +379,7 @@ int main() {
     conditions();
     captures();
     constantValues();
+    constantConversions();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

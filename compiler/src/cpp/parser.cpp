@@ -412,7 +412,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 fail(d.name, "constexpr requires an initializer");
             if (spec.staticInit && v.init) {
                 if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
-                (void)evaluateConstant(unit, v.init);
+                (void)evaluateConstant(unit, v.init, nullptr, nullptr, v.type);
             }
             if (spec.constant && !v.type->reference()) {
                 if (!globalScope) {
@@ -424,7 +424,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 if (v.type->object() || v.type->tag == Tag::Auto) {
                     prepareConstantObject(unit, v);
                 } else if (v.init) {
-                    auto x = evaluateConstant(unit, v.init);
+                    auto x = evaluateConstant(unit, v.init, nullptr, nullptr, v.type);
                     unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
                 }
             }

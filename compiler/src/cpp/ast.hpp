@@ -369,7 +369,8 @@ struct Unit {
 }
 
 Literal literal(Types& types, const Token& token);
-Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr);
+Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr,
+                         Ty target = nullptr, bool allowExplicit = false);
 void prepareConstantObject(Unit& unit, Variable& variable);
 void parse(Unit& unit, std::vector<Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);

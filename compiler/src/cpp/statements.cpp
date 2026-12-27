@@ -116,6 +116,7 @@ void Generator::switchStatement(S s) {
         endExpression();
     }
     auto input = rvalue(s->expr);
+    if (input.type->tag == Tag::Record) input = read(scalarConversion(input, nullptr, s->token), s->token);
     endExpression();
     if (!input.type->integral() && input.type->tag != Tag::Enum)
         fail(s->token, "expected integral switch condition");
@@ -183,9 +184,10 @@ void Generator::emit(S s) {
                     const auto type = scopes.back().at(var.name.text).type;
                     if (type->readOnly && type->integral() && !var.type->reference())
                         return castConstant(t, var.name,
-                                            evaluateConstant(unit, var.init, s->classContext, active), type);
+                                            evaluateConstant(unit, var.init, s->classContext, active, type),
+                                            type);
                 }
-                return evaluateConstant(unit, s->expr, s->classContext, active);
+                return evaluateConstant(unit, s->expr, s->classContext, active, t.boolean, true);
             };
             bool yes = castConstant(t, s->token, decision(), t.boolean).bits;
             if (yes)
@@ -250,7 +252,9 @@ void Generator::emit(S s) {
         go(continues.back().block);
         break;
     case Stmt::assertion:
-        if (!castConstant(t, s->token, evaluateConstant(unit, s->expr, s->classContext, active), t.boolean)
+        if (!castConstant(t, s->token,
+                          evaluateConstant(unit, s->expr, s->classContext, active, t.boolean, true),
+                          t.boolean)
                  .bits)
             fail(s->token,
                  "static assertion failed" + (s->update ? ": " + s->update->token.text : std::string{}));

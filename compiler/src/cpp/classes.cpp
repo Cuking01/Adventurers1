@@ -253,7 +253,7 @@ void Parser::member(Record& owner, Access visibility) {
                 prepareConstantObject(unit, v);
                 unit.staticMembers.at(d.name.text).type = v.type;
             } else if (spec.constant && v.init) {
-                auto x = evaluateConstant(unit, v.init, owner.type);
+                auto x = evaluateConstant(unit, v.init, owner.type, nullptr, v.type);
                 unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
             }
             unit.globals.push_back(std::move(v));

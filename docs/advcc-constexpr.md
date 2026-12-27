@@ -33,18 +33,44 @@ int main() { return total(1); }
 - `constexpr auto` 可以从记录、函数调用和标量推导类型。类内的 `static constexpr auto` 同样支持。普通函数内的 `auto` 按值创建独立对象，`auto&` 引用现有对象。
 - 常量记录或表格按只读数据保存。值参数可以拿到可修改的副本，引用参数仍遵守原对象的 const 限定。
 
+## 转换运算符
+
+记录可以提供 constexpr 或 consteval 转换运算符。下面的对象在条件中检查是否仍有余额，在需要数量时返回原值。
+
+~~~cpp
+struct Budget {
+    int left;
+    constexpr explicit operator bool() const { return left > 0; }
+    constexpr explicit operator int() const { return left; }
+};
+
+constexpr Budget pool{3};
+static_assert(pool);
+static_assert(!Budget{0});
+constexpr int amount = static_cast<int>(pool);
+int main() { return pool ? amount : 0; }
+~~~
+
+标量初始化、赋值、传参和返回值按目标类型选取转换函数。显式转换和直接初始化允许匹配目标的 explicit 运算符。static_assert、if constexpr、普通分支、循环条件、条件运算符以及 `!`、`&&`、`||` 支持 explicit operator bool。写成 `constexpr bool ready = pool;` 时发生隐式转换，上例会报告没有匹配的转换函数。
+
+内建算术需要唯一的隐式转换。遇到同时提供 int 和 double 的类型，可以先用 static_cast 选择一个。未执行的短路分支与 sizeof 的操作数不会调用转换函数。
+
+转换可以返回标量左值引用。绑定局部变量后，对该引用的修改会写回对应字段。求值器会拒绝指向转换函数局部变量的返回引用，也会拒绝用临时接收对象的字段引用初始化一个存活更久的局部引用。可以把这种临时引用直接传给同一表达式中的函数。
+
+支持 `std::is_same<int, int>{}` 这类空标记对象从基类继承转换函数。继承链须为公有单继承，各层为空且没有构造函数、析构函数或虚函数。
+
 ## 参数与复制
 
 advcc 从左到右计算实参。假设 `box.n` 起初是 3，`bump(box)` 会将它增加到 4。在 `score(box, bump(box))` 中，第一个形参若为 `Box`，看到的是 3。若为 `const Box&`，进入函数时看到的是 4。为兼容原生 C++ 编译器，建议先完成修改，再单独调用评分函数。
 
-求值器在重载选择前保留实参的地址。若后续实参可能改变记录，还会保存当前内容。确定形参类型后，按值传递取保存的值，按引用传递取原地址。同类型的完整临时对象可以直接作为结果或参数，因此 `return Token{n}` 和 `read(makeToken())` 可以用于禁止复制和移动的 Token。
+求值器在重载选择前保留实参的地址。若后续实参可能改变记录，还会保存当前内容。确定形参类型后，按值传递取保存的值，按引用传递取原地址。若某个实参可能需要用户定义的转换，求值器会先查询后续实参的类型，以便在求值下一个实参前执行本次转换。同类型的完整临时对象可以直接作为结果或参数，因此 `return Token{n}` 和 `read(makeToken())` 可以用于禁止复制和移动的 Token。
 
 必须实际复制时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制与公开、以 const 引用接参的常规 `= default` 复制。对自定义或删除的复制、移动操作、可能竞争复制的成员模板，求值器会保守报错。若嵌套字段有此类限制，外层对象的复制同样受限。
 
 ## 边界与诊断
 
-常量求值暂不支持一般指针运算、返回引用、动态分配、执行闭包，以及涉及继承、虚函数、析构、mutable 字段、指针或引用字段的记录。重载的下标运算符也暂不支持，编译期查表时可以用内建数组。记录赋值只支持丢弃结果的场景。不要依赖用户定义的隐式类型转换，可以显式构造目标类型。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持一般指针运算、动态分配、执行闭包、一般函数返回引用，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。重载的下标运算符也暂不支持，编译期查表时可以用内建数组。记录赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换和引用等诊断。
