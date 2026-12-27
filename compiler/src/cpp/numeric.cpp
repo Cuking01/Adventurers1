@@ -77,6 +77,25 @@ Ty common(Types& t, Ty a, Ty b) {
     return t.integer;
 }
 
+Ty commonPointer(Unit& unit, Ty a, Ty b, const Token& at) {
+    auto& t = unit.types;
+    if (!a->pointer()) return b->pointer() ? t.plain(b) : t.null;
+    if (!b->pointer() || a == b) return t.plain(a);
+    auto x = t.plain(a->sub), y = t.plain(b->sub);
+    Ty target{};
+    if (x == y)
+        target = x;
+    else if ((x == t.unit || y == t.unit) && x->tag != Tag::Function && y->tag != Tag::Function)
+        target = t.unit;
+    else if (unit.base(x, y))
+        target = y;
+    else if (unit.base(y, x))
+        target = x;
+    else
+        fail(at, "incompatible pointer types '" + describe(a) + "' and '" + describe(b) + "'");
+    return t.pointer(t.qualified(target, a->sub->readOnly || b->sub->readOnly));
+}
+
 Arithmetic arithmetic(Types& t, const Token& token, Ty a, Ty b) {
     const auto& op = token.text;
     if (a->tag == Tag::Enum && t.plain(a) == t.plain(b) &&

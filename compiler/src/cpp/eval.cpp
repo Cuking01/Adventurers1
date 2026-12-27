@@ -26,8 +26,11 @@ Value Generator::binary(const Token& token, Value a, Value b) {
             return {t.integer, delta};
         }
         if (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">=") {
-            if (a.type != t.null && !a.type->pointer()) a = convert(a, b.type, token);
-            if (b.type != t.null && !b.type->pointer()) b = convert(b, a.type, token);
+            // A derived pointer can require a nonzero adjustment even for
+            // equality. Apply the same null-preserving conversions as ?:.
+            auto type = commonPointer(unit, a.type, b.type, token);
+            a = convert(a, type, token);
+            b = convert(b, type, token);
             auto plan = arithmetic(t, token, t.natural, t.natural);
             if (plan.swap) std::swap(a, b);
             return comparison(op(plan.op, ir::Type::mask, {a.id, b.id}));
@@ -138,13 +141,15 @@ Value Generator::conditional(E e, Value destination) {
         if (a.type != b.type) {
             if (a.type->numeric() && b.type->numeric())
                 type = common(t, a.type, b.type);
-            else if (b.type->pointer() && (a.type == t.null || b.type->sub->readOnly))
-                type = b.type;
+            else if (a.type->pointer() || b.type->pointer())
+                type = commonPointer(unit, a.type, b.type, at);
         }
         block = left;
         a = convert(a, type, at);
+        left = block;
         block = right;
         b = convert(b, type, at);
+        right = block;
     }
     f.jump(left, join, {a.id});
     f.jump(right, join, {b.id});

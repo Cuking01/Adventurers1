@@ -18,8 +18,7 @@ struct Arithmetic {
 
 // __adv_bit_cast(To{}, value) uses an empty construction as a type tag.
 // Neither path evaluates the tag or performs a numeric conversion.
-template<class Read>
-auto bitCastOperand(Types& types, E call, Read read) {
+template <class Read> auto bitCastOperand(Types& types, E call, Read read) {
     const auto& at = call->args.front()->token;
     if (call->args.size() != 3 || call->args[1]->form != Form::construct || !call->args[1]->args.empty())
         fail(at, "expected __adv_bit_cast(To{}, value)");
@@ -35,6 +34,8 @@ auto bitCastOperand(Types& types, E call, Read read) {
 }
 
 Ty common(Types& types, Ty a, Ty b);
+// Operand conversions still check null constants and access to the chosen base.
+Ty commonPointer(Unit& unit, Ty a, Ty b, const Token& at);
 Arithmetic arithmetic(Types& types, const Token& token, Ty a, Ty b);
 Op numericCast(Ty from, Ty to);
 std::optional<Literal> intrinsicConstant(Types& types, std::string_view name);

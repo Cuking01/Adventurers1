@@ -30,6 +30,11 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int main(){int i; double d; return &i==&d;}", "incompatible pointer types"},
+    {"struct A{};class B:A{};int main(){A a;B b;return &b==&a;}", "inaccessible base"},
+    {"struct A{};struct B:A{};struct C:A{};struct D:B,C{};int main(){D d;A a;auto p=true?&d:&a;}",
+     "ambiguous base"},
+    {"struct A{};struct D:A{};int main(){const D d{};A a;A* p=false?&d:&a;}", "cannot convert"},
     {"class C{template<class T> using Secret=T;};int main(){C::Secret<int> v=0;return v;}",
      "inaccessible member type template"},
     {"class C{template<class T> struct Secret{T n;};};int main(){C::Secret<int> v{4};return v.n;}",
