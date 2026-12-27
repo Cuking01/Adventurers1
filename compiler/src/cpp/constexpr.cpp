@@ -2198,7 +2198,7 @@ std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) 
                 *prior = &fn;
         }
     }
-    if (group.empty() && !generic) return {};
+    if (group.empty() && !generic && !unit.importingClass(name)) return {};
     return selectCallback(
         unit, source, expected ? expected->sub : nullptr, std::move(group), frame.active, frame.context(),
         [&](Function& fn) { return addressResult(fn); }, substituting);
@@ -2403,7 +2403,8 @@ void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
 Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self, const Frame& frame) {
     Token name = callee->token;
     if (callee->form == Form::member) name.text = callee->member;
-    if (!self.type) {
+    auto owner = !self.type && callee->form == Form::name ? unit.importingClass(name.text) : nullptr;
+    if (!self.type && !owner) {
         if (callee->form == Form::member) mismatch(name, "unknown class member '" + name.text + "'");
         auto group = freeFunctions(name, args, callee);
         if (substituting && group.empty() && args.empty() && !callee->templateId() &&
@@ -2413,17 +2414,20 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     }
 
     if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
-    auto& record = unit.record(self.type);
+    auto& record = unit.record(owner ? owner : self.type);
     if (record.usingMethods.contains(name.text)) {
         std::vector<ArgumentType> types;
         for (auto& arg : args)
             types.push_back(argumentType(arg));
-        auto [fn, base] = chooseImported(unit, {self.type, self.category == Category::lvalue}, name, types,
+        auto lookup = owner ? owner : self.type;
+        auto [fn, base] = chooseImported(unit, {lookup, self.category == Category::lvalue}, name, types,
                                          callee->templateId(), {}, substituting);
+        if (owner && fn->method()) mismatch(name, "expected an object for member call");
         // Check the using-declaration in its own class, then invoke on the
         // selected subobject even if the original base method is protected.
-        if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
+        if (!unit.accessible(lookup, base.access, frame.active, frame.context()))
             mismatch(name, "inaccessible member function");
+        if (!fn->method()) return {fn, {}, true};
         if (base.type != record.type)
             self = baseView(self, t.qualified(base.type, readOnly(self.type)), base.offset, name);
         return {fn, self, true};

@@ -340,10 +340,10 @@ E Parser::primary() {
             return member;
         }
         if (type->tag == Tag::Record && eat("::")) {
-            eat("template");
-            auto member = qualifiedName();
+            bool templateKeyword = eat("template");
+            auto member = qualifiedName(&templateKeyword);
             member.text = resolveName(type->name + "::" + member.text);
-            return nameExpression(member);
+            return nameExpression(member, false, templateKeyword);
         }
         if ((type->undeduced() && !type->deducedClass()) || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
@@ -362,7 +362,7 @@ E Parser::primary() {
     fail(token, "expected an expression, got '" + token.text + "'");
 }
 
-E Parser::nameExpression(Token name, bool global) {
+E Parser::nameExpression(Token name, bool global, bool templateKeyword) {
     auto value = unit.make(Form::name, std::move(name));
     for (auto scope = names.rbegin(); !global && scope != names.rend(); ++scope) {
         if (auto it = scope->locals.find(value->token.text); it != scope->locals.end()) {
@@ -370,8 +370,12 @@ E Parser::nameExpression(Token name, bool global) {
             break;
         }
     }
+    // Parse the explicitly disambiguated template-id even if this
+    // substitution finds a non-template. The operand can then fail
+    // substitution instead of parsing '<' as a comparison.
     if (!value->local && at("<") &&
-        (unit.functionTemplates.contains(value->token.text) ||
+        ((templateKeyword && !unit.variableTemplates.contains(value->token.text)) ||
+         unit.hasFunctionTemplate(value->token.text) ||
          ((unit.memberTemplateNames.contains(value->token.text) ||
            unit.adlNames.contains(value->token.text)) &&
           memberArguments()))) {

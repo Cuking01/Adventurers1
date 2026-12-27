@@ -207,3 +207,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，新增 compiler/examples/lineup/lineup.advlink，复用一个单英雄策略源码五次，通过普通回调表收集提案、按紧急程度和队伍优先级仲裁。33 项 CTest、1164 个三档程序通过，CLI 覆盖全部 32 种占位组合与重载。见 docs/advcc-modules.md。
 - 2026-12-28，依赖类型的字段、静态成员和方法地址探测按可见性、继承路径、重载和删除规则替换失败，类外定义的友元保留访问权。33 项 CTest、1169 个三档程序和 96 组 GCC、Clang 地址探测通过。见 docs/advcc-sfinae.md。
 - 2026-12-28，团队差分加入五人动态占位样例。共享资源队伍与五人提案队伍各连续决定 128 次，GCC、Clang UBSan 的单文件和多文件结果与 advcc 三档单文件、内存链接和 ADVM 重载一致。见 docs/advcc-modules.md。
+- 2026-12-28，静态成员经 using 引入后，限定调用与取址按引入处检查访问权限，保留原函数身份。探测显式成员模板时能排除普通函数。33 项独立测试、1171 个三档程序、Linux 全仓 42 项测试通过。额外 64 组探测中，56 组原生编译器共同接受并同判，这 56 组均匹配。见 docs/advcc-sfinae.md。

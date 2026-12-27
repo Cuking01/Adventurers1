@@ -56,6 +56,7 @@ struct MemberChoice {
     Function* fn;
     Base receiver; // subobject offset and access through the using-declaration
 };
+std::vector<ArgumentType> callbackArguments(Ty signature);
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
                                            const std::vector<TemplateArgument>* explicitArgs, bool deduce);

@@ -260,6 +260,26 @@ Id Generator::adjustPointer(Id pointer, Word delta) {
     return op(Op::SEL, ir::Type::pointer, {pointer, adjusted, pointer});
 }
 
+// A qualified using-declaration names an overload set in the importing
+// class. Its functions retain their original identity and storage.
+Ty Unit::importingClass(const std::string& name) const {
+    auto split = name.rfind("::");
+    if (split == std::string::npos) return {};
+    auto it = records.find(name.substr(0, split));
+    if (it == records.end() || !it->second.usingMethods.contains(name.substr(split + 2))) return {};
+    return it->second.type;
+}
+
+bool Unit::hasFunctionTemplate(const std::string& name) const {
+    if (functionTemplates.contains(name)) return true;
+    auto owner = importingClass(name);
+    if (!owner) return false;
+    auto key = name.substr(owner->name.size() + 2);
+    const auto& groups = record(owner).usingMethods.at(key);
+    return std::ranges::any_of(groups,
+                               [&](auto from) { return hasFunctionTemplate(from.type->name + "::" + key); });
+}
+
 // Static declarations need no unique base subobject. A mixed overload set
 // or a pending template can still select an instance method.
 bool Unit::staticMember(Ty owner, std::string_view name, bool method) const {

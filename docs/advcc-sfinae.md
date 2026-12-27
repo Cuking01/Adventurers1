@@ -35,6 +35,10 @@ int main() { return points(Skill{}) + points(3); }
 
 基类的访问权限和名字遮蔽在原始路径上检查。友元函数在类外定义时仍持有它的访问权限，其他函数不会因此获得权限。对象表达式取址 `&obj.read` 可以指向数据或静态函数，不能用来取得实例方法的成员指针。正例和反例见 compiler/tests/corpus/sfinae/address.cpp、address_methods.cpp、address_static.cpp、address_imports.cpp 和 compiler/tests/corpus/members/static_friend.cpp。
 
+当派生类用 `using Base::read` 引入静态成员时，`Derived::read(x)` 与按目标函数指针类型选取 `&Derived::read` 都使用派生类可见的重载集合。访问级别取自引入声明，函数地址仍属于原定义。若只选到实例方法，调用必须提供对象。
+
+`decltype(&T::template read<int>)` 会按显式模板实参解析。若实际类型只有一个普通函数，探测失败并继续考虑其他候选。回归用例在 compiler/tests/corpus/sfinae/static_imports.cpp 和 compiler/tests/corpus/sfinae/qualified_template.cpp。GCC 13 与 Clang 18 对私有继承后重新公开的静态方法模板取址判断不同，脚本遵循重新公开的访问级别，双宿主对照使用公开继承。
+
 ## 隐式转换
 
 模板在不求值的调用表达式中先选择最佳重载，再检查用于初始化参数的转换。已删除的最佳匹配会让探测失败，其他较差的候选不会接替。数据指针、成员指针和记录引用的基类路径必须可访问且唯一。复制或移动记录时也会检查特殊成员和子对象，按值传入同类型纯右值时保留强制消除复制的语义。无捕获 Lambda 转换到函数指针时必须匹配参数列表和返回类型。

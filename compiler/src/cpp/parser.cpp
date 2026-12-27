@@ -96,12 +96,13 @@ Token Parser::identifier() {
     if (peek().kind != TokenKind::identifier || keyword(peek().text)) fail(peek(), "expected an identifier");
     return take();
 }
-Token Parser::qualifiedName() {
+Token Parser::qualifiedName(bool* templateKeyword) {
     bool absolute = eat("::");
     auto name = at("operator") ? operatorName() : identifier();
     while (at("::") && peek(1).text != "*") {
         take();
-        eat("template");
+        bool disambiguator = eat("template");
+        if (templateKeyword) *templateKeyword = disambiguator;
         if (at("operator")) {
             name.text += "::" + operatorName().text;
             break;

@@ -635,6 +635,8 @@ struct Unit {
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;
+    Ty importingClass(const std::string& name) const;
+    bool hasFunctionTemplate(const std::string& name) const;
     bool staticMember(Ty owner, std::string_view name, bool method) const;
     std::optional<Base> memberPath(Ty type, std::string_view name, bool method, const Function* active,
                                    Ty context, const std::function<void()>& charge = {});

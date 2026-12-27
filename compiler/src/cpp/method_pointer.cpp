@@ -55,11 +55,7 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
         rejectOperand(substituting, at, "inaccessible base class");
     auto token = at;
     token.text = name;
-    std::vector<ArgumentType> actual;
-    if (expected) {
-        for (auto p : expected->sub->parameters)
-            actual.push_back({p->reference() ? p->sub : p, p->tag == Tag::Reference});
-    }
+    auto actual = callbackArguments(expected ? expected->sub : nullptr);
     auto choices = memberCandidates(unit, path->type, token, actual, source->templateId(), bool(expected));
     struct Candidate {
         Function* symbol;
@@ -88,9 +84,8 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
         if (!expected || expected->sub == signature) viable.push_back({syntax, signature, subobject.access});
     }
     if (!found) return {};
-    if (!expected &&
-        (std::ranges::any_of(choices, [](auto& item) { return !item.fn->method(); }) ||
-         (!source->templateId() && unit.functionTemplates.contains(path->type->name + "::" + name))))
+    if (!expected && (std::ranges::any_of(choices, [](auto& item) { return !item.fn->method(); }) ||
+                      (!source->templateId() && unit.hasFunctionTemplate(path->type->name + "::" + name))))
         rejectOperand(substituting, at, "ambiguous member function address");
     if (viable.empty()) rejectOperand(substituting, at, "no matching member function address");
     auto better = [&](const auto& a, const auto& b) {

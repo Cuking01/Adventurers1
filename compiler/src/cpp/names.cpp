@@ -226,7 +226,9 @@ std::string Parser::resolveName(const std::string& name, LookupSet* functions, b
                 auto key = suffix.substr(2);
                 auto active = enclosingFunction();
                 auto path = unit.memberPath(type, key, !staticData, active, enclosingClass());
-                if (path && path->offset != none && unit.staticMember(path->type, key, !staticData) &&
+                if (path && path->offset != none &&
+                    (unit.staticMember(path->type, key, !staticData) ||
+                     unit.record(path->type).usingMethods.contains(key)) &&
                     unit.accessibleBase(type, *path, active, enclosingClass()))
                     base = path->type;
                 else
@@ -454,14 +456,15 @@ Token Parser::referenceName(LookupSet* functions) {
 
 E Parser::identifierExpression() {
     bool absolute = at("::");
-    auto name = qualifiedName();
+    bool templateKeyword = false;
+    auto name = qualifiedName(&templateKeyword);
     auto spelling = name.text;
     bool qualified = absolute || spelling.contains("::");
     LookupSet paths;
     name.text = resolveName(name.text, &paths, absolute);
     bool renamed = !qualified && name.text != spelling && !unit.records.contains(parent(name.text));
     bool global = qualified && !name.text.contains("::");
-    auto expression = nameExpression(name, global);
+    auto expression = nameExpression(name, global, templateKeyword);
     if (!expression->local && expression->token.text == name.text && (renamed || global || !paths.empty())) {
         if (paths.empty()) paths.emplace(name.text, nullptr);
         expression->lookup =

@@ -287,22 +287,22 @@ std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token&
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
                            Value destination, CallMode mode,
                            const std::vector<TemplateArgument>* explicitArgs, E delayedReceiver) {
-    if (receiver.type && !unit.record(receiver.type).usingMethods.empty()) {
+    if (auto owner = unit.importingClass(name.text)) {
         auto member = name;
-        member.text.erase(0, receiver.type->name.size() + 2);
-        if (unit.record(receiver.type).usingMethods.contains(member.text)) {
-            std::vector<Value> shapes;
-            for (auto e : expressions)
-                shapes.push_back(callShape(e));
-            auto [target, subobject] = importedTarget(receiver, member, shapes, explicitArgs);
-            std::vector<Value> args;
-            if (target.syntax->method())
-                args.push_back({t.pointer(t.qualified(subobject.type, receiver.type->readOnly)), none});
-            arguments(args, expressions, target.syntax->type);
-            if (delayedReceiver) receiver = resolve(eval(delayedReceiver), member, true);
-            if (target.syntax->method()) args.front().id = adjust(receiver, subobject, name).id;
-            return invokeSelected(target, name, std::move(args), destination, mode == CallMode::dynamic);
-        }
+        member.text.erase(0, owner->name.size() + 2);
+        std::vector<Value> shapes;
+        for (auto e : expressions)
+            shapes.push_back(callShape(e));
+        auto lookup = receiver.type ? receiver : Value{owner, none, true};
+        auto [target, subobject] = importedTarget(lookup, member, shapes, explicitArgs);
+        if (!receiver.type && target.syntax->method()) fail(name, "expected an object for member call");
+        std::vector<Value> args;
+        if (target.syntax->method())
+            args.push_back({t.pointer(t.qualified(subobject.type, receiver.type->readOnly)), none});
+        arguments(args, expressions, target.syntax->type);
+        if (delayedReceiver) receiver = resolve(eval(delayedReceiver), member, true);
+        if (target.syntax->method()) args.front().id = adjust(receiver, subobject, name).id;
+        return invokeSelected(target, name, std::move(args), destination, mode == CallMode::dynamic);
     }
     std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
@@ -562,6 +562,9 @@ Value Generator::call(E e, Value destination) {
     } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
         name.text = active->owner->name + "::" + name.text;
     }
+    if (named && !base.type && unit.importingClass(name.text))
+        return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,
+                         callee->templateId());
     if (named && !base.type &&
         (callee->lookup || unit.adlNames.contains(name.text) ||
          (callee->explicitTemplate && callee->arguments.empty())) &&

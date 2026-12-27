@@ -275,7 +275,7 @@ Value Generator::evaluate(E e) {
     case Form::deleteArray:
         return release(e);
     case Form::name:
-        if ((e->templateId() ||
+        if ((e->templateId() || unit.importingClass(s) ||
              (e->lookup && (e->lookup->ordinary.size() > 1 || e->lookup->ordinary.begin()->second))) &&
             functionName(e))
             return callbackAddress(e, nullptr);

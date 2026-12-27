@@ -152,7 +152,7 @@ class Parser {
     bool eat(std::string_view text);
     Token expect(std::string_view text);
     Token identifier();
-    Token qualifiedName();
+    Token qualifiedName(bool* templateKeyword = nullptr);
     Token operatorName();
     Ty conversionType();
     Access access(Access fallback);
@@ -214,7 +214,7 @@ class Parser {
     E typeTrait();
     E cookedLiteral(Token value, std::string suffix);
     void requireOperand(E operand, const Token& op);
-    E nameExpression(Token name, bool global = false);
+    E nameExpression(Token name, bool global = false, bool templateKeyword = false);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);
     S statement(bool blockItem = false);
