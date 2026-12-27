@@ -36,10 +36,10 @@ void Parser::record() {
     Depth guard(*this);
     const auto initial = take().text == "class" ? Access::private_ : Access::public_;
     auto name = identifier();
-    auto type = types.get({Tag::Record, nullptr, false, 0, name.text});
-    if (auto [it, added] = unit.aliases.emplace(name.text, type); !added && it->second != type)
+    auto type = types.get({Tag::Record, nullptr, false, 0, space + name.text});
+    if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
-    auto& owner = unit.records.try_emplace(name.text, name, type).first->second;
+    auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
     if (eat(";")) return;
     if (owner.size) fail(name, "class redefinition");
     owner.final_ = eat("final");
@@ -114,7 +114,7 @@ void Parser::member(Record& owner, Access visibility) {
             if (function(std::move(d), spec, &owner)) return;
             continue;
         }
-        if (d.type->tag == Tag::Void || d.type->tag == Tag::Auto) fail(d.name, "invalid member type");
+        if (d.type->tag == Tag::Void || d.type->undeduced()) fail(d.name, "invalid member type");
         if (spec.virtual_ || spec.explicit_) fail(d.name, "invalid data member specifier");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
@@ -147,6 +147,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (result != types.deduced) fail(d.name, "trailing return type requires auto");
         result = typeId();
     }
+    if (result->undeduced() && result->tag != Tag::Auto) fail(d.name, "unsupported auto return declarator");
     if (owner) {
         if (!spec.internal) {
             Token self = d.name;
@@ -185,9 +186,13 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             fail(peek(), "expected default or delete");
         return false;
     }
+    Scope parameters(*this);
+    for (auto& p : fn.parameters)
+        names.back().locals.insert(p.name.text);
     if (special == Special::constructor && eat(":")) {
         do {
             auto member = qualifiedName();
+            if (auto base = findType(member.text); base && base->tag == Tag::Record) member.text = base->name;
             if (!at("(") && !at("{")) fail(member, "expected member initializer");
             if (std::ranges::any_of(fn.members, [&](auto& m) { return m.first.text == member.text; }))
                 fail(member, "duplicate member initializer");

@@ -113,6 +113,8 @@ E Parser::primary() {
     }
     if (startsType()) {
         auto type = specifier();
+        if (type->undeduced() || type->tag == Tag::Function || type->reference())
+            fail(token, "invalid construction type");
         auto open = take();
         if (open.text != "(" && open.text != "{") fail(open, "expected initializer after type");
         return unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
@@ -121,7 +123,7 @@ E Parser::primary() {
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());
     if (at("this")) return unit.make(Form::name, take());
-    if (token.kind == TokenKind::identifier || at("::")) return unit.make(Form::name, qualifiedName());
+    if (token.kind == TokenKind::identifier || at("::")) return unit.make(Form::name, referenceName());
     fail(token, "expected an expression, got '" + token.text + "'");
 }
 
@@ -157,6 +159,7 @@ S Parser::simple() {
 }
 
 S Parser::compound() {
+    Scope scope(*this);
     auto s = unit.make(Stmt::block, expect("{"));
     while (!eat("}")) {
         if (end()) fail(s->token, "unterminated block");
@@ -183,6 +186,10 @@ S Parser::statement() {
     auto token = peek();
     if (at("{")) return compound();
     if (at("static_assert")) return assertion();
+    if (at("using") || at("typedef")) {
+        alias(true);
+        return unit.make(Stmt::expression, token);
+    }
     if (eat("return")) {
         auto s = unit.make(Stmt::ret, token);
         if (!at(";")) s->expr = expr();
@@ -201,6 +208,7 @@ S Parser::statement() {
         return s;
     }
     if (eat("if") || eat("switch")) {
+        Scope scope(*this);
         auto s = unit.make(token.text == "if" ? Stmt::test : Stmt::switch_, token);
         expect("(");
         if (startsDeclaration()) s->init = declarations(false);
@@ -216,6 +224,7 @@ S Parser::statement() {
         return s;
     }
     if (eat("while") || eat("for")) {
+        Scope scope(*this);
         auto s = unit.make(Stmt::loop, token);
         expect("(");
         if (token.text == "for") {

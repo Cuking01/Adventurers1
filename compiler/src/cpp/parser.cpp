@@ -75,7 +75,7 @@ bool Parser::startsType(std::size_t offset) const {
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
-    return unit.aliases.contains(name);
+    return findType(name) != nullptr;
 }
 
 bool Parser::startsDeclaration() const {
@@ -114,9 +114,8 @@ Ty Parser::specifier() {
     } else {
         if (at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
-        const auto it = unit.aliases.find(name.text);
-        if (it == unit.aliases.end()) fail(name, "unknown type '" + name.text + "'");
-        type = it->second;
+        type = findType(name.text);
+        if (!type) fail(name, "unknown type '" + name.text + "'");
     }
     if (eat("const")) {
         if (isConst) fail(peek(), "duplicate const qualifier");
@@ -126,7 +125,10 @@ Ty Parser::specifier() {
 }
 
 Ty Parser::typeId() {
-    return declarator(specifier(), true, true).type;
+    auto token = peek();
+    auto type = declarator(specifier(), true, true).type;
+    if (type->undeduced()) fail(token, "auto is not valid in this type-id");
+    return type;
 }
 
 Flags Parser::flags() {
@@ -168,6 +170,7 @@ std::vector<Variable> Parser::parameters() {
         if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
         if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
         if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
+        if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
         E init = eat("=") ? expr(2) : nullptr;
         args.push_back({std::move(d.name), d.type, init});
     } while (eat(","));
@@ -261,24 +264,6 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract) {
     return d;
 }
 
-void Parser::alias() {
-    Token name;
-    Ty type;
-    if (eat("using")) {
-        name = identifier();
-        expect("=");
-        type = typeId();
-    } else {
-        expect("typedef");
-        auto d = declarator(specifier());
-        name = d.name;
-        type = d.type;
-    }
-    auto [it, inserted] = unit.aliases.emplace(name.text, type);
-    if (!inserted && it->second != type) fail(name, "type alias redefinition");
-    expect(";");
-}
-
 E Parser::initializer() {
     if (eat("=")) return expr(2);
     if (at("{") || at("(")) {
@@ -296,6 +281,11 @@ S Parser::declarations(bool globalScope) {
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     do {
         auto d = declarator(base);
+        if (globalScope) {
+            d.name.text = space + d.name.text;
+            unit.names.insert(d.name.text);
+        } else
+            names.back().locals.insert(d.name.text);
         if (d.type->tag == Tag::Function) {
             if (!globalScope) fail(d.name, "function declaration in block scope");
             Record* owner = nullptr;
@@ -308,6 +298,9 @@ S Parser::declarations(bool globalScope) {
             if (function(std::move(d), spec, owner)) return nullptr;
         } else {
             if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
+            if (d.type->undeduced() && d.type->tag != Tag::Auto &&
+                (globalScope || !d.type->reference() || d.type->sub->tag != Tag::Auto || spec.internal))
+                fail(d.name, "unsupported auto declarator");
             if (spec.constant) d.type = types.qualified(d.type);
             Variable v{d.name, d.type, initializer(), spec};
             if (globalScope) {
@@ -328,6 +321,10 @@ S Parser::declarations(bool globalScope) {
 void Parser::global() {
     if (eat(";")) return;
     if (at("using") || at("typedef")) return alias();
+    if (at("namespace")) return namespaceBlock();
+    if (at("enum") && (peek(1).text == "class" || peek(1).text == "struct" || peek(1).text == "{" ||
+                       peek(2).text == "{" || peek(2).text == ":"))
+        return enumeration();
     if ((at("struct") || at("class")) && oneOf(peek(2).text, {"{", ":", "final", ";"})) return record();
     if (at("static_assert")) {
         unit.assertions.push_back(assertion());

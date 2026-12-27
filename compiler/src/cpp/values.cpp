@@ -65,6 +65,11 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     Value x = read(value, at);
     if (x.type == to || (to->tag == Tag::Record && t.plain(x.type) == to)) return x;
     if (auto b = unit.base(x.type, to)) return adjust(x, *b, at);
+    if (explicitCast && x.type->tag == Tag::Enum) x.type = x.type->sub;
+    if (explicitCast && to->tag == Tag::Enum && x.type->integral()) {
+        auto bits = convert(x, to->sub, at);
+        return {to, bits.id};
+    }
     if (to == t.boolean) return asBool(x, at);
     if (x.type->numeric() && to->numeric()) {
         Op code = numericCast(x.type, to);

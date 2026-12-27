@@ -4,6 +4,9 @@ namespace advcc::cpp {
 
 Value Generator::binary(const Token& token, Value a, Value b) {
     const auto& s = token.text;
+    if (a.type->tag == Tag::Enum && a.type == b.type &&
+        (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">="))
+        a.type = b.type = a.type->sub;
     if (a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null) {
         if (s == "+" && a.type->integral()) std::swap(a, b);
         if (a.type->pointer() && (s == "+" || s == "-") && b.type->integral()) {
@@ -237,6 +240,7 @@ Value Generator::evaluate(E e) {
         return convert(eval(args[0]), e->type, at, true);
     case Form::construct:
         if (e->type->object()) return materialize(e->type, e, at);
+        if (e->type == t.unit && args.empty()) return {t.unit, none};
         if (args.empty()) return {e->type, constant(0, e->type)};
         if (args.size() == 1) return convert(eval(args[0]), e->type, at, true);
         fail(at, "too many arguments to scalar conversion");

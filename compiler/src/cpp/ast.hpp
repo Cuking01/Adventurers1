@@ -46,9 +46,15 @@ struct Type {
     std::vector<Ty> parameters{};
     auto operator<=>(const Type&) const = default;
 
+    bool undeduced() const {
+        for (auto part = this; part; part = part->sub)
+            if (part->tag == Tag::Auto) return true;
+        return false;
+    }
     bool reference() const { return tag == Tag::Reference || tag == Tag::RReference; }
     bool integral() const {
-        return tag == Tag::Int || tag == Tag::UInt || tag == Tag::Bool || tag == Tag::Char;
+        return tag == Tag::Int || tag == Tag::UInt || tag == Tag::Bool || tag == Tag::Char ||
+               (tag == Tag::Enum && !count);
     }
     bool numeric() const { return integral() || tag == Tag::Double; }
     bool pointer() const { return tag == Tag::Pointer; }
@@ -214,6 +220,8 @@ struct Unit {
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }
 
+    std::set<std::string> names;
+    std::set<std::string> namespaces;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
 

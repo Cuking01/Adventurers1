@@ -69,7 +69,7 @@ void Generator::switchStatement(S s) {
     // Lower the body first to discover labels. The dispatch will enter at
     // a label, but the preceding body can still fall through into it.
     block = f.addBlock();
-    switches.emplace_back();
+    switches.emplace_back(scopes.size());
     breaks.push_back({after, scopes.size()});
     scoped(s->body.front());
     breaks.pop_back();
@@ -139,6 +139,8 @@ void Generator::emit(S s) {
     case Stmt::case_: {
         if (switches.empty()) fail(s->token, "case or default outside switch");
         auto& labels = switches.back();
+        for (auto i = labels.level; i < scopes.size(); ++i)
+            if (!scopes[i].empty()) fail(s->token, "jump to case crosses a declaration");
         auto target = f.addBlock();
         if (s->expr) {
             auto value = evaluateConstant(unit, s->expr);

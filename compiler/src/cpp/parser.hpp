@@ -9,6 +9,25 @@ class Parser {
     std::vector<Token> tokens;
     std::size_t pos{};
     std::size_t depth{};
+    struct Names {
+        std::unordered_map<std::string, Ty> aliases;
+        std::unordered_map<std::string, std::string> imports;
+        std::vector<std::string> usingSpaces;
+        std::set<std::string> locals;
+    };
+    std::string space;
+    std::vector<Names> names{1};
+    struct Scope {
+        Parser& parser;
+        explicit Scope(Parser& p) : parser(p) { p.names.emplace_back(); }
+        ~Scope() { parser.names.pop_back(); }
+    };
+    bool known(const std::string& name) const;
+    std::string resolveName(const std::string& name) const;
+    Ty findType(const std::string& name) const;
+    Token referenceName();
+    void enumeration();
+    void namespaceBlock();
     struct Depth {
         Parser& parser;
         explicit Depth(Parser& p) : parser(p) {
@@ -54,7 +73,7 @@ class Parser {
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
     std::vector<Variable> parameters();
-    void alias();
+    void alias(bool local = false);
     S declarations(bool global);
     void global();
     E initializer();

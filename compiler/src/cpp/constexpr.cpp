@@ -50,9 +50,7 @@ class Evaluator {
         ~Step() { --evaluator.depth; }
     };
 
-    bool truth(const Token& at, Literal x) const {
-        return castConstant(t, at, x, t.boolean).bits != 0;
-    }
+    bool truth(const Token& at, Literal x) const { return castConstant(t, at, x, t.boolean).bits != 0; }
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
     Literal modify(E e, Frame& frame);
@@ -147,8 +145,10 @@ const Function& Evaluator::select(const Token& name, const std::vector<Literal>&
             bestCost = cost;
             ambiguous = false;
         } else if (cost == bestCost) {
-            if (best->type != fn.type) ambiguous = true;
-            else if (fn.body) best = &fn;
+            if (best->type != fn.type)
+                ambiguous = true;
+            else if (fn.body)
+                best = &fn;
         }
     }
     if (!best || ambiguous)
@@ -216,7 +216,7 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         break;
     case Form::construct:
     case Form::convert:
-        if (e->args.size() <= 1 && e->type->numeric()) {
+        if (e->args.size() <= 1 && (e->type->numeric() || e->type->tag == Tag::Enum)) {
             if (!execute) return {t.plain(e->type), 0};
             return castConstant(t, at, e->args.empty() ? Literal{t.integer, 0} : arg(0), e->type);
         }
@@ -345,13 +345,16 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
     auto start = items.size(), fallback = items.size();
     for (auto i = std::size_t{}; i < items.size(); ++i) {
         for (auto s = items[i]; s->kind == Stmt::case_; s = s->body.front()) {
-            if (!s->expr) fallback = i;
-            else if (run(s->expr).bits == key.bits) start = i;
+            if (!s->expr)
+                fallback = i;
+            else if (run(s->expr).bits == key.bits)
+                start = i;
         }
     }
     for (auto i = start == items.size() ? fallback : start; i < items.size(); ++i) {
         auto s = items[i];
-        while (s->kind == Stmt::case_) s = s->body.front();
+        while (s->kind == Stmt::case_)
+            s = s->body.front();
         auto flow = statement(s, frame);
         if (flow == Flow::stop) break;
         if (flow != Flow::normal) return flow;

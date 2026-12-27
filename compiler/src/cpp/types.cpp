@@ -38,8 +38,9 @@ ir::Type wordType(Ty type) {
     case Tag::Bool:
     case Tag::Char:
     case Tag::Int:
-    case Tag::Enum:
         return ir::Type::i64;
+    case Tag::Enum:
+        return wordType(type->sub);
     case Tag::Pointer:
     case Tag::Reference:
     case Tag::RReference:

@@ -240,6 +240,19 @@ Value Generator::call(E e, Value destination) {
     auto local = [&](const auto& scope) { return scope.contains(name.text); };
     Value base{};
     bool named = callee->form == Form::name && (inDefaultMember || std::ranges::none_of(scopes, local));
+    if (named && name.text.starts_with("__adv_")) {
+        if (e->args.size() != 2) fail(name, "expected a single numeric operand");
+        Id x = convert(eval(e->args[1]), t.real, name).id;
+        if (name.text == "__adv_sqrt") return {t.real, op(Op::FSQRT, t.real, {x})};
+        if (name.text == "__adv_fabs") return {t.real, op(Op::FABS, t.real, {x})};
+        // FTEST has one bit per IEEE category, both signs included.
+        Word categories = 0;
+        if (name.text == "__adv_isnan") categories = 0x300;
+        if (name.text == "__adv_isinf") categories = 0x081;
+        if (name.text == "__adv_isfinite") categories = 0x07e;
+        if (!categories) fail(name, "unknown compiler intrinsic");
+        return comparison(op(Op::FTEST, ir::Type::mask, {x, constant(categories, t.natural)}));
+    }
     if (callee->form == Form::member) {
         base = object(callee);
         name.text = callee->member;

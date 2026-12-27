@@ -76,6 +76,7 @@ class Generator {
     void prologue();
     void epilogue();
     struct Switch {
+        std::size_t level;
         Id fallback = none;
         std::map<Word, Id> cases;
     };

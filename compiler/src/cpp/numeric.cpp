@@ -114,6 +114,8 @@ Literal literal(Types& types, const Token& token) {
 }
 
 Ty common(Types& t, Ty a, Ty b) {
+    if (a->tag == Tag::Enum) a = a->sub;
+    if (b->tag == Tag::Enum) b = b->sub;
     if (a->tag == Tag::Double || b->tag == Tag::Double) return t.real;
     if (a->tag == Tag::UInt || b->tag == Tag::UInt) return t.natural;
     return t.integer;
@@ -121,6 +123,9 @@ Ty common(Types& t, Ty a, Ty b) {
 
 Arithmetic arithmetic(Types& t, const Token& token, Ty a, Ty b) {
     const auto& op = token.text;
+    if (a->tag == Tag::Enum && t.plain(a) == t.plain(b) &&
+        (op == "==" || op == "!=" || op == "<" || op == ">" || op == ">=" || op == "<="))
+        a = b = a->sub;
     if (!a->numeric() || !b->numeric()) fail(token, "operator '" + op + "' requires arithmetic operands");
     auto type = common(t, a, b);
     bool real = type == t.real;
@@ -151,6 +156,8 @@ Arithmetic arithmetic(Types& t, const Token& token, Ty a, Ty b) {
 }
 
 Op numericCast(Ty from, Ty to) {
+    if (from->tag == Tag::Enum) from = from->sub;
+    if (to->tag == Tag::Enum) to = to->sub;
     if (from->tag == Tag::Double && to->tag != Tag::Double) return to->tag == Tag::UInt ? Op::F2U : Op::F2I;
     if (from->tag != Tag::Double && to->tag == Tag::Double) return from->tag == Tag::UInt ? Op::U2F : Op::I2F;
     return Op::MOV;
@@ -158,6 +165,16 @@ Op numericCast(Ty from, Ty to) {
 
 Literal castConstant(Types& t, const Token& token, Literal x, Ty to) {
     to = t.plain(to);
+    if (x.type->tag == Tag::Enum && x.type->count && t.plain(x.type) != to) {
+        const auto& op = token.text;
+        if (op != "static_cast" && op != "(" && op != "{" && op != "==" && op != "!=" && op != "<" &&
+            op != ">" && op != ">=" && op != "<=")
+            fail(token, "scoped enum needs explicit conversion");
+        x.type = x.type->sub;
+    }
+    if (to->tag == Tag::Enum && x.type->integral() &&
+        (token.text == "static_cast" || token.text == "(" || token.text == "{"))
+        return {to, x.bits};
     if (to == t.boolean && x.type != t.unit) return {to, truth(x)};
     if (to->pointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (t.plain(x.type) == to) return {to, x.bits};
