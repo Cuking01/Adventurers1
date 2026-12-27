@@ -181,6 +181,13 @@ ArgumentType argumentType(const Argument& arg) {
             !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits, arg.elements};
 }
 
+void saveObject(Unit& unit, const Token& name, ConstantObject image) {
+    if (unit.constantCells + image.cells.size() > 1'000'000) fail(name, "excessive constant object storage");
+    unit.constantCells += image.cells.size();
+    if (!unit.constantObjects.emplace(name.text, std::move(image)).second)
+        fail(name, "redefinition of constexpr object");
+}
+
 class Evaluator {
     Unit& unit;
     Types& t;
@@ -197,6 +204,9 @@ class Evaluator {
                     value.type->dataPointer() && value.bits ? Borrow::pointer : Borrow::none};
         }
     };
+    // Only a directly initialized static list extends its backing array
+    // beyond this evaluation. A returned view of a temporary stays invalid.
+    Index staticList = none;
     std::vector<Cell> cells;
     std::unordered_map<E, ConstantObject> strings;
     std::unordered_map<std::string, Literal> integralGlobals;
@@ -250,6 +260,8 @@ class Evaluator {
     Place namedStorage(const Variable& var);
     Place global(const std::string& name, Frame& frame, const Token& at, bool execute);
     ConstantPointer freeze(Index slot, Word handle, const Token& at);
+    ConstantObject freezeObject(Place dest, const Token& at);
+    Ty listDeduction(Ty type, E init, Frame& frame);
     Cell frozenCell(const Place& source, Index index, const Token& at);
     Index thaw(const ConstantPointer& address, const Token& at);
     Ty bound(const Variable& var, Ty type = nullptr);
@@ -1386,8 +1398,23 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
             // Only the variable which initializes the backing array extends
             // its lifetime. A copied view or a call parameter never owns it.
             if (dest.lifetime != none && lives[dest.lifetime].bound) own(frame, array);
-            for (Index i = 0; i < size; ++i)
-                initialize(element(array, i, at), init->args[i], frame, at);
+            const bool persistent = staticList == dest.first;
+            const bool nested = persistent && listElement(unit, type);
+            for (Index i = 0; i < size; ++i) {
+                auto item = element(array, i, at);
+                if (nested) staticList = item.first;
+                initialize(item, init->args[i], frame, at);
+            }
+            if (persistent) {
+                staticList = none;
+                // Use the same static storage and relocation machinery as a
+                // named constexpr array, including code and nested pointers.
+                auto name = at;
+                name.text = "$list" + std::to_string(unit.uniqueName++);
+                saveObject(unit, name, freezeObject(array, at));
+                unit.globals.push_back({name, array.type, nullptr, {.constant = true, .internal = true}});
+                array = immutable(name.text);
+            }
             cells[dest.first] = Cell::scalar(pointer(array, at, true, true));
         }
         return;
@@ -1560,13 +1587,23 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
     cells[dest.first] = Cell::scalar(value);
 }
 
+Ty Evaluator::listDeduction(Ty type, E init, Frame& frame) {
+    if (type->tag != Tag::Auto || !init) return type;
+    if (init->form == Form::list && init->copyList)
+        return t.qualified(deducedListType(unit, init, [&](E e) { return argument(e, frame, false).type(); }),
+                           type->readOnly);
+    if (init->form == Form::construct && listElement(unit, init->type))
+        return t.qualified(init->type, type->readOnly);
+    return type;
+}
+
 ConstantObject Evaluator::object(Variable& var, const Function* active, Ty context) {
     Frame frame;
     frame.active = active;
     frame.staticContext = context;
     if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
         frame.staticContext = it->second.owner;
-    var.type = bound(var);
+    var.type = listDeduction(bound(var), var.init, frame);
     if (!var.init && var.type->tag != Tag::Record && !var.flags.staticInit)
         fail(var.name, "constexpr object requires an initializer");
     bool zero = false;
@@ -1596,22 +1633,26 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
             dest = byValue(var.type, value, var.name);
     } else {
         dest = storage(var.type, var.name);
+        if ((!var.local || var.flags.internal) && !var.type->reference() && listElement(unit, var.type))
+            staticList = dest.first;
         initialize(dest, var.init, frame, var.name, zero);
         if (var.flags.staticInit && var.type->tag == Tag::Reference)
             cells[dest.first].borrow = Borrow::pointer;
     }
-    ConstantObject result{var.type, {}};
-    auto count = unit.cells(var.type, var.name.location);
+    return freezeObject(dest, var.name);
+}
+
+ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
+    ConstantObject result{dest.type, {}};
+    auto count = unit.cells(dest.type, at.location);
     result.cells.reserve(count);
     for (Index i = 0; i < count; ++i) {
         const auto& cell = cells[dest.first + i];
-        if (cell.borrow == Borrow::capture)
-            fail(var.name, "reference capture cannot escape constant evaluation");
-        if (cell.borrow == Borrow::element)
-            fail(var.name, "reference element cannot escape constant evaluation");
-        if (!cell.initialized) fail(var.name, "uninitialized element in constexpr object");
+        if (cell.borrow == Borrow::capture) fail(at, "reference capture cannot escape constant evaluation");
+        if (cell.borrow == Borrow::element) fail(at, "reference element cannot escape constant evaluation");
+        if (!cell.initialized) fail(at, "uninitialized element in constexpr object");
         if (cell.borrow == Borrow::pointer) {
-            result.pointers.push_back(freeze(i, cell.bits, var.name));
+            result.pointers.push_back(freeze(i, cell.bits, at));
             result.cells.push_back(0); // never store an evaluator cursor in the image
         } else
             result.cells.push_back(cell.bits);
@@ -1628,14 +1669,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         frame.locals.push_back({var.name.text, immutable(it->first)});
         return;
     }
-    auto type = bound(var, typeContext(frame).resolve(var.type, var.name));
-    if (type->tag == Tag::Auto && var.init && var.init->form == Form::list && var.init->copyList)
-        type = t.qualified(
-            deducedListType(unit, var.init, [&](E e) { return argument(e, frame, false).type(); }),
-            type->readOnly);
-    if (type->tag == Tag::Auto && var.init && var.init->form == Form::construct &&
-        listElement(unit, var.init->type))
-        type = t.qualified(var.init->type, type->readOnly);
+    auto type = listDeduction(bound(var, typeContext(frame).resolve(var.type, var.name)), var.init, frame);
     if (type->reference() || type->undeduced() || !var.bindings.empty()) {
         if (!var.init) fail(var.name, "missing initializer");
         if (type->reference() && var.init->form == Form::list &&
@@ -3107,10 +3141,6 @@ void prepareConstantObject(Unit& unit, Variable& variable) {
         unit.constants[variable.name.text] = {image.type, image.cells.front()};
         return;
     }
-    if (unit.constantCells + image.cells.size() > 1'000'000)
-        fail(variable.name, "excessive constant object storage");
-    unit.constantCells += image.cells.size();
-    if (!unit.constantObjects.emplace(variable.name.text, std::move(image)).second)
-        fail(variable.name, "redefinition of constexpr object");
+    saveObject(unit, variable.name, std::move(image));
 }
 } // namespace advcc::cpp

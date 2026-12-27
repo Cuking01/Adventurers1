@@ -203,3 +203,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，增加 is_assignable、is_copy_assignable、is_move_assignable 和 is_destructible，构造与参数代换也会检查隐式析构路径。33 项 CTest、1160 个三档程序、173 个双编译器专项程序和 3808 组类型特征对照通过。见 docs/advcc-stdlib.md。
 - 2026-12-28，混合重定位用例加入常规对象测试，覆盖共享和隔离数据源、四种表声明、三档优化，重载 ADVM 后共 3072 次决策。33 项 CTest、1160 个三档程序通过。见 docs/advcc-modules.md。
 - 2026-12-28，固定基准增至 14 个脚本。五次确定目标的虚调用在 O2 的平均预算为 20，带双向对象调整的两次成员指针调用为 4，模板闭包与直接评分均为 83.23。三轮测量预算一致。33 项 CTest 和 1160 个三档程序通过。见 docs/advcc-bench.md。
+- 2026-12-28，非空 constexpr 和 constinit 静态列表可以持久保存底层数组，两份模块的地址和回调分别重定位。33 项 CTest、1164 个三档程序和 94 个双编译器专项程序通过。见 docs/advcc-list-deduction.md。

@@ -403,7 +403,11 @@ void Generator::allowSkippedDeclaration(Id id) {
 void Generator::initializeStaticImage(Index start, const Variable& var, Ty type) {
     auto resolved = var;
     resolved.type = type;
-    auto image = evaluateStaticImage(unit, std::move(resolved), active, staticContext);
+    auto image = var.flags.constant ? unit.constantObjects.at(var.name.text)
+                                    : evaluateStaticImage(unit, std::move(resolved), active, staticContext);
+    // A constinit list can introduce a hidden constexpr array during
+    // evaluation. Register it before resolving the view's pointer.
+    if (tx.allocated < unit.globals.size()) tx.synchronize();
     if (image.cells.size() != unit.cells(type, var.name.location))
         fail(var.name, "inconsistent constinit object size");
     auto first = start - 1;
@@ -422,7 +426,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     auto target = address(start, true);
     if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
-    if (var.flags.staticInit) {
+    if (var.flags.staticInit || (var.flags.constant && listType(type) && !type->reference())) {
         initializeStaticImage(start, var, type);
         if (type->reference())
             define(var.name, {type->sub, load(target, type), true, false, type, false, start});

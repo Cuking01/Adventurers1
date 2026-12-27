@@ -423,6 +423,71 @@ void constantPointers() {
     }
 }
 
+void staticLists() {
+    const std::string header = R"(
+        namespace std {
+        template<class T> struct initializer_list {
+            const T* first;
+            unsigned count;
+            constexpr const T* begin() const {return first;}
+            constexpr const T* end() const {return first + count;}
+        };
+        }
+        using Row=std::initializer_list<int>;
+    )";
+    auto policy = object(header + R"(
+        using Action=int(*)(int);
+        int next(int n){return n+1;}
+        constexpr Row source={2,5};
+        constexpr auto alias=source;
+        constexpr auto stop=source.end();
+        constinit std::initializer_list<Action> ops={next};
+        const int* data(){return source.begin();}
+        int score(){
+            static constinit Row bonus={3};
+            if(alias.begin()!=data() || alias.end()!=stop) return -10;
+            return ops.begin()[0](alias.begin()[1])+*bonus.begin();
+        }
+    )",
+                         {"data", "score"});
+    CHECK(policy.initializer == ir::none);
+    CHECK(policy.globalCells.size() == 4 && policy.pastEndCells.size() == 1);
+    CHECK(policy.functionCells.size() == 1);
+    auto team = object(R"(
+        extern const int* left();
+        extern const int* right();
+        extern int a();
+        extern int b();
+        int decide(){return left()==right() ? -1 : a()+b();}
+    )",
+                       {"decide"});
+    const std::array plan{LinkInstance{"team",
+                                       &team,
+                                       {{"left", {"one", "data"}},
+                                        {"right", {"two", "data"}},
+                                        {"a", {"one", "score"}},
+                                        {"b", {"two", "score"}}}},
+                          LinkInstance{"one", &policy}, LinkInstance{"two", &policy}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 18);
+    }
+    auto unused = object(header + "constexpr Row row={2,3};static_assert(row.begin()[1]==3);", {});
+    CHECK(unused.module.globals.empty() && unused.initializer == ir::none);
+    // Copying a temporary list view must not promote its backing storage.
+    for (auto spec : {"constexpr", "constinit"})
+        rejects(
+            [&] { object(header + "constexpr Row bad(){return {2,3};}" + spec + " Row view=bad();", {}); },
+            "non-null pointer cannot escape");
+    rejects(
+        [&] { object(header + "constexpr Row pass(Row a){return a;} constinit Row copy=pass({3});", {}); },
+        "non-null pointer cannot escape");
+    rejects([&] { object(header + "constexpr auto p=Row{1,2}.begin();", {}); },
+            "non-null pointer cannot escape");
+    rejects([&] { object(header + "int f(){constexpr Row view={1,2};return *view.begin();}", {"f"}); },
+            "non-null pointer cannot escape");
+}
+
 void mutablePointers() {
     auto bank = object("int cells[3]={11,20,31};", {"cells"});
     auto client = object(R"(
@@ -755,6 +820,7 @@ int main() {
     staticBindings();
     initializationPhases();
     constantPointers();
+    staticLists();
     mutablePointers();
     constantInitialization();
     covariantResults();

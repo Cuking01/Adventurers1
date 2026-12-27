@@ -33,8 +33,27 @@ int main() { return score(1); }
 
 `min`、`max` 和 `minmax` 的列表重载按值返回，可带比较器。前两者在并列时取第一次出现的元素，`minmax` 取第一个最小项与最后一个最大项。它们都要求列表非空。空列表没有元素可供复制，脚本在执行 `std::min<int>({})` 等调用时触发 VM trap 8。对可能为空的区间，可以先检查长度或使用 `min_element`、`max_element`、`minmax_element` 并检查尾迭代器。
 
+## 静态存储
+
+可在命名空间作用域和类的静态数据成员中声明非空的 `constexpr std::initializer_list<T>`，也可在函数内使用 `static constexpr`。用 `constexpr auto a = {1, 2}` 可以推导元素类型，空列表需要显式类型。C++20 的 `constinit` 允许之后修改视图。底层数组的元素仍然只读。
+
+```cpp
+#include <initializer_list>
+
+constexpr auto turns = {2, 5, 8};
+constexpr auto copy = turns;
+constexpr auto last = copy.end() - 1;
+static_assert(copy.begin() == turns.begin() && *last == 8);
+constinit std::initializer_list<int> active = turns;
+int main() { return active.begin()[1]; }
+```
+
+编译器把直接初始化形成的非空数组保存为内部常量，继续使用常量数组的存储预算和地址重定位规则。复制列表保留原地址。静态列表可以直接嵌套，元素也可以含静态对象指针、字符串和函数指针。纯编译期使用的数组无需分配 VM 全局单元，同一模块链接成两个实例时各实例拥有独立存储。
+
+返回指向临时数组的列表不会延长数组寿命。把这种返回值保存到 `constexpr` 或 `constinit` 变量会触发诊断。函数内缺少静态存储期的非空 `constexpr` 列表同样不能带走自动存储的地址，常量求值函数内部临时计算可用普通局部列表。
+
 ## 当前边界
 
-数组模板形参支持常见的固定长度和直接命名的维度。复杂边界算式不会反推模板参数。列表形参支持直接写出标准类型、using 引入和单层透明类型别名。GCC 与 advcc 可通过单层别名模板推导列表元素，Clang 18 的对应写法无法完成推导。需要兼容这三者时，建议形参直接使用 std::initializer_list<T>。对复杂的用户定义转换、聚合候选及重载函数名组成的列表，建议显式指定元素类型。常量求值支持函数体内的临时列表、局部列表和列表视图的复制，暂不将非空列表自己的隐藏数组持久化为全局 constexpr 数据。需要跨调用保存时可直接使用 std::array。
+数组模板形参支持常见的固定长度和直接命名的维度。复杂边界算式不会反推模板参数。列表形参支持直接写出标准类型、using 引入和单层透明类型别名。GCC 与 advcc 可通过单层别名模板推导列表元素，Clang 18 的对应写法无法完成推导。需要兼容这三者时，建议形参直接使用 std::initializer_list<T>。对复杂的用户定义转换、聚合候选及重载函数名组成的列表，建议显式指定元素类型。嵌套列表以外的用户聚合体中直接初始化列表成员时，还没有完整的静态寿命延长支持。可先声明独立的静态列表，再把它的视图保存到聚合体中。
 
 对应回归位于 compiler/tests/corpus/aggregates、compiler/tests/corpus/initializer_list 和 compiler/tests/corpus/modern/il_*.cpp。compiler/tests/cli.py 另覆盖错误诊断及三个列表最值接口的空列表行为。
