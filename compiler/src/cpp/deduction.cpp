@@ -165,8 +165,14 @@ struct Deduction {
                 pointer = true;
                 actual = actual->sub;
             }
-            if (op == "[" && i + 2 < pattern.size() && pattern[i + 2].text == "]") {
-                if (actual->tag != Tag::Array) return false;
+            if (op == "[" && i + 1 < pattern.size() && pattern[i + 1].text == "]") {
+                // Zero is the internal marker for an unknown bound. It
+                // cannot bind a non-type argument and form an array T[0].
+                if (actual->tag != Tag::Array || actual->count) return false;
+                actual = actual->sub;
+                ++i;
+            } else if (op == "[" && i + 2 < pattern.size() && pattern[i + 2].text == "]") {
+                if (actual->tag != Tag::Array || !actual->count) return false;
                 if (!bind(pattern[i + 1].text, {t.natural, actual->count})) return false;
                 actual = actual->sub;
                 i += 2;

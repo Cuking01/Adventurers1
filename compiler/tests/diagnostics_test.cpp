@@ -30,6 +30,7 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T>struct Data{};Data<int[0]> d;int main(){}", "invalid array bound"},
     {"using F=int(*)();constexpr F f=nullptr;static_assert(f());int main(){}", "null function pointer"},
     {"constexpr int f(int n=1){return n;}constexpr auto p=f;static_assert(p());int main(){}",
      "wrong number of arguments"},
