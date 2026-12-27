@@ -159,6 +159,7 @@ class Parser {
     E prefix();
     E allocation();
     E primary();
+    E nameExpression(Token name);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);
     S statement();

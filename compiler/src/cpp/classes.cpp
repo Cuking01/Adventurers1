@@ -323,7 +323,7 @@ void Parser::member(Record& owner, Access visibility) {
         if (spec.virtual_ || spec.explicit_) fail(d.name, "invalid data member specifier");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
-            d.name.text = owner.type->name + "::" + d.name.text;
+            d.name.text = instance ? instance->name : owner.type->name + "::" + d.name.text;
             Variable v{d.name, d.type, initializer(), spec};
             bool definition = spec.constant || spec.inlined || v.init;
             if (!unit.staticMembers

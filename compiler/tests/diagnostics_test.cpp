@@ -30,6 +30,15 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"class C{template<class T> using Secret=T;};int main(){C::Secret<int> v=0;return v;}",
+     "inaccessible member type template"},
+    {"class C{template<class T> struct Secret{T n;};};int main(){C::Secret<int> v{4};return v.n;}",
+     "inaccessible member type template"},
+    {"class C{template<class T> static inline int value=3;};int main(){return C::value<int>;}",
+     "inaccessible static"},
+    {"struct C{template<class T> int value=3;};int main(){}", "member variable template requires static"},
+    {"struct C{template<class T> using A=T;template<class U> using A=U;};int main(){}",
+     "template redefinition"},
     {"struct A{int n=2;}; struct B:private A{};struct D:B{int read() const{return n;}}; int main(){return "
      "D{}.read();}",
      "inaccessible base"},

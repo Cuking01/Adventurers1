@@ -98,6 +98,7 @@ Token Parser::qualifiedName() {
     eat("::");
     auto name = at("operator") ? operatorName() : identifier();
     while (eat("::")) {
+        eat("template");
         if (at("operator")) {
             name.text += "::" + operatorName().text;
             break;
@@ -154,6 +155,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     if (peek(offset).kind != TokenKind::identifier) return false;
     auto name = peek(offset++).text;
     while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
+        if (peek(offset + 1).text == "template") ++offset;
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
@@ -183,8 +185,11 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         auto type = probe.specializeClass({TokenKind::identifier, name, peek(first).location});
         auto qualified = type->name;
         while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
+            if (peek(offset + 1).text == "template") ++offset;
             qualified += "::" + peek(offset + 1).text;
             offset += 2;
+            if (peek(offset).text == "<" && unit.classTemplates.contains(templateName(qualified)))
+                return true;
         }
         return findType(qualified) && followsType(offset);
     }
@@ -263,7 +268,15 @@ Ty Parser::specifier(bool deduction) {
         }
         while ((type->tag == Tag::Record || type->tag == Tag::Enum) && at("::") &&
                peek(1).kind == TokenKind::identifier) {
-            auto nested = findType(type->name + "::" + peek(1).text);
+            auto component = peek(1).text == "template" ? 2u : 1u;
+            auto member = peek(component);
+            member.text = type->name + "::" + member.text;
+            if (peek(component + 1).text == "<" && unit.classTemplates.contains(templateName(member.text))) {
+                pos += component + 1;
+                type = specializeClass(member);
+                continue;
+            }
+            auto nested = component == 1 ? findType(member.text) : nullptr;
             if (!nested) {
                 if (nestedType) {
                     auto message = "missing nested type '" + peek(1).text + "'";

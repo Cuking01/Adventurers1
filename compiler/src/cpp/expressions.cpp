@@ -175,10 +175,7 @@ E Parser::primary() {
             eat("template");
             auto member = qualifiedName();
             member.text = resolveName(type->name + "::" + member.text);
-            auto value = unit.make(Form::name, member);
-            if (at("<") && unit.functionTemplates.contains(member.text))
-                value->arguments = templateArguments();
-            return value;
+            return nameExpression(member);
         }
         if ((type->undeduced() && !type->deducedClass()) || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
@@ -190,23 +187,25 @@ E Parser::primary() {
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());
     if (at("this")) return unit.make(Form::name, take());
-    if (token.kind == TokenKind::identifier || at("::")) {
-        auto value = unit.make(Form::name, referenceName());
-        if (at("<") && (unit.functionTemplates.contains(value->token.text) ||
-                        (unit.memberTemplateNames.contains(value->token.text) && memberArguments())))
-            value->arguments = templateArguments();
-        else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
-            auto& pattern = unit.variableTemplates.at(value->token.text);
-            auto args = templateArguments();
-            if (pendingTypes(args)) {
-                value->pendingTemplate = &pattern;
-                value->arguments = std::move(args);
-            } else
-                value->token.text = instantiate(unit, pattern, std::move(args)).name;
-        }
-        return value;
-    }
+    if (token.kind == TokenKind::identifier || at("::")) return nameExpression(referenceName());
     fail(token, "expected an expression, got '" + token.text + "'");
+}
+
+E Parser::nameExpression(Token name) {
+    auto value = unit.make(Form::name, std::move(name));
+    if (at("<") && (unit.functionTemplates.contains(value->token.text) ||
+                    (unit.memberTemplateNames.contains(value->token.text) && memberArguments())))
+        value->arguments = templateArguments();
+    else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
+        auto& pattern = unit.variableTemplates.at(value->token.text);
+        auto args = templateArguments();
+        if (pendingTypes(args)) {
+            value->pendingTemplate = &pattern;
+            value->arguments = std::move(args);
+        } else
+            value->token.text = instantiate(unit, pattern, std::move(args)).name;
+    }
+    return value;
 }
 
 // The receiver may not have a concrete type until generation. Avoid

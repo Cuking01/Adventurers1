@@ -103,7 +103,7 @@ std::vector<std::vector<Token>> Parser::specializationArguments() {
 // Alias templates store just the type-id. Variable templates replay the
 // original declaration so initialization and storage follow normal rules.
 void Parser::valueTemplate(Pattern decl, std::size_t first) {
-    auto key = decl.name.text = space + decl.name.text;
+    auto key = decl.name.text = (decl.owner ? decl.owner->name + "::" : space) + decl.name.text;
     int depth = 0;
     while (depth || !at(";")) {
         auto tok = take();
@@ -268,7 +268,6 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
     if (eat("using")) {
-        if (owner) fail(start, "member alias templates are not supported yet");
         if (special) fail(start, "cannot specialize an alias template");
         decl.alias = true;
         decl.name = identifier();
@@ -279,7 +278,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     std::size_t body = 0;
     decl.record = at("struct") || at("class");
     if (decl.record) {
-        if (owner) fail(start, "nested class templates are not supported yet");
+        if (owner && special)
+            fail(start, "explicit specialization of a nested class template is not supported");
         take();
         decl.name = identifier();
         if (special) {
@@ -307,7 +307,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         while (!at("(") && !at("operator")) {
             if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
-                if (owner) fail(start, "static data member templates are not supported yet");
+                if (owner && std::none_of(tokens.begin() + first, tokens.begin() + pos,
+                                          [](auto& token) { return token.text == "static"; }))
+                    fail(start, "member variable template requires static");
                 decl.name = tokens[pos - 1];
                 return valueTemplate(std::move(decl), first);
             }
@@ -380,7 +382,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     decl.tokens.push_back(eof(start));
     auto key = decl.name.text = (owner ? owner->type->name + "::" : space) + decl.name.text;
-    if (!owner) unit.names.insert(key);
+    if (!owner || decl.record) unit.names.insert(key);
     if (body) {
         auto found = unit.classTemplates.find(key);
         if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
@@ -629,6 +631,8 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
             parser.instantiateGuide();
         else if (decl.alias)
             result.type = parser.typeId();
+        else if (decl.owner && decl.record)
+            parser.record(decl.owner);
         else if (decl.owner && unit.record(decl.owner).lambda)
             parser.instantiateLambda(unit.record(decl.owner));
         else if (decl.owner)
@@ -653,6 +657,8 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
 
 Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(templateName(name.text));
+    if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
+        fail(name, "inaccessible member type template");
     auto args = templateArguments();
     if (pendingTypes(args)) {
         auto id = unit.make(Form::name, decl.name);

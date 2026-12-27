@@ -123,3 +123,9 @@ int weight(T n) { return int(n * 5); }
 函数候选的返回类型、默认模板参数和依赖别名中的嵌套类型查找失败时，可以排除该候选。类偏特化可以用 void_t 检测嵌套类型。失败的别名实例单独标记，重复查询不会误判成递归实例化。替换阶段结束后，函数体中缺少类型和被实例化的类自身定义有误仍然直接报错。
 
 这是 SFINAE 的类型查找子集。任意 decltype 表达式、访问控制、非法构造、完整的两阶段查找等不保证按 ISO C++ 的替换规则排除候选。样例位于 compiler/tests/corpus/substitution。
+
+## 嵌套模板
+
+类内可以定义别名模板、嵌套类模板和有初始化器的静态变量模板。模板的查找保留外围类的模板实参。每组外围和内部参数共享自己的静态变量。比如 Store<int>::calls<double> 与 Store<double>::calls<int> 相互独立。
+
+在依赖类型中可用 `typename T::template Rebind<int>` 引用成员别名。当前要求嵌套类模板直接在类内定义，暂不支持类外定义、嵌套类模板的显式特化和任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
