@@ -889,6 +889,11 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
             for (auto& arg : args)
                 types.push_back(arg.type());
             names = unit.associated(name.text, std::move(types));
+            for (const auto& full : names) {
+                Token target = name;
+                target.text = full;
+                specializations(candidates, target, args, {});
+            }
         }
         names.insert(name.text);
         for (auto& fn : unit.functions) {

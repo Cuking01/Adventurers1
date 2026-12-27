@@ -97,11 +97,13 @@ bool Parser::abbreviatedTemplate() const {
     std::size_t i = 0;
     while (peek(i).kind != TokenKind::end) {
         const auto& token = peek(i++).text;
-        if (token == ";" || token == "=" || token == "{") break;
+        if (token == ";" || token == "{" || (token == "=" && (i < 2 || peek(i - 2).text != "operator")))
+            break;
         if (token != "(") continue;
-        bool callOperator =
-            i >= 4 && peek(i - 4).text == "operator" && peek(i - 3).text == "(" && peek(i - 2).text == ")";
-        if (!callOperator && (i < 2 || peek(i - 2).kind != TokenKind::identifier)) break;
+        bool operatorFunction = (i >= 3 && peek(i - 3).text == "operator") ||
+                                (i >= 4 && peek(i - 4).text == "operator" &&
+                                 (peek(i - 2).text == ")" || peek(i - 2).text == "]"));
+        if (!operatorFunction && (i < 2 || peek(i - 2).kind != TokenKind::identifier)) break;
         bool skip = peek(i - 2).text == "decltype" || peek(i - 2).text == "operator";
         unsigned depth = 1;
         bool defaulted = false;
@@ -211,7 +213,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
     } else {
         if (special) fail(start, "expected an explicit class specialization");
-        while (!at("(")) {
+        while (!at("(") && !at("operator")) {
             if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
                 if (owner) fail(start, "static data member templates are not supported yet");
                 decl.name = tokens[pos - 1];
@@ -230,12 +232,12 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (at(";") || at("{")) fail(start, "expected function template");
             take();
         }
-        if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
-            fail(start, "expected a function template name");
-        decl.name = tokens[pos - 1];
-        if (decl.name.text == "operator") {
-            --pos;
+        if (at("operator")) {
             decl.name = operatorName();
+        } else {
+            if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
+                fail(start, "expected a function template name");
+            decl.name = tokens[pos - 1];
         }
         if (owner) {
             if (decl.name.text == owner->name.text) owner->constructors = true;
@@ -348,6 +350,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (!unit.classTemplates.emplace(key, std::move(decl)).second)
             fail(start, "redefinition of class template");
     } else {
+        if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
         unit.functionTemplates[key].push_back(std::move(decl));
     }
 }

@@ -58,7 +58,7 @@ Value Generator::logical(E e) {
     auto key = "operator" + at.text;
     if ((unit.adlNames.contains(key) && !unit.associated(key, {first.type, typeOf(e->args[1])}).empty()) ||
         (first.type->tag == Tag::Record && hasMethod(first.type, key)) ||
-        (tx.functions.contains(key) &&
+        ((tx.functions.contains(key) || unit.functionTemplates.contains(key)) &&
          (first.type->tag == Tag::Record || typeOf(e->args[1])->tag == Tag::Record))) {
         // An overloaded logical operator is an ordinary call. Both operands
         // are evaluated in source order, with no built-in short circuit.

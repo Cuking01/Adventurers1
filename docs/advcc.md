@@ -82,3 +82,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量表达式支持成员及自由运算符、下标、函数对象，并在求值器内跟踪左值引用的目标与作用域，拒绝返回局部对象和失效临时量的引用。17 个新增程序和 67 个相关差分程序均与 GCC、Clang 的 UBSan 构建一致。合入前独立 26 项 CTest、337 个三档程序通过，边界见 docs/advcc-constexpr.md。
 - 2026-12-28，类型及非类型参数包、类模板尾部偏特化、转发和缩写形参、嵌套展开与左右折叠。独立 26 项 CTest、349 个三档程序通过，对照 GCC、Clang UBSan 验证空包、递归、短路、副作用与引用转发。实现范围和资源上限见 docs/advcc-templates.md。
 - 2026-12-28，脚本头 optional 使用对象内部存储，不引入分配器。空 value() 对应 trap 3，访问、交换、移动、复制和析构行为见 docs/advcc-optional.md。独立 26 项 CTest、359 个三档程序，另有 2000 次混合操作的存活对象计数与 GCC、Clang 结果一致。
+- 2026-12-28，成员和自由运算符模板，含按关联命名空间查找函数模板。独立 26 项 CTest、364 个三档程序通过。成员赋值、下标、算术、逻辑、命名空间比较与 constexpr 调用均已对照 GCC、Clang UBSan。

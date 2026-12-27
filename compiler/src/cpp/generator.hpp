@@ -215,7 +215,7 @@ class Generator {
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
                   std::vector<Value> prefix, Value destination = {}, CallMode mode = CallMode::ordinary);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
-    std::vector<Callable> associated(const Token& name, std::vector<Ty> types) const;
+    std::vector<Callable> associated(const Token& name, std::span<const Value> args);
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});

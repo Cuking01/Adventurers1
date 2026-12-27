@@ -330,14 +330,25 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
     return direct(name, std::move(args), destination, dispatch);
 }
 
-std::vector<Callable> Generator::associated(const Token& name, std::vector<Ty> types) const {
+std::vector<Callable> Generator::associated(const Token& name, std::span<const Value> args) {
+    std::vector<Ty> types;
+    for (auto arg : args)
+        types.push_back(arg.type);
+    auto names = unit.associated(name.text, std::move(types));
+    names.insert(name.text);
     std::vector<Callable> candidates;
-    for (const auto& full : unit.associated(name.text, std::move(types))) {
-        if (const auto group = tx.functions.find(full); group != tx.functions.end())
+    for (const auto& full : names) {
+        if (unit.functionTemplates.contains(full) &&
+            std::ranges::all_of(args, [](auto arg) { return arg.type != nullptr; })) {
+            Token target = name;
+            target.text = full;
+            // specialize() includes ordinary candidates at the same scope.
+            auto group = specialize(target, args);
+            candidates.insert(candidates.end(), group.begin(), group.end());
+        } else if (const auto group = tx.functions.find(full); group != tx.functions.end()) {
             candidates.insert(candidates.end(), group->second.begin(), group->second.end());
+        }
     }
-    if (const auto local = tx.functions.find(name.text); local != tx.functions.end())
-        candidates.insert(candidates.end(), local->second.begin(), local->second.end());
     return candidates;
 }
 
@@ -350,23 +361,18 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     name.text = "operator" + symbol;
     if (lhs.type->tag == Tag::Record && hasMethod(lhs.type, name.text))
         return method(lhs, name, std::move(rest));
-    if (unit.adlNames.contains(name.text)) {
-        std::vector<Ty> types{lhs.type};
-        for (auto v : rest)
-            types.push_back(v.type);
-        auto group = associated(name, std::move(types));
-        if (!group.empty()) {
-            rest.insert(rest.begin(), lhs);
-            return invokeSelected(select(name, rest, group), name, rest, {}, false);
-        }
+    if (unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text)) {
+        rest.insert(rest.begin(), lhs);
+        auto group = associated(name, rest);
+        if (!group.empty()) return invokeSelected(select(name, rest, group), name, rest, {}, false);
+        rest.erase(rest.begin());
+    } else if (tx.functions.contains(name.text)) {
+        rest.insert(rest.begin(), lhs);
+        return direct(name, std::move(rest));
     }
-    if (!tx.functions.contains(name.text)) {
-        if (symbol == "!=")
-            if (auto eq = overloaded(at, "==", lhs, std::move(rest))) return asBool(*eq, at, true);
-        return {};
-    }
-    rest.insert(rest.begin(), lhs);
-    return direct(name, std::move(rest));
+    if (symbol == "!=")
+        if (auto eq = overloaded(at, "==", lhs, std::move(rest))) return asBool(*eq, at, true);
+    return {};
 }
 
 Value Generator::call(E e, Value destination) {
@@ -439,17 +445,18 @@ Value Generator::call(E e, Value destination) {
     } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
         name.text = active->owner->name + "::" + name.text;
     }
+    if (named && !base.type && callee->arguments.empty() && unit.adlNames.contains(name.text) &&
+        !tx.globals.contains(name.text)) {
+        auto expressions = std::span(e->args).subspan(1);
+        std::vector<Value> shapes;
+        for (auto arg : expressions)
+            shapes.push_back(arg->form == Form::list || functionName(arg) ? Value{} : inspect(arg));
+        auto group = associated(name, shapes);
+        if (!group.empty()) return callSet(name, group, expressions, {}, destination);
+    }
     if (named && !base.type && unit.functionTemplates.contains(name.text))
         return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,
                          callee->arguments);
-    if (named && !base.type && unit.adlNames.contains(name.text) && !tx.globals.contains(name.text)) {
-        auto expressions = std::span(e->args).subspan(1);
-        std::vector<Ty> types;
-        for (auto arg : expressions)
-            if (arg->form != Form::list && !functionName(arg)) types.push_back(typeOf(arg));
-        auto group = associated(name, std::move(types));
-        if (!group.empty()) return callSet(name, group, expressions, {}, destination);
-    }
     Ty signature = nullptr;
     Id pointer = none;
     if (!named || (base.type ? !hasMethod(base.type, name.text) : !tx.functions.contains(name.text))) {
