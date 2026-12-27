@@ -24,6 +24,10 @@ std::size_t count(const Function& f, Kind kind = Kind::call) {
     return n;
 }
 
+bool ran(const std::vector<PassReport>& reports, const char* pass) {
+    return std::ranges::any_of(reports, [&](const PassReport& r) { return r.pass == pass; });
+}
+
 Word run(const vm::Program& p, Word input) {
     vm::Machine machine(p);
     machine.entryFrame()[1] = input;
@@ -185,9 +189,176 @@ void indirect() {
     h.ret(0, h.compute(0, Op::MUL, i64, {input, h.constant(0, 3)}));
 
     CHECK(run(lower(m), 99) == 297);
+    auto optimized = m;
+    const auto reports = optimize(optimized, 2);
+    CHECK(ran(reports, "direct") && ran(reports, "inline"));
+    CHECK(!count(optimized.functions[0], Kind::callIndirect) && !count(optimized.functions[0]));
+    CHECK(run(lower(optimized), 99) == 297);
     checkInline(m);
     CHECK(!count(m.functions[0]) && count(m.functions[0], Kind::callIndirect) == 1);
     CHECK(run(clean(m), 99) == 297);
+}
+
+void targetMerge() {
+    // The first call sees triple. On the next iteration a different symbol
+    // may reach the block parameter. A provisional first target cannot be
+    // used for rewriting until all the backedges have contributed.
+    for (bool varying : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("dispatch", i64);
+        Id n = f.parameter(0, i64);
+        Id loop = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        Id initial = f.emit(0, {Kind::function, pointer, 1});
+        f.jump(0, loop, {n, initial, f.constant(0, 1)});
+        Id i = f.parameter(loop, i64), target = f.parameter(loop, pointer), acc = f.parameter(loop, i64);
+        f.branch(loop, i, {body}, {done});
+        Id applied = f.emit(body, {Kind::callIndirect, i64, 0, {target, acc}});
+        Id one = f.constant(body, 1);
+        Id left = f.compute(body, Op::SUB, i64, {i, one});
+        Id addr = f.emit(body, {Kind::function, pointer, varying ? 2u : 1u});
+        Id bits = f.compute(body, Op::MOV, u64, {addr});
+        Id again = f.compute(body, Op::MOV, pointer, {bits});
+        Id odd = f.compute(body, Op::AND, i64, {i, one});
+        Id choose = f.compute(body, Op::SEL, pointer, {odd, again, target});
+        f.jump(body, loop, {left, choose, applied});
+        f.ret(done, acc);
+        for (int factor : {3, 5}) {
+            auto& callee = m.functions.emplace_back("scale", i64);
+            Id x = callee.parameter(0, i64);
+            callee.ret(0, callee.compute(0, Op::MUL, i64, {x, callee.constant(0, factor)}));
+        }
+        auto base = lower(m, false);
+        auto o1 = m;
+        optimize(o1, 1);
+        CHECK(count(o1.functions.front(), Kind::callIndirect) == 1);
+        auto reports = optimize(m, 2);
+        CHECK(ran(reports, "direct") != varying);
+        CHECK(count(m.functions.front(), Kind::callIndirect) == varying);
+        CHECK(!count(m.functions.front()));
+        auto optimized = lower(m);
+        for (Word n = 0; n < 32; ++n)
+            CHECK(run(base, n) == run(optimized, n));
+    }
+}
+
+void keepIndirect() {
+    enum Case { numeric, null, invalid, arity, argument, result, noResult };
+    for (auto scenario : {numeric, null, invalid, arity, argument, result, noResult}) {
+        Module m;
+        m.globals = {0};
+        auto& f = m.functions.emplace_back("unknown ABI", u64);
+        Id x = f.parameter(0, u64);
+        Id callback = scenario <= invalid ? f.constant(0,
+                                                       scenario == numeric ? 2
+                                                       : scenario == null  ? 0
+                                                                           : ~Word(0),
+                                                       pointer)
+                                          : f.emit(0, {Kind::function, pointer, 1});
+        Id addr = f.emit(0, {Kind::global, pointer, 1});
+        f.emit(0, {Kind::store, unit, 0, {addr, x}});
+        std::vector<Id> args{callback, x};
+        if (scenario == arity) args.push_back(x);
+        Id call = f.emit(0, {Kind::callIndirect, scenario == noResult ? unit : u64, 0, args});
+        f.ret(0, scenario == noResult ? x : call);
+        auto& g = m.functions.emplace_back("identity", scenario == result ? i64 : u64);
+        Id p = g.parameter(0, scenario == argument ? i64 : g.result);
+        g.ret(0, g.compute(0, Op::MOV, g.result, {p}));
+
+        auto original = lower(m, false);
+        CHECK(!ran(optimize(m, 2), "direct"));
+        CHECK(count(m.functions.front(), Kind::callIndirect) == 1);
+        auto optimized = lower(m);
+        CHECK(std::ranges::count(optimized.code, Op::CALLR, &vm::Instruction::op) == 1);
+        for (const auto* program : {&original, &optimized}) {
+            vm::Machine machine(*program);
+            machine.entryFrame()[1] = 47;
+            auto r = machine.execute();
+            CHECK(machine.memory()[1] == 47);
+            if (scenario == null || scenario == invalid)
+                CHECK(r.fault == vm::Fault::functionPointer);
+            else
+                CHECK(r && machine.entryFrame()[0] == 47);
+        }
+    }
+}
+
+void storedCallbacks() {
+    for (bool clobber : {false, true}) {
+        Module m;
+        m.globals = {3, 0};
+        auto& f = m.functions.emplace_back("stored callback", i64);
+        Id alias = f.parameter(0, pointer);
+        Id addr = f.emit(0, {Kind::global, pointer, 1});
+        Id first = f.emit(0, {Kind::function, pointer, 1});
+        f.emit(0, {Kind::store, unit, 0, {addr, first}});
+        if (clobber) {
+            Id other = f.emit(0, {Kind::function, pointer, 2});
+            f.emit(0, {Kind::store, unit, 0, {alias, other}});
+        }
+        Id callback = f.emit(0, {Kind::load, pointer, 0, {addr}});
+        f.ret(0, f.emit(0, {Kind::callIndirect, i64, 0, {callback}}));
+        for (Word result : {11, 22}) {
+            auto& g = m.functions.emplace_back("read", i64);
+            g.ret(0, g.constant(0, result));
+        }
+        auto reports = optimize(m, 2);
+        CHECK(ran(reports, "direct") != clobber);
+        auto program = lower(m);
+        CHECK(run(program, 1) == (clobber ? 22 : 11));
+        CHECK(run(program, 2) == 11);
+        if (clobber) {
+            vm::Machine machine(program);
+            CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 2);
+        }
+    }
+}
+
+void selectCallback() {
+    // A constant input selects one of two functions only after the first
+    // expansion and simplification of the wrapper.
+    Module m;
+    auto& f = m.functions.emplace_back("caller", i64);
+    Id x = f.parameter(0, i64), one = f.constant(0, 1);
+    f.ret(0, f.emit(0, {Kind::call, i64, 1, {one, x}}));
+    auto& g = m.functions.emplace_back("select", i64);
+    Id test = g.parameter(0, i64), value = g.parameter(0, i64);
+    Id a = g.emit(0, {Kind::function, pointer, 2}), b = g.emit(0, {Kind::function, pointer, 3});
+    Id callback = g.compute(0, Op::SEL, pointer, {test, a, b});
+    g.ret(0, g.emit(0, {Kind::callIndirect, i64, 0, {callback, value}}));
+    for (auto op : {Op::ADD, Op::SUB}) {
+        auto& h = m.functions.emplace_back("shift", i64);
+        Id input = h.parameter(0, i64);
+        h.ret(0, h.compute(0, op, i64, {input, h.constant(0, 1)}));
+    }
+    CHECK(ran(optimize(m, 2), "direct"));
+    CHECK(!count(m.functions[0], Kind::callIndirect) && !count(m.functions[0]));
+    CHECK(count(m.functions[1], Kind::callIndirect) == 1);
+    CHECK(run(lower(m), 92) == 93);
+}
+
+void callbackGrowth() {
+    // First expand a wrapper, then discover eight independent calls. The
+    // wrapper already consumed part of the caller's work budget.
+    Module m;
+    auto& f = m.functions.emplace_back("caller", i64);
+    Id arg = f.parameter(0, i64), target = f.emit(0, {Kind::function, pointer, 2});
+    f.ret(0, f.emit(0, {Kind::call, i64, 1, {target, arg}}));
+    auto& g = m.functions.emplace_back("apply", i64);
+    Id callback = g.parameter(0, pointer), value = g.parameter(0, i64);
+    for (unsigned i = 0; i < 8; ++i)
+        value = g.emit(0, {Kind::callIndirect, i64, 0, {callback, value}});
+    g.ret(0, value);
+    auto& h = m.functions.emplace_back("step", i64);
+    Id sum = h.parameter(0, i64), one = h.constant(0, 1);
+    for (unsigned i = 0; i < 6; ++i)
+        sum = h.compute(0, Op::ADD, i64, {sum, one});
+    h.ret(0, sum);
+    auto reports = optimize(m, 2);
+    CHECK(ran(reports, "direct") && !count(m.functions[0], Kind::callIndirect));
+    // Of 128 work units, 27 went to apply, leaving room for four step bodies
+    // at 21 units each. A fresh second budget would admit six.
+    CHECK(count(m.functions[0]) == 4);
+    CHECK(run(lower(m), 41) == 89);
 }
 
 void objects() {
@@ -247,7 +418,120 @@ void recursion() {
         }
         checkInline(m, false);
         CHECK(run(lower(m), 35) == 35 % period);
+        CHECK(ran(optimize(m, 2), "tail") == (period == 1));
+        CHECK(run(lower(m), 35) == 35 % period);
     }
+}
+
+void tailArguments() {
+    Module m;
+    auto& f = m.functions.emplace_back("shuffle", u64);
+    Id n = f.parameter(0, u64), a = f.parameter(0, u64), b = f.parameter(0, u64);
+    Id step = f.addBlock(), odd = f.addBlock(), even = f.addBlock(), out = f.addBlock();
+    Id base = f.compute(0, Op::SUB, u64, {a, b});
+    f.branch(0, n, {step}, {out, {base}});
+    Id one = f.constant(step, 1, u64), next = f.compute(step, Op::SUB, u64, {n, one});
+    f.branch(step, f.compute(step, Op::AND, u64, {n, one}), {odd}, {even});
+    Id callback = f.emit(odd, {Kind::function, pointer, 0});
+    Id recurse = f.emit(odd, {Kind::callIndirect, u64, 0, {callback, next, b, a}});
+    f.jump(odd, out, {recurse});
+    Id sum = f.compute(even, Op::ADD, u64, {a, b});
+    f.ret(even, f.emit(even, {Kind::call, u64, 0, {next, b, sum}}));
+    f.ret(out, f.parameter(out, u64));
+
+    auto original = lower(m, false);
+    auto reports = optimize(m, 2);
+    CHECK(ran(reports, "direct") && ran(reports, "tail"));
+    CHECK(!count(f) && !count(f, Kind::callIndirect));
+    auto optimized = lower(m);
+    auto check = [](vm::Machine& machine, Word n) {
+        auto frame = machine.entryFrame();
+        frame[1] = n;
+        Word a = frame[2] = 53, b = frame[3] = 7;
+        for (; n; --n) {
+            if (!(n & 1)) a += b;
+            std::swap(a, b);
+        }
+        CHECK(machine.execute() && frame[0] == a - b);
+    };
+    vm::Machine plain(original), tight(optimized, {.words = 32});
+    for (Word n = 0; n < 128; ++n) {
+        check(plain, n);
+        check(tight, n);
+    }
+    check(tight, 4000);
+}
+
+void voidTail() {
+    Module m;
+    m.globals = {0};
+    m.systems = {{"trace", {u64}, unit}};
+    auto& f = m.functions.emplace_back("write sequence");
+    Id n = f.parameter(0, u64), step = f.addBlock(), done = f.addBlock();
+    f.branch(0, n, {step}, {done});
+    Id addr = f.emit(step, {Kind::global, pointer, 1});
+    f.emit(step, {Kind::store, unit, 0, {addr, n}});
+    f.emit(step, {Kind::system, unit, 0, {n}});
+    Id dec = f.compute(step, Op::SUB, u64, {n, f.constant(step, 1)});
+    f.emit(step, {Kind::call, unit, 0, {dec}});
+    f.ret(step);
+    f.ret(done);
+    auto original = lower(m, false);
+    CHECK(ran(optimize(m, 2), "tail") && !count(f));
+    auto optimized = lower(m);
+    for (auto* program : {&original, &optimized}) {
+        std::vector<Word> trace;
+        vm::Machine machine(*program, {}, {{1, 0, 2, [&](auto in, auto) {
+                                                trace.push_back(in[0]);
+                                                return in[0] != 2;
+                                            }}});
+        machine.entryFrame()[0] = 5;
+        CHECK(machine.execute().fault == vm::Fault::system && machine.memory()[1] == 2);
+        CHECK(trace == (std::vector<Word>{5, 4, 3, 2}));
+        machine.entryFrame()[0] = 1;
+        CHECK(machine.execute() && machine.memory()[1] == 1 && trace.back() == 1);
+    }
+}
+
+void rejectTail() {
+    // The recursive callee must see the caller's still-live local object.
+    Module m;
+    auto& f = m.functions.emplace_back("escape", u64);
+    f.locals = 1;
+    Id n = f.parameter(0, u64), prev = f.parameter(0, pointer);
+    Id step = f.addBlock(), done = f.addBlock();
+    Id here = f.emit(0, {Kind::local, pointer});
+    f.emit(0, {Kind::store, unit, 0, {here, n}});
+    f.branch(0, n, {step}, {done});
+    Id next = f.compute(step, Op::SUB, u64, {n, f.constant(step, 1)});
+    f.ret(step, f.emit(step, {Kind::call, u64, 0, {next, here}}));
+    f.ret(done, f.emit(done, {Kind::load, u64, 0, {prev}}));
+    CHECK(!ran(optimize(m, 2), "tail") && count(f) == 1);
+    CHECK(run(lower(m), 12) == 1);
+
+    // The helper exposes a self-call when inlined. Rebuild the call graph
+    // and keep the call because the caller still adds one after its return.
+    Module nonTail;
+    auto& a = nonTail.functions.emplace_back("plus one", i64);
+    Id x = a.parameter(0, i64), yes = a.addBlock(), no = a.addBlock();
+    a.branch(0, x, {yes}, {no});
+    Id dec = a.compute(yes, Op::SUB, i64, {x, a.constant(yes, 1)});
+    Id fn = a.emit(yes, {Kind::function, pointer, 0});
+    Id call = a.emit(yes, {Kind::call, i64, 1, {fn, dec}});
+    a.ret(yes, a.compute(yes, Op::ADD, i64, {call, a.constant(yes, 1)}));
+    a.ret(no, a.constant(no, 0));
+    auto& apply = nonTail.functions.emplace_back("apply", i64);
+    Id target = apply.parameter(0, pointer), arg = apply.parameter(0, i64);
+    apply.ret(0, apply.emit(0, {Kind::callIndirect, i64, 0, {target, arg}}));
+    auto reports = optimize(nonTail, 2);
+    CHECK(ran(reports, "direct") && !ran(reports, "tail") && count(nonTail.functions[0]) == 1);
+    CHECK(run(lower(nonTail), 17) == 17);
+
+    Module infinite;
+    auto& g = infinite.functions.emplace_back("no exit", u64);
+    g.ret(0, g.emit(0, {Kind::call, u64, 0}));
+    CHECK(!ran(optimize(infinite, 2), "tail") && count(g) == 1);
+    CHECK(vm::Machine(lower(infinite), {.words = 32}).execute().fault == vm::Fault::stack);
 }
 
 void wrapperLimits() {
@@ -352,8 +636,16 @@ int main() {
     nestedCalls();
     voidAndTrap();
     indirect();
+    targetMerge();
+    keepIndirect();
+    storedCallbacks();
+    selectCallback();
+    callbackGrowth();
     objects();
     recursion();
+    tailArguments();
+    voidTail();
+    rejectTail();
     wrapperLimits();
     mediumChain();
     growthLimit();

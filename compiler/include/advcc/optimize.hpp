@@ -15,7 +15,10 @@ struct PassReport {
 
 std::size_t size(const Function& fn);
 void simplify(Module& m, std::vector<PassReport>& reports);
+// One bottom-up pass over direct calls. optimizeCalls additionally resolves
+// known indirect targets and replaces simple self-tail recursion with loops.
 void inlineCalls(Module& m, std::vector<PassReport>& reports);
+void optimizeCalls(Module& m, std::vector<PassReport>& reports);
 void combine(Module& m, std::vector<PassReport>& reports);
 bool scalarize(Function& f);
 bool simplifyCFG(Function& f);

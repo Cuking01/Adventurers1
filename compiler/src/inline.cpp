@@ -10,6 +10,180 @@ namespace {
 constexpr std::size_t smallBody = 32;
 constexpr std::size_t wrapperBody = 48, wrapperGrowth = 44;
 
+// Propagate symbols, not numerical pointer bits. A value starts with no
+// information, may acquire one target and finally become ambiguous. MOV
+// preserves bits even across an integer round trip. Merge both SEL arms and
+// all reachable block arguments, including loop-carried ones.
+struct Target {
+    Id function = none;
+    bool ambiguous = false;
+};
+
+std::vector<Target> targets(const Function& f, const CFG& cfg) {
+    std::vector<Target> facts(f.nodes.size());
+    std::vector<std::vector<Id>> users(f.nodes.size());
+    std::vector<Id> pending;
+    for (Id b : cfg.order) {
+        const auto& block = f.blocks[b];
+        for (Id id : block.code) {
+            const auto& n = f.nodes[id];
+            if (n.kind == Kind::compute && (n.op == Op::MOV || n.op == Op::SEL)) {
+                for (std::size_t i = n.op == Op::SEL ? 1 : 0; i < n.inputs.size(); ++i)
+                    users[n.inputs[i]].push_back(id);
+                continue;
+            }
+            facts[id] = n.kind == Kind::function ? Target{Id(n.data)} : Target{none, true};
+            pending.push_back(id);
+        }
+        for (const Edge* edge : {&block.end.yes, &block.end.no}) {
+            if (edge->block == none) continue;
+            const auto& params = f.blocks[edge->block].parameters;
+            for (std::size_t i = 0; i < params.size(); ++i)
+                users[edge->arguments[i]].push_back(params[i]);
+        }
+    }
+    for (Id p : f.blocks.front().parameters) {
+        facts[p] = {none, true};
+        pending.push_back(p);
+    }
+    while (!pending.empty()) {
+        Id from = pending.back();
+        pending.pop_back();
+        for (Id to : users[from]) {
+            auto& fact = facts[to];
+            if (fact.ambiguous || (!facts[from].ambiguous && fact.function == facts[from].function)) continue;
+            fact = fact.function == none ? facts[from] : Target{none, true};
+            pending.push_back(to);
+        }
+    }
+    return facts;
+}
+
+bool matches(const Function& f, const Node& call, const Function& callee) {
+    const auto& params = callee.blocks.front().parameters;
+    if (call.type != callee.result || call.inputs.size() != params.size() + 1) return false;
+    for (std::size_t i = 0; i < params.size(); ++i)
+        if (f.nodes[call.inputs[i + 1]].type != callee.nodes[params[i]].type) return false;
+    return true;
+}
+
+using Sites = std::vector<std::vector<bool>>;
+
+bool hasCallbacks(const Function& f) {
+    return std::ranges::find(f.nodes, Kind::callIndirect, &Node::kind) != f.nodes.end() &&
+           std::ranges::find(f.nodes, Kind::function, &Node::kind) != f.nodes.end();
+}
+
+bool resolve(Module& m, std::vector<PassReport>& reports, Sites* sites = nullptr) {
+    bool resolved = false;
+    for (Id i = 0; i < m.functions.size(); ++i) {
+        auto& f = m.functions[i];
+        if (!hasCallbacks(f)) continue;
+        // Expose callbacks written and read in the same block. A global
+        // initializer alone is never proof of a mutable cell's contents.
+        if (std::ranges::any_of(
+                f.nodes, [](const Node& n) { return n.kind == Kind::load && n.type == Type::pointer; })) {
+            const auto before = size(f);
+            if (simplifyMemory(f)) reports.push_back({f.name, "memory", before, size(f)});
+        }
+        CFG cfg(f);
+        const auto facts = targets(f, cfg);
+        bool changed = false;
+        for (Id b : cfg.order) {
+            for (Id id : f.blocks[b].code) {
+                auto& n = f.nodes[id];
+                if (n.kind != Kind::callIndirect) continue;
+                const auto target = facts[n.inputs.front()].function;
+                // CALLR only checks that the pointer is in range. A raw
+                // mismatched ABI must not become an invalid direct call.
+                if (target == none || !matches(f, n, m.functions[target])) continue;
+                n.kind = Kind::call;
+                n.data = target;
+                n.inputs.erase(n.inputs.begin());
+                changed = true;
+                if (sites) {
+                    if (sites->empty()) sites->resize(m.functions.size());
+                    auto& touched = (*sites)[i];
+                    if (touched.empty()) touched.resize(f.nodes.size());
+                    touched[id] = true;
+                }
+            }
+        }
+        if (changed) {
+            resolved = true;
+            const auto count = size(f);
+            reports.push_back({f.name, "direct", count, count});
+        }
+    }
+    return resolved;
+}
+
+// A conditional expression may forward the result via a shared return
+// block. Do not bypass any instruction, in particular a destructor.
+bool returned(const Function& f, const Block& block, Id call) {
+    if (block.code.back() != call) return false;
+    const bool result = f.result != Type::unit;
+    const auto& t = block.end;
+    if (t.kind == End::ret) return t.value == (result ? call : none);
+    if (t.kind != End::jump) return false;
+    const auto& out = f.blocks[t.yes.block];
+    if (out.end.kind != End::ret || !out.code.empty()) return false;
+    if (!result) return out.parameters.empty();
+    return out.parameters.size() == 1 && out.end.value == out.parameters.front() &&
+           t.yes.arguments.front() == call;
+}
+
+void eliminateTailRecursion(Function& f, Id index, std::vector<PassReport>& reports) {
+    // No frame object can outlive an iteration. Restrict this transformation
+    // to leaf recursion with at least one genuine non-recursive return.
+    if (f.locals || f.blocks.front().parameters.size() > 64) return;
+    if (std::ranges::none_of(f.nodes, [&](const Node& n) { return n.kind == Kind::call && n.data == index; }))
+        return;
+    CFG cfg(f);
+    std::vector<bool> tails(f.blocks.size());
+    bool recursive = false;
+    std::size_t before = 0;
+    for (Id b : cfg.order) {
+        const auto& block = f.blocks[b];
+        before += block.code.size() + 1;
+        for (Id id : block.code) {
+            const auto& n = f.nodes[id];
+            if (n.kind == Kind::callIndirect) return;
+            if (n.kind != Kind::call) continue;
+            if (n.data != index || !returned(f, block, id)) return;
+            tails[b] = true;
+            recursive = true;
+        }
+    }
+    if (!recursive) return;
+    auto baseCase = [&](Id b) {
+        return !tails[b] && f.blocks[b].end.kind == End::ret &&
+               std::ranges::any_of(cfg.predecessors[b], [&](Id p) { return !tails[p]; });
+    };
+    if (std::ranges::none_of(cfg.order, baseCase)) return;
+
+    // Move the old entry and its parameters together. All existing uses
+    // keep their SSA IDs. Only the fresh entry is subject to the call ABI.
+    Id header = f.addBlock();
+    std::swap(f.blocks[0], f.blocks[header]);
+    for (Id p : f.blocks[header].parameters)
+        f.parameter(0, f.nodes[p].type);
+    f.jump(0, header, f.blocks[0].parameters);
+    for (Id b : cfg.order) {
+        if (!tails[b]) continue;
+        auto& block = f.blocks[b ? b : header];
+        auto& call = f.nodes[block.code.back()];
+        block.code.pop_back();
+        block.end = {End::jump, none, {header, std::move(call.inputs)}};
+    }
+    reports.push_back({f.name, "tail", before, size(f)});
+}
+
+void tailCalls(Module& m, std::vector<PassReport>& reports) {
+    for (Id i = 0; i < m.functions.size(); ++i)
+        eliminateTailRecursion(m.functions[i], i, reports);
+}
+
 struct Body {
     std::vector<Id> order; // reachable blocks, in reverse postorder
     std::size_t references = 0;
@@ -149,9 +323,11 @@ void summarize(const Function& f, Body& body) {
 struct Budget {
     std::size_t growth;
     std::size_t work;
+    Index locals = 64;
 
     bool select(const Node& site, const Function& callee, const Body& body, Budget& module) {
-        if (!body.eligible || body.work > work || body.work > module.work) return false;
+        if (!body.eligible || body.work > work || body.work > module.work || callee.locals > locals)
+            return false;
         // A call saves argument moves, CALL/RET and (usually) a result move.
         // Permit larger bodies for a single use, where pruning the original
         // function later can recover almost the full cost.
@@ -162,6 +338,7 @@ struct Budget {
         module.growth -= extra;
         work -= body.work;
         module.work -= body.work;
+        locals -= callee.locals;
         return true;
     }
 };
@@ -243,16 +420,26 @@ struct Clone {
         return continuation;
     }
 };
-} // namespace
 
-void inlineCalls(Module& m, std::vector<PassReport>& reports) {
+// Recompute the call graph for newly resolved callbacks, but charge both
+// rounds to the original per-function and whole-module expansion budgets.
+struct Inliner {
+    Budget module{};
+    std::vector<Budget> budgets;
+    void run(Module& m, std::vector<PassReport>& reports, const Sites* sites = nullptr);
+};
+
+void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* sites) {
     std::vector<Body> bodies(m.functions.size());
     auto order = bottomUp(m, bodies);
-    std::size_t total = 0;
-    for (const Body& body : bodies)
-        total += body.instructions;
-    Budget module{std::clamp<std::size_t>(total / 2, 128, 3072),
+    if (!sites) {
+        std::size_t total = 0;
+        for (const Body& body : bodies)
+            total += body.instructions;
+        module = {std::clamp<std::size_t>(total / 2, 128, 3072),
                   std::clamp<std::size_t>(total * 2, 256, 32768)};
+        budgets.resize(bodies.size());
+    }
     Clone clone;
     for (Id i : order) {
         auto& f = m.functions[i];
@@ -261,9 +448,14 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
         // Keep the usual size limits if another call could inherit a much
         // larger caller frame from the temporary values of this callee.
         const bool wrapper = info.callSites == 1 && info.instructions <= 16 && !info.recursive;
-        Budget budget{std::clamp<std::size_t>(info.instructions / 2, wrapper ? wrapperGrowth : 32, 256),
+        auto& budget = budgets[i];
+        if (!sites)
+            budget = {std::clamp<std::size_t>(info.instructions / 2, wrapper ? wrapperGrowth : 32, 256),
                       std::clamp<std::size_t>(info.instructions * 3, 128, 1024)};
-        const auto originalLocals = f.locals;
+        else if ((*sites)[i].empty()) {
+            summarize(f, info);
+            continue;
+        }
         bool changed = false;
         // Visit only the original sites. Newly cloned calls were already
         // considered in their own callee's pass. Rebuild each block once to
@@ -276,13 +468,12 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
             Id current = b;
             for (Id id : code) {
                 const auto& n = f.nodes[id];
-                if (n.kind == Kind::call) {
+                if (n.kind == Kind::call && (!sites || (*sites)[i][id])) {
                     const Id target = Id(n.data);
                     const auto& callee = m.functions[target];
                     const auto& body = bodies[target];
-                    if ((wrapper || body.instructions <= smallBody) &&
-                        callee.locals <= 64 - (f.locals - originalLocals) &&
-                        callee.locals <= none - f.locals && budget.select(n, callee, body, module)) {
+                    if ((wrapper || body.instructions <= smallBody) && callee.locals <= none - f.locals &&
+                        budget.select(n, callee, body, module)) {
                         current = clone.expand(f, current, id, callee, body);
                         changed = true;
                         continue;
@@ -299,6 +490,32 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
             reports.push_back({f.name, "inline", before, info.instructions});
         }
         summarize(f, info);
+    }
+}
+} // namespace
+
+void inlineCalls(Module& m, std::vector<PassReport>& reports) {
+    Inliner{}.run(m, reports);
+}
+
+void optimizeCalls(Module& m, std::vector<PassReport>& reports) {
+    // Remove orphaned function addresses before computing reference counts.
+    if (resolve(m, reports)) simplify(m, reports);
+    tailCalls(m, reports);
+    Inliner pass;
+    const auto start = reports.size();
+    pass.run(m, reports);
+    if (reports.size() == start || std::ranges::none_of(m.functions, hasCallbacks)) return;
+
+    // Inlining apply(callback, ...) can expose a callback in the caller.
+    // A constant argument may also select just one branch of a dispatcher.
+    // Retry only newly-direct sites, without iterative unrolling.
+    simplify(m, reports);
+    Sites sites;
+    if (resolve(m, reports, &sites)) {
+        simplify(m, reports);
+        tailCalls(m, reports);
+        pass.run(m, reports, &sites);
     }
 }
 

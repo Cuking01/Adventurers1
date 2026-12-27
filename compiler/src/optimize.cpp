@@ -35,7 +35,7 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         };
         aggregates();
         const auto count = reports.size();
-        inlineCalls(m, reports);
+        optimizeCalls(m, reports);
         verify(m);
         if (reports.size() != count) {
             cleanup();
