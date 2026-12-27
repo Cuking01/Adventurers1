@@ -1,0 +1,17 @@
+module team team.cpp decide
+module one worker.cpp hero::offer
+module two worker.cpp hero::offer
+module board board.cpp pool initialBias common
+
+bind team.first::offer one.hero::offer
+bind team.second::offer two.hero::offer
+bind team.pool board.pool
+bind team.initialBias board.initialBias
+bind team.common board.common
+bind one.pool board.pool
+bind one.initialBias board.initialBias
+bind one.common board.common
+bind two.pool board.pool
+bind two.initialBias board.initialBias
+bind two.common board.common
+entry team.decide

@@ -168,12 +168,12 @@ struct Layout {
             if (cells[i] == Cell::raw) continue;
             const Index slot = globals[i] - 1;
             auto& value = out.globals[slot];
-            if (!value) continue;
             const bool function = cells[i] == Cell::function;
+            if (function) functionCells.push_back(slot);
+            if (!value) continue;
             const auto& map = function ? functions : globals;
             if (value > map.size()) fail("invalid pointer at cell " + std::to_string(i));
             value = Word(map[value - 1]) + (function ? 1 : 0);
-            if (function) functionCells.push_back(slot);
         }
         for (Id i = first; i < last; ++i) {
             auto& f = out.functions[i];
@@ -313,7 +313,6 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
         return {instance->second, *symbol->second};
     };
 
-    std::vector<Index> functionCells;
     for (auto& layout : layouts) {
         const auto& bindings = layout.source.bindings;
         for (const auto& [name, target] : bindings) {
@@ -329,7 +328,7 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
             layout.bind(s, layouts[provider], remote);
             layout.dependencies.push_back(provider);
         }
-        layout.relocate(m, functionCells);
+        layout.relocate(m, result.functionCells);
     }
 
     const auto [root, symbol] = resolve(entry);
@@ -337,7 +336,7 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
     m.entry = layouts[root].functions[symbol.index];
     result.initializer = initialize(layouts, m);
     result.passes = optimize(m, optimization);
-    if (optimization > 1) pruneFunctions(result, functionCells);
+    if (optimization > 1) pruneFunctions(result);
     return result;
 }
 

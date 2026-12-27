@@ -29,11 +29,17 @@ struct Compilation {
     ir::Module module;
     ir::Id initializer = ir::none; // void(), called once per instance before its first decision
     std::vector<ir::PassReport> passes;
+    // Retained even at O0 so a caller may optimize and renumber later.
+    std::vector<ir::Index> functionCells;
 };
 
 // Relink a closed compilation. Cells are zero-based offsets in module.globals
 // containing one-based function pointers, e.g. virtual table entries.
+// The two-argument form uses exactly the given list, including an empty one.
 void pruneFunctions(Compilation& result, std::span<const ir::Index> functionCells);
+inline void pruneFunctions(Compilation& result) {
+    pruneFunctions(result, result.functionCells);
+}
 
 Compilation compile(Source source, const CompileOptions& options = {});
 

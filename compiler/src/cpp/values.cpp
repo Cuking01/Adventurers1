@@ -384,17 +384,26 @@ void Generator::local(const Variable& var) {
 
 void Translation::allocate(Variable& v) {
     if (!pending.insert(&v).second) fail(v.name, "recursive global type deduction");
-    if (v.flags.external) {
-        if (!objectMode) fail(v.name, "no external storage binding");
-        if (v.init || v.flags.constant || v.flags.staticInit || v.type->undeduced())
-            fail(v.name, "external data import needs an explicit type and no initializer");
-    }
+    if (v.flags.external && (v.init || v.flags.constant || v.flags.staticInit || v.type->undeduced()))
+        fail(v.name, "external data import needs an explicit type and no initializer");
     Generator probe(*this, "$global", unit.types.unit);
     if (v.flags.constant && unit.pendingConstants.contains(v.name.text)) probe.completeConstant(v);
-    v.type = probe.storageType(v, arrayBound(unit.types, v));
+    v.type = probe.storageType(v, v.flags.external ? v.type : arrayBound(unit.types, v));
     auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
-    if (!added || functions.contains(v.name.text)) fail(v.name, "redefinition of '" + v.name.text + "'");
-    if (!v.flags.constant || v.type->reference()) storage(it->second);
+    auto& data = it->second;
+    if (functions.contains(v.name.text) || (!added && !v.flags.external && !data.syntax->flags.external))
+        fail(v.name, "redefinition of '" + v.name.text + "'");
+    if (!added) {
+        // An extern declaration in a shared header may name a definition
+        // from this same translation unit. Keep its initializer at the
+        // definition site, and retain the most complete array declaration.
+        const auto old = data.type;
+        const bool array = old->tag == Tag::Array && v.type->tag == Tag::Array && old->sub == v.type->sub;
+        if (v.flags.internal || (old != v.type && !(array && (!old->count || !v.type->count))))
+            fail(v.name, "conflicting declaration of '" + v.name.text + "'");
+        if (!v.flags.external || (array && !old->count && v.type->count)) data = {v.type, data.address, &v};
+    }
+    if (!v.flags.external && (!v.flags.constant || v.type->reference())) storage(data);
     pending.erase(&v);
 }
 
@@ -408,6 +417,7 @@ Index Translation::storage(Global& global) {
     auto& data = result.module.globals;
     if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
     global.address = Index(data.size() + 1);
+    globalRanges.emplace_back(global.address, n);
     if (!v.flags.constant || v.type->reference())
         data.resize(data.size() + n);
     else if (auto entry = unit.constantObjects.find(v.name.text); entry != unit.constantObjects.end()) {
@@ -422,10 +432,18 @@ Index Translation::storage(Global& global) {
 }
 
 void Translation::allocate() {
+    const auto first = allocated;
     while (allocated < unit.globals.size()) {
         auto& v = unit.globals[allocated++];
         auto found = globals.find(v.name.text);
         if (found == globals.end() || found->second.syntax != &v) allocate(v);
+    }
+    if (!objectMode) {
+        for (auto i = first; i < allocated; ++i) {
+            const auto& v = unit.globals[i];
+            if (v.flags.external && globals.at(v.name.text).syntax->flags.external)
+                fail(v.name, "no external storage binding");
+        }
     }
 }
 } // namespace advcc::cpp

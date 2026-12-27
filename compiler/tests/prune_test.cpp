@@ -125,12 +125,13 @@ void callbacks() {
         run(image, expected);
         CHECK((std::ranges::find(image.names, "unused") != image.names.end()) == (level != 2));
         if (!level) {
-            // Public IR optimization keeps indices. Relink only after the
-            // copied lambda and the callback array initializer have survived.
+            // The static callback table must outlive public IR optimization
+            // and be renumbered together with the copied lambda.
+            CHECK(compiled.functionCells.size() == 2);
             auto count = compiled.module.functions.size();
             optimize(compiled.module, 2);
             CHECK(compiled.module.functions.size() == count);
-            pruneFunctions(compiled, {});
+            pruneFunctions(compiled);
             CHECK(compiled.module.functions.size() < count);
             run(buildImage(compiled), expected);
         }
@@ -153,8 +154,27 @@ void virtualCalls() {
         auto compiled = compile({"virtual.cpp", source}, options);
         auto image = buildImage(compiled, level != 0);
         CHECK((std::ranges::find(image.names, "unused") != image.names.end()) == !level);
+        CHECK(!compiled.functionCells.empty());
         run(image, [](Word x) { return x + 18; });
+        optimize(compiled.module, 2);
+        pruneFunctions(compiled);
+        run(buildImage(compiled), [](Word x) { return x + 18; });
     }
+}
+
+void explicitCells() {
+    Compilation result;
+    auto& m = result.module;
+    m.functions.emplace_back("callback").ret(0);
+    m.functions.emplace_back("entry").ret(0);
+    m.entry = 1;
+    m.globals = {1};
+    result.functionCells = {0};
+    pruneFunctions(result);
+    CHECK(m.functions.size() == 2);
+    // A caller providing its own list can treat the same cell as ordinary data.
+    pruneFunctions(result, {});
+    CHECK(m.functions.size() == 1 && m.entry == 0);
 }
 
 void nullPointer() {
@@ -211,6 +231,7 @@ int main() {
     closure();
     callbacks();
     virtualCalls();
+    explicitCells();
     nullPointer();
     invalidRelocations();
     deepChain();

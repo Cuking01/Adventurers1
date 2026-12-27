@@ -28,6 +28,7 @@ struct Translation {
     bool objectMode{};
     std::map<std::string, std::vector<Callable>> functions;
     std::map<std::string, Global> globals;
+    std::vector<std::pair<Index, Index>> globalRanges; // (address, width), in allocation order
     struct Vptr {
         Index offset, address;
     };
@@ -283,6 +284,7 @@ class Generator {
           result(result) {}
     ir::Function body(Function& syntax);
     void initializeGlobal(const Variable& var);
+    void staticAddresses(const Variable& var, Object* object, std::size_t first);
     void finishInitializer();
 };
 

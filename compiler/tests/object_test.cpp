@@ -198,10 +198,166 @@ void importedCallbacks() {
         }
     }
 }
+
+void headerDeclarations() {
+    auto definitions = object(R"(
+        extern int n;
+        extern int n;
+        extern int table[];
+        extern int table[3];
+        int n=42;
+        int table[]={1,2,3};
+        extern int table[];
+        extern const int capacity;
+        constexpr int capacity=3;
+    )",
+                              {"n", "table", "capacity"});
+    CHECK(definitions.module.globals.size() == 5);
+    CHECK(definitions.symbols.size() == 3 && definitions.symbols[1].cells == 3);
+    for (const auto& symbol : definitions.symbols)
+        CHECK(!symbol.imported);
+    auto declaration = object("extern int table[]; extern int table[3]; extern int table[];", {});
+    CHECK(declaration.symbols.size() == 1 && declaration.symbols[0].imported);
+    CHECK(declaration.module.globals.size() == 3);
+    rejects([] { object("extern int x; int x; int x;", {}); }, "redefinition");
+    rejects([] { object("extern int x; double x=0;", {}); }, "conflicting declaration");
+    rejects([] { object("extern int x; static int x;", {}); }, "conflicting declaration");
+    rejects([] { object("extern int x[2]; int x[3];", {}); }, "conflicting declaration");
+    rejects([] { object("extern int x[];", {}); }, "array bound");
+}
+
+void staticBindings() {
+    // Both sides depend on the other. All address constants must be in
+    // the image before any decisions, so there is no dynamic cycle.
+    auto library = object(R"(
+        extern int head(int);
+        int values[3]={1,2,3};
+        int inc(int x){return head(x)+1;}
+    )",
+                          {"values", "inc"});
+    auto caller = object(R"(
+        extern int values[3];
+        extern int inc(int);
+        int unused(int n){return n-1;}
+        int head(int n){return n+3;}
+        using Action = int(*)(int);
+        struct Rule { Action op; int* value; int margin; };
+        Rule rule{&inc, &values[1], 2};
+        Action callbacks[3]={inc, head, nullptr};
+        int (&alias)(int)=head;
+        int& counter=values[2];
+        int decide(){
+            if(callbacks[0]!=rule.op || callbacks[1]!=alias || callbacks[2]) return 0;
+            ++counter;
+            return rule.op(*rule.value) + callbacks[1](rule.margin) + counter;
+        }
+    )",
+                         {"decide", "head"});
+    CHECK(caller.initializer == ir::none && library.initializer == ir::none);
+    CHECK(caller.functionCells.size() == 4 && caller.globalCells.size() == 2);
+    const std::array plan{
+        LinkInstance{"team", &caller, {{"values", {"library", "values"}}, {"inc", {"library", "inc"}}}},
+        LinkInstance{"library", &library, {{"head", {"team", "head"}}}}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none);
+        CHECK(linked.functionCells.size() == 4);
+        if (level == 0) {
+            auto again = linked;
+            ir::optimize(again.module, 2);
+            pruneFunctions(again);
+            Instance optimized(buildImage(again));
+            CHECK(optimized.initialize() && optimized.run() && optimized.result() == 15);
+        }
+        auto image = buildImage(linked, level != 0);
+        std::istringstream input(bytes(image), std::ios::binary);
+        Instance a(std::move(image)), b(readImage(input));
+        for (auto* instance : {&a, &b}) {
+            CHECK(instance->initialize());
+            for (ir::Word i = 0; i < 12; ++i) {
+                CHECK(instance->run({}));
+                CHECK(instance->result() == 15 + i);
+            }
+        }
+    }
+    // An actual function call must still make the cycle invalid.
+    auto dynamic = object(R"(
+        extern int head(int);
+        int initial(){return head(0);}
+        int values[3]={initial(),2,3};
+        int inc(int x){return head(x)+1;}
+    )",
+                          {"values", "inc"});
+    auto cyclic = plan;
+    cyclic[1].object = &dynamic;
+    rejects([&] { advcc::link(cyclic, {"team", "decide"}); });
+}
+
+void initializationPhases() {
+    // The address and callback are visible to earlier dynamic initializers.
+    // The extern declaration must not pull the definition of tail forward.
+    const std::string source = R"(
+        extern int tail;
+        int value=42;
+        int read();
+        int snapshot=read();
+        int* p=&value;
+        int tailValue(){return snapshot/12;}
+        int tail=tailValue();
+        int twice(int n){return n*2;}
+        int (*callback)(int)=twice;
+        int read(){return p && callback ? callback(*p) : 0;}
+        int decide(){return snapshot*100+tail;}
+    )";
+    auto unit = object(source, {"decide"});
+    const std::array plan{LinkInstance{"one", &unit}};
+    auto data = object("int marker=42; int table[3]={2,3,7};", {"table", "marker"});
+    auto reader = object(R"(
+        extern int table[3];
+        extern int zMarker;
+        int* middle=&table[1];
+        int* end=table+3;
+        int* copy=middle;
+        int* changed=(++zMarker,&table[0]);
+        int decide(){return (end-copy)*100+zMarker+*changed;}
+    )",
+                         {"decide"});
+    // The one-past value, a load and a side effect all stay dynamic.
+    CHECK(reader.globalCells.size() == 1 && reader.initializer != ir::none);
+    // A later call or foreign write prevents even an earlier, individually
+    // static element from being moved ahead of the rest of its array.
+    auto mixed = object(R"(
+        int n, effect;
+        int* get(){ ++effect; return &n; }
+        int* a[2]={&n, get()};
+        int* b[2]={&n, (effect=7, &n)};
+        int decide(){return effect + (a[0]==b[1]);}
+    )",
+                        {"decide"});
+    CHECK(mixed.globalCells.empty() && mixed.initializer != ir::none);
+    const std::array modules{
+        LinkInstance{"use", &reader, {{"table", {"data", "table"}}, {"zMarker", {"data", "marker"}}}},
+        LinkInstance{"data", &data}};
+    for (auto level : {0u, 1u, 2u}) {
+        CompileOptions opts;
+        opts.optimization = level;
+        Instance direct(buildImage(compile({"phases.cpp", source}, opts), level != 0));
+        Instance linked(buildImage(advcc::link(plan, {"one", "decide"}, level), level != 0));
+        Instance offsets(buildImage(advcc::link(modules, {"use", "decide"}, level), level != 0));
+        for (auto* machine : {&direct, &linked, &offsets}) {
+            CHECK(machine->initialize() && machine->run({}));
+            CHECK(machine->result() == (machine == &offsets ? 245u : 8407u));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     interfaces();
+    headerDeclarations();
+    staticBindings();
+    initializationPhases();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

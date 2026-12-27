@@ -74,6 +74,7 @@ void relocations() {
         const auto& m = compiled.module;
         CHECK(compiled.initializer == none);
         CHECK(m.functions[m.entry].name == "team::run");
+        CHECK(compiled.functionCells == (std::vector<Index>{0, 3})); // removed imports, retained null
         CHECK(m.functions.at(m.globals[0] - 1).name == "library::scale");
         CHECK(m.globals == (std::vector<Word>{m.globals[0], 10, 3, 0, 2, 0, 3, 99, 5, 7}));
         if (level < 2)

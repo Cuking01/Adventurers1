@@ -108,15 +108,19 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
             if (var.flags.external) continue;
             if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
                 setup.staticContext = it->second.owner;
+            const auto start = setup.block;
+            const auto first = setup.f.blocks[start].code.size();
             setup.initializeGlobal(var);
+            if (setup.block == start) setup.staticAddresses(var, object, first);
             setup.staticContext = nullptr;
         } else
             break;
     }
     setup.finishInitializer();
     if (object) return finishObject(*object, exports);
+    result.functionCells = std::move(functionCells);
     result.passes = ir::optimize(m, options.optimization);
-    if (options.optimization > 1) pruneFunctions(result, functionCells);
+    if (options.optimization > 1) pruneFunctions(result);
 }
 } // namespace advcc::cpp
 

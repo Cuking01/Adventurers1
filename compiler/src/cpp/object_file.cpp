@@ -1,5 +1,7 @@
 #include "generator.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 namespace {
 
@@ -95,6 +97,86 @@ Symbol functionSymbol(Unit& unit, const Callable& fn, bool imported) {
 }
 } // namespace
 
+// Work on exactly one already type-checked, straight-line initializer.
+// A call, a read of other storage or a write outside the declaration must
+// keep the whole initializer dynamic, including its final address stores.
+void Generator::staticAddresses(const Variable& var, Object* object, std::size_t first) {
+    auto& code = f.blocks[block].code;
+    if (first >= code.size()) return;
+    auto type = var.type;
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    if (type->tag == Tag::Record) {
+        const auto& r = unit.record(type);
+        if (r.lambda || r.constructors || r.destructor || !r.bases.empty() || !r.virtuals.empty()) return;
+        for (const auto& field : r.fields)
+            if (field.var.type->object()) return;
+    } else if (!type->pointer() && !type->reference()) {
+        return;
+    }
+
+    using ir::Kind;
+    struct Cell {
+        Kind kind;
+        Word bits;
+        Index remaining = 0; // cells remaining in the original named object
+    };
+    const auto dest = tx.globals.at(var.name.text).address;
+    const auto width = unit.cells(var.type, var.name.location);
+    std::vector<Cell> values, writes;
+    const auto start = code[first];
+    for (Id id : std::span(code).subspan(first)) {
+        // All inputs must originate in this same slice. Reject gaps from
+        // control-flow expansion or an out-of-line instruction sequence.
+        if (id != start + values.size()) return;
+        const auto& node = f.nodes[id];
+        for (Id input : node.inputs)
+            if (input < start || input >= id) return;
+        Cell value{node.kind, node.data};
+        if (node.kind == Kind::function) {
+            ++value.bits; // the stored pointer is one-based
+        } else if (node.kind == Kind::global) {
+            const auto& ranges = tx.globalRanges;
+            auto it = std::ranges::lower_bound(ranges, node.data, {}, &std::pair<Index, Index>::first);
+            if (it != ranges.end() && it->first == node.data) value.remaining = it->second;
+        } else if (node.kind == Kind::constant) {
+            if (node.type == ir::Type::pointer && node.data) return;
+        } else if (node.kind == Kind::store || node.kind == Kind::compute) {
+            if (node.inputs.size() != 2) return;
+            const auto& a = values[node.inputs[0] - start];
+            const auto& b = values[node.inputs[1] - start];
+            if (node.kind == Kind::store) {
+                if (a.kind != Kind::global || a.bits != dest + writes.size() || writes.size() == width)
+                    return;
+                writes.push_back(b);
+            } else if (node.op == Op::MUL && a.kind == Kind::constant && b.kind == Kind::constant &&
+                       a.bits < none && b.bits < none) {
+                // Array indexing can multiply a literal by the element width.
+                value = {Kind::constant, a.bits * b.bits};
+            } else if (node.op == Op::ADD && a.kind == Kind::global && b.kind == Kind::constant &&
+                       b.bits < a.remaining) {
+                // One-past pointers are legal, but their numeric cell may
+                // belong to a different object after import relocation.
+                value = {Kind::global, a.bits + b.bits, a.remaining - Index(b.bits)};
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
+        values.push_back(value);
+    }
+    if (writes.size() != width) return;
+    for (Index i = 0; i < width; ++i) {
+        const auto slot = dest - 1 + i;
+        const auto& value = writes[i];
+        module().globals[slot] = value.bits;
+        if (value.kind == Kind::function) tx.functionCells.push_back(slot);
+        if (object && value.kind == Kind::global) object->globalCells.push_back(slot);
+    }
+    code.resize(first);
+}
+
 void Translation::prepareImports(Object& object) {
     // Merge forward declarations first: an extern prototype followed by
     // a local definition is a definition, not a request for a binding.
@@ -109,8 +191,13 @@ void Translation::prepareImports(Object& object) {
             object.symbols.push_back(functionSymbol(unit, fn, true));
         }
     }
-    for (auto& [name, var] : globals)
-        if (var.syntax->flags.external) object.symbols.push_back(dataSymbol(unit, var, true));
+    for (auto& [name, var] : globals) {
+        if (!var.syntax->flags.external) continue;
+        if (var.type->tag == Tag::Array && !var.type->count)
+            fail(var.syntax->name, "external data import requires an array bound");
+        storage(var);
+        object.symbols.push_back(dataSymbol(unit, var, true));
+    }
 }
 
 void Translation::finishObject(Object& object, std::span<const std::string> exports) {
