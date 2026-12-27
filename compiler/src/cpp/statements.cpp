@@ -31,7 +31,24 @@ void Generator::exit(E expr, const Token& at) {
     }
     if (!expr) fail(at, "expected a return value");
     if (result->object()) {
-        initialize(returnAddress, result, expr, at);
+        // A named automatic object or by-value parameter is eligible for
+        // implicit move. Ordinary references, subobjects and statics are not.
+        bool transferred = false;
+        if (expr->form == Form::name) {
+            for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+                auto local = it->find(expr->token.text);
+                if (local == it->end()) continue;
+                auto source = local->second;
+                if (unit.base(source.type, result) && f.nodes[source.id].kind != ir::Kind::global &&
+                    (!source.declared || source.declared->tag != Tag::Reference)) {
+                    source.expiring = true;
+                    copy(returnAddress, result, source, at);
+                    transferred = true;
+                }
+                break;
+            }
+        }
+        if (!transferred) initialize(returnAddress, result, expr, at);
         epilogue();
         f.ret(block);
         return;

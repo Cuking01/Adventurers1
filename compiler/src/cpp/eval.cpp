@@ -52,7 +52,18 @@ Value Generator::increment(Value place, const Token& token, bool postfix) {
 Value Generator::logical(E e) {
     const auto& at = e->token;
     const bool any = at.text == "||";
-    auto lhs = asBool(eval(e->args[0]), at);
+    auto first = eval(e->args[0]);
+    auto key = "operator" + at.text;
+    if ((first.type->tag == Tag::Record && hasMethod(first.type, key)) ||
+        (tx.functions.contains(key) &&
+         (first.type->tag == Tag::Record || typeOf(e->args[1])->tag == Tag::Record))) {
+        // An overloaded logical operator is an ordinary call. Both operands
+        // are evaluated in source order, with no built-in short circuit.
+        auto second = eval(e->args[1]);
+        if (auto result = overloaded(at, at.text, first, {second})) return *result;
+        fail(at, "no matching overloaded logical operator");
+    }
+    auto lhs = asBool(first, at);
     auto next = f.addBlock(), join = f.addBlock();
     ir::Edge done{join, {lhs.id}};
     if (any)
@@ -68,13 +79,36 @@ Value Generator::logical(E e) {
     return {t.boolean, f.parameter(block, ir::Type::i64)};
 }
 
-Value Generator::conditional(E e) {
+Value Generator::conditional(E e, Value destination) {
     const auto& at = e->token;
     auto condition = asBool(eval(e->args[0]), at);
     auto left = f.addBlock(), right = f.addBlock(), join = f.addBlock();
+    ++conditionalDepth;
+    // A conditional with a record prvalue constructs a single result. Each
+    // control-flow arm initializes the same storage, including when the type
+    // has neither a copy nor a move constructor.
+    auto lhs = inspect(e->args[1]);
+    if (lhs.type->tag == Tag::Record) {
+        auto rhs = inspect(e->args[2]);
+        auto type = t.plain(lhs.type);
+        if (type == t.plain(rhs.type) && !(lhs.place && rhs.place && lhs.expiring == rhs.expiring)) {
+            const bool reuse = destination.type && t.plain(destination.type) == type;
+            Value value{type, reuse ? destination.id : temporary(type, at)};
+            f.branch(block, condition.id, {left}, {right});
+            block = left;
+            initialize(value.id, type, e->args[1], at);
+            go(join);
+            block = right;
+            initialize(value.id, type, e->args[2], at);
+            go(join);
+            block = join;
+            --conditionalDepth;
+            if (!reuse) schedule(value, at);
+            return value;
+        }
+    }
     f.branch(block, condition.id, {left}, {right});
     block = left;
-    ++conditionalDepth;
     auto a = eval(e->args[1]);
     left = block;
     block = right;
@@ -148,6 +182,7 @@ Ty Generator::typeOf(E e) {
 }
 
 Value Generator::inspect(E e) {
+    if (auto it = inspected.find(e); it != inspected.end()) return it->second;
     auto old = block;
     auto nodes = f.nodes.size(), slots = f.scalars.size();
     auto locals = f.locals;
@@ -166,6 +201,7 @@ Value Generator::inspect(E e) {
     unevaluated = saved;
     f.blocks.resize(first);
     block = old;
+    inspected.emplace(e, type);
     return type;
 }
 

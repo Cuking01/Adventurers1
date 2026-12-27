@@ -49,6 +49,8 @@ constexpr Invalid cases[] = {
     {"struct A{A items[2];}; int main(){}", "incomplete"},
     {"struct A{int x; A():x(0),x(1){}}; int main(){}", "duplicate member initializer"},
     {"struct A{int x; A():y(1){}}; int main(){}", "unknown member initializer"},
+    {"struct A{A():A(2){} A(int):A(){}}; int main(){}", "cyclic constructor"},
+    {"struct A{int i; A():A(0),i(1){} A(int){}}; int main(){}", "only member initializer"},
     {"struct A{int& x;}; int main(){A a;}", "reference requires"},
     {"struct A{int x[2];}; int main(){A a{{1,2,3}};}", "array initializer"},
     {"struct A{int x,y;}; int main(){A a{.y=1,.x=2};}", "designator"},

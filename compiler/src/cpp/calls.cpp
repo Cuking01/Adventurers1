@@ -206,6 +206,16 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
                                 Value destination, bool dispatch) {
     if (target.syntax->type->sub->undeduced()) tx.define(target);
     const auto& fun = *target.syntax;
+    if (fun.special == Special::constructor && active && active->special == Special::constructor &&
+        fun.owner == active->owner && args.front().id == self.id) {
+        tx.delegates[active] = &fun;
+        auto callee = &fun;
+        while (callee) {
+            if (callee == active) fail(name, "cyclic constructor delegation");
+            auto it = tx.delegates.find(callee);
+            callee = it == tx.delegates.end() ? nullptr : it->second;
+        }
+    }
     if (args.size() < fun.parameters.size()) {
         // Default arguments are evaluated at the call but looked up in the
         // declaration's context. Never capture the caller's locals or this.
@@ -417,7 +427,8 @@ ir::Function Generator::body(Function& fun) {
             define(var.name, {var.type, slot, true});
         }
     }
-    if (fun.flags.defaulted && fun.special == Special::ordinary) {
+    if (fun.flags.defaulted && (fun.special == Special::ordinary ||
+                                (fun.special == Special::constructor && fun.parameters.size() > 1))) {
         defaultOperation(fun, params);
         prologue();
         return std::move(f);

@@ -25,6 +25,7 @@ struct Translation {
     void dispatchTables();
     void synchronize();
     std::map<Id, unsigned> generation;
+    std::map<const Function*, const Function*> delegates;
     unsigned generationDepth{};
     void define(Callable target);
     std::vector<Callable> work;
@@ -64,6 +65,7 @@ class Generator {
     Ty deduce(Ty pattern, E expr, Value value, const Token& at);
     Ty resolveType(Ty type, const Token& at);
     void resolveSignature(Function& syntax);
+    std::map<E, Value> inspected;
     Value inspect(E expr);
     void deduceResult(Ty type, const Token& at);
     Value self{};
@@ -140,6 +142,7 @@ class Generator {
     Value object(E member);
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
+    void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);
     void construct(Id dest, Ty type, E init, const Token& at, bool subobject = false);
     void members(const Function& fn);
     void defaultOperation(const Function& fn, const std::vector<Id>& params);
@@ -157,7 +160,7 @@ class Generator {
 
     Value binary(const Token& op, Value lhs, Value rhs);
     Value increment(Value place, const Token& op, bool postfix);
-    Value conditional(E expr);
+    Value conditional(E expr, Value destination = {});
     Value logical(E expr);
     Value unary(E expr);
     Value call(E expr, Value destination = {});

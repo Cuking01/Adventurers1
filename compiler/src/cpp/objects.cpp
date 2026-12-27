@@ -65,16 +65,36 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         return;
     }
     auto& rec = unit.record(type);
-    if (!assignment) {
-        for (auto fn : rec.methods) {
-            if (fn->special != Special::constructor || fn->parameters.size() != 2 || fn->flags.defaulted)
-                continue;
-            auto p = fn->parameters[1].type;
-            if (!p->reference() || t.plain(p->sub) != rec.type) continue;
-            direct(fn->name, {{t.pointer(rec.type), dest}, from});
-            return;
-        }
+    bool suppressMove = rec.destructor;
+    bool declaredMove = false;
+    for (auto fn : rec.methods) {
+        if (fn->parameters.size() < 2) continue;
+        bool ctor = fn->special == Special::constructor;
+        if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
+        auto p = fn->parameters[1].type;
+        if (fn->parameters.size() > 2 && !fn->parameters[2].init) continue;
+        if (p->reference() ? t.plain(p->sub) != rec.type : ctor || t.plain(p) != rec.type) continue;
+        suppressMove = true;
+        declaredMove |= p->tag == Tag::RReference;
+        if (ctor == assignment) continue;
+        // Include deleted and explicitly defaulted declarations in overload
+        // resolution. Only the selected defaulted body expands its members.
+        direct(fn->name, {{t.pointer(rec.type), dest}, from});
+        return;
     }
+    if (declaredMove) fail(at, "use of implicitly deleted copy operation");
+    if (suppressMove) {
+        from.place = true;
+        from.expiring = false;
+        from.type = t.qualified(from.type);
+    }
+    memberwise(dest, type, from, at, assignment);
+}
+
+// Explicitly defaulted special members must bypass their own overload, but
+// each base and array element still selects its own constructor or operator.
+void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment) {
+    auto& rec = unit.record(type);
     for (auto b : rec.bases) {
         auto src = t.qualified(b.type, from.type->readOnly);
         copy(offset(dest, b.offset), b.type, {src, offset(from.id, b.offset), true, !from.lvalue()}, at,
@@ -100,6 +120,12 @@ void Generator::defaultMember(Id dest, const Variable& var, Value parent) {
 void Generator::members(const Function& fn) {
     auto& rec = unit.record(fn.owner);
     for (const auto& [name, init] : fn.members) {
+        if (name.text == rec.type->name) {
+            if (fn.members.size() != 1) fail(name, "delegation must be the only member initializer");
+            construct(self.id, rec.type, init, name, true);
+            endExpression();
+            return;
+        }
         if (std::ranges::any_of(rec.bases, [&](auto& b) { return b.type->name == name.text; })) continue;
         if (std::ranges::none_of(rec.fields,
                                  [&](const Field& field) { return field.var.name.text == name.text; }))
@@ -135,7 +161,13 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     bool list = init && (init->form == Form::list ||
                          (init->form == Form::construct && t.plain(init->type) == rec.type));
     if (init && !list) {
-        auto v = init->form == Form::call ? call(init, {type, dest}) : eval(init);
+        if (init->form == Form::binary && init->token.text == "," && !tx.functions.contains("operator,")) {
+            eval(init->args[0]);
+            return construct(dest, type, init->args[1], at, subobject);
+        }
+        auto v = init->form == Form::call          ? call(init, {type, dest})
+                 : init->form == Form::conditional ? conditional(init, {type, dest})
+                                                   : eval(init);
         if (v.id == dest) return;
         if (unit.base(v.type, type)) return copy(dest, type, v, at);
         if (!rec.constructors) fail(at, "no converting constructor for '" + describe(type) + "'");
@@ -220,9 +252,16 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
         t.plain(fn.parameters[1].type->sub) != fn.owner)
         fail(at, "invalid defaulted member signature");
     auto rhs = params.back();
+    const auto sourceType = fn.parameters[1].type;
+    Value source{sourceType->sub, rhs, true, sourceType->tag == Tag::RReference};
+    if (fn.special == Special::constructor) {
+        memberwise(self.id, fn.owner, source, at, false);
+        f.ret(block);
+        return;
+    }
     if (at.text.ends_with("::operator=")) {
         if (result != t.reference(fn.owner) || self.type->readOnly) fail(at, "invalid defaulted assignment");
-        copy(self.id, fn.owner, {fn.parameters[1].type->sub, rhs, true}, at, true);
+        memberwise(self.id, fn.owner, source, at, true);
         f.ret(block, self.id);
         return;
     }
