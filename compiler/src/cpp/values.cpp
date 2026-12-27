@@ -154,6 +154,15 @@ Value Generator::lookup(const Token& token) {
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
     }
+    // A trailing return type can mention an earlier global while function
+    // signatures are still being registered. Resolve only that declaration.
+    if (!tx.globals.contains(name) && tx.allocated < unit.globals.size()) {
+        for (auto& var : unit.globals) {
+            if (var.name.text != name) continue;
+            tx.allocate(var);
+            break;
+        }
+    }
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         const auto& g = it->second;
         Id a = address(g.address, true);
@@ -232,14 +241,17 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     store(dest, init ? convert(eval(init), type, at).id : constant(0, type));
 }
 
+Ty Generator::storageType(const Variable& var, Ty pattern) {
+    Ty type = resolveType(pattern, var.name);
+    if (!type->undeduced()) return type;
+    if (!var.init) fail(var.name, "auto requires an initializer");
+    if (type->tag == Tag::Auto && var.init->copyList)
+        return t.qualified(deduceList(var.init), type->readOnly);
+    return deduce(type, var.init, inspect(var.init), var.name);
+}
+
 void Generator::staticLocal(const Variable& var, Ty type) {
-    if (type->tag == Tag::Auto) {
-        if (!var.init) fail(var.name, "auto requires an initializer");
-        Ty source = typeOf(var.init);
-        if (source->tag == Tag::Array) source = t.pointer(source->sub);
-        if (source->tag == Tag::Function) source = t.pointer(source);
-        type = t.qualified(source, type->readOnly);
-    }
+    type = storageType(var, type);
     auto& globals = module().globals;
     const auto n = unit.cells(type, var.name.location);
     if (Word(n) + globals.size() + 1 > 1'000'000) fail(var.name, "excessive static storage");
@@ -269,13 +281,9 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     f.blocks[block].end = {ir::End::trap, constant(1, t.integer)};
     block = first;
     store(guard, constant(1, t.integer));
-    if (type->reference()) {
-        if (!var.init) fail(var.name, "reference requires an initializer");
-        auto value = eval(var.init);
-        if (!value.place || t.plain(value.type) != t.plain(type->sub))
-            fail(var.name, "static reference requires a matching lvalue");
-        store(target, bind(value, type, var.name));
-    } else
+    if (type->reference())
+        store(target, staticReference(var.init, type, var.name));
+    else
         initialize(target, type, var.init, var.name);
     endExpression();
     store(guard, constant(2, t.integer));
@@ -332,22 +340,26 @@ void Generator::local(const Variable& var) {
     remember({type, slot}, var.name);
 }
 
-void Translation::allocate() {
+void Translation::allocate(Variable& v) {
+    if (!pending.insert(&v).second) fail(v.name, "recursive global type deduction");
+    if (v.flags.external) fail(v.name, "no external storage binding");
+    Generator probe(*this, "$global", unit.types.unit);
+    v.type = probe.storageType(v, arrayBound(unit.types, v));
+    Index n = unit.cells(v.type, v.name.location);
     auto& data = result.module.globals;
-    for (; allocated < unit.globals.size(); ++allocated) {
-        auto& v = unit.globals[allocated];
-        if (v.flags.external) fail(v.name, "no external storage binding");
-        v.type = arrayBound(unit.types, v);
-        if (v.type->tag == Tag::Auto) {
-            if (!v.init) fail(v.name, "auto requires an initializer");
-            v.type = unit.types.qualified(evaluateConstant(unit, v.init).type, v.type->readOnly);
-        }
-        Index n = unit.cells(v.type, v.name.location);
-        if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
-        if (functions.contains(v.name.text) ||
-            !globals.emplace(v.name.text, Global{v.type, Index(data.size() + 1)}).second)
-            fail(v.name, "redefinition of '" + v.name.text + "'");
-        data.resize(data.size() + n);
+    if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
+    if (functions.contains(v.name.text) ||
+        !globals.emplace(v.name.text, Global{v.type, Index(data.size() + 1), &v}).second)
+        fail(v.name, "redefinition of '" + v.name.text + "'");
+    data.resize(data.size() + n);
+    pending.erase(&v);
+}
+
+void Translation::allocate() {
+    while (allocated < unit.globals.size()) {
+        auto& v = unit.globals[allocated++];
+        auto found = globals.find(v.name.text);
+        if (found == globals.end() || found->second.syntax != &v) allocate(v);
     }
 }
 } // namespace advcc::cpp

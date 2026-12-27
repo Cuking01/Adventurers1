@@ -149,13 +149,14 @@ Value Generator::lambda(E e) {
         values.push_back(v);
     }
     Ty type;
-    if (auto it = closures.find(e); it != closures.end())
+    auto& localClosures = active ? closures : tx.globalClosures;
+    if (auto it = localClosures.find(e); it != localClosures.end())
         type = it->second;
     else {
         Token name = e->token;
         name.text = "$lambda" + std::to_string(unit.records.size());
         type = t.get({Tag::Record, nullptr, false, 0, name.text});
-        closures.emplace(e, type);
+        localClosures.emplace(e, type);
         auto& rec = unit.records.try_emplace(type->name, name, type).first->second;
         rec.lambda = &lambda;
         for (auto& field : fields)

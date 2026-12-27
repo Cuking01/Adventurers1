@@ -196,6 +196,7 @@ Value Generator::inspect(E e) {
     type.id = none;
     f.nodes.resize(nodes);
     listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
+    enclosingTemporary.erase(enclosingTemporary.lower_bound(Id(nodes)), enclosingTemporary.end());
     f.scalars.resize(slots);
     f.locals = locals;
     temporaries.resize(temps);

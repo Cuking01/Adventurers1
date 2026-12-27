@@ -1,5 +1,7 @@
 #include "generator.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 namespace {
 std::optional<Literal> staticValue(Unit& unit, const Variable& v) {
@@ -13,20 +15,26 @@ std::optional<Literal> staticValue(Unit& unit, const Variable& v) {
 }
 } // namespace
 
-void Generator::initializeGlobals() {
-    // All data cells have already been allocated. Static values are installed
-    // before executing any dynamic initializer, regardless of source order.
-    for (std::size_t i = 0; i < unit.globals.size(); ++i) {
-        const auto& global = unit.globals[i];
-        auto index = tx.globals.at(global.name.text).address;
-        if (auto value = staticValue(unit, global))
-            module().globals[index - 1] = value->bits;
-        else if (global.init || global.type->object())
-            initialize(address(index, true), global.type, global.init, global.name);
-        else if (global.type->reference() || global.type->readOnly)
-            fail(global.name, "object requires an initializer");
-        endExpression();
-    }
+void Generator::initializeGlobal(const Variable& global) {
+    // Static values land in the image before any dynamic initialization runs.
+    auto index = tx.globals.at(global.name.text).address;
+    if (auto entry = unit.constantObjects.find(global.name.text); entry != unit.constantObjects.end()) {
+        const auto& cells = entry->second.cells;
+        if (cells.size() != unit.cells(global.type, global.name.location))
+            fail(global.name, "inconsistent constant object size");
+        std::copy(cells.begin(), cells.end(), module().globals.begin() + (index - 1));
+    } else if (auto value = staticValue(unit, global))
+        module().globals[index - 1] = value->bits;
+    else if (global.type->reference())
+        store(address(index, true), staticReference(global.init, global.type, global.name));
+    else if (global.init || global.type->object())
+        initialize(address(index, true), global.type, global.init, global.name);
+    else if (global.type->readOnly)
+        fail(global.name, "object requires an initializer");
+    endExpression();
+}
+
+void Generator::finishInitializer() {
     if (auto it = tx.functions.find("init"); it != tx.functions.end() && f.name != "init") {
         auto& group = it->second;
         auto& user = group.front();
@@ -79,13 +87,22 @@ void Translation::build() {
         fail(fn.name, "entry must have a single definition");
     m.entry = choices.front().id;
     Generator setup(*this, "$initialize", unit.types.unit);
-    for (auto s : unit.assertions)
-        setup.emit(s);
-    setup.initializeGlobals();
-    // Parsing a specialization may introduce new functions. IDs remain stable,
-    // but references into the module and the work list do not survive growth.
-    for (std::size_t i = 0; i < work.size(); ++i)
-        define(work[i]);
+    // Instantiating a function or an initializer can add functions, assertions
+    // and static members. Drain all three lists before terminating the setup
+    // function. Never keep a reference into a growable work list across a call.
+    std::size_t checked = 0, generated = 0, initialized = 0;
+    for (;;) {
+        synchronize();
+        if (checked < unit.assertions.size())
+            setup.emit(unit.assertions[checked++]);
+        else if (generated < work.size())
+            define(work[generated++]);
+        else if (initialized < unit.globals.size())
+            setup.initializeGlobal(unit.globals[initialized++]);
+        else
+            break;
+    }
+    setup.finishInitializer();
     result.passes = ir::optimize(m, options.optimization);
 }
 } // namespace advcc::cpp

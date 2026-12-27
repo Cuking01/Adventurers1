@@ -145,8 +145,9 @@ void Generator::installTables(Value object) {
 Value Generator::adjust(Value object, Base to, const Token& at) {
     if (to.offset == none) fail(at, "ambiguous base class");
     if (!accessible(object.type, to.access)) fail(at, "inaccessible base class");
-    return {t.qualified(to.type, object.type->readOnly), offset(object.id, to.offset), object.place,
-            object.expiring};
+    auto addr = offset(object.id, to.offset);
+    subobject(object, addr);
+    return {t.qualified(to.type, object.type->readOnly), addr, object.place, object.expiring};
 }
 
 Id Generator::adjustPointer(Id pointer, Word delta) {

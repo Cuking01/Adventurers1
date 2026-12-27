@@ -293,6 +293,11 @@ struct Pattern {
     bool record = false;
 };
 
+struct ConstantObject {
+    Ty type;
+    std::vector<Word> cells;
+};
+
 struct Unit {
     Types types;
     std::deque<Expr> expressions;
@@ -313,6 +318,8 @@ struct Unit {
     std::set<std::string> namespaces;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
+    std::unordered_map<std::string, ConstantObject> constantObjects;
+    std::size_t constantCells{};
 
     E make(Form kind, Token token, std::vector<E> args = {}, Ty type = nullptr) {
         expressions.push_back({kind, std::move(token), std::move(args), type});
@@ -335,6 +342,7 @@ struct Unit {
 
 Literal literal(Types& types, const Token& token);
 Literal evaluateConstant(Unit& unit, E expr);
+void prepareConstantObject(Unit& unit, Variable& variable);
 void parse(Unit& unit, std::vector<Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);
 

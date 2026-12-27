@@ -13,6 +13,7 @@ struct Callable {
 struct Global {
     Ty type;
     Index address;
+    const Variable* syntax;
 };
 struct Translation {
     Unit& unit;
@@ -32,6 +33,9 @@ struct Translation {
     void define(Callable target);
     std::vector<Callable> work;
     std::size_t declared{}, allocated{};
+    std::set<const Variable*> pending;
+    std::map<E, Ty> globalClosures;
+    void allocate(Variable& var);
     std::set<std::string> layoutDone;
 
     Translation(Unit& unit, const CompileOptions& options) : unit(unit), options(options) {}
@@ -85,6 +89,9 @@ class Generator {
         Index flag = none;
     };
     std::vector<Cleanup> automatic, temporaries;
+    std::map<Id, Value> enclosingTemporary;
+    void subobject(Value base, Id address);
+    Id staticReference(E initializer, Ty ref, const Token& at);
     std::vector<Index> guards;
     unsigned conditionalDepth{};
     void cleanup(Cleanup item);
@@ -134,6 +141,7 @@ class Generator {
     void initialize(Id dest, Ty type, E init, const Token& at);
     void local(const Variable& var);
     void staticLocal(const Variable& var, Ty type);
+    Ty storageType(const Variable& var, Ty pattern);
 
     bool accessible(Ty owner, Access access) const;
     Value adjust(Value object, Base to, const Token& at);
@@ -198,7 +206,8 @@ class Generator {
           f(std::move(name), result->object() || result->undeduced() ? ir::Type::unit : wordType(result)),
           result(result) {}
     ir::Function body(Function& syntax);
-    void initializeGlobals();
+    void initializeGlobal(const Variable& var);
+    void finishInitializer();
 };
 
 } // namespace advcc::cpp

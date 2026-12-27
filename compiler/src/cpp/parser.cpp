@@ -353,8 +353,7 @@ S Parser::declarations(bool globalScope, bool range) {
             if (function(std::move(d), spec, owner)) return nullptr;
         } else {
             if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
-            if (d.type->undeduced() && d.type->tag != Tag::Auto &&
-                (globalScope || (!d.type->reference() && !d.type->pointer()) || spec.internal))
+            if (d.type->undeduced() && d.type->tag != Tag::Auto && !d.type->reference() && !d.type->pointer())
                 fail(d.name, "unsupported auto declarator");
             if (spec.immediate) fail(d.name, "consteval requires a function");
             if (spec.staticInit && (spec.constant || (!globalScope && !spec.internal)))
@@ -367,20 +366,22 @@ S Parser::declarations(bool globalScope, bool range) {
                 if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
                 (void)evaluateConstant(unit, v.init);
             }
-            if (!globalScope && spec.constant && v.init && !v.type->object() && !v.type->reference()) {
-                auto x = evaluateConstant(unit, v.init);
-                auto key = "$constant" + std::to_string(unit.uniqueName++);
-                names.back().locals.erase(d.name.text);
-                names.back().imports[d.name.text] = key;
-                v.name.text = key;
-                unit.constants[key] = v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
-            }
-            if (globalScope) {
-                if (spec.constant && v.init && !v.type->object()) {
+            if (spec.constant && !v.type->reference()) {
+                if (!globalScope) {
+                    auto key = "$constant" + std::to_string(unit.uniqueName++);
+                    names.back().locals.erase(d.name.text);
+                    names.back().imports[d.name.text] = key;
+                    v.name.text = key;
+                }
+                if (v.type->object()) {
+                    prepareConstantObject(unit, v);
+                } else if (v.init) {
                     auto x = evaluateConstant(unit, v.init);
                     unit.constants[v.name.text] =
                         v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
                 }
+            }
+            if (globalScope) {
                 unit.globals.push_back(v);
             } else
                 locals->variables.push_back(v);

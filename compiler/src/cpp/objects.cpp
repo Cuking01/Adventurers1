@@ -33,6 +33,7 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
         if (!accessible(base.type, var.flags.access)) fail(at, "inaccessible member '" + at.text + "'");
         Id addr = offset(base.id, position);
         if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true, false, var.type};
+        subobject(base, addr);
         Ty type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
         return Value{type, addr, true, !base.lvalue(), var.type};
     }

@@ -126,7 +126,9 @@ void Parser::member(Record& owner, Access visibility) {
         if (spec.internal) {
             d.name.text = owner.type->name + "::" + d.name.text;
             Variable v{d.name, d.type, initializer(), spec};
-            if (spec.constant && v.init && !v.type->object()) {
+            if (spec.constant && v.type->object()) {
+                prepareConstantObject(unit, v);
+            } else if (spec.constant && v.init) {
                 auto x = evaluateConstant(unit, v.init);
                 unit.constants[v.name.text] =
                     v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);

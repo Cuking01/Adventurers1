@@ -31,7 +31,49 @@ void Generator::schedule(Value object, const Token& at) {
     }
 }
 
+// Extending a reference to a field or base also extends the complete
+// temporary. An indirect access through a pointer or a reference member does
+// not inherit its enclosing object's lifetime.
+void Generator::subobject(Value base, Id address) {
+    if (auto parent = enclosingTemporary.find(base.id); parent != enclosingTemporary.end())
+        enclosingTemporary[address] = parent->second;
+    else if (!base.place)
+        enclosingTemporary[address] = base;
+}
+
+Id Generator::staticReference(E initializer, Ty ref, const Token& at) {
+    if (!initializer) fail(at, "reference requires an initializer");
+    auto value = argument(initializer, ref);
+    auto bound = bind(value, ref, at);
+    Value storage{};
+    if (auto parent = enclosingTemporary.find(bound); parent != enclosingTemporary.end())
+        storage = parent->second;
+    else if (bound != value.id || !value.place)
+        storage = {ref->sub, bound};
+    if (!storage.type) return bound; // alias of an existing lvalue
+
+    // The address node dominates initialization and every use. Retarget it
+    // before lowering, so a constructor that stores 'this' sees the final
+    // address. No shutdown destructors are run for static objects.
+    auto save = [&](Value object) {
+        auto& node = f.nodes.at(object.id);
+        if (node.kind == ir::Kind::global) return;
+        if (node.kind != ir::Kind::local) fail(at, "static reference needs addressable storage");
+        auto& globals = module().globals;
+        auto n = unit.cells(object.type, at.location);
+        if (globals.size() + n > 1'000'000) fail(at, "excessive static storage");
+        node = {ir::Kind::global, ir::Type::pointer, globals.size() + 1};
+        globals.resize(globals.size() + n);
+        std::erase_if(temporaries, [&](auto& item) { return item.object.id == object.id; });
+    };
+    save(storage);
+    if (auto it = listStorage.find(storage.id); it != listStorage.end()) save(it->second);
+    return bound;
+}
+
 void Generator::extend(Value object, const Token& at) {
+    if (auto parent = enclosingTemporary.find(object.id); parent != enclosingTemporary.end())
+        object = parent->second;
     if (auto storage = listStorage.find(object.id); storage != listStorage.end()) {
         auto underlying = storage->second;
         listStorage.erase(storage);
@@ -39,7 +81,7 @@ void Generator::extend(Value object, const Token& at) {
     }
     auto it = std::ranges::find_if(temporaries, [&](auto& item) { return item.object.id == object.id; });
     if (it == temporaries.end()) return;
-    automatic.push_back({object, at, scopes.size(), it->flag});
+    automatic.push_back({it->object, at, scopes.size(), it->flag});
     temporaries.erase(it);
 }
 
