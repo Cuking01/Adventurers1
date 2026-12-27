@@ -9,10 +9,19 @@ constexpr decltype(auto) __adv_project(F member, T&& target) {
     else return (std::__adv_unwrap(std::forward<T>(target)).*member);
 }
 
+template<class F, class T, class... Args>
+constexpr decltype(auto) __adv_call_member(F member, T&& target, Args&&... args) {
+    if constexpr (is_pointer_v<remove_cvref_t<T>>)
+        return (target->*member)(std::forward<Args>(args)...);
+    else return (std::__adv_unwrap(std::forward<T>(target)).*member)(std::forward<Args>(args)...);
+}
+
 template<class F, class... Args>
 constexpr decltype(auto) invoke(F&& fn, Args&&... args) {
     if constexpr (is_member_object_pointer_v<remove_cvref_t<F>>)
         return std::__adv_project(fn, std::forward<Args>(args)...);
+    else if constexpr (is_member_function_pointer_v<remove_cvref_t<F>>)
+        return std::__adv_call_member(fn, std::forward<Args>(args)...);
     else return std::forward<F>(fn)(std::forward<Args>(args)...);
 }
 

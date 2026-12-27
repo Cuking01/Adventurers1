@@ -1644,6 +1644,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
         auto object = op == ".*" ? input.place : dereference(scalar(input, at, execute), at, execute);
         if (!object.type) fail(at, "expected an object for data member access");
         auto member = scalar(argument(e->args[1], frame, execute), at, execute);
+        if (member.type->memberFunction()) fail(at, "member function call in constant expression");
         auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context());
         auto type = member.type->sub;
         if (object.type->readOnly) type = t.qualified(type);

@@ -76,13 +76,40 @@ int main() {
 
 对应回归在 compiler/tests/corpus/member_pointers 和 compiler/tests/object_test.cpp。
 
+## 用成员函数指针选择操作
+
+```cpp
+#include <functional>
+
+struct Score {
+    int base;
+    int add(int amount) const { return base + amount; }
+    int subtract(int amount) const { return base - amount; }
+};
+
+int main() {
+    using Rule = int (Score::*)(int) const;
+    Rule rule = &Score::subtract;
+    Score state{10};
+    return (state.*rule)(4) + std::invoke(&Score::add, &state, 2);
+}
+```
+
+返回 18。取址使用 `&类名::方法`。重载可以通过目标类型或 `static_cast` 选择，限定符包含 `const`、`&` 和 `&&`。直接写 `(object.*rule)(args...)`、`(pointer->*rule)(args...)`，或者交给 `std::invoke`、`std::mem_fn` 和 `std::apply`。成员函数默认实参不随指针传递。
+
+成员函数指针的低 32 位为从 1 开始的 VM 函数编号，高 32 位为有符号的接收对象偏移，空指针仍为全零。虚函数取址会按需产生一个共享的转发函数。转发函数从接收对象的虚表读取实际被调函数和第二次 this 调整量，沿用普通虚调用的参数、返回值和析构约定。引用或按值对象参数只传递原有存储，不在转发函数中复制或析构。
+
+这一阶段支持运行时调用，不支持在常量求值中使用非空成员函数指针。和普通函数类型一致，`noexcept` 不参与签名区分。静态成员函数沿用普通函数指针。
+
+回归见 compiler/tests/corpus/method_pointers 与 compiler/tests/object_test.cpp。
+
 ## 范围与验证
 
-这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function`、非静态成员函数指针和 `std::bind`。未实现完整的约束及条件异常规范。`not_fn` 将内部对象按左值调用，支持可写和只读两种调用方式。
+这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function` 和 `std::bind`。未实现完整的约束及条件异常规范。`not_fn` 将内部对象按左值调用，支持可写和只读两种调用方式。
 
 `compiler/tests/corpus/functional` 包含 C++17 正例和由 `compiler/tests/cli.py` 启用的负例，覆盖临时对象、只读写入、重载取址和引用重绑。
 
 ```sh
-python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite tuple --suite member_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
+python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite tuple --suite member_pointers --suite method_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
 python3 compiler/tests/cli.py --advcc build/advcc/advcc
 ```

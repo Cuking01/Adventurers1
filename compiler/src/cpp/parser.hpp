@@ -140,6 +140,7 @@ class Parser {
         Index count = 0;
         std::vector<Variable> parameters{};
         Ty owner{};
+        RefQualifier ref = RefQualifier::none;
     };
     bool memberPointerStart(std::size_t offset = 0) const;
 

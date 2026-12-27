@@ -430,7 +430,13 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
                                    return !scope.typePack.empty() && scope.typePack == peek(1).text;
                                }))) {
             auto op = take();
-            result.push_back({Tag::Function, op, false, 0, parameters()});
+            Layer fn{Tag::Function, op, false, 0, parameters()};
+            if (!result.empty() && result.back().tag == Tag::MemberPointer) {
+                fn.constant = eat("const");
+                fn.ref = refQualifier();
+                if (eat("noexcept") && at("(")) fail(peek(), "conditional noexcept is not supported");
+            }
+            result.push_back(std::move(fn));
         } else
             break;
         if (result.size() > 128) fail(peek(), "too many declarator layers");
@@ -452,7 +458,6 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
         switch (i->tag) {
         case Tag::MemberPointer:
             if (base->tag == Tag::Void) fail(i->token, "pointer to void member");
-            if (base->tag == Tag::Function) fail(i->token, "member function pointers are not supported");
             base = types.qualified(types.memberPointer(i->owner, base), i->constant);
             break;
         case Tag::Pointer:
@@ -474,7 +479,7 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
             std::vector<Ty> args;
             for (const auto& arg : i->parameters)
                 args.push_back(arg.type);
-            base = types.function(base, std::move(args));
+            base = types.function(base, std::move(args), i->constant, i->ref);
             break;
         }
         default:

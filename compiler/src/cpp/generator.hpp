@@ -33,6 +33,8 @@ struct Translation {
         Index offset, address;
     };
     std::map<std::string, std::vector<Vptr>> tables;
+    std::map<const Function*, Id> virtualAddresses;
+    Id virtualAddress(const Function& fn);
     void dispatchTables();
     void synchronize();
     std::map<Id, unsigned> generation;
@@ -255,7 +257,8 @@ class Generator {
     Value conditional(E expr, Value destination = {});
     Value logical(E expr);
     Value unary(E expr);
-    Value memberAccess(E expr);
+    Value memberAccess(E expr, Value* receiver = nullptr);
+    std::optional<Value> methodAddress(E name, Ty expected = nullptr);
     Value convertMember(Value value, Ty to, const Token& at, bool explicitCast);
     Value call(E expr, Value destination = {});
     Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,

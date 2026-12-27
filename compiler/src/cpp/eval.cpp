@@ -170,6 +170,7 @@ Value Generator::conditional(E e, Value destination) {
 Value Generator::unary(E e) {
     const auto& at = e->token;
     if (at.text == "&") {
+        if (auto fn = methodAddress(e->args.front())) return *fn;
         if (auto m = unit.memberAddress(e->args.front(), active, inDefaultMember ? self.type : staticContext))
             return {m->type, constant(m->bits, m->type)};
     }

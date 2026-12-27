@@ -19,6 +19,9 @@ E Generator::functionName(E expr) const {
 // Unlike calling an overload, this cannot apply a numeric conversion or a
 // default argument. Template parameters can be deduced from that signature.
 Value Generator::contextual(E expr, Ty expected) {
+    auto target = expected && expected->reference() ? expected->sub : expected;
+    if (target && target->memberFunction() && expr->form == Form::unary && expr->token.text == "&")
+        if (auto value = methodAddress(expr->args[0], target)) return *value;
     if (!expected || (!expected->pointer() && !expected->reference()) ||
         expected->sub->tag != Tag::Function) {
         auto value = eval(expr);

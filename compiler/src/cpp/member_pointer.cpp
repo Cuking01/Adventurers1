@@ -53,7 +53,7 @@ std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty conte
         if (staticMembers.contains(full)) return;
         for (auto fn : cls.methods) {
             if (fn->name.text != full) continue;
-            if (fn->method()) fail(at, "member function pointers are not supported");
+            if (fn->method()) fail(at, "member function address in constant expression");
             return;
         }
         for (auto& f : cls.fields) {
@@ -106,7 +106,9 @@ Word Unit::memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, 
     auto path = base(y, x);
     bool reverse = !path && explicitCast;
     if (reverse) path = base(x, y);
-    if (!path) fail(at, "unrelated or invalid data member pointer conversion");
+    if (!path)
+        fail(at, to->memberFunction() ? "unrelated or invalid member function pointer conversion"
+                                      : "unrelated or invalid data member pointer conversion");
     if (path->offset == none) fail(at, "ambiguous base class");
     if (!accessibleBase(reverse ? x : y, *path, active, context)) fail(at, "inaccessible base class");
     return reverse ? Word(0) - path->offset : path->offset;
@@ -115,7 +117,9 @@ Word Unit::memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, 
 Base Unit::memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context) const {
     if (!member->memberPointer()) fail(at, "expected a data member pointer");
     auto path = base(object, memberClass(member));
-    if (!path) fail(at, "incompatible object for data member pointer");
+    if (!path)
+        fail(at, member->memberFunction() ? "incompatible object for member function pointer"
+                                          : "incompatible object for data member pointer");
     if (path->offset == none) fail(at, "ambiguous base class");
     if (!accessibleBase(object, *path, active, context)) fail(at, "inaccessible base class");
     return *path;
@@ -126,11 +130,12 @@ Value Generator::convertMember(Value x, Ty to, const Token& at, bool explicitCas
     auto delta = unit.memberAdjustment(x.type, to, at, explicitCast, active,
                                        inDefaultMember ? self.type : staticContext);
     if (!delta) return {to, x.id};
+    if (to->memberFunction()) delta <<= 32;
     auto adjusted = op(Op::ADD, to, {x.id, constant(delta, t.natural)});
     return {to, op(Op::SEL, to, {x.id, adjusted, x.id})};
 }
 
-Value Generator::memberAccess(E expr) {
+Value Generator::memberAccess(E expr, Value* receiver) {
     auto& at = expr->token;
     auto object = eval(expr->args[0]);
     if (at.text == "->*") {
@@ -141,6 +146,28 @@ Value Generator::memberAccess(E expr) {
     auto member = rvalue(expr->args[1]);
     auto path =
         unit.memberBase(object.type, member.type, at, active, inDefaultMember ? self.type : staticContext);
+    if (member.type->memberFunction()) {
+        if (!receiver) fail(at, "member function access requires a call");
+        auto method = member.type->sub;
+        if (!method->constMethod && object.type->readOnly)
+            fail(at, "non-const member function on a const object");
+        if (method->refQualifier == RefQualifier::lvalue && !object.lvalue() && !method->constMethod)
+            fail(at, "member function requires an lvalue");
+        if (method->refQualifier == RefQualifier::rvalue && object.lvalue())
+            fail(at, "member function requires an rvalue");
+        auto self = t.pointer(t.qualified(path.type, method->constMethod));
+        auto adjusted = offset(object.id, path.offset);
+        auto code = member.id;
+        if (f.nodes[code].kind != ir::Kind::function) {
+            auto delta = op(Op::SAR, t.integer, {code, constant(32, t.integer)});
+            adjusted = op(Op::ADD, ir::Type::pointer, {adjusted, delta});
+            code = op(Op::AND, ir::Type::pointer, {code, constant(0xffffffffu, t.natural)});
+        }
+        *receiver = {self, adjusted};
+        auto params = method->parameters;
+        params.insert(params.begin(), self);
+        return {t.pointer(t.function(method->sub, std::move(params))), code};
+    }
     auto delta = op(Op::ADD, t.natural, {member.id, constant(Word(path.offset) - memberBias, t.natural)});
     auto address = op(Op::ADD, ir::Type::pointer, {object.id, delta});
     subobject(object, address);

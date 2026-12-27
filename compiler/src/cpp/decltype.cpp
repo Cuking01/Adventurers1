@@ -136,12 +136,16 @@ Ty TypeContext::resolve(Ty type, const Token& at) const {
         if (sub->reference()) fail(at, "pointer to reference");
         return t.qualified(t.pointer(sub), type->readOnly);
     }
+    if (type->memberPointer()) {
+        if (sub->reference() || sub == t.unit) fail(at, "invalid member pointer type");
+        return t.qualified(t.memberPointer(unit.memberClass(type), sub), type->readOnly);
+    }
     if (type->tag == Tag::Array) return t.array(sub, type->count);
     if (type->tag == Tag::Function) {
         std::vector<Ty> params;
         for (auto param : type->parameters)
             params.push_back(resolve(param, at));
-        return t.function(sub, params);
+        return t.function(sub, params, type->constMethod, type->refQualifier);
     }
     fail(at, "unsupported decltype context");
 }

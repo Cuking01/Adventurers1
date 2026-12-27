@@ -42,6 +42,7 @@ enum class Tag {
     Record,
     Enum
 };
+enum class RefQualifier { none, lvalue, rvalue };
 struct Type;
 using Ty = const Type*;
 struct Type {
@@ -51,6 +52,10 @@ struct Type {
     Index count{};
     std::string name{};
     std::vector<Ty> parameters{};
+    // Qualifiers on the implicit object of a member function type.
+    // They are independent of const on the pointer itself.
+    bool constMethod{};
+    RefQualifier refQualifier = RefQualifier::none;
     auto operator<=>(const Type&) const = default;
 
     bool deducedClass() const { return tag == Tag::Auto && !name.empty() && name != "decltype(auto)"; }
@@ -75,6 +80,7 @@ struct Type {
     bool numeric() const { return integral() || tag == Tag::Double; }
     bool pointer() const { return tag == Tag::Pointer; }
     bool memberPointer() const { return tag == Tag::MemberPointer; }
+    bool memberFunction() const { return memberPointer() && sub->tag == Tag::Function; }
     bool object() const { return tag == Tag::Record || tag == Tag::Array; }
 };
 
@@ -98,7 +104,8 @@ class Types {
     Ty qualified(Ty type, bool readOnly = true);
     Ty plain(Ty type) { return qualified(type, false); }
     Ty array(Ty element, Index count) { return get({Tag::Array, element, false, count}); }
-    Ty function(Ty result, std::vector<Ty> parameters);
+    Ty function(Ty result, std::vector<Ty> parameters, bool constMethod = false,
+                RefQualifier ref = RefQualifier::none);
 };
 
 ir::Type wordType(Ty type);
@@ -241,7 +248,6 @@ struct Statement {
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
-enum class RefQualifier { none, lvalue, rvalue };
 struct Function {
     Token name;
     Ty type; // function type

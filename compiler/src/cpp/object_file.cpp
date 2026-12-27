@@ -56,7 +56,9 @@ class InterfaceType {
             append(type->sub);
             break;
         case Tag::Function:
-            key += "fn";
+            key += type->constMethod ? "fn:const" : "fn";
+            if (type->refQualifier == RefQualifier::lvalue) key += "&";
+            if (type->refQualifier == RefQualifier::rvalue) key += "&&";
             append(type->sub);
             for (auto p : type->parameters)
                 append(p);
@@ -116,7 +118,7 @@ void Generator::staticAddresses(const Variable& var, Object* object, std::size_t
         if (r.lambda || r.constructors || r.destructor || !r.bases.empty() || !r.virtuals.empty()) return;
         for (const auto& field : r.fields)
             if (field.var.type->object()) return;
-    } else if (!type->pointer() && !type->reference()) {
+    } else if (!type->pointer() && !type->reference() && !type->memberFunction()) {
         return;
     }
 

@@ -367,10 +367,9 @@ Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* cons
     return resolveOverload(unit, name, candidates, args, receiver);
 }
 
-MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
-                            std::span<const ArgumentType> args,
-                            const std::vector<TemplateArgument>& explicitArgs,
-                            const std::function<void()>& synchronize) {
+std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
+                                           std::span<const ArgumentType> args,
+                                           const std::vector<TemplateArgument>& explicitArgs, bool deduce) {
     std::vector<std::pair<Ty, bool>> actual;
     for (auto& a : args)
         actual.emplace_back(a.type, a.lvalue);
@@ -381,7 +380,7 @@ MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name
         key.text = type->name + "::" + name.text;
         auto start = group.size();
         auto add = [&](Function* fn) {
-            auto subobject = unit.base(receiver.type, type);
+            auto subobject = unit.base(owner, type);
             if (!subobject || subobject->offset == none) fail(name, "ambiguous base class");
             subobject->access = visibility.value_or(fn->flags.access);
             group.push_back({fn, *subobject});
@@ -392,9 +391,30 @@ MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name
             if (rec.lambda && !rec.lambda->generic && name.text == "operator()")
                 add(&ordinaryClosureCall(unit, rec, name));
         }
-        if (unit.functionTemplates.contains(key.text))
-            for (auto fn : Parser::specialize(unit, key, explicitArgs, actual))
-                add(fn);
+        if (auto it = unit.functionTemplates.find(key.text); it != unit.functionTemplates.end()) {
+            if (deduce) {
+                for (auto fn : Parser::specialize(unit, key, explicitArgs, actual))
+                    add(fn);
+            } else if (!explicitArgs.empty()) {
+                // &C::f<int> without a target type supplies no call arguments
+                // from which to deduce any remaining parameters.
+                for (auto& pattern : it->second) {
+                    if (!pattern.variadic() && explicitArgs.size() > pattern.fixed()) continue;
+                    bool available = true;
+                    for (std::size_t i = 0; i < explicitArgs.size(); ++i)
+                        available &=
+                            bool(pattern.parameter(i).valueType) == explicitArgs[i].value.has_value();
+                    for (std::size_t i = explicitArgs.size(); i < pattern.fixed(); ++i)
+                        available &= !pattern.parameters[i].fallback.empty();
+                    if (!available) continue;
+                    try {
+                        auto& instance = Parser::instantiate(unit, pattern, explicitArgs, true);
+                        if (instance.function) add(instance.function);
+                    } catch (const SubstitutionFailure&) {
+                    }
+                }
+            }
+        }
         auto inherited = rec.usingMethods.find(name.text);
         if (inherited == rec.usingMethods.end()) return;
         auto end = group.size();
@@ -409,7 +429,15 @@ MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name
         };
         group.erase(std::remove_if(group.begin() + end, group.end(), hidden), group.end());
     };
-    collect(collect, receiver.type, std::nullopt);
+    collect(collect, owner, std::nullopt);
+    return group;
+}
+
+MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
+                            std::span<const ArgumentType> args,
+                            const std::vector<TemplateArgument>& explicitArgs,
+                            const std::function<void()>& synchronize) {
+    auto group = memberCandidates(unit, receiver.type, name, args, explicitArgs, true);
     if (synchronize) synchronize();
     std::vector<Function*> candidates;
     for (auto& item : group)

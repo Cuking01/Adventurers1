@@ -559,6 +559,16 @@ Value Generator::call(E e, Value destination) {
             if (!data) fail(name, "no member named '" + name.text + "'");
             fn = read(*data, name);
             base = {};
+        } else if (callee->form == Form::binary && (name.text == ".*" || name.text == "->*")) {
+            Value receiver;
+            auto member = memberAccess(callee, &receiver);
+            if (receiver.type) {
+                std::vector<Value> args{receiver};
+                auto type = member.type->sub;
+                arguments(args, std::span(e->args).subspan(1), type);
+                return invoke(name, type, ir::Kind::callIndirect, member.id, args, destination);
+            }
+            fn = read(member, name);
         } else
             fn = rvalue(callee);
         if (fn.type->tag == Tag::Record && unit.record(fn.type).lambda)

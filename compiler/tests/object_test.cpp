@@ -322,6 +322,39 @@ void memberPointers() {
     }
 }
 
+void methodPointers() {
+    std::string api =
+        "struct Data { int x; int read(int n)const{return x+n;} }; using Op=int(Data::*)(int)const; ";
+    auto source = object(api + R"(
+        int state;
+        Op method=&Data::read;
+        Op next(){++state;return method;}
+    )",
+                         {"method", "next"});
+    CHECK(source.functionCells.size() == 1);
+    CHECK(source.initializer == ir::none);
+    auto team = object(api + R"(
+        extern Op method;
+        extern Op next();
+        int decide() {
+            Data node{41};
+            return (node.*method)(1)+(node.*next())(3);
+        }
+    )",
+                       {"decide"});
+    auto other = object("struct Data{int x; int read(int n){return n;}};int(Data::*method)(int)=&Data::read;",
+                        {"method"});
+    std::array plan{LinkInstance{"team", &team, {{"method", {"a", "method"}}, {"next", {"b", "next"}}}},
+                    LinkInstance{"a", &source}, LinkInstance{"b", &source}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 86);
+        CHECK(vm.run({}) && vm.result() == 86);
+    }
+    plan[1].object = &other;
+    rejects([&] { advcc::link(plan, {"team", "decide"}); });
+}
+
 void initializationPhases() {
     // The address and callback are visible to earlier dynamic initializers.
     // The extern declaration must not pull the definition of tail forward.
@@ -388,6 +421,7 @@ int main() {
     staticBindings();
     initializationPhases();
     memberPointers();
+    methodPointers();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

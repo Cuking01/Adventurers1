@@ -19,8 +19,10 @@ Ty Types::qualified(Ty type, bool readOnly) {
     return get(std::move(t));
 }
 
-Ty Types::function(Ty result, std::vector<Ty> parameters) {
+Ty Types::function(Ty result, std::vector<Ty> parameters, bool constMethod, RefQualifier ref) {
     Type f{Tag::Function, result};
+    f.constMethod = constMethod;
+    f.refQualifier = ref;
     for (Ty& p : parameters)
         p = plain(p);
     f.parameters = std::move(parameters);
@@ -34,6 +36,7 @@ ir::Type wordType(Ty type) {
     case Tag::Double:
         return ir::Type::f64;
     case Tag::MemberPointer:
+        return type->memberFunction() ? ir::Type::pointer : ir::Type::u64;
     case Tag::UInt:
         return ir::Type::u64;
     case Tag::Bool:
@@ -100,7 +103,11 @@ std::string describe(Ty type) {
             if (s.back() != '(') s += ", ";
             s += describe(p);
         }
-        return s + ")";
+        s += ")";
+        if (type->constMethod) s += " const";
+        if (type->refQualifier == RefQualifier::lvalue) s += " &";
+        if (type->refQualifier == RefQualifier::rvalue) s += " &&";
+        return s;
     }
     case Record:
     case Enum:

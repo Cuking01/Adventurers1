@@ -228,6 +228,8 @@ Value Generator::lookup(const Token& token) {
     }
     if (auto it = tx.functions.find(name); it != tx.functions.end()) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
+        if (it->second.front().syntax->method())
+            fail(token, "expected '&Class::member' for a non-static method");
         auto decl = tx.require(it->second.front());
         unit.deprecated(token, decl.syntax->flags.attributes);
         if (decl.syntax->owner && !accessible(decl.syntax->owner, decl.syntax->flags.access))
