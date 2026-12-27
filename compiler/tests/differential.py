@@ -92,7 +92,9 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int):
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            standard = "c++20" if suite in ("modern", "views", "string_view") or name == "stdlib/bit.cpp" else "c++17"
+            standard = "c++20" if suite in ("modern", "views", "string_view", "constant_pointers") or name == "stdlib/bit.cpp" else "c++17"
+            if suite == "expected":
+                standard = "c++23"
             yield name, path, standard
         if suite == "basic":
             for i in range(generated):
@@ -108,6 +110,18 @@ def run(args: argparse.Namespace, temp: Path) -> int:
     if args.ubsan:
         flags.extend(["-fsanitize=undefined", "-fno-sanitize-recover=undefined"])
     drivers = []
+    # Clang may find libstdc++'s <expected> without exposing its declarations.
+    # Probe an actual type, without suppressing errors from test programs.
+    missing_expected: set[str] = set()
+    if "expected" in args.suite:
+        probe = temp / "expected_support.cpp"
+        probe.write_text("#include <expected>\nstd::expected<int, int> probe;\n", encoding="utf-8")
+        for cxx in args.cxx:
+            proc = subprocess.run([cxx, "-std=c++23", "-fsyntax-only", str(probe)],
+                                  capture_output=True, timeout=args.timeout)
+            if proc.returncode:
+                missing_expected.add(cxx)
+                print(f"{cxx}: native std::expected unavailable, checking the script header only")
     for i, cxx in enumerate(args.cxx):
         obj = temp / f"driver_{i}.o"
         execute([cxx, "-std=c++17", "-c", str(driver), "-o", str(obj)], args.timeout)
@@ -129,8 +143,9 @@ def run(args: argparse.Namespace, temp: Path) -> int:
                 checked += 1
             for cxx, obj in drivers:
                 native = str(temp / "native.exe")
-                variants = [("", [])]
-                if check_headers:
+                use_native = path.parent.name != "expected" or cxx not in missing_expected
+                variants = [("", [])] if use_native else []
+                if check_headers or not use_native:
                     variants.append((" (script headers)", ["-nostdinc++", "-I", str(library)]))
                 for label, extra in variants:
                     command = [cxx, "-std=" + standard, "-O2", *flags, *extra,

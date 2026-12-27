@@ -10,6 +10,7 @@
 | cstddef | size_t、ptrdiff_t | 计量脚本单元数和元素距离 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
 | array | array、size、max_size、empty、front、back、下标、data、迭代器、fill 和 swap | 定长聚合，支持零长度，访问不检查边界 |
+| expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
 | span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
 | type_traits | integral_constant、常用类型判断、去引用与 const、条件类型 | 脚本的统一数值宽度，支持定长数组，暂无完整 SFINAE |

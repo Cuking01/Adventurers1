@@ -1,0 +1,243 @@
+#pragma once
+#include <optional>
+
+namespace std {
+struct unexpect_t {
+    explicit constexpr unexpect_t() = default;
+};
+inline constexpr unexpect_t unexpect{};
+
+template<class U> struct __adv_is_unexpected : false_type {};
+
+template<class E>
+class unexpected {
+    static_assert(!is_reference_v<E> && !is_void_v<E> && !is_array_v<E> && !is_const_v<E>);
+    static_assert(!__adv_is_unexpected<E>::value);
+    E error_;
+
+public:
+    unexpected(const unexpected&) = default;
+    unexpected(unexpected&&) = default;
+    unexpected& operator=(const unexpected&) = default;
+    unexpected& operator=(unexpected&&) = default;
+    // Keep the forwarding constructor from capturing copies.
+    unexpected(unexpected& other) : unexpected(static_cast<const unexpected&>(other)) {}
+    unexpected(const unexpected&& other) : unexpected(static_cast<const unexpected&>(other)) {}
+    template<class U>
+    explicit unexpected(U&& error) : error_(std::forward<U>(error)) {}
+    explicit unexpected(in_place_t) : error_() {}
+    template<class... Args>
+    explicit unexpected(in_place_t, Args&&... args) : error_(std::forward<Args>(args)...) {}
+
+    E& error() { return error_; }
+    const E& error() const { return error_; }
+    void swap(unexpected& other) { std::swap(error_, other.error_); }
+};
+
+template<class E> struct __adv_is_unexpected<unexpected<E>> : true_type {};
+
+inline void __adv_expected_check(bool has_value) {
+    if (has_value) return;
+#ifdef __ADVCC__
+    __adv_trap(4);
+#else
+    __builtin_trap();
+#endif
+}
+
+template<class T, class E>
+class expected {
+    static_assert(!is_reference_v<T> && !is_array_v<T>);
+    static_assert(!is_reference_v<E> && !is_void_v<E> && !is_array_v<E> && !is_const_v<E>);
+    static_assert(!__adv_is_unexpected<E>::value);
+    static_assert(!is_same_v<remove_cv_t<T>, in_place_t> && !is_same_v<remove_cv_t<T>, unexpect_t>);
+    static_assert(!__adv_is_unexpected<remove_cv_t<T>>::value);
+
+    bool success_;
+#ifdef __ADVCC__
+    unsigned storage_[sizeof(T) > sizeof(E) ? sizeof(T) : sizeof(E)];
+    void* slot() { return storage_; }
+    T* value_ptr() { return static_cast<T*>(slot()); }
+    E* error_ptr() { return static_cast<E*>(slot()); }
+    const T* value_ptr() const { return static_cast<const T*>(static_cast<const void*>(storage_)); }
+    const E* error_ptr() const { return static_cast<const E*>(static_cast<const void*>(storage_)); }
+#else
+    alignas(alignof(T) > alignof(E) ? alignof(T) : alignof(E))
+        unsigned char storage_[sizeof(T) > sizeof(E) ? sizeof(T) : sizeof(E)];
+    __adv_optional_slot slot() { return {storage_}; }
+    T* value_ptr() { return __builtin_launder(reinterpret_cast<T*>(storage_)); }
+    E* error_ptr() { return __builtin_launder(reinterpret_cast<E*>(storage_)); }
+    const T* value_ptr() const { return __builtin_launder(reinterpret_cast<const T*>(storage_)); }
+    const E* error_ptr() const { return __builtin_launder(reinterpret_cast<const E*>(storage_)); }
+#endif
+
+    // Exactly one object is alive while the result is visible to callers.
+    template<class... Args>
+    void create_value(Args&&... args) {
+        new (slot()) T(std::forward<Args>(args)...);
+        success_ = true;
+    }
+    template<class... Args>
+    void create_error(Args&&... args) {
+        new (slot()) E(std::forward<Args>(args)...);
+        success_ = false;
+    }
+    void destroy() {
+        if (success_) value_ptr()->~T();
+        else error_ptr()->~E();
+    }
+
+    template<class U>
+    void assign_value(U&& value) {
+        if (success_) *value_ptr() = std::forward<U>(value);
+        else {
+            error_ptr()->~E();
+            create_value(std::forward<U>(value));
+        }
+    }
+    template<class U>
+    void assign_error(U&& error) {
+        if (!success_) *error_ptr() = std::forward<U>(error);
+        else {
+            value_ptr()->~T();
+            create_error(std::forward<U>(error));
+        }
+    }
+
+public:
+    using value_type = T;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+
+    expected() { create_value(); }
+    template<class U>
+    expected(U&& object) {
+        using Source = remove_cvref_t<U>;
+        if constexpr (__adv_is_unexpected<Source>::value) {
+            if constexpr (is_rvalue_reference_v<U&&>) create_error(std::move(object.error()));
+            else create_error(object.error());
+        } else {
+            create_value(std::forward<U>(object));
+        }
+    }
+    explicit expected(in_place_t) { create_value(); }
+    explicit expected(unexpect_t) { create_error(); }
+    template<class... Args>
+    explicit expected(in_place_t, Args&&... args) { create_value(std::forward<Args>(args)...); }
+    template<class... Args>
+    explicit expected(unexpect_t, Args&&... args) { create_error(std::forward<Args>(args)...); }
+
+    expected(expected& other) : expected(static_cast<const expected&>(other)) {}
+    expected(const expected&& other) : expected(static_cast<const expected&>(other)) {}
+    expected(const expected& other) {
+        if (other.success_) create_value(*other.value_ptr());
+        else create_error(*other.error_ptr());
+    }
+    expected(expected&& other) {
+        if (other.success_) create_value(std::move(*other.value_ptr()));
+        else create_error(std::move(*other.error_ptr()));
+    }
+    ~expected() { destroy(); }
+
+    expected& operator=(const T& value) {
+        assign_value(value);
+        return *this;
+    }
+    expected& operator=(T&& value) {
+        assign_value(std::move(value));
+        return *this;
+    }
+    expected& operator=(const unexpected<E>& failure) {
+        assign_error(failure.error());
+        return *this;
+    }
+    expected& operator=(unexpected<E>&& failure) {
+        assign_error(std::move(failure.error()));
+        return *this;
+    }
+    expected& operator=(const expected& other) {
+        if (other.success_) assign_value(*other.value_ptr());
+        else assign_error(*other.error_ptr());
+        return *this;
+    }
+    expected& operator=(expected&& other) {
+        if (other.success_) assign_value(std::move(*other.value_ptr()));
+        else assign_error(std::move(*other.error_ptr()));
+        return *this;
+    }
+
+    bool has_value() const { return success_; }
+    explicit operator bool() const { return success_; }
+    T* operator->() { return value_ptr(); }
+    const T* operator->() const { return value_ptr(); }
+    T& operator*() { return *value_ptr(); }
+    const T& operator*() const { return *value_ptr(); }
+    T& value() {
+        __adv_expected_check(success_);
+        return *value_ptr();
+    }
+    const T& value() const {
+        __adv_expected_check(success_);
+        return *value_ptr();
+    }
+    E& error() { return *error_ptr(); }
+    const E& error() const { return *error_ptr(); }
+
+    template<class U>
+    T value_or(U&& fallback) const {
+        if (success_) return *value_ptr();
+        return std::forward<U>(fallback);
+    }
+    template<class... Args>
+    T& emplace(Args&&... args) {
+        destroy();
+        create_value(std::forward<Args>(args)...);
+        return *value_ptr();
+    }
+};
+
+template<class E>
+class expected<void, E> {
+    static_assert(!is_const_v<E> && !__adv_is_unexpected<E>::value);
+    // No value object is needed. An empty error slot denotes success.
+    optional<E> failure_;
+
+public:
+    using value_type = void;
+    using error_type = E;
+    using unexpected_type = unexpected<E>;
+
+    expected() = default;
+    expected(const expected& other) : failure_(other.failure_) {}
+    expected(expected&& other) : failure_(std::move(other.failure_)) {}
+    explicit expected(in_place_t) {}
+    expected(const unexpected<E>& failure) : failure_(in_place, failure.error()) {}
+    expected(unexpected<E>&& failure) : failure_(in_place, std::move(failure.error())) {}
+    template<class... Args>
+    explicit expected(unexpect_t, Args&&... args) : failure_(in_place, std::forward<Args>(args)...) {}
+
+    expected& operator=(const expected& other) {
+        failure_ = other.failure_;
+        return *this;
+    }
+    expected& operator=(expected&& other) {
+        failure_ = std::move(other.failure_);
+        return *this;
+    }
+    expected& operator=(const unexpected<E>& failure) {
+        failure_ = failure.error();
+        return *this;
+    }
+    expected& operator=(unexpected<E>&& failure) {
+        failure_ = std::move(failure.error());
+        return *this;
+    }
+    bool has_value() const { return !failure_.has_value(); }
+    explicit operator bool() const { return has_value(); }
+    void operator*() const {}
+    void value() const { __adv_expected_check(has_value()); }
+    E& error() { return *failure_; }
+    const E& error() const { return *failure_; }
+    void emplace() { failure_.reset(); }
+};
+}

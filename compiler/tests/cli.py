@@ -97,10 +97,24 @@ int main(){return sizeof(data)/sizeof(int);}
 """)
     empty = root / "empty.cpp"
     empty.write_text("#include <optional>\nint main(){std::optional<int> x; return x.value();}")
+    failed = root / "failed.cpp"
+    failed.write_text("""#include <expected>
+int decide(int n) {
+    if (n) {
+        std::expected<void, int> s(std::unexpect, 3);
+        s.value();
+        return 0;
+    }
+    std::expected<int, int> x(std::unexpect, 8);
+    return x.value();
+}
+""")
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        for branch in (0, 1):
+            run(opt, "--run", "--arg", branch, failed, fails=True, contains="(trap) code 4")
         run(opt, "--run", empty, fails=True, contains="(trap) code 3")
         run(opt, "--run", "--arg", 1, trap, fails=True, contains="(trap) code 3")
         output("9\n", opt, "--run", "--arg", 0, trap)

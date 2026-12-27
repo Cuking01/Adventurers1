@@ -86,3 +86,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，optional 的原位构造与工厂改用参数包转发，并支持空值和值在左侧的比较。14 个 optional 用例通过 GCC、Clang 各自标准库与脚本头 UBSan 检查。独立 26 项 CTest、368 个三档程序通过。
 - 2026-12-28，非类型模板参数可以引用前序类型，支持从简单别名模板反推类型和尾部参数包。utility 增加整数与下标序列，在 256 项上验证生成深度。独立 26 项 CTest、371 个三档程序通过，另有 43 个相关程序与 GCC、Clang UBSan 对照通过。
 - 2026-12-28，修复类内数组边界、模板实参、枚举值和局部常量解析时遗漏访问上下文的问题，保留从类外访问私有常量的诊断。独立 26 项 CTest、372 个三档程序通过。
+- 2026-12-28，脚本头 expected 支持成功值、错误对象与 void 成功分支。错误分支调用 value() 触发 VM trap 4。独立 26 项 CTest、383 个三档程序通过。11 个新增程序以 GCC 13 原生 C++23 为基准，另用 GCC 和 Clang 编译脚本头核对。当前 Clang 配套的 libstdc++ 没有启用 std::expected，测试工具按实际编译能力探测并标注。范围见 docs/advcc-expected.md。
