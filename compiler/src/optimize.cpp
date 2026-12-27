@@ -1,5 +1,6 @@
 #include "advcc/optimize.hpp"
 #include "advcc/analysis.hpp"
+#include "closed.hpp"
 #include "scalarize.hpp"
 
 #include <stdexcept>
@@ -53,6 +54,9 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         // A conditional lvalue can now be a selection between two known
         // local cells. Fold the resulting value selection to MIN/MAX.
         if (local("select", selectValues) && !aggregates()) fold();
+        // Inlining helpers and threading return blocks can expose a
+        // tail position. Do not run a new round of inlining.
+        detail::retryTailCalls(m, reports);
         combine(m, reports);
         verify(m);
         local("licm", hoistInvariants);

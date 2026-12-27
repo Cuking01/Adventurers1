@@ -120,46 +120,84 @@ bool resolve(Module& m, std::vector<PassReport>& reports, Sites* sites = nullptr
 }
 
 // A conditional expression may forward the result via a shared return
-// block. Do not bypass any instruction, in particular a destructor.
-bool returned(const Function& f, const Block& block, Id call) {
-    if (block.code.back() != call) return false;
+// block. In the late pass, also follow bit-preserving MOVs. Conversions
+// like F2I, cleanups and destructors must still run after the call.
+bool returned(const Function& f, const Block& block, std::size_t pos, bool copies) {
     const bool result = f.result != Type::unit;
+    Id value = block.code[pos];
+    for (++pos; pos < block.code.size(); ++pos) {
+        const auto& n = f.nodes[block.code[pos]];
+        if (!copies || !result || n.kind != Kind::compute || n.op != Op::MOV || n.inputs[0] != value)
+            return false;
+        value = block.code[pos];
+    }
     const auto& t = block.end;
-    if (t.kind == End::ret) return t.value == (result ? call : none);
+    if (t.kind == End::ret) return t.value == (result ? value : none);
     if (t.kind != End::jump) return false;
     const auto& out = f.blocks[t.yes.block];
     if (out.end.kind != End::ret || !out.code.empty()) return false;
     if (!result) return out.parameters.empty();
     return out.parameters.size() == 1 && out.end.value == out.parameters.front() &&
-           t.yes.arguments.front() == call;
+           t.yes.arguments.front() == value;
 }
 
-void eliminateTailRecursion(Function& f, Id index, std::vector<PassReport>& reports) {
-    // No frame object can outlive an iteration. Restrict this transformation
-    // to leaf recursion with at least one genuine non-recursive return.
+// Keep the later recognition deliberately narrow. In particular, a SYS
+// may inspect memory, and an arbitrary load may observe a stack address.
+bool safeValue(const Function& f, const Node& n) {
+    switch (n.kind) {
+    case Kind::constant:
+    case Kind::global:
+    case Kind::function:
+        return true;
+    case Kind::compute:
+        return !mayFault(n.op);
+    case Kind::load:
+        return f.nodes[n.inputs.front()].kind == Kind::global;
+    default:
+        return false;
+    }
+}
+
+// A previously opaque callback may now be a direct arithmetic leaf.
+// Bound inspection at each site and never follow another call edge.
+bool simpleLeaf(const Function& f) {
+    const auto& entry = f.blocks.front();
+    return !f.locals && entry.end.kind == End::ret && entry.code.size() <= smallBody &&
+           std::ranges::all_of(entry.code, [&](Id id) { return safeValue(f, f.nodes[id]); });
+}
+
+void eliminateTailRecursion(Module& m, Id index, std::vector<PassReport>& reports, bool retry) {
+    auto& f = m.functions[index];
+    // No frame object can outlive an iteration. Require at least one
+    // genuine non-recursive return and no unaccounted-for calls.
     if (f.locals || f.blocks.front().parameters.size() > 64) return;
     if (std::ranges::none_of(f.nodes, [&](const Node& n) { return n.kind == Kind::call && n.data == index; }))
         return;
     CFG cfg(f);
-    std::vector<bool> tails(f.blocks.size());
+    std::vector<Id> tails(f.blocks.size(), none);
     bool recursive = false;
     std::size_t before = 0;
     for (Id b : cfg.order) {
         const auto& block = f.blocks[b];
         before += block.code.size() + 1;
-        for (Id id : block.code) {
-            const auto& n = f.nodes[id];
-            if (n.kind == Kind::callIndirect) return;
-            if (n.kind != Kind::call) continue;
-            if (n.data != index || !returned(f, block, id)) return;
-            tails[b] = true;
-            recursive = true;
+        if (retry && block.end.kind == End::trap) return;
+        for (std::size_t pos = 0; pos < block.code.size(); ++pos) {
+            const auto& n = f.nodes[block.code[pos]];
+            if (n.kind == Kind::call && n.data == index) {
+                if (!returned(f, block, pos, retry)) return;
+                tails[b] = Id(pos);
+                recursive = true;
+            } else if (n.kind == Kind::call) {
+                if (!retry || !simpleLeaf(m.functions[n.data])) return;
+            } else if (n.kind == Kind::callIndirect || (retry && !safeValue(f, n))) {
+                return;
+            }
         }
     }
     if (!recursive) return;
     auto baseCase = [&](Id b) {
-        return !tails[b] && f.blocks[b].end.kind == End::ret &&
-               std::ranges::any_of(cfg.predecessors[b], [&](Id p) { return !tails[p]; });
+        return tails[b] == none && f.blocks[b].end.kind == End::ret &&
+               std::ranges::any_of(cfg.predecessors[b], [&](Id p) { return tails[p] == none; });
     };
     if (std::ranges::none_of(cfg.order, baseCase)) return;
 
@@ -171,18 +209,18 @@ void eliminateTailRecursion(Function& f, Id index, std::vector<PassReport>& repo
         f.parameter(0, f.nodes[p].type);
     f.jump(0, header, f.blocks[0].parameters);
     for (Id b : cfg.order) {
-        if (!tails[b]) continue;
+        if (tails[b] == none) continue;
         auto& block = f.blocks[b ? b : header];
-        auto& call = f.nodes[block.code.back()];
-        block.code.pop_back();
+        auto& call = f.nodes[block.code[tails[b]]];
+        block.code.resize(tails[b]);
         block.end = {End::jump, none, {header, std::move(call.inputs)}};
     }
     reports.push_back({f.name, "tail", before, size(f)});
 }
 
-void tailCalls(Module& m, std::vector<PassReport>& reports) {
+void tailCalls(Module& m, std::vector<PassReport>& reports, bool retry = false) {
     for (Id i = 0; i < m.functions.size(); ++i)
-        eliminateTailRecursion(m.functions[i], i, reports);
+        eliminateTailRecursion(m, i, reports, retry);
 }
 
 struct Body {
@@ -497,6 +535,15 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
 
 void detail::resolveCallbacks(Module& m, std::vector<PassReport>& reports) {
     resolve(m, reports);
+}
+
+void detail::retryTailCalls(Module& m, std::vector<PassReport>& reports) {
+    const auto start = reports.size();
+    tailCalls(m, reports, true);
+    if (reports.size() != start) {
+        simplify(m, reports);
+        verify(m);
+    }
 }
 
 void inlineCalls(Module& m, std::vector<PassReport>& reports) {

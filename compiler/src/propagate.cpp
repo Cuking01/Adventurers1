@@ -185,6 +185,7 @@ void finishProgram(Compilation& result) {
     verify(m);
     simplify(m, result.passes);
     verify(m);
+    retryTailCalls(m, result.passes);
     pruneFunctions(result);
 }
 

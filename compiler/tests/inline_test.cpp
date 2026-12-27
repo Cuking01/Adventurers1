@@ -462,6 +462,100 @@ void tailArguments() {
     check(tight, 4000);
 }
 
+// A bit-preserving copy through another IR type hides the return from the
+// initial pass. The retry must still check all operations in the function.
+void forwardedTail() {
+    enum class Extra { none, raw, store, system, divide, convert, trap };
+    for (auto extra :
+         {Extra::none, Extra::raw, Extra::store, Extra::system, Extra::divide, Extra::convert, Extra::trap}) {
+        Module m;
+        m.globals = {0};
+        m.systems = {{"observe", {u64}, unit}};
+        auto& f = m.functions.emplace_back("forward", u64);
+        Id n = f.parameter(0, u64), a = f.parameter(0, u64), b = f.parameter(0, u64);
+        Id step = f.addBlock(), done = f.addBlock();
+        f.branch(0, n, {step}, {done});
+        f.ret(done, a);
+        switch (extra) {
+        case Extra::none:
+            break;
+        case Extra::raw:
+            f.emit(step, {Kind::load, u64, 0, {f.compute(step, Op::MOV, pointer, {a})}});
+            break;
+        case Extra::store: {
+            Id addr = f.emit(step, {Kind::global, pointer, 1});
+            f.emit(step, {Kind::store, unit, 0, {addr, n}});
+            break;
+        }
+        case Extra::system:
+            f.emit(step, {Kind::system, unit, 0, {n}});
+            break;
+        case Extra::divide:
+            f.compute(step, Op::UDIV, u64, {n, b});
+            break;
+        case Extra::convert:
+            f.compute(step, Op::F2U, u64, {f.compute(step, Op::MOV, f64, {a})});
+            break;
+        case Extra::trap: {
+            Id trap = f.addBlock(), go = f.addBlock();
+            f.branch(step, b, {go}, {trap});
+            f.blocks[trap].end = {End::trap, n};
+            step = go;
+            break;
+        }
+        }
+        Id next = f.compute(step, Op::SUB, u64, {n, f.constant(step, 1)});
+        Id call = f.emit(step, {Kind::call, u64, 0, {next, b, a}});
+        Id bits = f.compute(step, Op::MOV, i64, {call});
+        f.ret(step, f.compute(step, Op::MOV, u64, {bits}));
+        auto original = lower(m, false);
+        bool loop = extra == Extra::none;
+        CHECK(ran(optimize(m, 2), "tail") == loop);
+        CHECK(count(f) == (loop ? 0u : 1u));
+        auto optimized = lower(m);
+        for (auto* program : {&original, &optimized}) {
+            std::vector<Word> trace;
+            vm::Machine machine(*program, {.words = loop && program == &optimized ? 32u : 8192u},
+                                {{1, 0, 1, [&](auto in, auto) {
+                                      trace.push_back(in[0]);
+                                      return in[0] != 2;
+                                  }}});
+            auto frame = machine.entryFrame();
+            frame[1] = 0;
+            frame[2] = ~Word(0);
+            frame[3] = 0;
+            CHECK(machine.execute() && frame[0] == ~Word(0) && trace.empty() && !machine.memory()[1]);
+            frame[1] = 5;
+            auto result = machine.execute();
+            switch (extra) {
+            case Extra::none:
+                CHECK(result && frame[0] == 0);
+                frame[1] = program == &optimized ? 4000 : 128;
+                CHECK(machine.execute() && frame[0] == ~Word(0));
+                break;
+            case Extra::raw:
+                CHECK(result.fault == vm::Fault::address);
+                break;
+            case Extra::store:
+                CHECK(result && frame[0] == 0 && machine.memory()[1] == 1);
+                break;
+            case Extra::system:
+                CHECK(result.fault == vm::Fault::system && (trace == std::vector<Word>{5, 4, 3, 2}));
+                break;
+            case Extra::divide:
+                CHECK(result.fault == vm::Fault::divideByZero);
+                break;
+            case Extra::convert:
+                CHECK(result.fault == vm::Fault::conversion);
+                break;
+            case Extra::trap:
+                CHECK(result.fault == vm::Fault::trap && result.trapCode == 5);
+                break;
+            }
+        }
+    }
+}
+
 void voidTail() {
     Module m;
     m.globals = {0};
@@ -644,6 +738,7 @@ int main() {
     objects();
     recursion();
     tailArguments();
+    forwardedTail();
     voidTail();
     rejectTail();
     wrapperLimits();

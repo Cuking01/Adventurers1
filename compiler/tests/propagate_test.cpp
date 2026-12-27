@@ -144,6 +144,54 @@ void recursion() {
     }
 }
 
+void closedTail() {
+    const std::string callback = R"(
+        using Rate=U (*)(U,U);
+        U rate(U x,U n){return x*31+n;}
+        U walk(U x,U n,Rate cb){
+            if(!n) return x;
+            return walk(cb(x,n),n-1,cb);
+        }
+        U decide(U x,U n){return walk(x,n,rate);}
+    )";
+    const std::string member = R"(
+        struct Rule {
+            U tax, gain;
+            U step(U x,U n) const {return gain*x+(n^tax);}
+            U walk(U x,U n) const {
+                if(!n) return x;
+                return walk(step(x,n),n-1);
+            }
+        };
+        Rule rule{3,7};
+        U decide(U x,U n){++rule.gain; return rule.walk(x,n);}
+    )";
+    for (const auto* source : {&callback, &member}) {
+        const bool dispatch = source == &callback;
+        // Only the closed pass can show that the extra argument is a
+        // known function or a symbolic global address. Its contents can
+        // still change between invocations.
+        auto open = script(*source, false), fixed = script(*source);
+        CHECK(!reports(open, "tail") && reports(fixed, "tail"));
+        if (dispatch) CHECK(indirect(open, "walk") && !indirect(fixed, "walk"));
+        vm::Machine a(lower(open.module)), b(lower(fixed.module), {.words = 32});
+        if (open.initializer != none) CHECK(a.invoke(open.initializer, 100000));
+        if (fixed.initializer != none) CHECK(b.invoke(fixed.initializer, 100000));
+        Word gain = 7;
+        for (Word i = 0; i <= 128; ++i) {
+            Word n = i == 128 ? 4000 : i;
+            Word x = i * 37 + 3;
+            a.entryFrame()[1] = b.entryFrame()[1] = x;
+            a.entryFrame()[2] = b.entryFrame()[2] = n;
+            ++gain;
+            for (Word j = n; j; --j)
+                x = dispatch ? x * 31 + j : x * gain + (j ^ 3);
+            CHECK(b.execute() && b.entryFrame()[0] == x);
+            if (n < 128) CHECK(a.execute() && a.entryFrame()[0] == x);
+        }
+    }
+}
+
 void exposedFunctions() {
     const std::string policy = R"(
         using Rule=U (*)(U,U);
@@ -337,6 +385,7 @@ void linkedCallback() {
 int main() {
     dispatch();
     recursion();
+    closedTail();
     exposedFunctions();
     mutableData();
     sideEffects();

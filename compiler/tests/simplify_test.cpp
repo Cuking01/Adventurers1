@@ -132,6 +132,39 @@ void memoryAndTraps() {
     }
 }
 
+void globalFields() {
+    using enum Type;
+    for (bool reverse : {false, true}) {
+        for (Word delta : {Word(1), Word(2), (Word(1) << 40) + 1, ~Word(0)}) {
+            Module m;
+            m.globals = {17, 31};
+            auto& f = m.functions.emplace_back("record", u64);
+            Id x = f.parameter(0, u64);
+            Id base = f.emit(0, {Kind::global, pointer, 1}), offset = f.constant(0, delta, u64);
+            if (reverse) std::swap(base, offset);
+            Id p = f.compute(0, Op::ADD, pointer, {base, offset});
+            Id target = f.emit(0, {Kind::global, pointer, 2});
+            f.emit(0, {Kind::store, unit, 0, {target, x}});
+            f.ret(0, f.emit(0, {Kind::load, u64, 0, {p}}));
+            auto original = lower(m, false);
+            simplifyChecked(m);
+            const auto& load = f.nodes[f.blocks[0].end.value];
+            const auto& field = f.nodes[load.inputs.at(0)];
+            CHECK((field.kind == Kind::global) == (delta == 1));
+            auto optimized = lower(m);
+            for (auto* program : {&original, &optimized}) {
+                if (delta == 1) {
+                    CHECK(field.data == 2);
+                    CHECK(run(*program, {0xabcdef}) == 0xabcdef);
+                } else if (delta != 2) {
+                    // Never dereference one-past the record in this test.
+                    run(*program, {7}, vm::Fault::address);
+                }
+            }
+        }
+    }
+}
+
 void stableQueries() {
     Module m;
     auto& f = m.functions.emplace_back("sys", Type::i64);
@@ -284,6 +317,7 @@ int main() {
     constantEdges();
     loopFacts();
     memoryAndTraps();
+    globalFields();
     stableQueries();
     valueScopes();
     floating();

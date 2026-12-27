@@ -339,41 +339,59 @@ void faults(bool optimize) {
 }
 
 void rotatedLoop() {
-    for (bool invert : {false, true}) {
+    enum class Test { count, compare, stop, copy };
+    for (auto test : {Test::count, Test::compare, Test::stop, Test::copy}) {
         Module m;
         m.globals = {999};
         auto& f = m.functions.emplace_back("guarded loop", Type::u64);
         Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
         Id n = f.parameter(0, Type::u64), divisor = f.parameter(0, Type::u64);
         Id one = f.constant(0, 1, Type::u64), zero = f.constant(0, 0, Type::u64);
-        Id trace = f.emit(0, {Kind::global, Type::pointer, 1});
-        f.jump(0, header, {n, zero});
+        Id trace = f.emit(header, {Kind::global, Type::pointer, 1});
         Id i = f.parameter(header, Type::u64), sum = f.parameter(header, Type::u64);
-        if (invert)
+        if (test == Test::stop)
+            f.jump(0, header, {n, zero, f.compute(0, Op::EQ, Type::mask, {n, zero})});
+        else
+            f.jump(0, header, {n, zero});
+        if (test == Test::compare)
             f.branch(header, f.compute(header, Op::EQ, Type::mask, {i, zero}), {done}, {body});
+        else if (test == Test::stop)
+            f.branch(header, f.parameter(header, Type::mask), {done}, {body});
+        else if (test == Test::copy)
+            f.branch(header, i, {body}, {done, {one}});
         else
             f.branch(header, i, {body}, {done});
         f.emit(body, {Kind::store, Type::unit, 0, {trace, i}});
         Id term = f.compute(body, Op::UDIV, Type::u64, {i, divisor});
         Id total = f.compute(body, Op::ADD, Type::u64, {sum, term});
         Id next = f.compute(body, Op::SUB, Type::u64, {i, one});
-        f.jump(body, header, {next, total});
-        f.ret(done, sum);
+        if (test == Test::stop)
+            f.jump(body, header, {next, total, f.compute(body, Op::EQ, Type::mask, {next, zero})});
+        else
+            f.jump(body, header, {next, total});
+        if (test == Test::copy)
+            f.ret(done, f.compute(done, Op::ADD, Type::u64, {sum, f.parameter(done, Type::u64)}));
+        else
+            f.ret(done, sum);
         auto plain = lower(m, false), optimized = lower(m);
-        // One forward jump on entry. No unconditional jump or edge copies
-        // on each iteration. The test still guards the first division.
-        CHECK(std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 1);
-        auto jump = std::ranges::find(optimized.code, Op::JMP, &vm::Instruction::op);
+        // An immediate global symbol emits no code. A comparison or
+        // nontrivial copy on exit must still execute in the header.
+        const bool direct = test == Test::count || test == Test::stop;
+        CHECK((std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 0) == direct);
+        auto op = direct ? (test == Test::stop ? Op::JNZ : Op::JZ) : Op::JMP;
+        auto jump = std::ranges::find(optimized.code, op, &vm::Instruction::op);
+        CHECK(jump != optimized.code.end());
         CHECK(jump->extra > std::size_t(jump - optimized.code.begin()));
         CHECK(optimized.code.size() < plain.code.size());
         for (auto* program : {&plain, &optimized}) {
             vm::Machine machine(*program);
             auto frame = machine.entryFrame();
-            CHECK(machine.execute() && frame[0] == 0 && machine.memory()[1] == 999);
+            Word extra = test == Test::copy;
+            CHECK(machine.execute() && frame[0] == extra && machine.memory()[1] == 999);
             frame[1] = 6;
             CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 6);
             frame[2] = 2;
-            CHECK(machine.execute() && frame[0] == 9 && machine.memory()[1] == 1);
+            CHECK(machine.execute() && frame[0] == 9 + extra && machine.memory()[1] == 1);
         }
     }
 }

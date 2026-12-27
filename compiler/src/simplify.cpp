@@ -235,7 +235,7 @@ bool commutative(Op op) {
 // Return the equivalent value, if any. Results such as comparison masks
 // must retain their exact IR type. No real-number identities on FP operands:
 // even x + 0.0 can alter signed zero or the payload of a NaN.
-Id algebra(Function& f, Id id) {
+Id algebra(const Module& m, Function& f, Id id) {
     using enum Op;
     Node& n = f.nodes[id];
     auto& args = n.inputs;
@@ -298,6 +298,13 @@ Id algebra(Function& f, Id id) {
     }
     if (!constant(y)) return id;
     const Word rhs = f.nodes[y].data;
+    // A fixed field address can use a direct global operand. Preserve
+    // the load itself and never infer a value from initial memory.
+    if (n.op == ADD && n.type == Type::pointer && f.nodes[x].kind == Kind::global &&
+        rhs <= m.globals.size() - f.nodes[x].data) {
+        n = {Kind::global, Type::pointer, f.nodes[x].data + rhs};
+        return id;
+    }
     switch (n.op) {
     case ADD:
     case SUB:
@@ -394,7 +401,7 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
                 v = replace[v];
             if (n.kind == Kind::compute) {
                 auto op = n.op;
-                replace[id] = algebra(f, id);
+                replace[id] = algebra(m, f, id);
                 if (n.kind == Kind::constant || n.op != op) changed = true;
             }
             const bool reusable =

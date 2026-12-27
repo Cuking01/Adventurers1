@@ -374,6 +374,26 @@ class Emitter {
     void jump(const Edge& edge, Id next) {
         copies(edge);
         if (edge.block != next) {
+            // A rotated loop can start with its body. If the header
+            // only tests a value, branch on the just-copied parameters
+            // instead of jumping to another branch. Bound header scans
+            // to the two incoming edges of a conventional loop.
+            const auto& header = fn.blocks[edge.block];
+            const auto& test = header.end;
+            auto immediate = [&](Id id) {
+                const auto k = fn.nodes[id].kind;
+                return k == Kind::constant || k == Kind::global || k == Kind::function;
+            };
+            if (optimize && next != none && test.kind == End::branch &&
+                cfg.predecessors[edge.block].size() == 2 &&
+                (test.yes.block == next || test.no.block == next) &&
+                std::ranges::all_of(header.code, immediate) && !needsCopies(test.yes) &&
+                !needsCopies(test.no)) {
+                const bool yes = test.yes.block == next;
+                fixups.emplace_back(pc(), yes ? test.no.block : test.yes.block);
+                emit(I::branch(yes ? Op::JZ : Op::JNZ, frame.value[test.value], 0));
+                return;
+            }
             fixups.emplace_back(pc(), edge.block);
             emit(I::jump(0));
         }

@@ -511,8 +511,9 @@ void systemReceivesAddress() {
 // its leaf. All variants produce the same value for these valid inputs.
 void callGraph() {
     using enum Type;
-    enum class Leaf { directGlobal, pointerArgument, stableQuery, unknownQuery };
-    for (auto kind : {Leaf::directGlobal, Leaf::pointerArgument, Leaf::stableQuery, Leaf::unknownQuery}) {
+    enum class Leaf { directGlobal, pointerArgument, stableQuery, unknownQuery, field, overflow };
+    for (auto kind : {Leaf::directGlobal, Leaf::pointerArgument, Leaf::stableQuery, Leaf::unknownQuery,
+                      Leaf::field, Leaf::overflow}) {
         Module m;
         m.globals = {5};
         m.systems.push_back({"query", {}, i64, kind == Leaf::stableQuery});
@@ -542,17 +543,28 @@ void callGraph() {
         if (kind == Leaf::directGlobal || kind == Leaf::pointerArgument) {
             if (kind == Leaf::directGlobal) q = leaf.emit(0, {Kind::global, pointer, 1});
             leaf.ret(0, load(leaf, q));
+        } else if (kind == Leaf::field || kind == Leaf::overflow) {
+            // Check the original word before narrowing to a cell index.
+            leaf.locals = 2;
+            Word delta = kind == Leaf::field ? 1 : (Word(1) << 40) + 1;
+            Id field = offset(leaf, local(leaf, 0), delta);
+            store(leaf, field, leaf.constant(0, 5));
+            leaf.ret(0, load(leaf, field));
         } else {
             leaf.ret(0, leaf.emit(0, {Kind::system, i64, 0}));
         }
         unchanged(m); // No information about callees when run in isolation.
         optimize(m, 2);
-        bool safe = kind == Leaf::directGlobal || kind == Leaf::stableQuery;
+        bool safe = kind == Leaf::directGlobal || kind == Leaf::stableQuery || kind == Leaf::field;
         CHECK(m.functions[0].locals == (safe ? 0u : 2u));
         vm::Machine machine(lower(m), {}, {{0, 1, 1, [](auto, auto output) {
                                                 output[0] = 5;
                                                 return true;
                                             }}});
+        if (kind == Leaf::overflow) {
+            CHECK(machine.execute().fault == vm::Fault::address);
+            continue;
+        }
         CHECK(execute(machine, {1, 0}) == 20);
         CHECK(execute(machine, {1, 1}) == 40);
     }

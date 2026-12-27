@@ -203,6 +203,19 @@ struct LocalAccesses {
         }
     }
 };
+
+// The first scan of a recursive function sees its fixed fields before
+// local addresses have been canonicalized. Prove the offset in full
+// word width, rejecting one-past and wrapping addresses.
+bool directCell(const Function& f, Id address) {
+    const auto& n = f.nodes[address];
+    if (n.kind == Kind::global || n.kind == Kind::local) return true;
+    if (n.kind != Kind::compute || n.op != Op::ADD) return false;
+    Id base = n.inputs[0], delta = n.inputs[1];
+    if (f.nodes[base].kind != Kind::local) std::swap(base, delta);
+    return f.nodes[base].kind == Kind::local && f.nodes[delta].kind == Kind::constant &&
+           f.nodes[delta].data < f.locals - f.nodes[base].data;
+}
 } // namespace
 
 // Build the summary lazily. A direct access to an argument or an
@@ -228,8 +241,7 @@ void detail::AggregatePass::analyzeCalls() {
                 if (n.kind == Kind::call) {
                     callers[n.data].push_back(i);
                 } else if (n.kind == Kind::load || n.kind == Kind::store) {
-                    Kind address = f.nodes[n.inputs[0]].kind;
-                    if (address != Kind::local && address != Kind::global) mark(i);
+                    if (!directCell(f, n.inputs[0])) mark(i);
                 } else if (barrier(n)) {
                     mark(i);
                 }
