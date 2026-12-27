@@ -227,9 +227,9 @@ E Parser::postfix(E value) {
             value = unit.make(Form::call, op, std::move(args));
         } else if (at("[")) {
             auto op = take();
-            auto index = expr();
-            expect("]");
-            value = unit.make(Form::index, op, {value, index});
+            auto indices = arguments("]");
+            indices.insert(indices.begin(), value);
+            value = unit.make(Form::index, op, std::move(indices));
         } else if (at(".") || at("->")) {
             auto op = take();
             value = unit.make(Form::member, op, {value});
@@ -308,8 +308,11 @@ S Parser::statement() {
     };
     if (at("{")) return compound();
     if (at("static_assert")) return assertion();
-    if (at("using") || at("typedef")) {
-        alias(true);
+    if (enumStart() || at("using") || at("typedef")) {
+        if (at("enum"))
+            enumeration(true);
+        else
+            alias(true);
         return unit.make(Stmt::expression, token);
     }
     if (eat("return")) {

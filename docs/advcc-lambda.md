@@ -80,3 +80,7 @@ int main() {
 普通 Lambda 在解析时已有完整语法树。泛型闭包在初始化时先按词法作用域识别捕获候选，调用或按目标签名转换时才解析具体函数体，部分错误到这一步才报告。依赖类型的复杂局部声明、嵌套泛型闭包的同名遮挡和未求值表达式仍可能影响隐式捕获。复制有副作用的对象时建议明确写出要捕获的对象。暂不支持包的初始化捕获和在常量求值期间执行闭包。
 
 compiler/tests/corpus/captures、compiler/tests/corpus/lambda、compiler/tests/corpus/packs 和 compiler/tests/corpus/modern 使用 GCC、Clang 对照 advcc 各优化档。compiler/tests/cpp_test.cpp 与 compiler/tests/diagnostics_test.cpp 单独验证字段顺序、析构顺序和错误诊断。
+
+### C++23 的静态 Lambda
+
+接受 `[](int x) static { return x + 1; }` 和带显式模板参数的静态 Lambda。它们与普通无捕获 Lambda 共用无接收者的调用约定，不能有捕获列表项、默认捕获或 mutable。可转换成签名匹配的函数指针。这里的 static 不增加 VM 存储，也不改变函数内局部 static 的寿命。

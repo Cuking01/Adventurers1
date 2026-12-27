@@ -30,6 +30,20 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"enum class A { x }; enum class B { x }; using enum A; using enum B;", "conflicting enumerator"},
+    {"struct A {}; int main(){ using enum A; }", "requires an enumeration"},
+    {"int main(){ enum { zero }; enum E{zero}; }", "duplicate enumerator"},
+    {"int main(){ enum class E{a}; { using enum E; } return int(a); }", "undeclared identifier"},
+    {"int main(){ int a[3]; return a[1,2]; }", "exactly one index"},
+    {"int main(){ int a[3]; return a[]; }", "exactly one index"},
+    {"constexpr int a[3]={}; static_assert(&a[1,2] == &a[1]); int main(){}", "exactly one index"},
+    {"constexpr int a[3]={}; static_assert(&a[] == &a[0]); int main(){}", "exactly one index"},
+    {"int main(){auto f=[=]() static { return 2; };}", "static lambda cannot capture"},
+    {"int main(){int x=2; auto f=[x](auto n) static { return x+n; };}", "static lambda cannot capture"},
+    {"int main(){auto f=[]() mutable static { return 0; };}", "cannot be mutable"},
+    {"int main(){auto f=[]() constexpr static static { return 2; };}", "repeated static"},
+    {"int main(){auto f=[]() mutable mutable {return 1;};}", "repeated mutable"},
+    {"int main(){auto f=[](auto v) constexpr constexpr {return v;};}", "repeated constexpr"},
     {"#include <broken>\nint main(){}", "unterminated class", 2, "broken"},
     {"#include <cycle>", "include depth", 1, "cycle"},
     {"#define INC(x) ((x)+1)\r\nint main(){return INC(2;}", "unterminated", 2},

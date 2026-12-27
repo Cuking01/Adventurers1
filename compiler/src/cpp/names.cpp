@@ -198,10 +198,32 @@ void Parser::namespaceBlock() {
     space = previous;
 }
 
+void Parser::usingEnum(bool local) {
+    auto name = qualifiedName();
+    auto type = findType(name.text);
+    if (!type || type->tag != Tag::Enum) fail(name, "using enum requires an enumeration");
+    auto& scope = names.back();
+    for (const auto& item : unit.enumerators.at(type->name)) {
+        auto target = type->name + "::" + item;
+        auto [pos, inserted] = scope.imports.emplace(item, target);
+        if ((!inserted && pos->second != target) || scope.locals.contains(item) ||
+            scope.aliases.contains(item))
+            fail(name, "conflicting enumerator '" + item + "'");
+        if (!local) {
+            auto key = space + item;
+            if (known(key) && (!unit.constants.contains(key) || unit.constants.at(key).type != type))
+                fail(name, "conflicting enumerator '" + item + "'");
+            unit.constants.emplace(key, unit.constants.at(target));
+        }
+    }
+    expect(";");
+}
+
 void Parser::alias(bool local) {
     Token name;
     Ty type;
     if (eat("using")) {
+        if (eat("enum")) return usingEnum(local);
         if (eat("namespace")) {
             auto target = referenceName();
             if (!unit.namespaces.contains(target.text)) fail(target, "unknown namespace");
@@ -235,7 +257,7 @@ void Parser::alias(bool local) {
     expect(";");
 }
 
-void Parser::enumeration() {
+void Parser::enumeration(bool local) {
     auto name = expect("enum");
     bool scoped = eat("class") || eat("struct");
     if (at("{") || at(":")) {
@@ -243,13 +265,19 @@ void Parser::enumeration() {
         name.text = "$enum" + std::to_string(unit.aliases.size());
     } else
         name = identifier();
-    name.text = space + name.text;
+    // Values in a lexical block must retain distinct types after parsing,
+    // including when the same function template is instantiated again.
+    auto shortName = name.text;
+    name.text = (local ? "$enum_scope" + std::to_string(unit.uniqueName++) + "::" : space) + shortName;
     auto underlying = eat(":") ? specifier() : types.integer;
     if (underlying != types.integer && underlying != types.natural) fail(name, "invalid underlying type");
     auto type = types.get({Tag::Enum, underlying, false, Index(scoped), name.text});
     if (!unit.aliases.emplace(name.text, type).second) fail(name, "redefinition of enumeration");
+    if (local && !names.back().aliases.emplace(shortName, type).second)
+        fail(name, "redefinition of enumeration");
     expect("{");
     Scope enumerators(*this);
+    auto& members = unit.enumerators[name.text];
     Word next = 0;
     std::vector<std::string> aliases;
     while (!eat("}")) {
@@ -259,6 +287,7 @@ void Parser::enumeration() {
             if (!x.type->integral()) fail(item, "expected integer enumerator");
             next = x.bits;
         }
+        members.push_back(item.text);
         const auto full = name.text + "::" + item.text;
         auto add = [&](const std::string& key) {
             if (!unit.constants.emplace(key, Literal{underlying, next}).second)
@@ -266,7 +295,16 @@ void Parser::enumeration() {
             aliases.push_back(key);
         };
         add(full);
-        if (!scoped) add(space + item.text);
+        if (!scoped) {
+            if (!local)
+                add(space + item.text);
+            else {
+                auto& enclosing = names[names.size() - 2];
+                if (enclosing.locals.contains(item.text) || enclosing.aliases.contains(item.text) ||
+                    !enclosing.imports.emplace(item.text, full).second)
+                    fail(item, "duplicate enumerator");
+            }
+        }
         names.back().imports[item.text] = full;
         ++next;
         if (!eat(",")) {

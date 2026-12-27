@@ -55,12 +55,31 @@ E Parser::lambda() {
         if (!param.name.text.empty() &&
             (captured.contains(param.name.text) || !names.back().locals.insert(param.name.text).second))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
-    lambda.mutable_ = eat("mutable");
-    eat("constexpr");
-    eat("noexcept");
+    lambdaQualifiers(lambda);
     lambda.result = eat("->") ? typeId() : types.deduced;
     lambda.body = compound();
     return result;
+}
+
+void Parser::lambdaQualifiers(Lambda& lambda) {
+    bool isStatic = false;
+    bool isConstexpr = false;
+    while (at("static") || at("mutable") || at("constexpr")) {
+        auto spec = take();
+        if (spec.text == "static") {
+            if (lambda.captureDefault || !lambda.captures.empty()) fail(spec, "static lambda cannot capture");
+            if (isStatic) fail(spec, "repeated static specifier");
+            isStatic = true;
+        } else if (spec.text == "mutable") {
+            if (lambda.mutable_) fail(spec, "repeated mutable specifier");
+            lambda.mutable_ = true;
+        } else {
+            if (isConstexpr) fail(spec, "repeated constexpr specifier");
+            isConstexpr = true;
+        }
+        if (isStatic && lambda.mutable_) fail(spec, "static lambda cannot be mutable");
+    }
+    eat("noexcept");
 }
 
 // All generic lambdas share the function-template deduction engine.
@@ -100,9 +119,7 @@ void Parser::lambdaTemplate(Lambda& lambda) {
     }
     auto first = pos;
     templateFormals(decl);
-    lambda.mutable_ = eat("mutable");
-    eat("constexpr");
-    eat("noexcept");
+    lambdaQualifiers(lambda);
     if (eat("->")) {
         while (!at("{")) {
             if (at(";")) fail(peek(), "expected lambda body");
@@ -133,10 +150,12 @@ void Parser::instantiateLambda(Record& closure) {
             std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
-    bool mutable_ = eat("mutable");
     Flags flags;
-    flags.constant = eat("constexpr");
     flags.internal = closure.fields.empty();
+    // The source qualifiers were checked before creating the closure.
+    while (at("static") || at("mutable") || at("constexpr"))
+        if (take().text == "constexpr") flags.constant = true;
+    bool mutable_ = closure.lambda->mutable_;
     eat("noexcept");
     auto result = eat("->") ? typeId() : types.deduced;
     auto token = pattern->name;

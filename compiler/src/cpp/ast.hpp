@@ -367,6 +367,7 @@ struct Unit {
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
+    std::map<std::string, std::vector<std::string>> enumerators;
     std::unordered_map<std::string, ConstantObject> constantObjects;
     std::size_t constantCells{};
 

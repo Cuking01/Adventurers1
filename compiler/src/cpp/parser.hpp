@@ -29,7 +29,9 @@ class Parser {
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;
     Token referenceName();
-    void enumeration();
+    void enumeration(bool local = false);
+    void usingEnum(bool local);
+    void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
     void templateHead(Pattern& decl);
     bool guideStart() const;

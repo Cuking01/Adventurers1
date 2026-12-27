@@ -316,8 +316,15 @@ Value Generator::evaluate(E e) {
     }
     case Form::index: {
         auto a = rvalue(args[0]);
+        if (a.type->tag == Tag::Record && hasMethod(a.type, "operator[]")) {
+            Token method = at;
+            method.text = "operator[]";
+            auto base = resolve(a, method, true);
+            method.text = base.type->name + "::" + method.text;
+            return callNamed(method, std::span(args).subspan(1), base, {}, CallMode::dynamic);
+        }
+        if (args.size() != 2) fail(at, "built-in subscript requires exactly one index");
         auto b = rvalue(args[1]);
-        if (auto value = overloaded(at, "[]", a, {b})) return *value;
         auto add = at;
         add.text = "+";
         auto p = binary(add, a, b);

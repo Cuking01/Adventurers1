@@ -890,9 +890,12 @@ Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
     Step step(*this, e->token);
     auto base = argument(e->args[0], frame, execute);
     if (base.type()->tag == Tag::Record) {
-        auto index = argument(e->args[1], frame, execute);
-        if (auto value = overloaded(e->token, "[]", base, {index}, frame, execute)) return *value;
+        std::vector<Argument> indices;
+        for (auto arg : std::span(e->args).subspan(1))
+            indices.push_back(argument(arg, frame, execute));
+        if (auto value = overloaded(e->token, "[]", base, std::move(indices), frame, execute)) return *value;
     }
+    if (e->args.size() != 2) fail(e->token, "built-in subscript requires exactly one index");
     if (base.type()->pointer()) {
         auto index = operand(e->args[1], frame, execute);
         if (!index.type->integral()) fail(e->token, "array subscript must be integral");
@@ -1077,7 +1080,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     // usual overload path when a class can define its own operator&.
     auto access = e->args[0];
     if (execute && op == "&" && e->form == Form::unary &&
-        (access->form == Form::index || (access->form == Form::unary && access->token.text == "*"))) {
+        ((access->form == Form::index && access->args.size() == 2) ||
+         (access->form == Form::unary && access->token.text == "*"))) {
         auto type = argument(access->args[0], frame, false).type();
         auto key = at;
         key.text = "operator&";
