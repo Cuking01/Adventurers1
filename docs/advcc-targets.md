@@ -40,7 +40,7 @@ python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --
 
 ## 验证范围
 
-三个平台各自用 -O0、-O1、-O2 编译三组带头文件的用例。第一组覆盖动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。第二组取自 compiler/tests/targets/library.cpp。它使用同一份脚本标准库，覆盖 std::array、std::span、模板成员、类型判断、Lambda 和固定池的普通及数组分配，要求三次决策依次返回 9、17、25，并且每次都归还完整的池容量。第三组使用 compiler/examples/team/team.advlink，重复链接同一策略两次，由团队入口仲裁，三次输出为 10802、10904、21106。三组都关闭隐式头文件搜索，防止误用本地不同版本的脚本库。
+三个平台各自用 -O0、-O1、-O2 编译四组带头文件的用例。第一组覆盖动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。第二组取自 compiler/tests/targets/library.cpp。它使用同一份脚本标准库，覆盖 std::array、std::span、模板成员、类型判断、Lambda 和固定池的普通及数组分配，要求三次决策依次返回 9、17、25，并且每次都归还完整的池容量。第三组使用 compiler/examples/team/team.advlink，重复链接同一策略两次，由团队入口仲裁，三次输出为 10802、10904、21106。第四组取自 compiler/tests/targets/templates.cpp，使用模板构造、下标序列、折叠表达式、显式模板 Lambda、optional 和 expected。三次输出为 4、1、-1，最后一次选择走错误分支。四组都关闭隐式头文件搜索，防止误用本地不同版本的脚本库。
 
 每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
 
