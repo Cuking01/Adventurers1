@@ -231,3 +231,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，98778d2 的 GCC Release 与 Clang 18 ASan、UBSan 构建各通过 33 项测试和 1171 个三档程序，扩大到 1547 个程序时所有优化档的映像在两个构建之间逐字节一致，440 个程序另测脚本头。Windows x64 经 Wine、Android arm64 真机各核对 7 个脚本的三档映像和双向执行。Clang 的原生库缺少 expected。
 - 2026-12-28，utility 增加带符号和无符号整数比较、in_range、exchange、as_const 和数组交换。33 项独立测试、1174 个三档程序和 152 个双编译器专项程序通过。跨平台验证新增选择槽位的第八组样例。见 docs/advcc-stdlib.md 与 docs/advcc-targets.md。
 - 2026-12-28，1673f83 的独立 GCC Release、Clang 18 ASan 与 UBSan 构建各通过 33 项 CTest 和 1174 个三档程序，全仓 Linux 42 项通过。206 个专项程序比较双宿主映像，141 个另测脚本头。Windows x64 经 Wine、Android arm64 真机各通过 8 个脚本的 24 份映像对照与双向执行。两份团队样例开始报告预算，两套 advcc 的指标一致。见 docs/advcc-bench.md。
+- 2026-12-28，numeric_limits 增加 const 特化、精度、指数与非正规数边界。33 项独立测试、1175 个三档程序、96 个双编译器专项程序通过。Windows x64 经 Wine 和 Android arm64 真机各验证 24 份映像，新增最小非正规数乘法与 GCC、Clang 原生 UBSan 执行一致。见 docs/advcc-stdlib.md。

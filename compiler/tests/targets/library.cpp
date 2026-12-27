@@ -3,6 +3,9 @@
 #define ADVCC_HEAP_CELLS 12
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdint>
+#include <limits>
 #include <new>
 #include <span>
 #include <type_traits>
@@ -20,6 +23,11 @@ static_assert(std::is_same_v<std::span<const int>::value_type, int>);
 
 int roundIndex;
 int decide(int x) {
+    // Positive test inputs exercise subnormal arithmetic at runtime too.
+    using Limits = std::numeric_limits<const double>;
+    static_assert(Limits::denorm_min() == Limits::epsilon() * Limits::min());
+    auto tiny = Limits::denorm_min() * x;
+    if (std::bit_cast<std::uint64_t>(tiny) != static_cast<std::uint64_t>(x)) return -2;
     std::array<int, 4> values{x, x + 2, 1, 4};
     std::span<int, 4> all(values);
     auto middle = all.subspan<1, 2>();

@@ -20,7 +20,7 @@
 | utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range 和整数序列 | 支持按类型转发、仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | algorithm | min、max、列表版 minmax、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。列表版要求非空，见 docs/advcc-list-deduction.md。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
 | numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
-| limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |
+| limits | numeric_limits 的类型属性、精度与指数范围、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型。对其余类型只提供值为 false 的 is_specialized |
 | cmath | sqrt、fabs、isnan、isinf、isfinite | binary64。要求编译器提供同名的 `__adv_` 内建函数 |
 | bit | has_single_bit、popcount、bit_width、countl_zero、countr_zero、rotl、rotr | C++20 选取项，固定以 64 位无符号字为输入。循环按普通脚本指令计费 |
 
@@ -43,7 +43,9 @@ int main() {
 
 accumulate 和 inner_product 遇到空区间时返回初值。inner_product 的第二个区间要至少和第一个区间一样长。用浮点数打分时传入 `0.0` 作为初值，可以保留每一步的小数部分。
 
-对 double，`std::numeric_limits<double>::min()` 是最小正规正数，取最小有限值用 `lowest()`。epsilon 是 1 与比它大的下一个可表示数之差。infinity 和 quiet_NaN 分别使用 `__adv_inf()` 和 `__adv_nan()`。对整数和 bool，epsilon、infinity 和 quiet_NaN 都返回零值。
+对 double，`min()` 是最小正规正数，`lowest()` 是最小有限值，`denorm_min()` 是最小非零正数。后者等于 `min() * epsilon()`，在二进制表示中只有末位为 1。epsilon 是 1 与比它大的下一个可表示数之差。round_error 返回 0.5。infinity 和 quiet_NaN 分别使用 `__adv_inf()` 和 `__adv_nan()`。对整数和 bool，这四个函数和 denorm_min 都返回零值。
+
+`digits` 是有效二进制位数。`digits10` 分别为有符号整数 18、无符号整数 19、bool 0 和 double 15。double 的 `max_digits10` 为 17。指数边界及 const 特化的回归见 compiler/tests/corpus/bit/limit_properties.cpp。
 
 ## 类型和数组
 

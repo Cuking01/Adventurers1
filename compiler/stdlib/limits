@@ -2,63 +2,81 @@
 #include <cstdint>
 
 namespace std {
-// Only the four unqualified script arithmetic types below have limits.
 template<class T>
-struct numeric_limits {};
+struct numeric_limits {
+    static constexpr bool is_specialized = false;
+};
 
-template<>
-struct numeric_limits<int64_t> {
-    static constexpr int digits = 63;
-    static constexpr bool is_signed = true;
+template<class T, int Digits, bool Signed>
+struct __adv_integer_limits {
+    static constexpr bool is_specialized = true;
+    static constexpr int radix = 2;
+    static constexpr int digits = Digits;
+    // The supported integer widths are 1, 63 and 64 value bits.
+    static constexpr int digits10 = Digits == 1 ? 0 : (Digits == 63 ? 18 : 19);
+    static constexpr int max_digits10 = 0;
+    static constexpr bool is_signed = Signed;
     static constexpr bool is_integer = true;
     static constexpr bool is_exact = true;
+    static constexpr bool is_bounded = true;
+    static constexpr bool has_infinity = false;
+    static constexpr bool has_quiet_NaN = false;
+    static constexpr int min_exponent = 0;
+    static constexpr int max_exponent = 0;
+    static constexpr int min_exponent10 = 0;
+    static constexpr int max_exponent10 = 0;
+    static constexpr T epsilon() { return T(0); }
+    static constexpr T round_error() { return T(0); }
+    static constexpr T denorm_min() { return T(0); }
+    static constexpr T infinity() { return T(0); }
+    static constexpr T quiet_NaN() { return T(0); }
+};
+
+template<>
+struct numeric_limits<int64_t> : __adv_integer_limits<int64_t, 63, true> {
     static constexpr int64_t min() { return -9223372036854775807LL - 1; }
     static constexpr int64_t max() { return 9223372036854775807LL; }
     static constexpr int64_t lowest() { return -9223372036854775807LL - 1; }
-    static constexpr int64_t epsilon() { return 0; }
-    static constexpr int64_t infinity() { return 0; }
-    static constexpr int64_t quiet_NaN() { return 0; }
 };
 
 template<>
-struct numeric_limits<uint64_t> {
-    static constexpr int digits = 64;
-    static constexpr bool is_signed = false;
-    static constexpr bool is_integer = true;
-    static constexpr bool is_exact = true;
+struct numeric_limits<uint64_t> : __adv_integer_limits<uint64_t, 64, false> {
     static constexpr uint64_t min() { return 0; }
     static constexpr uint64_t max() { return 0xffffffffffffffffULL; }
     static constexpr uint64_t lowest() { return 0; }
-    static constexpr uint64_t epsilon() { return 0; }
-    static constexpr uint64_t infinity() { return 0; }
-    static constexpr uint64_t quiet_NaN() { return 0; }
 };
 
 template<>
-struct numeric_limits<bool> {
-    static constexpr int digits = 1;
-    static constexpr bool is_signed = false;
-    static constexpr bool is_integer = true;
-    static constexpr bool is_exact = true;
+struct numeric_limits<bool> : __adv_integer_limits<bool, 1, false> {
     static constexpr bool min() { return false; }
     static constexpr bool max() { return true; }
     static constexpr bool lowest() { return false; }
-    static constexpr bool epsilon() { return false; }
-    static constexpr bool infinity() { return false; }
-    static constexpr bool quiet_NaN() { return false; }
 };
 
 template<>
 struct numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+    static constexpr int radix = 2;
     static constexpr int digits = 53;
+    static constexpr int digits10 = 15;
+    static constexpr int max_digits10 = 17;
     static constexpr bool is_signed = true;
     static constexpr bool is_integer = false;
     static constexpr bool is_exact = false;
+    static constexpr bool is_bounded = true;
+    static constexpr bool has_infinity = true;
+    static constexpr bool has_quiet_NaN = true;
+    static constexpr int min_exponent = -1021;
+    static constexpr int max_exponent = 1024;
+    static constexpr int min_exponent10 = -307;
+    static constexpr int max_exponent10 = 308;
     // min() is the least positive normal value. lowest() is negative.
     static constexpr double min() { return 0x1p-1022; }
     static constexpr double max() { return 0x1.fffffffffffffp1023; }
     static constexpr double lowest() { return -0x1.fffffffffffffp1023; }
     static constexpr double epsilon() { return 0x1p-52; }
+    static constexpr double denorm_min() { return 0x1p-1074; }
+    static constexpr double round_error() { return 0.5; }
 #ifdef __ADVCC__
     static constexpr double infinity() { return __adv_inf(); }
     static constexpr double quiet_NaN() { return __adv_nan(); }
@@ -67,4 +85,7 @@ struct numeric_limits<double> {
     static constexpr double quiet_NaN() { return __builtin_nan(""); }
 #endif
 };
+
+template<class T>
+struct numeric_limits<const T> : numeric_limits<T> {};
 }

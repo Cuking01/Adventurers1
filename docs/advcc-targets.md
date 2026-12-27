@@ -46,7 +46,7 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 | 用例 | 主要覆盖范围 | 三次返回值 |
 | --- | --- | --- |
 | check | 动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、位运算及浮点换算 | -222、-217、-212 |
-| library | array、span、模板成员、类型判断、Lambda、固定池的普通和数组分配，每次决策后检查空闲容量 | 9、17、25 |
+| library | array、span、模板成员、类型判断、Lambda、非正规数乘法、固定池的普通和数组分配，每次决策后检查空闲容量 | 9、17、25 |
 | templates | 模板构造、下标序列、折叠表达式、显式模板 Lambda、optional 和 expected 的错误分支 | 4、1、-1 |
 | rotation | 常量求值中的 Lambda、类模板实参推导、可变参数基类、函数引用、tuple 解构、稳定排序及查找 | 2181、4122、3183 |
 | selection | 重新公开的静态回调、跨次保留的槽位、负数哨兵与无符号整数安全比较 | -1、43、32 |
