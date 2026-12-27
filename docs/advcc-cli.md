@@ -17,6 +17,8 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 
 第一条命令依次输出 15、18、21。最后一条创建新实例，重新初始化后输出 15。进程成功返回 0，脚本每次成功返回的非 void 值单独占一行。统计和诊断写入标准错误。
 
+组合多个翻译单元时，用 .advlink 清单作为输入，示例见 docs/advcc-modules.md。
+
 ## 选项
 
 | 用途 | 参数 |

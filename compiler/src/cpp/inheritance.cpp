@@ -160,8 +160,10 @@ void Translation::dispatchTables() {
 void Generator::installTables(Value object) {
     auto it = tx.tables.find(object.type->name);
     if (it == tx.tables.end()) return;
-    for (auto [position, table] : it->second)
-        store(offset(object.id, position), address(table, true));
+    for (auto [position, table] : it->second) {
+        auto pointer = address(table, true);
+        store(offset(object.id, position), pointer);
+    }
 }
 
 Value Generator::adjust(Value object, Base to, const Token& at) {

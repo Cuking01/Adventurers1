@@ -31,7 +31,8 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
     auto size = init ? init->args.size() : 0;
     if (!size) {
         store(dest, constant(0, rec.fields[0].var.type));
-        store(offset(dest, 1), constant(0, t.natural));
+        auto count = constant(0, t.natural);
+        store(offset(dest, 1), count);
         return;
     }
     Ty array = t.array(t.qualified(rec.arguments[0].type), Index(size));
@@ -55,7 +56,8 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
         listStorage[dest] = data;
     }
     store(dest, data.id);
-    store(offset(dest, 1), constant(size, t.natural));
+    auto count = constant(size, t.natural);
+    store(offset(dest, 1), count);
 }
 
 } // namespace advcc::cpp

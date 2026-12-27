@@ -1,4 +1,5 @@
 #include "advcc/runtime.hpp"
+#include "manifest.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,7 +35,7 @@ using ir::Index;
 using ir::Type;
 using ir::Word;
 
-constexpr auto usage = R"(Usage: advcc [options] input.cpp | input.advm
+constexpr auto usage = R"(Usage: advcc [options] input.cpp | team.advlink | input.advm
 
   -O0, -O1, -O2     optimization level, default -O1
   -I DIR             add a source include directory
@@ -57,8 +58,9 @@ constexpr auto usage = R"(Usage: advcc [options] input.cpp | input.advm
   --stats            print compiler and execution statistics to stderr
   -h, --help         show this help
 
-With no action, advcc checks the input. Use binary .advm files to run
-previously compiled programs. The standalone host provides no game SYS calls.
+With no action, advcc checks the input. A .advlink manifest composes modules.
+Use .advm files to run previously compiled programs.
+The standalone host provides no game SYS calls.
 )";
 
 enum class Action { check, run, assembly, ir, preprocess };
@@ -188,12 +190,15 @@ Command parse(const std::vector<std::string>& argv) {
         else
             throw std::invalid_argument("unknown option " + arg);
     }
-    if (cmd.input.empty()) throw std::invalid_argument("expected input.cpp or input.advm");
+    if (cmd.input.empty()) throw std::invalid_argument("expected input.cpp, team.advlink or input.advm");
     if (!cmd.repeat) throw std::invalid_argument("--repeat must be positive");
     if ((!cmd.args.empty() || repeated || cmd.initBudget) && cmd.action != Action::run)
         throw std::invalid_argument("--arg, --repeat and --init-budget require --run");
     if (!cmd.output.empty() && (cmd.output.extension() != ".advm" || cmd.action == Action::preprocess))
         throw std::invalid_argument("-o requires a binary .advm output and compilation");
+    if (cmd.input.extension() == ".advlink" &&
+        (!cmd.compile.entry.empty() || cmd.action == Action::preprocess))
+        throw std::invalid_argument("--entry and -E require a single C++ source file");
     if (cmd.input.extension() == ".advm" &&
         (!cmd.compile.entry.empty() || !cmd.includes.empty() || cmd.noStdInc ||
          !cmd.compile.preamble.empty() || !cmd.output.empty() || cmd.action == Action::preprocess ||
@@ -424,7 +429,14 @@ int mainImpl(const std::vector<std::string>& argv) {
                                    std::move(cmd.compile.preamble)));
             return 0;
         }
-        auto compilation = compile(std::move(source), cmd.compile);
+        auto compilation =
+            cmd.input.extension() == ".advlink"
+                ? cli::compileManifest(source, cmd.compile,
+                                       [&](std::string_view file) {
+                                           return loadSource(
+                                               nativePath(source.name).parent_path() / nativePath(file), cmd);
+                                       })
+                : compile(std::move(source), cmd.compile);
         if (cmd.stats) {
             for (const auto& pass : compilation.passes)
                 std::cerr << pass.function << ' ' << pass.pass << " IR " << pass.before << " -> "

@@ -1,0 +1,62 @@
+# 用 advcc 组合策略
+
+完整团队策略仍然可以直接编译为一个 ADVM 映像。需要复用单英雄策略时，可以把各翻译单元编成内存对象，再用一个普通的团队入口调用它们。两种写法共享同一套优化器、VM、预算和映像格式。
+
+## 命令行示例
+
+从仓库根目录运行下面的命令。示例不访问真实战斗数据。
+
+```sh
+build/advcc/advcc -O2 --run --arg 5 --repeat 3 compiler/examples/team/direct.cpp
+build/advcc/advcc -O2 -o build/advcc/team.advm compiler/examples/team/team.advlink
+build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/team.advm
+```
+
+两次运行依次输出 10802、10904、21106。为方便核对，示例将获胜槽位、得分和累计提案数打包到一个整数中。第二次决策同分，由仲裁函数选择左侧。第三次决策右侧胜出。
+
+compiler/examples/team/team.advlink 使用 UTF-8 文本，每行一条指令。允许空行和以 # 开头的整行注释。
+
+| 指令 | 含义 |
+| --- | --- |
+| `module first policy.cpp suggest` | 给 policy.cpp 建一个名为 first 的实例，导出 suggest。文件路径相对清单，可用双引号包含空格。其余名字均为此实例私有 |
+| `bind team.left first.suggest` | 将 team 中的外部声明 left 绑定到 first 的导出 suggest。使用前先声明导入方实例 |
+| `entry team.decide` | 选择一个导出函数作为唯一入口 |
+
+同一份清单中路径拼写和导出集合相同的源文件只编译一次。每条 module 指令都会分配独立的代码与全局存储，局部 static 也各有一份。示例中的两条 policy.cpp 声明各自维护 turns，通过显式绑定共同访问 board 中的 serial、proposals 和 bonus。实例间没有安全隔离，脚本都能使用同一块数据内存。
+
+`-I`、`-D` 和 `-U` 对每个翻译单元分别生效，各单元预处理状态相互独立。`--emit-ir`、`-S` 和 `--stats` 观察链接后的整体程序。清单自行指定入口，不能与 `--entry` 或 `-E` 同用。磁盘上只需源文件、清单和可选的最终 ADVM，无需中间对象文件。
+
+## C++ 宿主接口
+
+头文件在 compiler/include/advcc/link.hpp。以下示例直接在内存中构建两个模块。宿主还可在不同方案中复用同一份 Object，链接过程中需保持这些对象存活。链接后得到的 Compilation 独立拥有全部数据。
+
+```cpp
+#include "advcc/link.hpp"
+#include "advcc/image.hpp"
+#include <array>
+
+advcc::Image makeStrategy() {
+    std::array<std::string, 1> exports{"suggest"};
+    auto policy = advcc::compileObject(
+        {"policy.cpp", "int n; int suggest(){ return ++n; }"}, exports);
+    exports[0] = "decide";
+    auto team = advcc::compileObject(
+        {"team.cpp", "extern int pick(); int decide(){ return pick(); }"}, exports);
+    std::array plan{
+        advcc::LinkInstance{"entry", &team, {{"pick", {"hero", "suggest"}}}},
+        advcc::LinkInstance{"hero", &policy}
+    };
+    return advcc::buildImage(advcc::link(plan, {"entry", "decide"}, 2));
+}
+```
+
+每个对象可以有自己的全局初始化和 `void init()`。链接器按依赖顺序生成一个初始化入口。普通决策入口没有特别的仲裁语义，调用顺序和同分规则均由源程序决定。装载同一个 ADVM 得到新实例时，重新执行一次初始化。复现中间某步还需要相同的输入和此前的状态。
+
+## 接口约束
+
+- 用带 `extern` 的函数原型或无初始化器的数据声明导入。函数原型若在本单元还有定义，以本地定义为准。普通前置声明用于本地声明顺序，不自动成为导入。SYS 由宿主预先声明，所有模块使用相同表。
+- 导出名必须唯一，允许命名空间限定名。重载集合可通过具名包装函数提供单一签名。文件级 static、非静态成员、仅限编译期调用的函数不能导出。未绑定的导入在链接阶段报错，包括没有被实际调用的显式导入。
+- 接口支持标量、枚举、指针、引用、数组、函数指针和简单数据记录。记录需有完整定义，当前不接受继承、虚函数、构造与析构、嵌套类或闭包出现在跨模块类型中。模块内部仍可以使用这些特性。类型检查比较限定符、数组形状、记录名和字段布局等，建议各方共用声明头。这里没有验证两个模块的成员函数体、枚举项或默认值是否一致。
+- 先链接，后优化。没有磁盘 `.o` ABI、C++ Modules 和跨翻译单元的自动 inline 实体合并。共享状态应放进单独模块显式绑定。IR 重定位、初始化环处理与错误检查见 docs/advcc-link.md。
+
+compiler/tests/object_test.cpp 同时核对重复实例、私有静态变量、跨模块回调、虚表、初始化顺序、导入类型错误以及映像重载。compiler/tests/cli.py 从含有空格和非 ASCII 字符的目录运行完整示例，并验证失败时已有映像保持不变。

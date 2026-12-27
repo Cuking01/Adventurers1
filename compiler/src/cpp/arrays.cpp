@@ -87,7 +87,8 @@ void Generator::initializeArray(Id dest, Ty type, E init, const Token& at) {
         auto text = decodeLiteral(literal->token);
         if (text.size() >= type->count) fail(at, "string does not fit including its terminator");
         for (auto code : text) {
-            store(offset(dest, first), constant(code, t.character));
+            auto value = constant(code, t.character);
+            store(offset(dest, first), value);
             ++first;
         }
     } else if (init) {

@@ -24,9 +24,10 @@ void Generator::initializeGlobal(const Variable& global) {
         return;
     else if (auto value = staticValue(unit, global, staticContext))
         module().globals[index - 1] = value->bits;
-    else if (global.type->reference())
-        store(address(index, true), staticReference(global.init, global.type, global.name));
-    else if (global.init || global.type->object())
+    else if (global.type->reference()) {
+        auto source = staticReference(global.init, global.type, global.name);
+        store(address(index, true), source);
+    } else if (global.init || global.type->object())
         initialize(address(index, true), global.type, global.init, global.name);
     else if (global.type->readOnly)
         fail(global.name, "object requires an initializer");
@@ -72,19 +73,25 @@ void Translation::define(Callable target) {
     --generationDepth;
 }
 
-void Translation::build() {
+void Translation::build(Object* object, std::span<const std::string> exports) {
     auto& m = result.module;
+    objectMode = object != nullptr;
     m.systems = options.systems;
     synchronize();
-    const auto entry =
-        options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
-    auto found = functions.find(entry);
-    if (found == functions.end()) throw Error({"<entry>"}, "no entry function '" + entry + "'");
-    const auto& choices = found->second;
-    const auto& fn = *choices.front().syntax;
-    if (choices.size() != 1 || !fn.body || choices.front().system || fn.flags.immediate)
-        fail(fn.name, "entry must have a single definition");
-    m.entry = require(choices.front()).id;
+    if (object) {
+        m.entry = none; // init() is never the entry while building an object
+        prepareImports(*object);
+    } else {
+        const auto entry =
+            options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
+        auto found = functions.find(entry);
+        if (found == functions.end()) throw Error({"<entry>"}, "no entry function '" + entry + "'");
+        const auto& choices = found->second;
+        const auto& fn = *choices.front().syntax;
+        if (choices.size() != 1 || !fn.body || choices.front().system || fn.flags.immediate)
+            fail(fn.name, "entry must have a single definition");
+        m.entry = require(choices.front()).id;
+    }
     Generator setup(*this, "$initialize", unit.types.unit);
     // Instantiating a function or an initializer can add functions, assertions
     // and static members. Drain all three lists before terminating the setup
@@ -98,6 +105,7 @@ void Translation::build() {
             define(work[generated++]);
         else if (initialized < unit.globals.size()) {
             const auto& var = unit.globals[initialized++];
+            if (var.flags.external) continue;
             if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
                 setup.staticContext = it->second.owner;
             setup.initializeGlobal(var);
@@ -106,17 +114,33 @@ void Translation::build() {
             break;
     }
     setup.finishInitializer();
+    if (object) return finishObject(*object, exports);
     result.passes = ir::optimize(m, options.optimization);
     if (options.optimization > 1) pruneFunctions(result, functionCells);
 }
 } // namespace advcc::cpp
 
 namespace advcc {
-Compilation compile(Source source, const CompileOptions& options) {
-    cpp::Unit unit;
+namespace {
+void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) {
     auto tokens = preprocess(std::move(source), options.include, options.limits, options.preamble);
     concatenateStrings(tokens);
     cpp::parse(unit, std::move(tokens));
+}
+} // namespace
+
+Object compileObject(Source source, std::span<const std::string> exports, const CompileOptions& options) {
+    cpp::Unit unit;
+    parseSource(unit, std::move(source), options);
+    cpp::Translation translation(unit, options);
+    Object object;
+    translation.build(&object, exports);
+    return object;
+}
+
+Compilation compile(Source source, const CompileOptions& options) {
+    cpp::Unit unit;
+    parseSource(unit, std::move(source), options);
     cpp::Translation translation(unit, options);
     translation.build();
     return std::move(translation.result);

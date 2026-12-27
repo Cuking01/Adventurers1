@@ -18,7 +18,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ("source", "cpp", "diagnostics", "ir", "simplify", "image", "backend", "promote",
-         "inline", "combine", "cfg", "scalarize", "licm", "memory", "ranges", "prune", "runtime", "host", "bench")
+         "inline", "combine", "cfg", "scalarize", "licm", "memory", "ranges", "link", "object", "prune", "runtime", "host", "bench")
 LEVELS = (0, 1, 2)
 SOURCE = """#include "weights.hpp"
 unsigned pattern = 0x123456789abcdef0u;
@@ -51,7 +51,11 @@ int decide(int x) {
     return state - (int)(pattern & 255u);
 }
 """
-CASES = {"check": "-222\n-217\n-212\n", "library": "9\n17\n25\n"}
+CASES = {
+    "check": ("check.cpp", "-222\n-217\n-212\n"),
+    "library": ("library.cpp", "9\n17\n25\n"),
+    "team": ("team/team.advlink", "10802\n10904\n21106\n"),
+}
 Invoke = Callable[..., str]
 
 
@@ -149,11 +153,11 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
         if output != expected:
             raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
 
-    for stem, output in CASES.items():
+    for stem, (source, output) in CASES.items():
         for level in LEVELS:
             reference = f"linux-{stem}-{level}.advm"
             image = f"{label}-{stem}-{level}.advm"
-            execute(invoke, output, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, f"{stem}.cpp")
+            execute(invoke, output, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, source)
             if pull:
                 pull(image)
             execute(invoke, output, reference)
@@ -201,6 +205,8 @@ def main() -> None:
             shutil.copyfile(ROOT / "compiler/tests/targets/library.cpp", tmp / "library.cpp")
             shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
             fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "library.cpp", tmp / "stdlib"]
+            shutil.copytree(ROOT / "compiler/examples/team", tmp / "team")
+            fixtures.append(tmp / "team")
             fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
         if not options.skip_windows:

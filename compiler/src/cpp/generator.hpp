@@ -1,4 +1,5 @@
 #pragma once
+#include "advcc/link.hpp"
 #include "numeric.hpp"
 
 #include <span>
@@ -23,6 +24,7 @@ struct Translation {
     Unit& unit;
     const CompileOptions& options;
     Compilation result;
+    bool objectMode{};
     std::map<std::string, std::vector<Callable>> functions;
     std::map<std::string, Global> globals;
     struct Vptr {
@@ -57,7 +59,9 @@ struct Translation {
     void declare(Function& f);
     void allocate();
     Index storage(Global& global);
-    void build();
+    void build(Object* object = nullptr, std::span<const std::string> exports = {});
+    void prepareImports(Object& object);
+    void finishObject(Object& object, std::span<const std::string> exports);
 };
 
 // Scalar expressions hold a value or the address of a place. Records and

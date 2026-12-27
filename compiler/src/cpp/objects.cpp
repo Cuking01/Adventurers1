@@ -80,13 +80,15 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         auto stride = unit.cells(type->sub, at.location);
         if (largeArray(type->count, stride)) {
             return arrayLoop(constant(type->count, t.natural), false, [&](Id i) {
-                copy(element(dest, i, stride), type->sub,
-                     {from.type->sub, element(from.id, i, stride), true, !from.lvalue()}, at, assignment);
+                auto src = element(from.id, i, stride);
+                copy(element(dest, i, stride), type->sub, {from.type->sub, src, true, !from.lvalue()}, at,
+                     assignment);
             });
         }
         for (Index i = 0; i < type->count; ++i) {
-            copy(offset(dest, i * stride), type->sub,
-                 {from.type->sub, offset(from.id, i * stride), true, !from.lvalue()}, at, assignment);
+            auto src = offset(from.id, i * stride);
+            copy(offset(dest, i * stride), type->sub, {from.type->sub, src, true, !from.lvalue()}, at,
+                 assignment);
         }
         return;
     }
@@ -126,17 +128,18 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
 // each base and array element still selects its own constructor or operator.
 void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment) {
     auto& rec = unit.record(type);
-    for (auto b : rec.bases) {
-        auto src = t.qualified(b.type, from.type->readOnly);
-        copy(offset(dest, b.offset), b.type, {src, offset(from.id, b.offset), true, !from.lvalue()}, at,
-             assignment);
-    }
+    // Each offset can emit instructions. Sequence them explicitly so the
+    // host compiler's argument evaluation order never selects the IR layout.
+    auto part = [&](Ty type, Index position) {
+        auto src = from.type->readOnly ? t.qualified(type) : type;
+        auto address = offset(from.id, position);
+        copy(offset(dest, position), type, {src, address, true, !from.lvalue()}, at, assignment);
+    };
+    for (auto b : rec.bases)
+        part(b.type, b.offset);
     if (!assignment) installTables({rec.type, dest});
-    for (auto& [var, position] : rec.fields) {
-        auto src = from.type->readOnly ? t.qualified(var.type) : var.type;
-        copy(offset(dest, position), var.type, {src, offset(from.id, position), true, !from.lvalue()}, at,
-             assignment);
-    }
+    for (auto& [var, position] : rec.fields)
+        part(var.type, position);
 }
 
 void Generator::defaultMember(Id dest, const Variable& var, Value parent) {
@@ -330,11 +333,14 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
             auto stride = unit.cells(type->sub, at.location);
             if (largeArray(type->count, stride)) {
                 return arrayLoop(constant(type->count, t.natural), false, [&](Id i) {
-                    visit(visit, type->sub, element(a, i, stride), element(b, i, stride));
+                    auto right = element(b, i, stride);
+                    visit(visit, type->sub, element(a, i, stride), right);
                 });
             }
-            for (Index i = 0; i < type->count; ++i)
-                visit(visit, type->sub, offset(a, i * stride), offset(b, i * stride));
+            for (Index i = 0; i < type->count; ++i) {
+                auto right = offset(b, i * stride);
+                visit(visit, type->sub, offset(a, i * stride), right);
+            }
             return;
         }
         if (type->reference()) fail(at, "cannot default comparison of reference members");
@@ -342,18 +348,24 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
         Value match;
         if (auto custom = overloaded(eq, "==", lhs, {rhs}))
             match = asBool(*custom, eq);
-        else
-            match = binary(eq, read(lhs, eq), read(rhs, eq));
+        else {
+            auto right = read(rhs, eq);
+            match = binary(eq, read(lhs, eq), right);
+        }
         endExpression();
         auto next = f.addBlock();
         f.branch(block, match.id, {next}, {mismatch});
         block = next;
     };
     auto& rec = unit.record(fn.owner);
+    auto part = [&](Ty type, Index position) {
+        auto right = offset(rhs, position);
+        compare(compare, type, offset(self.id, position), right);
+    };
     for (auto b : rec.bases)
-        compare(compare, b.type, offset(self.id, b.offset), offset(rhs, b.offset));
+        part(b.type, b.offset);
     for (auto& member : rec.fields)
-        compare(compare, member.var.type, offset(self.id, member.offset), offset(rhs, member.offset));
+        part(member.var.type, member.offset);
     f.ret(block, constant(1, t.boolean));
     block = mismatch;
     f.ret(block, constant(0, t.boolean));

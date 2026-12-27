@@ -43,7 +43,10 @@ void Translation::declare(Function& f) {
             else
                 existing.init = fresh.init;
         }
-        if (!f.body) return;
+        if (!f.body) {
+            if (!c.syntax->body) c.syntax->flags.external |= f.flags.external;
+            return;
+        }
         symbol = &c;
         break;
     }
@@ -76,7 +79,13 @@ void Translation::schedule(Callable& symbol) {
                                                          ? ir::Type::unit
                                                          : wordType(f.type->sub));
     addParameters(fn, f.type);
-    work.push_back(symbol);
+    if (f.body)
+        work.push_back(symbol);
+    else {
+        // The linker replaces this placeholder before optimization. Its
+        // argument/result shape is checked by the normal IR verifier too.
+        fn.blocks[0].end = {ir::End::trap, fn.constant(0, 1)};
+    }
 }
 
 // Overload candidates can be well-formed declarations whose bodies would

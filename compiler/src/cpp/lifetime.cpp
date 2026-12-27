@@ -149,8 +149,10 @@ void Generator::prologue() {
     // Insert before the first instruction, including on functions whose entry
     // block already branches. All later iterations clear the same slots.
     auto save = std::exchange(block, f.addBlock());
-    for (auto index : guards)
-        store(address(index), constant(0, t.pointer(t.unit)));
+    for (auto index : guards) {
+        auto null = constant(0, t.pointer(t.unit));
+        store(address(index), null);
+    }
     auto& code = f.blocks[0].code;
     auto& init = f.blocks[block].code;
     code.insert(code.begin(), init.begin(), init.end());

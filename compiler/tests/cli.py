@@ -167,6 +167,43 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
     run("--entry", "main", file, fails=True)
     run("-I", inc, source, "-o", source, fails=True)
 
+    # Resolve module paths relative to the plan and compile a repeated policy
+    # only once. All three optimization levels must yield the same decisions.
+    team = root / "团队 链接"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "examples/team", team)
+    plan = team / "team.advlink"
+    paths = plan.read_text(encoding="utf-8")
+    (team / "policy.cpp").rename(team / "同一 策略.cpp")
+    paths = paths.replace("policy.cpp", '"同一 策略.cpp"')
+    plan.write_text(paths, encoding="utf-8-sig")
+    combined = team / "result.advm"
+    for level in range(3):
+        opt = f"-O{level}"
+        for arg in (0, 3, 5, 7):
+            flags = ["--run", "--arg", arg, "--repeat", 10]
+            direct = run(*flags, opt, team / "direct.cpp")
+            output(direct, *flags, opt, plan, "-o", combined)
+            output(direct, *flags, combined)
+    output("10802\n10904\n21106\n", "--run", "--arg", 5, "--repeat", 3, combined)
+    run("-E", plan, fails=True, contains="single C++")
+    run("--entry", "x", plan, fails=True, contains="single C++")
+    prior = combined.read_bytes()
+    for bad in (
+        paths + "entry team.decide\n",
+        paths + "bind team.left first.suggest\n",
+        paths.replace("module second", "module first"),
+        paths.replace("entry team.decide", ""),
+        paths.replace("bind team.left first.suggest", ""),
+        paths.replace("first.suggest", "board.bonus"),
+        paths.replace("team.left", "left"),
+        paths.replace("entry team.decide", "entry team.decide extra"),
+        paths + "unknown arg\n",
+    ):
+        plan.write_text(bad, encoding="utf-8")
+        run(plan, "-o", combined, fails=True)
+        if combined.read_bytes() != prior:
+            raise RuntimeError("failed link clobbered the previous image")
+
     # Never clobber a non-image file, even if it has an image extension.
     not_image = root / "bad.advm"
     not_image.write_text("not an image")

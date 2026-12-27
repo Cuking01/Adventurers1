@@ -27,6 +27,7 @@ add_library(advcc_ir STATIC
     src/memory.cpp
     src/optimize.cpp
     src/promote.cpp
+    src/link.cpp
     src/prune.cpp
     src/ranges.cpp
     src/scalarize.cpp
@@ -57,6 +58,7 @@ add_library(advcc_cpp STATIC
     src/cpp/lists.cpp
     src/cpp/names.cpp
     src/cpp/numeric.cpp
+    src/cpp/object_file.cpp
     src/cpp/objects.cpp
     src/cpp/overload.cpp
     src/cpp/parser.cpp
@@ -74,7 +76,7 @@ add_library(advcc_runtime STATIC src/runtime.cpp)
 target_link_libraries(advcc_runtime PUBLIC advcc_ir)
 advcc_target(advcc_runtime)
 
-add_executable(advcc src/main.cpp)
+add_executable(advcc src/main.cpp src/manifest.cpp)
 if(MINGW)
     target_link_options(advcc PRIVATE -municode)
 endif()
@@ -107,6 +109,9 @@ if(BUILD_TESTING)
     advcc_test(licm advcc_ir)
     advcc_test(memory advcc_ir)
     advcc_test(ranges advcc_ir)
+    advcc_test(link advcc_cpp)
+    advcc_test(object advcc_cpp)
+    target_link_libraries(advcc_object_test PRIVATE advcc_runtime)
     advcc_test(prune advcc_cpp)
     advcc_test(scalarize advcc_ir)
     advcc_test(runtime advcc_runtime)

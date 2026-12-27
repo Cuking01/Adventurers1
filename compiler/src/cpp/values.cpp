@@ -364,7 +364,11 @@ void Generator::local(const Variable& var) {
 
 void Translation::allocate(Variable& v) {
     if (!pending.insert(&v).second) fail(v.name, "recursive global type deduction");
-    if (v.flags.external) fail(v.name, "no external storage binding");
+    if (v.flags.external) {
+        if (!objectMode) fail(v.name, "no external storage binding");
+        if (v.init || v.flags.constant || v.flags.staticInit || v.type->undeduced())
+            fail(v.name, "external data import needs an explicit type and no initializer");
+    }
     Generator probe(*this, "$global", unit.types.unit);
     v.type = probe.storageType(v, arrayBound(unit.types, v));
     auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
