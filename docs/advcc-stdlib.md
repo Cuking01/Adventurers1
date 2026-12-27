@@ -63,7 +63,11 @@ static_assert(std::extent_v<Grid, 1> == 5);
 static_assert(std::is_same_v<std::remove_all_extents_t<Grid>, const int>);
 ```
 
-相关用例位于 compiler/tests/corpus/type_traits 和 compiler/tests/corpus/modern/type_identity.cpp。以脚本支持的标量、普通函数、指针、引用和数组为范围，未覆盖 volatile 或独立带 CV 和引用限定的函数类型。
+类和枚举可用 is_class、is_enum、underlying_type、is_base_of、is_empty、is_final、is_abstract、is_polymorphic、has_virtual_destructor 和 is_aggregate。is_base_of 判断继承关系，包含非公开和有歧义的基类。判断抽象类时，编译器会逐个基类检查仍未实现的纯虚函数，不依赖运行期虚表。is_aggregate 采用 C++20 关于用户声明的构造函数的规则。源码还没有 union，is_union 对当前可表示的类型都返回 false。普通枚举未写底层类型时使用方言的 int，跨编译器比较时建议显式指定。
+
+is_object、is_scalar 和 is_compound 组合基本的类型分类。conjunction、disjunction 和 negation 可把多个条件合成一个类型。前两项在第一个决定结果的条件处停止，保留该条件的 value 和其他成员，不会要求后续类型也定义 value。
+
+相关用例位于 compiler/tests/corpus/type_traits 和 compiler/tests/corpus/modern/type_identity.cpp。尚未覆盖 volatile 或独立带 CV 和引用限定的函数类型。
 
 ## 验证与移植
 

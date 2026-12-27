@@ -156,7 +156,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     auto& s = peek(offset).text;
     if (builtin(s)) return use == TypeUse::ordinary || followsType(offset + 1);
     if ((use == TypeUse::typeId || use == TypeUse::statement || use == TypeUse::controlHeader) &&
-        s == "decltype" && peek(offset + 1).text == "(") {
+        (s == "decltype" || s == "__underlying_type") && peek(offset + 1).text == "(") {
         offset += 2;
         int depth = 1;
         while (depth && peek(offset).kind != TokenKind::end) {
@@ -166,7 +166,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         }
         return followsType(offset);
     }
-    if (s == "typename" || s == "decltype" ||
+    if (s == "typename" || s == "decltype" || s == "__underlying_type" ||
         oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
     if (s == "::") ++offset;
@@ -221,7 +221,14 @@ bool Parser::startsDeclaration(bool header) const {
 Ty Parser::specifier(bool deduction) {
     bool isConst = eat("const");
     Ty type = nullptr;
-    if (eat("decltype")) {
+    if (eat("__underlying_type")) {
+        auto op = expect("(");
+        auto operand = resolveDeclaredType(typeId(), op);
+        expect(")");
+        if (operand->tag != Tag::Enum && !discarded)
+            rejectOperand(substituting, op, "underlying type requires an enumeration");
+        type = discarded ? types.integer : operand->sub;
+    } else if (eat("decltype")) {
         expect("(");
         if (at("auto") && peek(1).text == ")") {
             take();

@@ -289,6 +289,8 @@ E Parser::cookedLiteral(Token value, std::string suffix) {
 }
 
 E Parser::primary() {
+    if (peek().text.starts_with("__"))
+        if (auto query = typeTrait()) return query;
     if (at("[")) return lambda();
     if (eat("(")) {
         bool previous = std::exchange(angle, false);

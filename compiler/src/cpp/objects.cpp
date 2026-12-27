@@ -198,7 +198,7 @@ Value Generator::materialize(Ty type, E init, const Token& at) {
 
 Value Generator::convertObject(Value from, Ty target, const Token& at, Id destination, bool explicitCast) {
     auto& rec = unit.record(target);
-    if (rec.abstract) fail(at, "cannot instantiate abstract class");
+    if (rec.abstract()) fail(at, "cannot instantiate abstract class");
     auto name = at;
     name.text = rec.type->name + "::" + rec.name.text;
     auto viable = conversionConstructors(unit, {from.type, from.lvalue(), from.nullConstant}, target);
@@ -232,7 +232,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             init->type->deducedClass() ? deducedClass(init) : resolveType(init->type, init->token);
         return construct(dest, type, &substitution, at, subobject);
     }
-    if (!subobject && rec.abstract) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
+    if (!subobject && rec.abstract()) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
     bool list = init && (init->form == Form::list ||
                          (init->form == Form::construct && t.plain(init->type) == rec.type));
     if (init && !list) {

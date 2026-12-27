@@ -205,6 +205,7 @@ class Parser {
     E prefix();
     E allocation();
     E primary();
+    E typeTrait();
     E cookedLiteral(Token value, std::string suffix);
     void requireOperand(E operand, const Token& op);
     E nameExpression(Token name);

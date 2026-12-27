@@ -353,7 +353,11 @@ struct Record {
     bool constructors = false;
     bool destructor = false;
     bool implicitDestructor = false;
-    bool abstract = false;
+    // Class queries run before a translation allocates any virtual tables.
+    bool polymorphic = false;
+    bool empty = false;
+    std::vector<const Function*> pureSlots{};
+    bool abstract() const { return !pureSlots.empty(); }
     std::vector<Function*> virtuals{};
     Index depth = 1;
     std::string primary{};

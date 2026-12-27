@@ -59,6 +59,20 @@ template<class T, class U> struct is_same : false_type {};
 template<class T> struct is_same<T,T> : true_type {};
 template<class T, class U> inline constexpr bool is_same_v = is_same<T,U>::value;
 
+// Derive from the deciding operand and leave the other traits uninstantiated.
+template<class... T> struct conjunction : true_type {};
+template<class T> struct conjunction<T> : T {};
+template<class T, class... R> struct conjunction<T, R...>
+    : conditional_t<static_cast<bool>(T::value), conjunction<R...>, T> {};
+template<class... T> struct disjunction : false_type {};
+template<class T> struct disjunction<T> : T {};
+template<class T, class... R> struct disjunction<T, R...>
+    : conditional_t<static_cast<bool>(T::value), T, disjunction<R...>> {};
+template<class T> struct negation : bool_constant<!static_cast<bool>(T::value)> {};
+template<class... T> inline constexpr bool conjunction_v = conjunction<T...>::value;
+template<class... T> inline constexpr bool disjunction_v = disjunction<T...>::value;
+template<class T> inline constexpr bool negation_v = negation<T>::value;
+
 template<class T> struct is_const : false_type {};
 template<class T> struct is_const<const T> : true_type {};
 template<class T> struct is_lvalue_reference : false_type {};
@@ -132,6 +146,40 @@ template<class T> inline constexpr bool is_arithmetic_v = is_arithmetic<T>::valu
 template<class T> inline constexpr bool is_fundamental_v = is_fundamental<T>::value;
 template<class T> inline constexpr bool is_signed_v = is_signed<T>::value;
 template<class T> inline constexpr bool is_unsigned_v = is_unsigned<T>::value;
+
+// Class properties and enumeration metadata are known to the front end.
+template<class T> struct is_class : bool_constant<__is_class(T)> {};
+template<class T> struct is_union : bool_constant<__is_union(T)> {};
+template<class T> struct is_enum : bool_constant<__is_enum(T)> {};
+template<class T> struct is_empty : bool_constant<__is_empty(T)> {};
+template<class T> struct is_final : bool_constant<__is_final(T)> {};
+template<class T> struct is_abstract : bool_constant<__is_abstract(T)> {};
+template<class T> struct is_polymorphic : bool_constant<__is_polymorphic(T)> {};
+template<class T> struct is_aggregate : bool_constant<__is_aggregate(T)> {};
+template<class T> struct has_virtual_destructor : bool_constant<__has_virtual_destructor(T)> {};
+template<class B, class D> struct is_base_of : bool_constant<__is_base_of(B, D)> {};
+template<class T> struct is_object : bool_constant<!is_void_v<T> && !is_reference_v<T> && !is_function_v<T>> {};
+template<class T> struct is_compound : bool_constant<!is_fundamental_v<T>> {};
+template<class T> struct is_scalar : bool_constant<is_arithmetic_v<T> || is_enum<T>::value ||
+    is_pointer_v<T> || is_member_pointer_v<T> || is_null_pointer_v<T>> {};
+template<class T> inline constexpr bool is_class_v = is_class<T>::value;
+template<class T> inline constexpr bool is_union_v = is_union<T>::value;
+template<class T> inline constexpr bool is_enum_v = is_enum<T>::value;
+template<class T> inline constexpr bool is_empty_v = is_empty<T>::value;
+template<class T> inline constexpr bool is_final_v = is_final<T>::value;
+template<class T> inline constexpr bool is_abstract_v = is_abstract<T>::value;
+template<class T> inline constexpr bool is_polymorphic_v = is_polymorphic<T>::value;
+template<class T> inline constexpr bool is_aggregate_v = is_aggregate<T>::value;
+template<class T> inline constexpr bool has_virtual_destructor_v = has_virtual_destructor<T>::value;
+template<class T> inline constexpr bool is_object_v = is_object<T>::value;
+template<class T> inline constexpr bool is_compound_v = is_compound<T>::value;
+template<class T> inline constexpr bool is_scalar_v = is_scalar<T>::value;
+template<class B, class D> inline constexpr bool is_base_of_v = is_base_of<B, D>::value;
+
+template<class T, bool Enum = is_enum_v<T>> struct __adv_underlying {};
+template<class T> struct __adv_underlying<T, true> { using type = __underlying_type(T); };
+template<class T> struct underlying_type : __adv_underlying<T> {};
+template<class T> using underlying_type_t = typename underlying_type<T>::type;
 
 // Reference collapsing applies to existing references. Never form void&.
 template<class T, bool IsVoid = is_void_v<T>>

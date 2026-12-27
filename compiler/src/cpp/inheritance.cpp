@@ -131,6 +131,20 @@ void Unit::layout(Record& owner) {
         fn->virtualSlot = Index(owner.virtuals.size());
         owner.virtuals.push_back(fn);
     }
+    // Determine abstractness at layout time so a trait query and an
+    // eventual instantiation use the same set of remaining pure slots.
+    owner.polymorphic = !owner.virtuals.empty();
+    owner.empty = owner.fields.empty() && !owner.polymorphic;
+    for (auto fn : owner.virtuals)
+        if (fn->flags.pure) owner.pureSlots.push_back(fn);
+    for (auto edge : owner.bases) {
+        auto& parent = record(edge.type);
+        owner.polymorphic |= parent.polymorphic;
+        owner.empty &= parent.empty;
+        for (auto slot : parent.pureSlots)
+            if (std::ranges::none_of(owner.virtuals, [&](auto fn) { return overrides(*fn, *slot); }))
+                owner.pureSlots.push_back(slot);
+    }
     Word size = !owner.virtuals.empty();
     auto append = [&](Ty type, Index& offset, const Token& where) {
         auto element = type;
@@ -197,9 +211,7 @@ void Translation::dispatchTables() {
                 }
                 if (!target) throw std::logic_error("missing virtual slot");
                 Id id = none;
-                if (target->flags.pure)
-                    mostDerived.abstract = true;
-                else {
+                if (!target->flags.pure) {
                     for (auto& choice : functions.at(target->name.text)) {
                         if (choice.syntax == target) id = choice.id;
                     }

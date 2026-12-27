@@ -179,6 +179,12 @@ constexpr Invalid cases[] = {
     {"struct A{int x;};int main(){int A::*p=&A::x;bool b{p};}", "narrowing conversion"},
     {"struct A{int x;};int main(){int A::*p=&A::x;int* q=p;}", "cannot convert"},
 
+    {"using I=__underlying_type(int);int main(){}", "underlying type requires an enumeration"},
+    {"struct F;static_assert(__is_empty(F));int main(){}", "type trait requires a complete class"},
+    {"struct B{};struct F;static_assert(__is_base_of(B,F));int main(){}",
+     "type trait requires a complete class"},
+    {"struct Base{virtual int f()=0;};struct Derived:Base{};Derived d;int main(){}",
+     "cannot instantiate abstract class"},
     {"enum E{A};int main(){return E{1};}", "fixed enum underlying type"},
     {"consteval double f(int n){return {n};}int main(){return int(f(2));}", "narrowing conversion"},
     {"consteval int f(int x){unsigned n{x+1};return int(n);}int main(){return f(1);}",
