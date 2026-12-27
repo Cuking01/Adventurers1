@@ -30,6 +30,24 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T> typename T::score pick(T v){return 2;} int main(){return pick(2);}",
+     "no matching function"},
+    {"template<class T> int pick(T v){typename T::missing x; return x;} int pick(double){return 2;} int "
+     "main(){return pick(2);}",
+     "unknown type 'T::missing'"},
+    {"template<class T> Missing pick(T value){return 2;} int pick(double){return 2;} int main(){return "
+     "pick(2);}",
+     "unknown type 'Missing'"},
+    {"template<class T>struct W{using type=typename T::missing;};template<class T>typename W<T>::type pick(T "
+     "v){return 2;} int pick(double){return 2;} int main(){return pick(2);}",
+     "unknown type 'T::missing'"},
+    {"template<class T> using X=typename T::bad;template<class T>X<T> f(T){return 1;} constexpr int "
+     "f(double){return 2;} constexpr int y=f(1); X<int> x; int main(){return 1;}",
+     "invalid dependent type"},
+    {"template<class T> int only(T x){return x.n;} int only(double){return 1;} int main(){return only(2);}",
+     "member access requires a record"},
+    {"template<class T> typename T::x score(T x){return 1;} int main(){return score<int>(2);}",
+     "no matching function"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
     {"template<class T>T f(T x){return x;} template<>double f<int>(int x){return x;} int main(){}",
      "no matching primary function template"},

@@ -24,7 +24,7 @@ int main() {
 
 模板定义保留词法作用域和令牌，选定类型或数值后重新解析并缓存实例。每个包元素对应一个内部类型别名、常量或形参名，包括引用折叠后的完整类型。展开时优先处理内层展开所属的名字。折叠按指定结合顺序生成普通二元表达式树，沿用已有短路、重载及常量求值逻辑。相关实现位于 compiler/src/cpp/templates.cpp、compiler/src/cpp/deduction.cpp 和 compiler/src/cpp/packs.cpp。
 
-每组模板形参和函数形参只支持一个末尾参数包。同一模式里同时展开的包必须等长。尚未覆盖模板模板形参、完整的重载偏序和 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
+每组模板形参和函数形参只支持一个末尾参数包。同一模式里同时展开的包必须等长。尚未覆盖模板模板形参、完整的重载偏序和任意表达式的 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
 
 每个包最多 256 个元素，单个翻译单元最多生成 100 万个展开令牌、4096 个模板实例，模板实例化深度上限为 64。普通解析、常量求值以及最终 VM 程序仍有各自的限制。回归样例位于 compiler/tests/corpus/packs 和 compiler/tests/corpus/modern/auto_pack.cpp。
 
@@ -109,3 +109,17 @@ template<> int score<int>(int x) { return x + 20; }
 按实参推导和模板偏序查找主模板，再核对替换后的完整签名。这里 score<int> 可以调用，不需要整数提供 hp 成员。特化可省略能推导出的模板参数，也可显式列出部分或全部参数。支持非模板类的成员模板在类外特化。默认函数实参来自主模板，普通非模板重载仍参与正常比较。特化的静态局部变量在不同调用点共用存储。
 
 本方言要求直接提供特化的定义或 = delete。已经实例化的参数组合不能再次特化。由于运行期函数体在翻译单元解析后才生成，延迟到代码生成的调用不会触发完整的 C++ 声明次序诊断。请将特化放在第一次使用之前。部分特化仍限于类模板。样例位于 compiler/tests/corpus/function_specialization。
+
+## 依赖类型的替换失败
+
+```cpp
+#include <type_traits>
+template<class T, std::enable_if_t<std::is_integral_v<T>, int> = 0>
+int weight(T n) { return int(n) * 2; }
+template<class T, std::enable_if_t<std::is_floating_point_v<T>, int> = 0>
+int weight(T n) { return int(n * 5); }
+```
+
+函数候选的返回类型、默认模板参数和依赖别名中的嵌套类型查找失败时，可以排除该候选。类偏特化可以用 void_t 检测嵌套类型。失败的别名实例单独标记，重复查询不会误判成递归实例化。替换阶段结束后，函数体中缺少类型和被实例化的类自身定义有误仍然直接报错。
+
+这是 SFINAE 的类型查找子集。任意 decltype 表达式、访问控制、非法构造、完整的两阶段查找等不保证按 ISO C++ 的替换规则排除候选。样例位于 compiler/tests/corpus/substitution。

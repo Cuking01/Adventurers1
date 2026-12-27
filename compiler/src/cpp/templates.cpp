@@ -156,7 +156,10 @@ void Parser::templateHead(Pattern& decl) {
     do {
         Ty type = nullptr;
         std::optional<std::size_t> dependent;
-        if (!eat("class") && !eat("typename")) {
+        auto deferred = dependentValueType(decl);
+        if (!deferred.empty())
+            type = types.deduced;
+        else if (!eat("class") && !eat("typename")) {
             for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
                 const auto& prior = decl.parameters[i];
                 if (!prior.valueType && at(prior.name.text)) {
@@ -182,6 +185,7 @@ void Parser::templateHead(Pattern& decl) {
         auto& slot = decl.parameters.emplace_back(param, type);
         slot.pack = pack;
         slot.typeParameter = dependent;
+        slot.dependentType = std::move(deferred);
         if (eat("=")) {
             if (pack) fail(param, "a parameter pack cannot have a default");
             int nesting = 0;
@@ -453,16 +457,21 @@ void Parser::explicitFunction(const Token& start) {
     for (auto& primary : group->second) {
         auto args = deduceFunction(unit, primary, explicitArgs, actual);
         if (!args) continue;
-        auto bound = bindings(unit, primary, *args);
-        bound.name = "$match" + std::to_string(unit.uniqueName++);
-        Parser probe(unit, primary.tokens);
-        probe.bindParameters(primary, bound);
-        auto originalFlags = probe.flags();
-        auto original = probe.declarator(probe.specifier());
-        if (original.type->tag != Tag::Function || original.type->parameters != decl.type->parameters ||
-            suffix(probe, original.type->sub) != result)
+        try {
+            auto bound = bindings(unit, primary, *args, true);
+            bound.name = "$match" + std::to_string(unit.uniqueName++);
+            Parser probe(unit, primary.tokens);
+            probe.substituting = true;
+            probe.bindParameters(primary, bound);
+            auto originalFlags = probe.flags();
+            auto original = probe.declarator(probe.specifier());
+            if (original.type->tag != Tag::Function || original.type->parameters != decl.type->parameters ||
+                suffix(probe, original.type->sub) != result)
+                continue;
+            matches.push_back({&primary, std::move(bound), originalFlags, std::move(original.parameters)});
+        } catch (const SubstitutionFailure&) {
             continue;
-        matches.push_back({&primary, std::move(bound), originalFlags, std::move(original.parameters)});
+        }
     }
     if (matches.empty()) fail(decl.name, "no matching primary function template");
     auto preferred = [&](Match& a, Match& b) {
@@ -527,7 +536,8 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
     }
 }
 
-Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments) {
+Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments,
+                          bool substituting) {
     Instance item{{}, decl.name.text + "$" + std::to_string(unit.instanceCount)};
     const auto slots = std::max(decl.fixed(), arguments.size());
     for (std::size_t i = 0; i < slots; ++i) {
@@ -538,16 +548,30 @@ Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<Tem
         } else {
             if (param.fallback.empty()) fail(param.name, "missing template argument");
             Parser defaults(unit, param.fallback);
+            defaults.substituting = substituting;
             defaults.bindParameters(decl, item);
             arg = defaults.templateArgument();
             if (!defaults.end()) fail(defaults.peek(), "unexpected template default suffix");
         }
-        item.arguments.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
+        if (param.dependentType.empty()) {
+            item.arguments.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
+        } else {
+            Parser type(unit, param.dependentType);
+            type.substituting = substituting;
+            type.bindParameters(decl, item);
+            auto resolved = param;
+            resolved.valueType = type.typeId();
+            if (!type.end()) fail(type.peek(), "unexpected template parameter type suffix");
+            if (!resolved.valueType->integral() && resolved.valueType->tag != Tag::Enum)
+                fail(param.name, "dependent template parameter requires integral type");
+            item.arguments.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
+        }
     }
     return item;
 }
 
-Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments) {
+Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
+                              bool substituting) {
     if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
     if (decl.variadic() && arguments.size() > decl.fixed() + 256)
         fail(decl.name, "parameter pack size limit exceeded");
@@ -557,9 +581,15 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     } guard{unit};
     if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
 
-    auto item = bindings(unit, decl, arguments);
-    for (auto& existing : decl.instances)
-        if (existing.arguments == item.arguments) return existing;
+    auto item = bindings(unit, decl, arguments, substituting);
+    for (auto& existing : decl.instances) {
+        if (existing.arguments != item.arguments) continue;
+        if (existing.rejected) {
+            if (substituting) throw SubstitutionFailure(decl.name.location, "invalid dependent type");
+            fail(decl.name, "invalid dependent type for '" + decl.name.text + "'");
+        }
+        return existing;
+    }
     if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
     item.name = decl.name.text + "$" + std::to_string(unit.instanceCount++);
     auto& result = decl.instances.emplace_back(std::move(item));
@@ -593,16 +623,23 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         parser.names = it->context;
         parser.names.emplace_back();
     }
-    if (!decl.deductionTarget.empty())
-        parser.instantiateGuide();
-    else if (decl.alias)
-        result.type = parser.typeId();
-    else if (decl.owner && unit.record(decl.owner).lambda)
-        parser.instantiateLambda(unit.record(decl.owner));
-    else if (decl.owner)
-        parser.member(unit.record(decl.owner), decl.access);
-    else
-        parser.global();
+    parser.substituting = substituting;
+    try {
+        if (!decl.deductionTarget.empty())
+            parser.instantiateGuide();
+        else if (decl.alias)
+            result.type = parser.typeId();
+        else if (decl.owner && unit.record(decl.owner).lambda)
+            parser.instantiateLambda(unit.record(decl.owner));
+        else if (decl.owner)
+            parser.member(unit.record(decl.owner), decl.access);
+        else
+            parser.global();
+    } catch (const SubstitutionFailure&) {
+        // Cache the failure separately from a substitution still in progress.
+        result.rejected = true;
+        throw;
+    }
     if (!parser.end()) fail(parser.peek(), "unexpected tokens in template definition");
     if (result.function) result.function->origin = &decl;
     return result;
@@ -623,7 +660,7 @@ Ty Parser::specializeClass(const Token& name) {
         id->arguments = std::move(args);
         return unit.query(id);
     }
-    auto& result = instantiate(unit, decl, std::move(args));
+    auto& result = instantiate(unit, decl, std::move(args), substituting && decl.alias);
     if (!result.type) fail(name, "recursive incomplete specialization");
     return result.type;
 }

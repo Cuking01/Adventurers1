@@ -116,3 +116,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，constexpr 可以解构数组、普通记录、pair 和 tuple，处理引用绑定、范围 for 以及构造委托。补充委托环、越界、绑定生命周期等诊断。独立 26 项 CTest、609 个三档程序通过。新增 23 个 GCC 与 Clang UBSan 对照，含 14 个脚本头测试。见 docs/advcc-constexpr.md。
 - 2026-12-28，显式函数模板特化复用主模板签名推导和缓存。覆盖普通函数、类外成员、常量调用、引用、取址及参数包。独立 26 项 CTest、620 个三档程序通过，另有 40 个 GCC 与 Clang UBSan 对照。见 docs/advcc-templates.md。
 - 2026-12-28，运行期和常量求值新增按位复制内建操作，限定 64 位有符号整数、无符号整数和 double。覆盖负零、非正规数、无穷及 NaN 载荷。独立 26 项 CTest、621 个三档程序通过。此前 1fda97c 冻结构建的 GCC 与 Clang ASan/UBSan 各通过 609 个三档程序，Wine 和 Android 平板完成五组样例的逐字节核对。
+- 2026-12-28，函数签名和类偏特化支持依赖类型查找失败时排除候选，覆盖 enable_if、void_t 及依赖的非类型模板形参。独立 26 项 CTest、631 个三档程序通过，113 个 GCC 和 Clang UBSan 对照包含 47 个脚本头测试。另在 1fda97c 两套宿主编译器上逐档核对 761 份程序的映像。见 docs/advcc-templates.md。

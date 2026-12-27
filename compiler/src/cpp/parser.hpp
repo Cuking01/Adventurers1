@@ -16,6 +16,12 @@ struct TypeContext {
     void resolve(Expr& expression) const;
 };
 
+// Only invalid dependent types in an immediate substitution context
+// remove a candidate. Parse errors and errors in the body remain fatal.
+struct SubstitutionFailure : Error {
+    using Error::Error;
+};
+
 class Parser {
     Unit& unit;
     Types& types;
@@ -25,6 +31,7 @@ class Parser {
     Pattern* pattern{};
     Instance* instance{};
     bool angle{};
+    bool substituting{};
     std::string space;
     std::vector<Names> names{1};
     struct Scope {
@@ -45,11 +52,13 @@ class Parser {
     void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
     void templateHead(Pattern& decl);
+    std::vector<Token> dependentValueType(const Pattern& decl);
     void explicitFunction(const Token& start);
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
                    const std::vector<std::pair<Ty, bool>>& actual);
-    static Instance bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments);
+    static Instance bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments,
+                             bool substituting = false);
     bool guideStart() const;
     void guideDeclaration(Pattern guide);
     void instantiateGuide();
@@ -162,7 +171,8 @@ class Parser {
     Parser(Unit& unit, std::vector<Token> tokens)
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
-    static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
+    static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
+                                 bool substituting = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);
     static Ty deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& args);
     static Ty listType(Unit& unit, Ty element, const Token& at);

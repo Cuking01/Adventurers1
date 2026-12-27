@@ -328,12 +328,14 @@ struct TemplateParameter {
     std::vector<Token> fallback{};
     bool pack = false;
     std::optional<std::size_t> typeParameter{}; // T in template<class T, T N>
+    std::vector<Token> dependentType{};         // e.g. enable_if_t<test<T>, int>
 };
 struct Instance {
     std::vector<TemplateArgument> arguments;
     std::string name;
     Ty type{};
     Function* function{};
+    bool rejected{}; // cached failure of a dependent signature or alias
 };
 struct ClassSpecialization {
     std::vector<TemplateArgument> arguments;

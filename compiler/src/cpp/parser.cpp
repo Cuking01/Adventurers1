@@ -34,6 +34,49 @@ bool keyword(std::string_view s) {
 }
 } // namespace
 
+// A non-type parameter can use a dependent alias before that alias has
+// concrete arguments. Keep the small type-id and parse it once per binding.
+std::vector<Token> Parser::dependentValueType(const Pattern& decl) {
+    if (decl.parameters.empty() || (at("typename") && peek(2).text != "::" && peek(2).text != "<")) return {};
+    auto start = pos;
+    bool namedType = eat("typename");
+    if (peek().kind != TokenKind::identifier || keyword(peek().text)) {
+        pos = start;
+        return {};
+    }
+    auto name = qualifiedName();
+    if (at("<") && unit.classTemplates.contains(templateName(name.text))) {
+        take();
+        int depth = 1;
+        while (depth) {
+            if (end()) fail(name, "unterminated template parameter type");
+            if (eat("<"))
+                ++depth;
+            else if (eat(">"))
+                --depth;
+            else if (at(">>") && depth >= 2) {
+                take();
+                depth -= 2;
+            } else if (at(">>")) {
+                // The other half belongs to the enclosing parameter list.
+                closeAngle();
+                std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
+                result.push_back(peek());
+                result.push_back({TokenKind::end, {}, name.location});
+                return result;
+            } else
+                take();
+        }
+        if (eat("::")) qualifiedName();
+    } else if (!name.text.contains("::") || (!namedType && findType(name.text))) {
+        pos = start;
+        return {};
+    }
+    std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
+    result.push_back({TokenKind::end, {}, name.location});
+    return result;
+}
+
 Token Parser::take() {
     if (end()) fail(peek(), "unexpected end of file");
     return tokens[pos++];
@@ -114,6 +157,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         Parser probe(unit, std::move(arguments));
         probe.space = space;
         probe.names = names;
+        probe.substituting = substituting;
         auto type = probe.specializeClass({TokenKind::identifier, name, peek(first).location});
         auto qualified = type->name;
         while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
@@ -184,6 +228,11 @@ Ty Parser::specifier(bool deduction) {
             if (it != unit.classTemplates.end() && it->second.record)
                 type = types.get({Tag::Auto, nullptr, false, 0, it->first});
         }
+        if (!type && substituting && nestedType) {
+            auto split = name.text.find("::");
+            if (split != std::string::npos && findType(name.text.substr(0, split)))
+                throw SubstitutionFailure(name.location, "missing dependent type '" + name.text + "'");
+        }
         if (!type) fail(name, "unknown type '" + name.text + "'");
         if (type->tag == Tag::Query && nestedType && eat("::")) {
             auto qualified = *type;
@@ -193,7 +242,14 @@ Ty Parser::specifier(bool deduction) {
         while ((type->tag == Tag::Record || type->tag == Tag::Enum) && at("::") &&
                peek(1).kind == TokenKind::identifier) {
             auto nested = findType(type->name + "::" + peek(1).text);
-            if (!nested) break;
+            if (!nested) {
+                if (nestedType) {
+                    auto message = "missing nested type '" + peek(1).text + "'";
+                    if (substituting) throw SubstitutionFailure(peek(1).location, message);
+                    fail(peek(1), message);
+                }
+                break;
+            }
             type = nested;
             pos += 2;
         }

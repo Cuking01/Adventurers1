@@ -109,6 +109,7 @@ Parser Parser::substitute(Tokens pattern, std::size_t item, const Token* suffix)
     child.names = names;
     child.space = space;
     child.depth = depth;
+    child.substituting = substituting;
     return child;
 }
 

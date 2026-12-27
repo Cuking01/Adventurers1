@@ -53,6 +53,12 @@ struct Deduction {
         if (it == unit.classTemplates.end() || !it->second.alias) return false;
         auto& alias = it->second;
         auto& tokens = alias.tokens;
+        // A constant alias (void_t) or a dependent nested type is a
+        // non-deduced context. Validate its argument list once the other
+        // formals have supplied the bindings.
+        if (tokens.front().text == "typename" || (tokens.size() == 2 && tokens.front().text == "void"))
+            return true;
+        if (actual->tag != Tag::Record) return false;
         if (tokens.size() < 4 || tokens[1].text != "<" || nested.size() < alias.fixed() ||
             (!alias.variadic() && nested.size() != alias.fixed()))
             return false;
@@ -169,7 +175,7 @@ struct Deduction {
             if (forwarding && place && !cv && !pointer && !decl.implicitGuide) actual = t.reference(actual);
             return bind(head, {actual});
         }
-        if (actual->tag != Tag::Record) return false;
+        if (actual->tag != Tag::Record) return throughAlias(head, nested, actual);
         auto& rec = unit.record(actual);
         if (rec.primary != head && rec.primary != decl.space + head)
             return throughAlias(head, nested, actual);
@@ -222,16 +228,23 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
         tokens.push_back({TokenKind::end, {}, pattern.name.location});
         Parser parser(unit, std::move(tokens));
         parser.bindParameters(pattern, bindings);
+        parser.substituting = true;
         auto parse = [](Parser& p) {
             auto probe = p.templateArgument();
             if (!p.end()) fail(p.peek(), "unexpected partial specialization suffix");
             return probe;
         };
-        auto probe = [&] {
-            if (i < fixed) return parse(parser);
-            auto child = parser.substitute(pattern.formals.back(), i - fixed);
-            return parse(child);
-        }();
+        TemplateArgument probe;
+        try {
+            if (i < fixed)
+                probe = parse(parser);
+            else {
+                auto child = parser.substitute(pattern.formals.back(), i - fixed);
+                probe = parse(child);
+            }
+        } catch (const SubstitutionFailure&) {
+            return std::nullopt;
+        }
         auto& concrete = args.arguments[i];
         if (probe.value && concrete.value) {
             auto converted =
@@ -274,9 +287,13 @@ std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
         auto bindings = deduceFunction(unit, pattern, arguments, actual);
         if (!bindings) continue;
-        auto& instance = instantiate(unit, pattern, std::move(*bindings));
-        if (!instance.function) fail(name, "recursive incomplete function template");
-        matches.push_back(instance.function);
+        try {
+            auto& instance = instantiate(unit, pattern, std::move(*bindings), true);
+            if (!instance.function) fail(name, "recursive incomplete function template");
+            matches.push_back(instance.function);
+        } catch (const SubstitutionFailure&) {
+            continue;
+        }
     }
     return matches;
 }

@@ -193,6 +193,7 @@ void Parser::instantiateLambda(Record& closure) {
                                            nullptr, flags, closure.type);
     fn.templateInstance = true;
     instance->function = &fn;
+    substituting = false;
     fn.body = compound();
 }
 

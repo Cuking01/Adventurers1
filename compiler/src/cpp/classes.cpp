@@ -361,6 +361,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (result != types.deduced) fail(d.name, "trailing return type requires auto");
         result = typeId();
     }
+    substituting = false;
     if (result->undeduced() && result->tag != Tag::Auto && !result->pointer() && !result->reference())
         fail(d.name, "unsupported auto return declarator");
     if (!owner) {
