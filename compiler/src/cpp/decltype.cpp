@@ -28,16 +28,20 @@ Ty pointerMatch(Types& types, Ty pattern, Ty actual, const Token& at) {
 
 Ty Generator::deduce(Ty pattern, E e, Value v, const Token& at) {
     if (pattern == t.exact) return expressionType(t, e, v);
+    return deduceAutoType(t, pattern, v.type, v.lvalue(), at);
+}
+
+Ty deduceAutoType(Types& t, Ty pattern, Ty actual, bool lvalue, const Token& at) {
     if (pattern->reference()) {
-        if (v.type->tag == Tag::Void) fail(at, "cannot bind a reference to void");
-        auto target = pointerMatch(t, pattern->sub, v.type, at);
+        if (actual->tag == Tag::Void) fail(at, "cannot bind a reference to void");
+        auto target = pointerMatch(t, pattern->sub, actual, at);
         bool forward = pattern->tag == Tag::RReference && pattern->sub == t.deduced;
-        bool rv = pattern->tag == Tag::RReference && !(forward && v.lvalue());
+        bool rv = pattern->tag == Tag::RReference && !(forward && lvalue);
         return t.reference(target, rv);
     }
-    auto source = t.plain(v.type);
-    if (v.type->tag == Tag::Array) source = t.pointer(v.type->sub);
-    if (v.type->tag == Tag::Function) source = t.pointer(v.type);
+    auto source = t.plain(actual);
+    if (actual->tag == Tag::Array) source = t.pointer(actual->sub);
+    if (actual->tag == Tag::Function) source = t.pointer(actual);
     return pointerMatch(t, pattern, source, at);
 }
 

@@ -88,3 +88,11 @@ compiler/tests/corpus/captures、compiler/tests/corpus/lambda、compiler/tests/c
 ### 参数包初始化捕获
 
 C++20 写法 `[...copy = values]` 为每一项产生独立的初始化捕获，`[&...refs = values]` 为每一项保留引用。可在初始化器内转换类型、调用函数或用 std::forward 移动对象。初始化器在外层环境中求值，新捕获的包名只在闭包内可见。空包也能用 sizeof... 和有初值的折叠。见 compiler/tests/corpus/modern/init_pack.cpp 与 compiler/tests/corpus/modern/init_pack_forward.cpp。
+
+## 尾置返回类型
+
+普通函数、成员函数和 Lambda 可写 `-> auto`、`-> auto&`、`-> auto&&`、`-> auto*` 或 `-> decltype(auto)`。最后一种不能再叠加 const、指针或引用修饰符。
+
+例如 `[](auto& x) -> decltype(auto) { return (x.count); }` 可以用来修改原字段。去掉 return 后的括号，返回类型将采用字段声明的类型。对未加括号的形参名，返回类型同样取其声明类型，在按值接收参数时需特别留意局部对象的生命期。
+
+样例位于 compiler/tests/corpus/decltype/trailing_exact.cpp、compiler/tests/corpus/decltype/placeholders.cpp 和 compiler/tests/corpus/decltype/result_ref.cpp。

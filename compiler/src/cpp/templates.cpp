@@ -427,7 +427,7 @@ void Parser::explicitFunction(const Token& start) {
         bool constant = p.eat("const");
         auto ref = p.refQualifier();
         p.eat("noexcept");
-        if (p.eat("->")) type = p.typeId();
+        if (p.eat("->")) type = p.trailingReturnType();
         return std::tuple{type, constant, ref};
     };
     auto posAfterDecl = pos;

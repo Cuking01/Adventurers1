@@ -6,6 +6,10 @@
 
 namespace advcc::cpp {
 
+// Bare auto strips top-level cv and decays arrays. References and pointer
+// patterns retain the qualifications of their matched components.
+Ty deduceAutoType(Types& types, Ty pattern, Ty actual, bool lvalue, const Token& at);
+
 // Template argument matching is shared. Each execution context supplies
 // its own unevaluated expression typing and optional declaration hook.
 struct TypeContext {
@@ -154,6 +158,7 @@ class Parser {
     bool startsDeclaration(bool header) const;
     Ty specifier(bool deduction = false);
     Ty typeId();
+    Ty trailingReturnType();
     bool attributeStart() const { return at("[") && peek(1).text == "["; }
     const Attributes* attributes(bool statement = false);
     Flags flags();

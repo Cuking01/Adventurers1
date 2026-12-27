@@ -344,6 +344,17 @@ Ty Parser::typeId() {
     return type;
 }
 
+Ty Parser::trailingReturnType() {
+    auto at = peek();
+    auto base = specifier();
+    auto result = declarator(base, true, true).type;
+    if (types.plain(base) == types.exact && result != types.exact)
+        fail(at, "decltype(auto) must stand alone");
+    if (result->undeduced() && result->tag != Tag::Auto && !result->pointer() && !result->reference())
+        fail(at, "unsupported auto return declarator");
+    return result;
+}
+
 Flags Parser::flags() {
     Flags f;
     f.attributes = attributes();

@@ -30,6 +30,10 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"auto f()->decltype(auto)&{return 1;}int main(){}", "decltype(auto) must stand alone"},
+    {"int main(){auto f=[]()->const decltype(auto){return 1;};}", "decltype(auto) must stand alone"},
+    {"using A=auto;int main(){}", "auto is not valid in this type-id"},
+    {"int f()->decltype(auto){return 3;}int main(){}", "trailing return type requires auto"},
     {"double* bad(int* p){return static_cast<double*>(p);}int main(){}", "cannot convert"},
     {"int* bad(const int* p){return static_cast<int*>(p);}int main(){}", "incompatible const qualification"},
     {"int* bad(const void* p){return static_cast<int*>(p);}int main(){}", "incompatible const qualification"},

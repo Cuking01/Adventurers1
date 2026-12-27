@@ -78,7 +78,7 @@ E Parser::lambda() {
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
     lambdaQualifiers(lambda);
-    lambda.result = eat("->") ? typeId() : types.deduced;
+    lambda.result = eat("->") ? trailingReturnType() : types.deduced;
     lambda.body = functionBody();
     return result;
 }
@@ -181,7 +181,7 @@ void Parser::instantiateLambda(Record& closure) {
         if (take().text == "constexpr") flags.constant = true;
     bool mutable_ = closure.lambda->mutable_;
     eat("noexcept");
-    auto result = eat("->") ? typeId() : types.deduced;
+    auto result = eat("->") ? trailingReturnType() : types.deduced;
     auto token = pattern->name;
     token.text = instance->name;
     if (!flags.internal) {

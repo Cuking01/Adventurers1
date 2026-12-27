@@ -2292,9 +2292,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
 // without running the function or creating any actual objects.
 Ty Evaluator::probeResult(const Function& fn) {
     auto result = fn.type->sub;
-    if (!result->needsLookup() && result != t.exact && result != t.deduced &&
-        (!result->reference() || !result->undeduced()))
-        return result;
+    if (!result->needsLookup() && !result->undeduced()) return result;
     Frame frame;
     frame.active = &fn;
     if (fn.method()) frame.self.type = fn.parameters.front().type->sub;
@@ -2336,10 +2334,7 @@ Ty Evaluator::probeResult(const Function& fn) {
     if (!ret || !ret->expr) return result;
     auto value = argument(ret->expr, frame, false);
     if (result == t.exact) return expressionType(ret->expr, value);
-    if (result == t.deduced)
-        return value.type()->tag == Tag::Array ? t.pointer(value.type()->sub) : t.plain(value.type());
-    auto target = t.qualified(value.type(), readOnly(value.type()) || readOnly(result->sub));
-    return t.reference(target, result->tag == Tag::RReference && !value.lvalue());
+    return deduceAutoType(t, result, value.type(), value.lvalue(), ret->token);
 }
 
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
@@ -2366,10 +2361,8 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
         fail(name, "missing return value in constexpr call");
     }
     if (result == t.exact) result = child.exactResult;
-    if (result == t.deduced) {
-        result = t.plain(child.result->type());
-        if (child.result->type()->tag == Tag::Array) result = t.pointer(child.result->type()->sub);
-    }
+    if (result->undeduced())
+        result = deduceAutoType(t, result, child.result->type(), child.result->lvalue(), name);
     if (result->tag == Tag::Record) {
         auto value = byValue(result, converted(*child.result, child, name, true, result), name);
         value.category = Category::temporary;

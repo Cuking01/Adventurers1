@@ -435,7 +435,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Ty result = d.type->sub;
     if (eat("->")) {
         if (result != types.deduced) fail(d.name, "trailing return type requires auto");
-        result = typeId();
+        result = trailingReturnType();
     }
     substituting = false;
     if (result->undeduced() && result->tag != Tag::Auto && !result->pointer() && !result->reference())
