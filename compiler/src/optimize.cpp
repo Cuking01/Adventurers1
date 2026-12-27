@@ -25,6 +25,8 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         inlineCalls(m, reports);
         verify(m);
         if (reports.size() != count) cleanup();
+        combine(m, reports);
+        verify(m);
     }
     return reports;
 }

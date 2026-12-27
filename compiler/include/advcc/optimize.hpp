@@ -16,6 +16,7 @@ struct PassReport {
 std::size_t size(const Function& fn);
 void simplify(Module& m, std::vector<PassReport>& reports);
 void inlineCalls(Module& m, std::vector<PassReport>& reports);
+void combine(Module& m, std::vector<PassReport>& reports);
 std::vector<PassReport> optimize(Module& m, unsigned level);
 
 } // namespace advcc::ir

@@ -1,0 +1,184 @@
+#include "advcc/analysis.hpp"
+#include "advcc/optimize.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+using namespace advcc::ir;
+namespace vm = adventure::vm;
+
+#define CHECK(expr)                                                                                          \
+    do {                                                                                                     \
+        if (!(expr)) throw std::runtime_error(std::string("line ") + std::to_string(__LINE__) + ": " #expr); \
+    } while (false)
+
+namespace {
+
+Word execute(vm::Machine& vm, std::initializer_list<Word> args) {
+    CHECK(vm.entryFrame().size() >= args.size() + 1);
+    std::copy(args.begin(), args.end(), vm.entryFrame().begin() + 1);
+    CHECK(vm.execute());
+    return vm.entryFrame()[0];
+}
+
+// The straight-line examples must actually save VM instructions, not merely
+// reduce the SSA count at the expense of extra moves.
+vm::Program fused(Module& m, const vm::Program& original, Op expected, unsigned saving) {
+    auto count = size(m.functions[0]);
+    std::vector<PassReport> reports;
+    combine(m, reports);
+    verify(m);
+    CHECK(reports.size() == 1 && reports[0].pass == "combine");
+    CHECK(reports[0].before == count && reports[0].after + saving == count);
+    auto p = lower(m);
+    CHECK(p.code.size() + saving == original.code.size());
+    CHECK(std::ranges::count(p.code, expected, &vm::Instruction::op) == 1);
+    return p;
+}
+
+void arithmetic() {
+    for (Op inner : {Op::MUL, Op::ADD, Op::FMUL}) {
+        for (bool reverse : {false, true}) {
+            const bool fp = inner == Op::FMUL;
+            auto type = fp ? Type::f64 : Type::u64;
+            Module m;
+            auto& f = m.functions.emplace_back("arithmetic", type);
+            auto x = f.parameter(0, type), y = f.parameter(0, type), z = f.parameter(0, type);
+            Id t = f.compute(0, inner, type, {x, y});
+            f.ret(0, f.compute(0, fp ? Op::FADD : Op::ADD, type, {reverse ? z : t, reverse ? t : z}));
+            auto original = lower(m);
+            vm::Machine before(original), after(fused(m, original,
+                                                      fp                 ? Op::FMAD
+                                                      : inner == Op::MUL ? Op::IMAD
+                                                                         : Op::IADD3,
+                                                      1));
+            auto check = [&](Word x, Word y, Word z) {
+                Word result = execute(before, {x, y, z});
+                CHECK(execute(after, {x, y, z}) == result);
+                if (!fp) CHECK(result == (inner == Op::MUL ? x * y : x + y) + z);
+            };
+            constexpr Word samples[]{0,
+                                     1,
+                                     ~Word(0),
+                                     0x8000000000000000ull,
+                                     0x8000000000000001ull,
+                                     0x3ff0000000000000ull,
+                                     0x7fefffffffffffffull,
+                                     0x7ff0000000000000ull,
+                                     0xfff0000000000000ull,
+                                     0x7ff0000000000001ull,
+                                     0xfff8000000001234ull};
+            for (Word a : samples)
+                for (Word b : samples)
+                    for (Word c : samples)
+                        check(a, b, c);
+            std::mt19937_64 rng(9371);
+            for (int i = 0; i < 4096; ++i) {
+                auto a = rng(), b = rng(), c = rng();
+                check(a, b, c);
+            }
+            if (fp) {
+                // A hardware FMA would produce -2^-54 instead of +0.
+                const auto a = std::bit_cast<Word>(1.0 + 0x1p-27), b = std::bit_cast<Word>(1.0 - 0x1p-27);
+                CHECK(execute(after, {a, b, std::bit_cast<Word>(-1.)}) == 0);
+            }
+        }
+    }
+}
+
+void bitSelection() {
+    for (bool predicate : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("mux", Type::u64);
+        auto x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64), z = f.parameter(0, Type::u64);
+        auto mask = predicate ? f.compute(0, Op::ULT, Type::mask, {x, y}) : x;
+        Id yes = f.compute(0, Op::AND, Type::u64, {y, mask});
+        Id no = f.compute(0, Op::AND, Type::u64, {f.compute(0, Op::NOT, Type::u64, {mask}), z});
+        f.ret(0, f.compute(0, Op::OR, Type::u64, {no, yes}));
+        auto original = lower(m);
+        vm::Machine before(original), after(fused(m, original, predicate ? Op::SEL : Op::LOP3, 3));
+        auto check = [&](Word a, Word b, Word c) {
+            Word expected = predicate ? (a < b ? b : c) : ((a & b) | (~a & c));
+            CHECK(execute(before, {a, b, c}) == expected);
+            CHECK(execute(after, {a, b, c}) == expected);
+        };
+        check(1, 9, 42); // scalar selection is wrong for a partial bit mask
+        check(0xf0, 0xcc, 0xaa);
+        std::mt19937_64 rng(7731);
+        for (int i = 0; i < 256; ++i) {
+            auto a = rng(), b = rng(), c = rng();
+            check(a, b, c);
+        }
+    }
+}
+
+void logicTrees() {
+    // The three columns cover all eight possible input triples per byte.
+    constexpr Word a = 0xf0f0f0f0f0f0f0f0ull, b = 0xccccccccccccccccull, c = 0xaaaaaaaaaaaaaaaaull;
+    std::mt19937 rng(397);
+    for (int test = 0; test < 128; test++) {
+        Module m;
+        auto& f = m.functions.emplace_back("bits", Type::u64);
+        std::array<Id, 3> inputs;
+        for (auto& id : inputs)
+            id = f.parameter(0, Type::u64);
+        auto value = inputs[0];
+        for (int i = 0; i < 2 + test % 5; ++i) {
+            constexpr Op gates[] = {Op::AND, Op::OR, Op::XOR, Op::NOT};
+            auto op = gates[rng() % 4];
+            if (op == Op::NOT)
+                value = f.compute(0, op, Type::u64, {value});
+            else
+                value = f.compute(0, op, Type::u64, {inputs[rng() % 3], value});
+        }
+        f.ret(0, value);
+        auto original = lower(m);
+        vm::Machine before(original), after(fused(m, original, Op::LOP3, 1 + test % 5));
+        CHECK(execute(before, {a, b, c}) == execute(after, {a, b, c}));
+    }
+}
+
+void protectedValues() {
+    Module m;
+    auto& f = m.functions.emplace_back("shared", Type::u64);
+    auto x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
+    auto product = f.compute(0, Op::MUL, Type::u64, {x, y});
+    auto sum = f.compute(0, Op::ADD, Type::u64, {product, x});
+    Id next = f.addBlock();
+    f.jump(0, next, {product});
+    Id p = f.parameter(next, Type::u64);
+    f.ret(next, f.compute(next, Op::ADD, Type::u64, {sum, p}));
+    std::vector<PassReport> reports;
+    auto original = lower(m);
+    combine(m, reports);
+    // The edge also needs product. The outer ADD must not absorb sum
+    // from a different block (for instance a loop preheader).
+    CHECK(reports.empty());
+    CHECK(lower(m).code.size() == original.code.size());
+
+    Module traps;
+    auto& g = traps.functions.emplace_back("trap", Type::u64);
+    auto dividend = g.parameter(0, Type::u64), divisor = g.parameter(0, Type::u64);
+    Id q = g.compute(0, Op::UDIV, Type::u64, {dividend, divisor});
+    Id low = g.compute(0, Op::AND, Type::u64, {q, dividend});
+    Id high = g.compute(0, Op::AND, Type::u64, {g.compute(0, Op::NOT, Type::u64, {q}), dividend});
+    g.ret(0, g.compute(0, Op::OR, Type::u64, {low, high}));
+    auto p0 = lower(traps);
+    vm::Machine machine(fused(traps, p0, Op::LOP3, 3));
+    CHECK(execute(machine, {16, 7}) == 16);
+    machine.entryFrame()[2] = 0;
+    CHECK(machine.execute().fault == vm::Fault::divideByZero);
+}
+} // namespace
+
+int main() {
+    arithmetic();
+    bitSelection();
+    logicTrees();
+    protectedValues();
+    std::cout << "VM instruction combination checks passed\n";
+}

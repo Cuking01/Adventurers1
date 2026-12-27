@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Run prebuilt advcc tests on Linux, Wine and Android and exchange ADVM images."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Callable
+
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTS = ("source", "cpp", "ir", "simplify", "image", "backend", "promote", "inline", "runtime")
+LEVELS = (0, 1, 2)
+SOURCE = """#include "weights.hpp"
+unsigned pattern = 0x123456789abcdef0u;
+double scale = 1.25;
+int initial() { return 10; }
+int state = initial();
+void init() { state += 3; }
+int decide(int x) {
+    int values[COUNT] = {x, -2, 1};
+    int sum = 0;
+    for (int i = 0; i < COUNT; ++i) sum += values[i];
+    state += (int)(scale * sum);
+    return state - (int)(pattern & 255u);
+}
+"""
+EXPECTED = "-222\n-217\n-212\n"
+Invoke = Callable[..., str]
+
+
+def run(*command, **kwargs) -> str:
+    result = subprocess.run(command, text=True, errors="replace", capture_output=True,
+                            timeout=90, **kwargs)
+    if result.returncode:
+        raise RuntimeError(f"{shlex.join(map(str, command))} exited {result.returncode}\n"
+                           f"{result.stdout}{result.stderr}")
+    return result.stdout
+
+
+def binaries(build: Path, names: list[str], suffix: str = "") -> dict[str, Path]:
+    build = build.resolve()
+    if (build / "compiler").is_dir():
+        build /= "compiler"
+    paths = {name: build / (name + suffix) for name in names}
+    for path in paths.values():
+        if not path.is_file():
+            raise RuntimeError(f"Missing binary: {path}. Build compiler targets first.")
+    return paths
+
+
+def windows(build: Path, names: list[str], tmp: Path, tools: Path | None) -> Invoke:
+    paths = binaries(build, names, ".exe")
+    env = os.environ.copy()
+    env.setdefault("WINEDEBUG", "-all")
+    if tools:
+        # Optional locally extracted Debian/Ubuntu Wine packages and prepared prefix.
+        tools = tools.resolve()
+        lib = tools / "root/usr/lib"
+        wine = lib / "wine/wine64"
+        env.update(LD_LIBRARY_PATH=str(lib / "x86_64-linux-gnu"),
+                   WINESERVER=str(lib / "wine/wineserver64"), WINELOADER=str(wine),
+                   WINEDLLPATH=str(lib / "x86_64-linux-gnu/wine"), WINEPREFIX=str(tools / "wine"))
+    else:
+        wine = os.getenv("WINE") or shutil.which("wine64") or "wine"
+
+    def invoke(name, *args):
+        return run(wine, paths[name], *args, env=env, cwd=tmp)
+
+    return invoke
+
+
+@contextmanager
+def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
+    paths = binaries(build, names)
+    sdk = os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME") or Path.home() / "Android/Sdk"
+    adb = os.getenv("ADB") or shutil.which("adb") or Path(sdk) / "platform-tools/adb"
+    # Resolve ANDROID_SERIAL once, so a later device change cannot redirect cleanup.
+    serial = run(adb, "get-serialno").strip()
+    if not serial or serial == "unknown":
+        raise RuntimeError("No Android device selected. Set ANDROID_SERIAL or use --skip-android.")
+
+    def device(*args):
+        return run(adb, "-s", serial, *args)
+
+    abi = device("shell", "-T", "getprop ro.product.cpu.abi").strip()
+    if abi != "arm64-v8a":
+        raise RuntimeError(f"Expected Android arm64-v8a, got {abi!r}")
+    remote = device("shell", "-T", "mktemp -d /data/local/tmp/advcc.XXXXXXXX").strip()
+    if not re.fullmatch(r"/data/local/tmp/advcc\.[a-zA-Z0-9]{8}", remote):
+        raise RuntimeError(f"Unexpected Android temporary path: {remote!r}")
+    try:
+        device("push", *paths.values(), *fixtures, remote + "/")
+        device("shell", "-T", f"cd {remote} && chmod 700 {shlex.join(names)}")
+
+        def invoke(name, *args):
+            command = shlex.join(["./" + name, *args])
+            return device("shell", "-T", f"cd {remote} && exec {command}")
+
+        def pull(name):
+            device("pull", f"{remote}/{name}", tmp / name)
+
+        yield invoke, pull
+    finally:
+        device("shell", "-T", "rm", "-rf", remote)
+
+
+def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=None) -> None:
+    for name in options.tests:
+        invoke(f"advcc_{name}_test")
+        print(f"{label}: {name} passed", flush=True)
+    if options.skip_cli:
+        return
+
+    def execute(runner, *args):
+        output = runner("advcc", "--run", "--arg", "5", "--repeat", "3", *args)
+        if output != EXPECTED:
+            raise RuntimeError(f"{label} {args}: expected {EXPECTED!r}, got {output!r}")
+
+    for level in LEVELS:
+        reference = f"linux{level}.advm"
+        image = f"{label}{level}.advm"
+        execute(invoke, f"-O{level}", "-o", image, "check.cpp")
+        if pull:
+            pull(image)
+        execute(invoke, reference)
+        if label != "linux":
+            execute(host, image)
+        expected, actual = (tmp / reference).read_bytes(), (tmp / image).read_bytes()
+        if actual != expected:
+            first = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
+                         min(len(expected), len(actual)))
+            raise RuntimeError(f"{label} -O{level}: ADVM differs at byte {first} "
+                               f"(Linux {len(expected)} bytes, target {len(actual)} bytes)")
+        print(f"{label}: -O{level} passed, ADVM SHA256 {hashlib.sha256(actual).hexdigest()}",
+              flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host-dir", type=Path, default=ROOT / "build/advcc")
+    parser.add_argument("--win-dir", type=Path, default=ROOT / "build/win")
+    parser.add_argument("--android-dir", type=Path, default=ROOT / "build/android/arm64-v8a")
+    parser.add_argument("--wine-tools", type=Path, help="directory containing root/usr/lib and wine/")
+    parser.add_argument("--skip-windows", action="store_true")
+    parser.add_argument("--skip-android", action="store_true")
+    parser.add_argument("--skip-cli", action="store_true")
+    parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
+                        help="unit tests to run (empty for CLI only)")
+    options = parser.parse_args()
+    if not options.tests and options.skip_cli:
+        parser.error("no checks selected")
+
+    names = [f"advcc_{name}_test" for name in options.tests]
+    if not options.skip_cli:
+        names.append("advcc")
+    paths = binaries(options.host_dir, names)
+    with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
+        tmp = Path(directory)
+
+        def host(name, *args):
+            return run(paths[name], *args, cwd=tmp)
+
+        fixtures = []
+        if not options.skip_cli:
+            (tmp / "check.cpp").write_text(SOURCE, encoding="ascii")
+            (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
+            fixtures = [tmp / "check.cpp", tmp / "weights.hpp"]
+            fixtures.extend(tmp / f"linux{i}.advm" for i in LEVELS)
+        check("linux", host, host, tmp, options)
+        if not options.skip_windows:
+            wine = windows(options.win_dir, names, tmp, options.wine_tools)
+            check("windows", wine, host, tmp, options)
+        if not options.skip_android:
+            with android(options.android_dir, names, tmp, fixtures) as (invoke, pull):
+                check("android", invoke, host, tmp, options, pull)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as error:
+        sys.exit(f"advcc targets failed: {error}")

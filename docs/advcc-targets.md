@@ -1,0 +1,44 @@
+# advcc 跨平台回归
+
+tools/test-advcc-targets.py 在 Linux 主机上运行预先构建的程序。默认同时测试 Linux、Wine 下的 Windows x64 程序和通过 adb 连接的 Android arm64 真机。测试脚本需要 Python 3.9 或更高版本，不会启动构建或下载依赖。
+
+## 准备构建
+
+已有相应构建目录时，只需确保三套程序来自同一版源码。以下命令用于从仓库根目录首次配置，示例选择 MinGW-w64 静态链接和 Android NDK 29。交叉构建时关闭游戏客户端可省去 raylib。
+
+```bash
+cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DADVENTURERS_CLIENT=OFF -DCMAKE_SYSTEM_NAME=Windows \
+    -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ -DCMAKE_EXE_LINKER_FLAGS=-static
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
+ndk=${ANDROID_NDK_HOME:-$sdk/ndk/29.0.14206865}
+cmake -S . -B build/android/arm64-v8a -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DADVENTURERS_CLIENT=OFF -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static
+
+for dir in build/advcc build/win build/android/arm64-v8a; do
+    cmake --build "$dir" --parallel 6 --target advcc \
+        advcc_{source,cpp,ir,simplify,image,backend,promote,inline,runtime}_test
+done
+```
+
+## 运行
+
+```bash
+python3 tools/test-advcc-targets.py
+python3 tools/test-advcc-targets.py --skip-android
+python3 tools/test-advcc-targets.py --skip-windows --tests cpp runtime
+python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --skip-windows
+```
+
+- 用 `--host-dir`、`--win-dir`、`--android-dir` 覆盖构建目录。支持从 compiler 单独构建，也会查找根工程的 compiler 子目录。
+- Windows 默认按环境变量 WINE、wine64、wine 的顺序查找。单独解包 Debian 或 Ubuntu 的 Wine 时可传 `--wine-tools DIR`，目录下需有 root/usr/lib/wine/wine64、root/usr/lib/wine/wineserver64、root/usr/lib/x86_64-linux-gnu/wine 和已初始化的 wine 前缀。
+- Android 可用 ADB 指定 adb 路径，多台设备时用 ANDROID_SERIAL 选定目标。脚本会固定设备序列号，在 /data/local/tmp 下新建随机目录，推送所选测试、程序和用例，结束时只清理本次创建的目录。请等脚本退出再断开设备。
+- 默认运行九组独立测试及 CLI 验证。`--tests cpp runtime` 只选两组独立测试，仍会验证 CLI。单写 `--tests` 只验证 CLI，`--skip-cli` 可单独跳过 CLI。缺少所选目标或命令失败时脚本以非零状态退出。
+
+## 验证范围
+
+三个平台各自用 -O0、-O1、-O2 编译同一个带头文件的用例，覆盖动态全局初始化、init、数组、循环、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
+
+这里的映像一致性检查只覆盖这个回归用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
