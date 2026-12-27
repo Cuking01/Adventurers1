@@ -199,6 +199,13 @@ Value Generator::argument(E expr, Ty param) {
             value.place = value.expiring = true;
             return value;
         }
+        // A single related object can bind directly through braces. Copying
+        // it to a new aggregate here would lose both identity and mutability.
+        if (param->reference() && type->tag == Tag::Record && expr->args.size() == 1) {
+            auto item = expr->args.front();
+            if (item->form != Form::list && !functionName(item) && unit.base(typeOf(item), type))
+                return argument(item, param);
+        }
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};
     }

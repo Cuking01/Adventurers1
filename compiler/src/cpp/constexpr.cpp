@@ -279,6 +279,7 @@ class Evaluator {
     Place captureThis(Frame& frame, const Token& at, bool execute);
     Place requireThis(Frame& frame, const Token& at, bool execute);
     Place closure(E expr, Frame& frame, bool execute);
+    bool directObject(E init, Ty type, Frame& frame);
     void construct(Place dest, E init, Frame& frame, const Token& at, bool zero);
     void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
                        const std::vector<Argument>& args, bool zero);
@@ -1345,6 +1346,18 @@ Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
     return dest;
 }
 
+bool Evaluator::directObject(E init, Ty type, Frame& frame) {
+    if (!init || init->args.size() != 1 || init->args.front()->form == Form::list) return false;
+    auto item = init->args.front();
+    auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
+    // Defer overload resolution until the field supplies the signature.
+    bool function = source->form == Form::name && !source->local &&
+                    (unit.functionTemplates.contains(source->token.text) ||
+                     std::ranges::any_of(unit.functions,
+                                         [&](const auto& fn) { return fn.name.text == source->token.text; }));
+    return !function && unit.base(argument(item, frame, false).type(), type);
+}
+
 void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, bool zero) {
     const auto& record = unit.record(dest.type);
     if (record.lambda) {
@@ -1359,19 +1372,9 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
         return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at);
-    if (!record.constructors && init && init->args.size() == 1 && init->args.front()->form != Form::list) {
-        auto item = init->args.front();
-        auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
-        // Defer overload resolution until the field supplies the signature.
-        bool function = source->form == Form::name && !source->local &&
-                        (unit.functionTemplates.contains(source->token.text) ||
-                         std::ranges::any_of(unit.functions, [&](const auto& fn) {
-                             return fn.name.text == source->token.text;
-                         }));
-        if (!function && unit.base(argument(item, frame, false).type(), record.type))
-            return transfer(dest, asBase(argument(item, frame, true), record.type, frame, at, Slice::copy),
-                            at);
-    }
+    if (!record.constructors && directObject(init, record.type, frame))
+        return transfer(
+            dest, asBase(argument(init->args.front(), frame, true), record.type, frame, at, Slice::copy), at);
 
     if (init && listElement(unit, dest.type)) {
         auto type = checkedListElement(t, record, at);
@@ -1679,6 +1682,8 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
         if (e->args.size() != 1) fail(e->token, "too many scalar initializers");
         return argument(e->args.front(), frame, true);
     }
+    if (param->reference() && type->tag == Tag::Record && directObject(e, type, frame))
+        return argument(e->args.front(), frame, true);
     if (type->tag == Tag::Array && !type->count)
         fail(e->token, "braced array argument requires a known bound");
     auto value = storage(type, e->token);

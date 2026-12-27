@@ -24,6 +24,7 @@ int main() { return score(1); }
 - `const T (&)[N]` 和 `T (&&)[N]` 还能从非空列表推导 N。多维数组按嵌套的花括号逐层推导，各行的推导长度必须一致。已知长度允许省略尾部元素，按数组初始化规则补齐。可写左值引用不能绑定临时数组。单独使用数组引用无需包含 initializer_list 头。
 - 普通形参 `T`、`T&&` 从花括号本身得不到类型。若由其他实参确定 T，仍可按 T 初始化这个位置。局部声明 `auto list = {1, 2}` 遵循变量声明的列表推导规则，需引入 initializer_list 头。
 - 候选相遇时，列表重载优先于标量和数组重载。两个列表重载按各自最差的元素转换排序。构造和类模板推导优先尝试接受整个列表的候选，无可行候选时再拆成独立实参。空花括号构造有默认构造函数的类时优先使用默认构造函数。
+- 单个元素可以初始化聚合体的首个基类或字段。例如 `struct Turn { int n; };` 作为形参时可以直接传 `{2}`。这个转换会参与重载排序，已有对象 `t` 通过 `{t}` 传给同类型或可访问的基类引用时仍然指向原对象。模板实参需要由其他位置推导或显式指定。嵌套聚合建议每层都写花括号，如 `{{2}}`。
 - 选定签名后进行窄化检查。`std::min({1, 2.5})` 会因推导冲突失败，`std::min<int>({1, 2.5})` 会因窄化失败，`std::min<double>({1, 2.5})` 可以调用。
 
 ## 求值和寿命
@@ -36,4 +37,4 @@ int main() { return score(1); }
 
 数组模板形参支持常见的固定长度和直接命名的维度。复杂边界算式不会反推模板参数。列表形参支持直接写出标准类型、using 引入和单层透明类型别名。GCC 与 advcc 可通过单层别名模板推导列表元素，Clang 18 的对应写法无法完成推导。需要兼容这三者时，建议形参直接使用 std::initializer_list<T>。对复杂的用户定义转换、聚合候选及重载函数名组成的列表，建议显式指定元素类型。常量求值支持函数体内的临时列表、局部列表和列表视图的复制，暂不将非空列表自己的隐藏数组持久化为全局 constexpr 数据。需要跨调用保存时可直接使用 std::array。
 
-对应回归位于 compiler/tests/corpus/initializer_list 和 compiler/tests/corpus/modern/il_*.cpp。compiler/tests/cli.py 另覆盖错误诊断及三个列表最值接口的空列表行为。
+对应回归位于 compiler/tests/corpus/aggregates、compiler/tests/corpus/initializer_list 和 compiler/tests/corpus/modern/il_*.cpp。compiler/tests/cli.py 另覆盖错误诊断及三个列表最值接口的空列表行为。

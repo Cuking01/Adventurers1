@@ -255,7 +255,8 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     // constructor parameter that receives its address.
     if (values.size() == 1 && values[0]->form != Form::list && !functionName(values[0])) {
         auto source = t.plain(typeOf(values.front()));
-        if (source == rec.type || (init->token.text == "static_cast" && unit.base(source, rec.type)))
+        if (source == rec.type ||
+            ((init->token.text == "static_cast" || rec.aggregate()) && unit.base(source, rec.type)))
             return construct(dest, type, values[0], at);
     }
 

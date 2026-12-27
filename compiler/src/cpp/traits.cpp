@@ -5,6 +5,15 @@
 #include <iterator>
 
 namespace advcc::cpp {
+
+// C++20 aggregates have no user-declared constructors. The front end
+// rejects virtual bases and inherited constructors separately.
+bool Record::aggregate() const {
+    return !lambda && !constructors && !polymorphic &&
+           std::ranges::all_of(fields, [](auto& f) { return f.var.flags.access == Access::public_; }) &&
+           std::ranges::all_of(bases, [](auto& b) { return b.access == Access::public_; });
+}
+
 namespace {
 
 // The script library and native compilers use the same intrinsic spellings.
@@ -13,14 +22,6 @@ const Record& complete(Unit& unit, Ty type, const Token& at) {
     const auto& r = unit.record(type);
     if (!r.size) fail(at, "type trait requires a complete class");
     return r;
-}
-
-bool aggregate(const Record& r) {
-    // C++20 aggregates have no user-declared constructors. The front end
-    // rejects virtual bases and inherited constructors separately.
-    return !r.lambda && !r.constructors && !r.polymorphic &&
-           std::ranges::all_of(r.fields, [](auto& f) { return f.var.flags.access == Access::public_; }) &&
-           std::ranges::all_of(r.bases, [](auto& b) { return b.access == Access::public_; });
 }
 
 // Model direct initialization without creating any AST objects, executing
@@ -83,7 +84,7 @@ struct Construction {
             } catch (const SubstitutionFailure&) {
                 return false;
             }
-        } else if (!args.empty() && !aggregate(rec))
+        } else if (!args.empty() && !rec.aggregate())
             return false;
 
         // Implicit/defaulted default construction checks subobjects in
@@ -128,7 +129,7 @@ bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
     if (name == "__is_polymorphic") return r.polymorphic;
     if (name == "__has_virtual_destructor")
         return std::ranges::any_of(r.virtuals, [](auto fn) { return fn->special == Special::destructor; });
-    return aggregate(r);
+    return r.aggregate();
 }
 } // namespace
 

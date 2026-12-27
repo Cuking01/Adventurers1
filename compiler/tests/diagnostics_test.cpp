@@ -227,6 +227,18 @@ constexpr Invalid cases[] = {
     {"double value{0xffffffffffffffffULL};int main(){}", "narrowing conversion"},
     {"unsigned n{-9223372036854775807LL-1};int main(){}", "narrowing conversion"},
     {"int n{0x8000000000000000ULL};int main(){}", "narrowing conversion"},
+    {"struct S{int n;};constexpr int get(S s){return s.n;}static_assert(get({2.0})==2);int main(){return 0;}",
+     "narrowing conversion"},
+    {"struct S{int n;};struct B{double n;};constexpr int get(S){return 1;}constexpr int get(B){return "
+     "2;}static_assert(get({2})==1);int main(){return 0;}",
+     "ambiguous call"},
+    {"struct S{int n;};constexpr int get(S& s){return s.n;}static_assert(get({2})==2);int main(){return 0;}",
+     "no matching call"},
+    {"struct S{int* n;};constexpr int get(S){return 1;}static_assert(get({2})==1);int main(){return 0;}",
+     "no matching call"},
+    {"template<class T>struct S{T n;};template<class T>int get(S<T> s){return s.n;}int main(){return "
+     "get({2});}",
+     "no matching function"},
     {"struct Data{int n;};int main(){Data d{.n=1.5};}", "narrowing conversion"},
     {"struct X{operator int(){return -1;}};int main(){unsigned n{X{}};}", "narrowing conversion"},
     {"int f(){return 1;}int main(){const int n=f();double d{n};}", "narrowing conversion"},

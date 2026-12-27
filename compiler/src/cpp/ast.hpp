@@ -383,6 +383,7 @@ struct Record {
     bool empty = false;
     std::vector<const Function*> pureSlots{};
     bool abstract() const { return !pureSlots.empty(); }
+    bool aggregate() const;
     std::vector<Function*> virtuals{};
     Index depth = 1;
     std::string primary{};

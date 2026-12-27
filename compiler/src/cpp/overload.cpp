@@ -89,6 +89,27 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
 
 std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter);
 
+// A single initializer can initialize the first base or field. It need
+// not be implicitly convertible to the whole class. Check its shape
+// without evaluating it or executing default member initializers.
+bool startsAggregate(Unit& unit, const Record& record, const ArgumentType& item) {
+    if (record.bases.empty() && record.fields.empty()) return false;
+    for (std::size_t i = record.bases.empty() ? 1 : 0; i < record.fields.size(); ++i) {
+        const auto& var = record.fields[i].var;
+        if (var.type->reference() && !var.init) return false;
+    }
+    auto first = record.bases.empty() ? record.fields.front().var.type : record.bases.front().type;
+    if (first->tag == Tag::Array && !item.elements) {
+        // A character string initializes the array as a whole. Other
+        // braceless initializers start with element zero.
+        if (item.type->tag == Tag::Array && unit.types.plain(first->sub) == unit.types.character &&
+            unit.types.plain(item.type->sub) == unit.types.character)
+            return item.type->count <= first->count;
+        first = first->sub;
+    }
+    return rank(unit, item, first).has_value();
+}
+
 // A braced sequence targeting an array or initializer_list ranks by its
 // worst element conversion. Narrowing is checked during initialization,
 // after overload resolution (it must not silently pick another overload).
@@ -101,7 +122,14 @@ std::optional<Rank> rankList(Unit& unit, std::span<const ArgumentType> items, Ty
         if (!target->count || items.size() > target->count) return {};
         element = target->sub;
     }
-    if (!element && items.size() == 1) return rank(unit, items.front(), parameter);
+    if (!element && items.size() == 1) {
+        const auto& item = items.front();
+        // Existing objects of the same or derived type can bind directly.
+        if (target->tag != Tag::Record || unit.base(item.type, target)) return rank(unit, item, parameter);
+        const auto& record = unit.record(target);
+        if (!record.aggregate()) return rank(unit, item, parameter);
+        if (!startsAggregate(unit, record, item)) return {};
+    }
     if (parameter->tag == Tag::Reference && !readOnly(target)) return {};
     if (!element) {
         if (target->tag == Tag::Record)

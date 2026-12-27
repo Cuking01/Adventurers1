@@ -197,3 +197,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，3cb1af0 的 Windows x64（MinGW 与 Wine）和 Android arm64 平板各通过 22 个测试程序、模拟宿主与基准自检。六组策略各三档 ADVM 均与 Linux x64 逐字节相同，连续执行结果一致。见 docs/advcc-targets.md。
 - 2026-12-28，增加 is_constructible 和默认、拷贝、移动构造特征，函数指针转换与 is_convertible 共用闭包签名检查。33 项 CTest、1146 个三档程序和 1918 组 GCC、Clang、脚本头与 advcc 构造探测通过。见 docs/advcc-stdlib.md。
 - 2026-12-28，3cb1af0 的 GCC Release 与 Clang 18 ASan、UBSan 构建各通过 32 项测试和 1139 个三档程序。扩大到 1515 个程序逐档比较，两个宿主生成的 ADVM 逐字节一致，与原生执行结果相符，421 个另测脚本头。Clang 的原生标准库缺少 expected。
+- 2026-12-28，修复单元素列表传给聚合体时的重载与常量求值，已有对象可以直接绑定引用。33 项 CTest、1151 个三档程序和 123 个双编译器专项程序通过。见 docs/advcc-list-deduction.md。
