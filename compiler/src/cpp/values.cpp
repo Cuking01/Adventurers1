@@ -220,8 +220,8 @@ Ty arrayBound(Types& t, const Variable& var) {
     if (type->tag != Tag::Array || type->count) return type;
     if (!var.init) fail(var.name, "missing array bound");
     auto n = var.init->args.size();
-    if (var.init->token.kind == TokenKind::string)
-        n = decodeLiteral(var.init->token).size() + 1;
+    if (auto literal = characterInitializer(t, type, var.init))
+        n = decodeLiteral(literal->token).size() + 1;
     else if (var.init->form != Form::list)
         fail(var.name, "expected an array initializer");
     if (!n || n >= none) fail(var.name, "invalid array bound");

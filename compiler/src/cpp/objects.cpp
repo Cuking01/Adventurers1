@@ -286,7 +286,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         }
         if (!accessible(type, var.flags.access)) fail(at, "inaccessible member '" + var.name.text + "'");
         if (!designated && var.type->tag == Tag::Array && value->form != Form::list &&
-            value->token.kind != TokenKind::string) {
+            (value->token.kind != TokenKind::string || t.plain(var.type->sub) != t.character)) {
             auto count = std::min<std::size_t>(values.size() - i, var.type->count);
             auto begin = values.begin() + i;
             value = unit.make(Form::list, value->token, {begin, begin + count});

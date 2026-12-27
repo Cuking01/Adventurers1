@@ -5,6 +5,10 @@
 
 namespace advcc::cpp {
 
+// A string literal may have its own optional braces when initializing a
+// character array. Arrays of pointers or records consume one literal per item.
+E characterInitializer(Types& t, Ty array, E init);
+
 struct Callable {
     Function* syntax;
     Id id = none;

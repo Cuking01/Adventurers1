@@ -4,6 +4,12 @@
 
 namespace advcc::cpp {
 
+E characterInitializer(Types& t, Ty array, E init) {
+    if (!init || t.plain(array->sub) != t.character) return nullptr;
+    if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
+    return init->form == Form::literal && init->token.kind == TokenKind::string ? init : nullptr;
+}
+
 // Mutable arrays with entirely static scalar initializers belong in the
 // image. Leave the whole object to dynamic initialization if evaluation
 // fails, so even a partially filled table is not exposed before its turn.
@@ -20,8 +26,8 @@ bool Generator::staticArray(Index index, Ty type, E init, const Token& at) {
             image[offset] = castConstant(t, at, evaluateConstant(unit, value), ty).bits;
             return true;
         }
-        if (value->token.kind == TokenKind::string && t.plain(ty->sub) == t.character) {
-            auto text = decodeLiteral(value->token);
+        if (auto literal = characterInitializer(t, ty, value)) {
+            auto text = decodeLiteral(literal->token);
             if (text.size() >= ty->count) return false;
             std::copy(text.begin(), text.end(), image.begin() + offset);
             return true;
@@ -77,8 +83,8 @@ bool Generator::largeArray(Index count, Index stride) {
 void Generator::initializeArray(Id dest, Ty type, E init, const Token& at) {
     const auto stride = unit.cells(type->sub, at.location);
     Index first = 0;
-    if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
-        auto text = decodeLiteral(init->token);
+    if (auto literal = characterInitializer(t, type, init)) {
+        auto text = decodeLiteral(literal->token);
         if (text.size() >= type->count) fail(at, "string does not fit including its terminator");
         for (auto code : text) {
             store(offset(dest, first), constant(code, t.character));
