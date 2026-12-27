@@ -373,6 +373,18 @@ struct Instance {
     Function* function{};
     bool rejected{}; // cached failure of a dependent signature or alias
 };
+// Function templates can participate in overload resolution even when
+// their bodies are ill-formed for the deduced arguments. Keep the lexical
+// bindings of each instance until its definition is actually requested.
+struct PendingBody {
+    std::vector<Token> tokens;
+    std::vector<Names> names;
+    std::string space;
+    Pattern* pattern;
+    Instance* instance;
+    bool parsing{};
+};
+
 struct ClassSpecialization {
     std::vector<TemplateArgument> arguments;
     std::vector<Token> definition;
@@ -454,6 +466,7 @@ struct Unit {
     std::unordered_map<std::string, ConstantObject> constantObjects;
     std::size_t constantCells{};
     std::set<std::string> pendingConstants;
+    std::map<S, PendingBody> pendingBodies;
 
     Ty query(E expression) {
         queries.push_back(expression);

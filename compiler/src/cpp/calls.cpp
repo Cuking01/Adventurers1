@@ -589,6 +589,7 @@ Value Generator::call(E e, Value destination) {
 }
 
 ir::Function Generator::body(Function& fun) {
+    if (Parser::completeBody(unit, fun)) tx.synchronize();
     if (result->undeduced()) {
         deducing = &fun;
         deductionPattern = result;

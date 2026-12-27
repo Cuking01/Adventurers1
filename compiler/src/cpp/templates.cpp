@@ -696,6 +696,51 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     return result;
 }
 
+S Parser::deferBody() {
+    // The template declaration pass already balanced the braces.
+    auto first = pos;
+    auto body = unit.make(Stmt::block, expect("{"));
+    unsigned depth = 1;
+    while (depth) {
+        if (end()) fail(body->token, "unterminated template function");
+        if (at("{")) ++depth;
+        if (at("}")) --depth;
+        ++pos;
+    }
+    PendingBody pending{{tokens.begin() + first, tokens.begin() + pos}, names, space, pattern, instance};
+    pending.tokens.push_back(eof(body->token));
+    unit.pendingBodies.emplace(body, std::move(pending));
+    return body;
+}
+
+bool Parser::completeBody(Unit& unit, const Function& fn) {
+    if (!fn.templateInstance) return false;
+    auto it = unit.pendingBodies.find(fn.body);
+    if (it == unit.pendingBodies.end()) return false;
+    auto& pending = it->second;
+    if (pending.parsing) fail(fn.name, "recursive instantiation of function body");
+    struct Guard {
+        bool& flag;
+        ~Guard() { flag = false; }
+    };
+    // A failed speculative constant evaluation can retry in runtime
+    // lowering. Do not consume the deferred definition on failure.
+    {
+        pending.parsing = true;
+        Guard reset{pending.parsing};
+        Parser parser(unit, pending.tokens);
+        parser.names = pending.names;
+        parser.space = pending.space;
+        parser.pattern = pending.pattern;
+        parser.instance = pending.instance;
+        auto body = parser.functionBody();
+        if (!parser.end()) fail(parser.peek(), "unexpected tokens in template body");
+        *fn.body = std::move(*body);
+    }
+    unit.pendingBodies.erase(it);
+    return true;
+}
+
 Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
     auto it = unit.classTemplates.find("std::initializer_list");
     if (it == unit.classTemplates.end()) fail(at, "include <initializer_list> to deduce a list");

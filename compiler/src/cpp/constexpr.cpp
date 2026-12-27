@@ -2080,6 +2080,7 @@ Ty Evaluator::probeResult(const Function& fn) {
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
                            const std::vector<Argument>& args, bool execute) {
     const auto& fn = *target.fn;
+    if (execute || fn.type->sub->undeduced()) Parser::completeBody(unit, fn);
     Ty result = execute && !fn.type->sub->needsLookup() ? fn.type->sub : probeResult(fn);
     if (result->tag != Tag::Record) result = t.plain(result);
     if (!execute) {

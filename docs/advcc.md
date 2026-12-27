@@ -138,3 +138,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，ac1be02 的 Linux GCC Release 与 Clang ASan/UBSan 全部通过 29 项 CTest、755 个三档程序。Windows x64 在 Wine、Android arm64 在平板各通过 20 个单测程序、宿主和基准自检。各 15 份映像与 Linux 逐字节一致，含 team.advlink。
 - 2026-12-28，脚本库提供 bitset，包括跨单元移位、可写位引用、空集合和越界/溢出故障。独立 29 项 CTest、763 个三档程序通过。额外对照 26 个容量各 128 轮混合运算。见 docs/advcc-bitset.md。
 - 2026-12-28，成员引用限定符接入普通调用、重载、虚表、转换函数、常量求值和成员模板。独立 29 项 CTest 与 776 个三档程序通过。另核对 60 种接收对象与重载组合，在 3cd5b92 的 750 例基线上，既有 2250 份 ADVM 未改变。见 docs/advcc-ref-qualifiers.md。
+- 2026-12-28，ac1be02 快照双 Linux 工具链对照 955 个程序，含 208 个生成用例和 251 个脚本头用例，三档映像逐字节一致。Clang 本机缺少 expected，相关标准头对照使用 GCC。
+- 2026-12-28，普通函数模板与普通成员函数模板先形成候选签名，保留词法绑定和函数体记号，在需要定义或推导返回值时解析函数体。避免落选候选的变量模板或别名触发无关错误。构造函数初始化列表和显式特化仍直接解析。29 项 CTest、781 个三档程序通过，30 个 GCC 与 Clang UBSan 专项对照。见 compiler/tests/corpus/deferred。

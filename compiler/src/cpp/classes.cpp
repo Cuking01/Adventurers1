@@ -551,7 +551,10 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (!at("{")) fail(peek(), "expected constructor body");
     }
     if (!at("{")) return false;
-    fn.body = functionBody();
+    fn.body =
+        pattern && !pattern->record && instance && instance->function == &fn && special == Special::ordinary
+            ? deferBody()
+            : functionBody();
     return true;
 }
 

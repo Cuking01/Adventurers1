@@ -174,6 +174,7 @@ class Parser {
     S statement(bool blockItem = false);
     S compound();
     S functionBody();
+    S deferBody();
     S simple(bool terminate = true);
     void condition(S control, S clause);
     S assertion();
@@ -182,6 +183,7 @@ class Parser {
     Parser(Unit& unit, std::vector<Token> tokens)
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
+    static bool completeBody(Unit& unit, const Function& fn);
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                                  bool substituting = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);
