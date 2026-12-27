@@ -186,6 +186,8 @@ Value Generator::unary(E e) {
     }
     if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
     if (at.text == "!") return asBool(v, at, true);
+    if (at.text == "+" && v.type->tag == Tag::Record && unit.record(v.type).lambda)
+        return closurePointer(v, nullptr, at);
     if (v.type->tag == Tag::Record) v = scalarConversion(v, nullptr, at);
     v = read(v, at);
     if (at.text == "*") {

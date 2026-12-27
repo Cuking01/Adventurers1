@@ -30,6 +30,12 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"constexpr auto p=+[](auto n){return n;};int main(){}", "generic lambda requires a target signature"},
+    {"constexpr int f(){int x=3;auto p=+[x](int n){return x+n;};return p(2);}static_assert(f());int main(){}",
+     "capturing lambda"},
+    {"constexpr int(*p)(int)=[](double d){return 2;};int main(){}", "no matching function address"},
+    {"int main(){auto p=+[=](int n){return n;};return p(2);}", "capturing lambda"},
+    {"int main(){auto p=+[](auto x){return x;};return p(2);}", "generic lambda requires a target signature"},
     {"auto f()->decltype(auto)&{return 1;}int main(){}", "decltype(auto) must stand alone"},
     {"int main(){auto f=[]()->const decltype(auto){return 1;};}", "decltype(auto) must stand alone"},
     {"using A=auto;int main(){}", "auto is not valid in this type-id"},

@@ -653,10 +653,17 @@ Value Generator::closurePointer(Value closure, Ty target, const Token& at) {
     if (!rec.fields.empty() || rec.lambda->captureDefault)
         fail(at, "cannot convert a capturing lambda to a function pointer");
     std::vector<Value> args;
-    for (auto param : target->sub->parameters)
-        args.push_back(param->reference() ? Value{param->sub, none, true} : Value{param, none});
+    if (target) {
+        for (auto param : target->sub->parameters)
+            args.push_back(param->reference() ? Value{param->sub, none, true, param->tag == Tag::RReference}
+                                              : Value{param, none});
+    } else {
+        if (rec.lambda->generic) fail(at, "generic lambda requires a target signature");
+        args.resize(rec.lambda->parameters.size());
+    }
     auto fn = tx.require(closureFunction(rec, args, at));
     if (fn.syntax->type->sub->undeduced()) tx.define(fn);
+    if (!target) target = t.pointer(fn.syntax->type);
     if (fn.syntax->type != target->sub) fail(at, "lambda signature does not match function pointer");
     return {target, f.emit(block, {ir::Kind::function, ir::Type::pointer, fn.id})};
 }

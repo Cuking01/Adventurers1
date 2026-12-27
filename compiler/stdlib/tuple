@@ -15,7 +15,7 @@ struct tuple {
 };
 
 template<class... Ts>
-void swap(tuple<Ts...>& left, tuple<Ts...>& right) {
+constexpr void swap(tuple<Ts...>& left, tuple<Ts...>& right) {
     left.swap(right);
 }
 
@@ -30,7 +30,7 @@ struct tuple<Head, Tail...> {
     Head head;
     tuple<Tail...> tail;
 
-    void swap(tuple& other) {
+    constexpr void swap(tuple& other) {
         std::swap(head, other.head);
         tail.swap(other.tail);
     }
@@ -157,9 +157,9 @@ struct tuple_element<I, tuple<T...>> {
     // before evaluating the assertion (including tuple<>).
     using type = typename __adv_element<(I < sizeof...(T) ? I : 0), T..., void>::type;
     template<class V>
-    static constexpr auto& read(V& value) {
+    static constexpr tuple_element_t<I, V>& read(V& value) {
         if constexpr (I == 0) return value.head;
-        else return std::get<I - 1>(value.tail);
+        else return tuple_element<I - 1, decltype(value.tail)>::read(value.tail);
     }
 };
 
@@ -175,6 +175,46 @@ constexpr tuple<Ts&...> tie(Ts&... values) {
 template<class... Ts>
 constexpr tuple<Ts&&...> forward_as_tuple(Ts&&... values) {
     return tuple<Ts&&...>(std::forward<Ts>(values)...);
+}
+
+// The input tuple stores references. Compute the source and element index
+// of each result slot at compile time, then construct the result in one go.
+template<class Inputs>
+struct __adv_cat_indices {};
+template<class... Ts>
+struct __adv_cat_indices<tuple<Ts...>> {
+    static constexpr size_t locate(size_t index, bool inner) {
+        size_t widths[] = {tuple_size_v<remove_cvref_t<Ts>>..., 0};
+        size_t i = 0;
+        while (i < sizeof...(Ts) && index >= widths[i]) {
+            index -= widths[i];
+            ++i;
+        }
+        return inner ? index : i;
+    }
+};
+
+template<size_t I, class Inputs>
+struct __adv_cat_slot {
+    static constexpr size_t source = __adv_cat_indices<Inputs>::locate(I, false);
+    static constexpr size_t element = __adv_cat_indices<Inputs>::locate(I, true);
+    using Source = tuple_element_t<source, Inputs>;
+    using base = remove_cvref_t<Source>;
+    using type = tuple_element_t<element, base>;
+    template<class Refs>
+    static constexpr decltype(auto) read(Refs& inputs) {
+        return std::get<element>(std::forward<Source>(std::get<source>(inputs)));
+    }
+};
+
+template<class Inputs, class Refs, size_t... I>
+constexpr auto __adv_tuple_cat([[maybe_unused]] Refs&& inputs, index_sequence<I...>) {
+    return tuple<typename __adv_cat_slot<I, Inputs>::type...>(__adv_cat_slot<I, Inputs>::read(inputs)...);
+}
+template<class... Ts>
+constexpr auto tuple_cat(Ts&&... inputs) {
+    using Indices = make_index_sequence<(0 + ... + tuple_size_v<remove_cvref_t<Ts>>)>;
+    return std::__adv_tuple_cat<tuple<Ts...>>(std::tie(inputs...), Indices{});
 }
 
 struct __adv_ignore {

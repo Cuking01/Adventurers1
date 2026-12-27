@@ -96,3 +96,11 @@ C++20 写法 `[...copy = values]` 为每一项产生独立的初始化捕获，`
 例如 `[](auto& x) -> decltype(auto) { return (x.count); }` 可以用来修改原字段。去掉 return 后的括号，返回类型将采用字段声明的类型。对未加括号的形参名，返回类型同样取其声明类型，在按值接收参数时需特别留意局部对象的生命期。
 
 样例位于 compiler/tests/corpus/decltype/trailing_exact.cpp、compiler/tests/corpus/decltype/placeholders.cpp 和 compiler/tests/corpus/decltype/result_ref.cpp。
+
+## 编译期函数指针
+
+无捕获 Lambda 可以初始化类型明确的 constexpr 函数指针。目标签名也可为泛型 Lambda 确定形参类型。普通无捕获 Lambda 还能用一元加号显式取得函数指针，例如 `constexpr auto twice = +[](int n) { return 2 * n; };`。带默认捕获标记的闭包即使恰好没有捕获字段，也不能这样转换。
+
+常量表中的指针通过函数符号保存，最终编号由链接和后端确定。推断函数指针的返回类型时，编译期求值器需要能从表达式确定类型。包含多条语句的函数体建议显式写出返回类型。
+
+样例位于 compiler/tests/corpus/constant_callbacks/lambda_pointer.cpp、lambda_table.cpp、lambda_reference.cpp 和 lambda_factory.cpp。

@@ -33,7 +33,65 @@ struct pair {
     using second_type = U;
     T first;
     U second;
+
+    constexpr pair() : first(), second() {}
+    constexpr pair(const pair&) = default;
+    constexpr pair(pair&&) = default;
+    constexpr pair(const T& a, const U& b) : first(a), second(b) {}
+    template<class A, class B>
+    constexpr pair(A&& a, B&& b)
+        : first(std::forward<A>(a)), second(std::forward<B>(b)) {}
+    template<class A, class B>
+    constexpr pair(const pair<A, B>& source) : first(source.first), second(source.second) {}
+    template<class A, class B>
+    constexpr pair(pair<A, B>&& source)
+        : first(std::forward<A>(source.first)), second(std::forward<B>(source.second)) {}
+
+    // Reference elements assign through the reference and never rebind it.
+    constexpr pair& operator=(const pair& source) {
+        first = source.first;
+        second = source.second;
+        return *this;
+    }
+    constexpr pair& operator=(pair&& source) {
+        first = std::forward<T>(source.first);
+        second = std::forward<U>(source.second);
+        return *this;
+    }
+    template<class A, class B>
+    constexpr pair& operator=(const pair<A, B>& source) {
+        first = source.first;
+        second = source.second;
+        return *this;
+    }
+    template<class A, class B>
+    constexpr pair& operator=(pair<A, B>&& source) {
+        first = std::forward<A>(source.first);
+        second = std::forward<B>(source.second);
+        return *this;
+    }
+    constexpr void swap(pair& other) {
+        std::swap(first, other.first);
+        std::swap(second, other.second);
+    }
+    constexpr bool operator==(const pair& other) const {
+        return first == other.first && second == other.second;
+    }
+    constexpr bool operator<(const pair& other) const {
+        if (first < other.first) return true;
+        if (other.first < first) return false;
+        return second < other.second;
+    }
+    constexpr bool operator!=(const pair& other) const { return !(*this == other); }
+    constexpr bool operator>(const pair& other) const { return other < *this; }
+    constexpr bool operator<=(const pair& other) const { return !(other < *this); }
+    constexpr bool operator>=(const pair& other) const { return !(*this < other); }
 };
+
+template<class T, class U>
+constexpr void swap(pair<T, U>& left, pair<T, U>& right) {
+    left.swap(right);
+}
 
 // <functional> specializes this rule for reference_wrapper. All ordinary
 // arguments decay into values, even when supplied as lvalues.

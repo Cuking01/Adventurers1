@@ -322,6 +322,7 @@ class Evaluator {
     Literal binary(const Token& at, Literal a, Literal b, bool execute);
     Argument operation(E e, Frame& frame, bool execute);
     std::optional<Literal> callback(E source, Frame& frame, Ty expected = nullptr);
+    Literal closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at);
     std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
     Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
     Argument probeValue(Ty result);
@@ -973,6 +974,8 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
     if (value.type()->tag != Tag::Record) return value;
     if (target) {
         auto type = target->reference() ? target->sub : target;
+        if (type->functionPointer() && unit.record(value.type()).lambda)
+            return {closurePointer(value.type(), type, frame, at)};
         if (type->object() || type->tag == Tag::Auto) return value;
     }
     Step step(*this, at);
@@ -1030,10 +1033,10 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
     if (type->tag != Tag::Record) fail(at, "unsupported constexpr copy type");
     auto& rec = unit.record(type);
     bool moving = expiring && !immutable;
-    if (!assign && rec.primary == "std::tuple" && rec.constructors) {
-        // tuple has a forwarding constructor in addition to its copy and
-        // move overloads. Only the selected defaulted overload can be folded
-        // to a memberwise transfer.
+    if (!assign && referenceElements(rec) && rec.constructors) {
+        // tuple and pair also have forwarding and converting constructors.
+        // Only a selected defaulted copy or move can be folded to a
+        // memberwise transfer.
         Place from{t.qualified(rec.type, immutable)};
         if (expiring) from.category = Category::xvalue;
         auto fn = &constructor(rec, at, {{{}, from}});
@@ -1042,7 +1045,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         if (!fn->flags.defaulted || fn->flags.deleted || fn->flags.access != Access::public_ ||
             fn->parameters.size() != 2 || !fn->parameters[1].type->reference() ||
             t.plain(fn->parameters[1].type->sub) != rec.type)
-            fail(at, "unsupported constexpr tuple copy or move");
+            fail(at, "unsupported constexpr tuple or pair copy or move");
         auto param = fn->parameters[1].type;
         immutable = readOnly(param->sub);
         expiring = param->tag == Tag::RReference;
@@ -1745,6 +1748,12 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
     auto slot = left.place;
+    // tuple and pair assign through reference elements. Run their actual
+    // operator=, keeping the checked trivial path for the empty tuple.
+    if (at.text == "=" && value.type()->tag == Tag::Record && left.type()->tag == Tag::Record &&
+        referenceElements(unit.record(left.type()))) {
+        if (auto result = overloaded(at, "=", left, {value}, frame, execute)) return *result;
+    }
     // Scalar assignment operators are ordinary member calls. A class
     // copy/move still goes through the checked special-member path below.
     if ((at.text != "=" || value.type()->tag != Tag::Record) &&
@@ -1777,6 +1786,26 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     auto after = cast(at, rhs, slot.type, &frame);
     cells[slot.first] = Cell::scalar(after);
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
+}
+
+Literal Evaluator::closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at) {
+    auto& rec = unit.record(closure);
+    if (!rec.fields.empty() || rec.lambda->captureDefault)
+        fail(at, "cannot convert a capturing lambda to a function pointer");
+    if (rec.lambda->generic && !target) fail(at, "generic lambda requires a target signature");
+    // Captureless call operators already have no receiver. Reuse the
+    // ordinary symbolic function identity and the target's exact signature.
+    Expr source{Form::name, at};
+    source.token.text = rec.type->name + "::operator()";
+    std::vector<Function*> candidates;
+    if (!rec.lambda->generic) candidates.push_back(&ordinaryClosureCall(unit, rec, at));
+    return selectCallback(unit, &source, target ? target->sub : nullptr, std::move(candidates), frame.active,
+                          frame.context(), [&](Function& fn) {
+                              Parser::completeBody(unit, fn);
+                              auto result = probeResult(fn);
+                              if (result->undeduced()) fail(at, "cannot deduce constexpr lambda return type");
+                              return result;
+                          });
 }
 
 std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) {
@@ -1917,6 +1946,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     };
     if (e->form != Form::binary) {
         if (auto result = overloaded(at, op, first, {}, frame, execute)) return *result;
+        if (op == "+" && first.type()->tag == Tag::Record && unit.record(first.type()).lambda)
+            return {closurePointer(first.type(), nullptr, frame, at)};
         if (op == "!") return {{t.boolean, !boolean(first)}};
         if (op == "&") {
             if (!first.lvalue()) fail(at, "address of a temporary in constant expression");

@@ -96,6 +96,53 @@ template<class T, class... U>
 array(T, U...) -> array<T, __adv_array_length<T, U...>::value>;
 
 template<class T, size_t N>
+constexpr void swap(array<T, N>& left, array<T, N>& right) {
+    left.swap(right);
+}
+
+template<class T, size_t N>
+constexpr bool operator==(const array<T, N>& a, const array<T, N>& b) {
+    for (size_t i = 0; i < N; ++i)
+        if (!(a[i] == b[i])) return false;
+    return true;
+}
+template<class T, size_t N>
+constexpr bool operator<(const array<T, N>& a, const array<T, N>& b) {
+    for (size_t i = 0; i < N; ++i) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return false;
+}
+template<class T, size_t N>
+constexpr bool operator!=(const array<T, N>& a, const array<T, N>& b) { return !(a == b); }
+template<class T, size_t N>
+constexpr bool operator>(const array<T, N>& a, const array<T, N>& b) { return b < a; }
+template<class T, size_t N>
+constexpr bool operator<=(const array<T, N>& a, const array<T, N>& b) { return !(b < a); }
+template<class T, size_t N>
+constexpr bool operator>=(const array<T, N>& a, const array<T, N>& b) { return !(a < b); }
+
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __adv_to_array(T (&source)[N], index_sequence<I...>) {
+    return {{source[I]...}};
+}
+template<class T, size_t N, size_t... I>
+constexpr array<remove_cv_t<T>, N> __adv_to_array(T (&&source)[N], index_sequence<I...>) {
+    return {{std::move(source[I])...}};
+}
+template<class T, size_t N>
+constexpr array<remove_cv_t<T>, N> to_array(T (&source)[N]) {
+    static_assert(!is_array_v<T>, "to_array requires a one-dimensional array");
+    return std::__adv_to_array(source, make_index_sequence<N>{});
+}
+template<class T, size_t N>
+constexpr array<remove_cv_t<T>, N> to_array(T (&&source)[N]) {
+    static_assert(!is_array_v<T>, "to_array requires a one-dimensional array");
+    return std::__adv_to_array(std::move(source), make_index_sequence<N>{});
+}
+
+template<class T, size_t N>
 struct tuple_size<array<T, N>> : integral_constant<size_t, N> {};
 template<size_t I, class T, size_t N>
 struct tuple_element<I, array<T, N>> {
