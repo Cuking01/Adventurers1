@@ -159,9 +159,13 @@ E Parser::primary() {
     if (startsType(0, TypeUse::expression)) {
         auto type = specifier();
         if (type->tag == Tag::Record && eat("::")) {
+            eat("template");
             auto member = qualifiedName();
             member.text = resolveName(type->name + "::" + member.text);
-            return unit.make(Form::name, member);
+            auto value = unit.make(Form::name, member);
+            if (at("<") && unit.functionTemplates.contains(member.text))
+                value->arguments = templateArguments();
+            return value;
         }
         if (type->undeduced() || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
@@ -175,7 +179,8 @@ E Parser::primary() {
     if (at("this")) return unit.make(Form::name, take());
     if (token.kind == TokenKind::identifier || at("::")) {
         auto value = unit.make(Form::name, referenceName());
-        if (at("<") && unit.functionTemplates.contains(value->token.text))
+        if (at("<") && (unit.functionTemplates.contains(value->token.text) ||
+                        (unit.memberTemplateNames.contains(value->token.text) && memberArguments())))
             value->arguments = templateArguments();
         else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
             auto& pattern = unit.variableTemplates.at(value->token.text);
@@ -185,6 +190,25 @@ E Parser::primary() {
         return value;
     }
     fail(token, "expected an expression, got '" + token.text + "'");
+}
+
+// The receiver may not have a concrete type until generation. Avoid
+// treating ordinary comparisons on a data member as a template argument list.
+bool Parser::memberArguments() {
+    if (!at("<")) return false;
+    int level = 1;
+    for (std::size_t i = 1; peek(i).kind != TokenKind::end; ++i) {
+        auto& op = peek(i).text;
+        if (op == ";" || op == "}") break;
+        if (op == "<")
+            ++level;
+        else if (op == ">")
+            --level;
+        else if (op == ">>")
+            level -= 2;
+        if (level <= 0) return level == 0 && peek(i + 1).text == "(";
+    }
+    return false;
 }
 
 E Parser::postfix(E value) {
@@ -204,8 +228,11 @@ E Parser::postfix(E value) {
             value = unit.make(Form::member, op, {value});
             if (eat("~"))
                 value->member = "~" + identifier().text;
-            else
+            else {
+                bool dependent = eat("template");
                 value->member = qualifiedName().text;
+                if (dependent || memberArguments()) value->arguments = templateArguments();
+            }
         } else if (at("++") || at("--")) {
             value = unit.make(Form::postfix, take(), {value});
         } else

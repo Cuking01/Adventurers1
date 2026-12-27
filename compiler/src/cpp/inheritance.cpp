@@ -190,7 +190,7 @@ std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, boo
         return combine(*parent, *found);
     }
     const auto full = type->name + "::" + name;
-    if (method ? tx.functions.contains(full)
+    if (method ? (tx.functions.contains(full) || unit.functionTemplates.contains(full))
                : (tx.globals.contains(full) ||
                   std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })))
         return Base{rec.type, 0, Access::public_};

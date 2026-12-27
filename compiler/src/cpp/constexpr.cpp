@@ -105,6 +105,8 @@ class Evaluator {
     Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
     Literal modify(E e, Frame& frame);
     Literal call(E e, Frame& frame, bool execute);
+    void specializations(std::vector<Function*>& candidates, Token name, const std::vector<Argument>& args,
+                         const std::vector<TemplateArgument>& explicitArgs = {});
     const Function& select(E callee, const std::vector<Argument>& args, Place self);
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
@@ -281,6 +283,9 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
         std::vector<Function*> candidates;
         for (auto fn : record.methods)
             if (fn->special == Special::constructor && fn->method()) candidates.push_back(fn);
+        auto constructor = at;
+        constructor.text = record.type->name + "::" + record.name.text;
+        specializations(candidates, constructor, args);
         ctor = &choose(at, candidates, args, child.self);
         if (ctor->flags.explicit_ && init && init->copyList)
             fail(at, "explicit constructor in copy-list initialization");
@@ -487,6 +492,17 @@ Literal Evaluator::modify(E e, Frame& frame) {
     return e->form == Form::postfix ? before : after;
 }
 
+void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
+                                const std::vector<Argument>& args,
+                                const std::vector<TemplateArgument>& explicitArgs) {
+    if (!unit.functionTemplates.contains(name.text)) return;
+    std::vector<std::pair<Ty, bool>> actual;
+    for (auto& a : args)
+        actual.emplace_back(a.type(), a.place.type != nullptr);
+    auto instances = Parser::specialize(unit, name, explicitArgs, actual);
+    candidates.insert(candidates.end(), instances.begin(), instances.end());
+}
+
 // Resolve the same overloads as the generator, then check whether the selected
 // definition is constexpr. Template arguments and deduction share Parser's cache.
 const Function& Evaluator::select(E callee, const std::vector<Argument>& args, Place self) {
@@ -495,8 +511,12 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
     if (self.type) {
         auto method = callee->form == Form::member ? callee->member : name.text;
         auto qualified = self.type->name + "::" + method;
-        for (auto fn : unit.record(self.type).methods)
-            if (fn->special == Special::ordinary && fn->name.text == qualified) candidates.push_back(fn);
+        if (callee->arguments.empty())
+            for (auto fn : unit.record(self.type).methods)
+                if (fn->special == Special::ordinary && fn->name.text == qualified) candidates.push_back(fn);
+        auto target = name;
+        target.text = qualified;
+        specializations(candidates, target, args, callee->arguments);
         if (!candidates.empty() || callee->form == Form::member) {
             auto at = name;
             at.text = method;
@@ -522,14 +542,7 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
                 *prior = &fn;
         }
     }
-    if (unit.functionTemplates.contains(name.text)) {
-        std::vector<std::pair<Ty, bool>> actual;
-        for (auto& a : args)
-            actual.emplace_back(a.type(), a.place.type != nullptr);
-        auto instances = Parser::specialize(unit, name, callee->arguments, actual);
-        candidates.insert(candidates.end(), instances.begin(), instances.end());
-    }
-
+    specializations(candidates, name, args, callee->arguments);
     return choose(name, candidates, args, {});
 }
 

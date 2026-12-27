@@ -204,7 +204,13 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         if (!rec.constructors) fail(at, "no converting constructor for '" + describe(type) + "'");
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
-        direct(name, {{t.pointer(rec.type), dest}, v});
+        std::vector<Value> args{{t.pointer(rec.type), dest}, v};
+        auto choices = unit.functionTemplates.contains(name.text)
+                           ? specialize(name, std::span(args).subspan(1))
+                           : tx.functions.at(name.text);
+        auto ctor = select(name, args, choices);
+        if (ctor.syntax->flags.explicit_) fail(at, "explicit constructor in copy initialization");
+        invokeSelected(ctor, name, std::move(args), {}, false);
         return;
     }
     const std::vector<E> empty;
@@ -216,8 +222,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
-        std::vector<Value> args{{t.pointer(rec.type), dest}};
-        if (init && init->token.text == "{") {
+        if (init && init->token.text == "{" && tx.functions.contains(name.text)) {
             bool hasDefault = false;
             Ty preferred = nullptr;
             for (auto& target : tx.functions.at(name.text)) {
@@ -227,12 +232,13 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
                     preferred = p[1].type;
             }
             if (preferred && !(values.empty() && hasDefault)) {
+                std::vector<Value> args{{t.pointer(rec.type), dest}};
                 args.push_back(argument(init, preferred));
                 direct(name, std::move(args));
                 return;
             }
         }
-        callSet(name, tx.functions.at(name.text), values, std::move(args));
+        callNamed(name, values, {rec.type, dest, true});
         return;
     }
     std::size_t i = 0;

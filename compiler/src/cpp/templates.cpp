@@ -90,12 +90,14 @@ void Parser::valueTemplate(Pattern decl, std::size_t first) {
 
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
-void Parser::templateDeclaration() {
+void Parser::templateDeclaration(Record* owner, Access visibility) {
     auto start = expect("template");
     expect("<");
     Pattern decl;
     decl.context = names;
     decl.space = space;
+    decl.owner = owner ? owner->type : nullptr;
+    decl.access = visibility;
     bool special = at(">");
     if (!special) do {
             Ty type = nullptr;
@@ -131,6 +133,7 @@ void Parser::templateDeclaration() {
     closeAngle();
     auto first = pos;
     if (eat("using")) {
+        if (owner) fail(start, "member alias templates are not supported yet");
         if (special) fail(start, "cannot specialize an alias template");
         decl.alias = true;
         decl.name = identifier();
@@ -141,6 +144,7 @@ void Parser::templateDeclaration() {
     std::size_t body = 0;
     decl.record = at("struct") || at("class");
     if (decl.record) {
+        if (owner) fail(start, "nested class templates are not supported yet");
         take();
         decl.name = identifier();
         if (special) {
@@ -158,6 +162,7 @@ void Parser::templateDeclaration() {
         if (special) fail(start, "expected an explicit class specialization");
         while (!at("(")) {
             if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
+                if (owner) fail(start, "static data member templates are not supported yet");
                 decl.name = tokens[pos - 1];
                 return valueTemplate(std::move(decl), first);
             }
@@ -177,7 +182,15 @@ void Parser::templateDeclaration() {
         if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
             fail(start, "expected a function template name");
         decl.name = tokens[pos - 1];
-        take();
+        if (decl.name.text == "operator") {
+            --pos;
+            decl.name = operatorName();
+        }
+        if (owner) {
+            if (decl.name.text == owner->name.text) owner->constructors = true;
+            unit.memberTemplateNames.insert(decl.name.text);
+        }
+        expect("(");
         if (!eat(")")) {
             do {
                 int nesting = 0;
@@ -196,6 +209,22 @@ void Parser::templateDeclaration() {
                 if (!defaulted) decl.required = decl.formals.size();
             } while (eat(","));
             expect(")");
+        }
+        // A constructor's braced member initializers precede the body.
+        if (owner && decl.name.text == owner->name.text) {
+            eat("noexcept");
+            if (eat(":")) do {
+                    qualifiedName();
+                    if (!at("(") && !at("{")) fail(peek(), "expected member initializer");
+                    auto open = take().text;
+                    auto close = open == "(" ? ")" : "}";
+                    unsigned depth = 1;
+                    while (depth) {
+                        auto item = take();
+                        if (item.text == open) ++depth;
+                        if (item.text == close) --depth;
+                    }
+                } while (eat(","));
         }
         while (!at("{")) {
             if (at(";")) fail(start, "template function requires a definition");
@@ -217,8 +246,8 @@ void Parser::templateDeclaration() {
     } else
         decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     decl.tokens.push_back(eof(start));
-    auto key = decl.name.text = space + decl.name.text;
-    unit.names.insert(key);
+    auto key = decl.name.text = (owner ? owner->type->name + "::" : space) + decl.name.text;
+    if (!owner) unit.names.insert(key);
     if (body) {
         auto found = unit.classTemplates.find(key);
         if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
@@ -328,6 +357,8 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     }
     if (decl.alias)
         result.type = parser.typeId();
+    else if (decl.owner)
+        parser.member(unit.record(decl.owner), decl.access);
     else
         parser.global();
     if (!parser.end()) fail(parser.peek(), "unexpected tokens in template definition");

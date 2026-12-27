@@ -83,6 +83,10 @@ void Parser::record(Ty enclosing) {
             unit.assertions.push_back(check);
             continue;
         }
+        if (at("template")) {
+            templateDeclaration(&owner, visibility);
+            continue;
+        }
         if (at("friend")) {
             friendDeclaration(owner);
             continue;
@@ -261,7 +265,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (pos != std::string::npos) unit.adlNames.insert(d.name.text.substr(pos + 2));
     }
     Function* prior = nullptr;
-    if (owner && owner->size) {
+    if (owner && owner->size && !instance) {
         if (spec.internal || spec.virtual_ || spec.explicit_) fail(d.name, "invalid out-of-class specifier");
         auto full = owner->type->name + "::" + d.name.text;
         for (auto fn : owner->methods) {
@@ -289,7 +293,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             d.parameters.insert(d.parameters.begin(),
                                 {self, types.pointer(types.qualified(owner->type, isConst))});
         }
-        d.name.text = owner->type->name + "::" + d.name.text;
+        d.name.text = instance ? instance->name : owner->type->name + "::" + d.name.text;
         while (at("override") || at("final")) {
             if (take().text == "override")
                 spec.override_ = true;
@@ -298,7 +302,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         }
     }
     if ((spec.virtual_ || spec.override_ || spec.final_) &&
-        (!owner || spec.internal || special == Special::constructor))
+        (!owner || instance || spec.internal || special == Special::constructor))
         fail(d.name, "invalid virtual specifier");
     if (prior) {
         // Keep the original declaration in place. Virtual tables and
@@ -319,12 +323,11 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         prior = &unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
                                              std::move(d.parameters), nullptr, spec,
                                              owner ? owner->type : nullptr, special);
-        if (owner)
-            owner->methods.push_back(prior);
-        else if (instance) {
+        if (instance) {
             instance->function = prior;
             prior->templateInstance = true;
-        }
+        } else if (owner)
+            owner->methods.push_back(prior);
     }
     auto& fn = *prior;
     if (eat("=")) {

@@ -311,6 +311,8 @@ struct Pattern {
     bool record = false;
     bool alias = false;
     std::deque<Pattern> partials;
+    Ty owner{};
+    Access access = Access::public_;
 };
 
 struct ConstantObject {
@@ -332,6 +334,7 @@ struct Unit {
     std::map<std::string, Pattern> classTemplates;
     std::map<std::string, Pattern> variableTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
+    std::set<std::string> memberTemplateNames;
     std::size_t instanceCount{}, templateDepth{}, uniqueName{};
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }

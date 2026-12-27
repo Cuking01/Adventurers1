@@ -193,6 +193,11 @@ class Generator {
     E functionName(E expr) const;
     Value contextual(E expr, Ty expected);
     Value argument(E expr, Ty param);
+    std::vector<Callable> specialize(const Token& name, std::span<const Value> args,
+                                     const std::vector<TemplateArgument>& explicitArgs = {});
+    Value callNamed(const Token& name, std::span<const E> expressions, Value receiver = {},
+                    Value destination = {}, bool dispatch = false,
+                    const std::vector<TemplateArgument>& explicitArgs = {});
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
                   std::vector<Value> prefix, Value destination = {}, bool dispatch = false);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);

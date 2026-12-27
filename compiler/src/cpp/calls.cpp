@@ -161,6 +161,39 @@ void Generator::arguments(std::vector<Value>& values, std::span<const E> express
     }
 }
 
+std::vector<Callable> Generator::specialize(const Token& name, std::span<const Value> args,
+                                            const std::vector<TemplateArgument>& explicitArgs) {
+    std::vector<std::pair<Ty, bool>> types;
+    for (auto v : args)
+        types.emplace_back(v.type, v.lvalue());
+    auto instances = Parser::specialize(unit, name, explicitArgs, types);
+    tx.synchronize();
+    std::vector<Callable> candidates;
+    if (explicitArgs.empty() && tx.functions.contains(name.text)) candidates = tx.functions.at(name.text);
+    for (auto fn : instances)
+        candidates.push_back(tx.functions.at(fn->name.text).front());
+    return candidates;
+}
+
+Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
+                           Value destination, bool dispatch,
+                           const std::vector<TemplateArgument>& explicitArgs) {
+    std::vector<Callable> specialized;
+    if (unit.functionTemplates.contains(name.text)) {
+        std::vector<Value> shapes;
+        for (auto expr : expressions)
+            shapes.push_back(expr->form == Form::list ? Value{deduceList(expr)} : inspect(expr));
+        specialized = specialize(name, shapes, explicitArgs);
+        if (specialized.empty()) fail(name, "no matching function for '" + name.text + "'");
+    } else if (!explicitArgs.empty())
+        fail(name, "expected a member template");
+    const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
+    std::vector<Value> prefix;
+    if (receiver.type && choices.front().syntax->method())
+        prefix.push_back({t.pointer(receiver.type), receiver.id});
+    return callSet(name, choices, expressions, std::move(prefix), destination, dispatch);
+}
+
 // Determine the signature without emitting effects. A by-value argument must
 // be read or constructed before any later argument gets to change its source.
 Value Generator::callSet(const Token& name, const std::vector<Callable>& choices,
@@ -238,6 +271,13 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
     bool dispatch = name.text.find("::") == std::string::npos;
     base = resolve(base, name, true);
     name.text = base.type->name + "::" + name.text;
+    if (unit.functionTemplates.contains(name.text)) {
+        auto choices = specialize(name, args);
+        if (choices.empty()) fail(name, "no matching member function");
+        if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
+        auto selected = select(name, args, choices);
+        return invokeSelected(selected, name, std::move(args), destination, dispatch);
+    }
     const auto& choices = tx.functions.at(name.text);
     if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
     return direct(name, std::move(args), destination, dispatch);
@@ -293,27 +333,6 @@ Value Generator::call(E e, Value destination) {
         auto value = evaluateConstant(unit, e, staticContext, active);
         return {value.type, constant(value.bits, value.type)};
     }
-    if (named && unit.functionTemplates.contains(name.text)) {
-        std::vector<Value> args;
-        std::vector<std::pair<Ty, bool>> types;
-        for (std::size_t i = 1; i < e->args.size(); ++i) {
-            auto element = e->args[i];
-            auto v = element->form == Form::list ? Value{deduceList(element)} : inspect(element);
-            args.push_back(v);
-            types.emplace_back(v.type, v.lvalue());
-        }
-        auto instances = Parser::specialize(unit, name, callee->arguments, types);
-        tx.synchronize();
-        std::vector<Callable> candidates;
-        if (callee->arguments.empty() && tx.functions.contains(name.text))
-            candidates = tx.functions.at(name.text);
-        for (auto fn : instances)
-            candidates.push_back(tx.functions.at(fn->name.text).front());
-        auto target = select(name, args, candidates);
-        args.clear();
-        arguments(args, std::span(e->args).subspan(1), target.syntax->type);
-        return invokeSelected(target, name, std::move(args), destination, false);
-    }
     if (named && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = eval(e->args[1]);
@@ -358,6 +377,8 @@ Value Generator::call(E e, Value destination) {
     } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
         name.text = active->owner->name + "::" + name.text;
     }
+    if (named && !base.type && unit.functionTemplates.contains(name.text))
+        return callNamed(name, std::span(e->args).subspan(1), {}, destination, false, callee->arguments);
     if (named && !base.type && unit.adlNames.contains(name.text) && !tx.globals.contains(name.text)) {
         auto expressions = std::span(e->args).subspan(1);
         std::vector<Ty> types;
@@ -399,10 +420,8 @@ Value Generator::call(E e, Value destination) {
     if (base.type) {
         base = resolve(base, name, true);
         name.text = base.type->name + "::" + name.text;
-        if (tx.functions.at(name.text).front().syntax->method())
-            args.push_back({t.pointer(base.type), base.id});
     }
-    return callSet(name, tx.functions.at(name.text), expressions, std::move(args), destination, dispatch);
+    return callNamed(name, expressions, base, destination, dispatch, callee->arguments);
 }
 
 ir::Function Generator::body(Function& fun) {
