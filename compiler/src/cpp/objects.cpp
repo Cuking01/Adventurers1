@@ -201,9 +201,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
                 return;
             }
         }
-        for (auto arg : values)
-            args.push_back(eval(arg));
-        direct(name, std::move(args));
+        callSet(name, tx.functions.at(name.text), values, std::move(args));
         return;
     }
     std::size_t i = 0;

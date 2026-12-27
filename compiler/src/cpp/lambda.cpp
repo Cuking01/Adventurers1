@@ -193,7 +193,7 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
     }
     for (std::size_t i = 0; i < args.size(); ++i) {
         auto param = lambda.parameters[i];
-        param.type = parameterType(t, param.type, args[i].type, args[i].place, at);
+        param.type = parameterType(t, param.type, args[i].type, args[i].lvalue(), at);
         signature.push_back(t.plain(param.type));
         params.push_back(param);
     }
@@ -216,9 +216,11 @@ Value Generator::callClosure(Value closure, E call, Value destination) {
         fail(call->token, "mutable lambda requires a non-const closure");
     std::vector<Value> args;
     for (std::size_t i = 1; i < call->args.size(); ++i)
-        args.push_back(eval(call->args[i]));
+        args.push_back(inspect(call->args[i]));
     auto target = closureFunction(rec, args, call->token);
-    if (target.syntax->method()) args.insert(args.begin(), {t.pointer(closure.type), closure.id});
+    args.clear();
+    if (target.syntax->method()) args.push_back({t.pointer(closure.type), closure.id});
+    arguments(args, std::span(call->args).subspan(1), target.syntax->type);
     return invokeSelected(target, call->token, std::move(args), destination, false);
 }
 

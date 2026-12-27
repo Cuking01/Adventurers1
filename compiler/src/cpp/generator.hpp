@@ -1,6 +1,8 @@
 #pragma once
 #include "numeric.hpp"
 
+#include <span>
+
 namespace advcc::cpp {
 
 struct Callable {
@@ -46,6 +48,7 @@ struct Value {
     bool place = false;
     bool expiring = false;
     Ty declared{};
+    bool nullConstant = false; // retained for overload resolution in unevaluated operands
     bool lvalue() const { return place && !expiring; }
 };
 
@@ -153,6 +156,9 @@ class Generator {
     Ty deduceList(E expr);
     void list(Id dest, const Record& rec, E init, const Token& at);
     Value argument(E expr, Ty param);
+    Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
+                  std::vector<Value> prefix, Value destination = {}, bool dispatch = false);
+    void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});

@@ -38,6 +38,66 @@ void reject(std::string source, std::string_view expected) {
     throw std::runtime_error("expected a diagnostic: " + std::string(expected));
 }
 
+// These examples rely on the dialect's sequencing rules. ISO C++ permits
+// other argument orders, so native compilers are not a reference for them.
+void sequencing() {
+    check(R"cpp(
+        int trace;
+        int take(int value) { trace = trace * 10 + value; return value; }
+        int combine(int a, int b, int c) { return a + 2 * b + 3 * c; }
+        int main() { int z = combine(take(1), take(2), take(3)); return 100 * trace + z; }
+    )cpp",
+          12314);
+    check(R"cpp(
+        int read(int a, int b) { return a * 10 + b; }
+        int read(double a, double b) { return -1; }
+        template<class T> int both(T a, T b) { return a * 10 + b; }
+        int main() {
+            int x = 2;
+            int a = read(x, ++x);
+            int b = both(x, ++x);
+            auto pair = [](auto a, auto b) { return a * 10 + b; };
+            int c = pair(x, ++x);
+            return a * 10000 + b * 100 + c;
+        }
+    )cpp",
+          233445);
+    check(R"cpp(
+        int trace;
+        struct Counter {
+            int n;
+            Counter(int value) : n(value) {}
+            Counter(const Counter& x) : n(x.n) { trace = trace * 10 + n; }
+        };
+        int bump(Counter& c) { trace = trace * 10 + 8; return ++c.n; }
+        int pack(Counter a, int b) { return 10 * a.n + b; }
+        int main() {
+            Counter x(5);
+            int y = pack(x, bump(x));
+            return trace * 100 + y;
+        }
+    )cpp",
+          5856);
+    check(R"cpp(
+        struct Pair {
+            int n;
+            Pair(int x, int y) : n(x * 10 + y) {}
+        };
+        int main() {
+            int x = 4;
+            Pair a{x, ++x};
+            Pair b(x, ++x);
+            return a.n * 100 + b.n;
+        }
+    )cpp",
+          4556);
+    check(R"cpp(
+        int sample(const int& x, int y) { return x * 10 + y; }
+        int main() { int x = 1; return sample(x, ++x); }
+    )cpp",
+          22);
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -94,6 +154,7 @@ void stateful(unsigned level) {
 } // namespace
 
 int main() {
+    sequencing();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);
@@ -107,7 +168,8 @@ int main() {
                 && name[2] == 0 && name[3] == 0x1f9ca && name[4] == 0
                 && p[0] == '寒' && p[1] == '\\' && p[2] == 'n' && p[3] == 'a';
         }
-    )cpp", 1);
+    )cpp",
+          1);
     check("int main(){int i=0; return i++ * 10 + ++i;}", 2);
     check("int main(){int x=1; if (0 && 3 / 0) return 1; return x ? 42 : 1/0;}", 42);
     check("int main(){double x=-0.0; return !x + (0.0/0.0 != x) * 2 + (1.0/x < 0);}", 4);

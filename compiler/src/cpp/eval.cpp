@@ -191,6 +191,8 @@ Value Generator::inspect(E e) {
     auto first = f.addBlock();
     block = first;
     auto type = eval(e);
+    type.nullConstant = !type.place && type.type->integral() && type.id != none &&
+                        f.nodes[type.id].kind == ir::Kind::constant && !f.nodes[type.id].data;
     type.id = none;
     f.nodes.resize(nodes);
     listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
