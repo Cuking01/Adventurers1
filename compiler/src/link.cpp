@@ -153,7 +153,8 @@ struct Layout {
 
     void bind(const Symbol& local, const Layout& provider, const Symbol& remote) {
         if (local.kind != remote.kind || local.cells != remote.cells || local.type != remote.type)
-            fail("incompatible import '" + local.name + "'");
+            fail("incompatible import '" + local.name + "' from '" + provider.source.name + "." +
+                 remote.name + "'");
         if (local.kind == SymbolKind::function) {
             const auto& a = source.object->module.functions[local.index];
             const auto& b = provider.source.object->module.functions[remote.index];

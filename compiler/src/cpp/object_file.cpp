@@ -12,7 +12,32 @@ class InterfaceType {
     Unit& unit;
     const Token& site;
     std::map<Ty, std::size_t> records;
-    std::string key = "cpp1:";
+    std::map<Ty, std::size_t> enums;
+    std::string key = "cpp2:";
+
+    void access(Access level) {
+        key += level == Access::public_ ? '+' : level == Access::protected_ ? '#' : '-';
+    }
+
+    void enumeration(Ty type) {
+        type = unit.types.plain(type);
+        if (type->name.starts_with("$enum") || type->name.contains("::$enum"))
+            fail(site, "module interface requires a named, non-local enumeration");
+        const auto [it, first] = enums.emplace(type, enums.size());
+        key += "enum#" + std::to_string(it->second);
+        if (!first) return;
+        key += "{" + type->name;
+        if (type->count) key += '!';
+        if (unit.fixedEnums.contains(type)) key += ':';
+        append(type->sub);
+        // The same word must denote the same action in every instance.
+        // Compare evaluated values, independent of how they were spelled.
+        for (const auto& item : unit.enumerators.at(type->name)) {
+            auto bits = unit.constants.at(type->name + "::" + item).bits;
+            key += ";" + item + "=" + std::to_string(bits);
+        }
+        key += '}';
+    }
 
     void record(Ty type) {
         const auto& r = unit.record(type);
@@ -36,11 +61,12 @@ class InterfaceType {
         // via distinct paths. Member pointer receivers rely on this layout.
         for (const auto& base : r.bases) {
             key += "^" + std::to_string(base.offset);
-            key += base.access == Access::public_ ? '+' : base.access == Access::protected_ ? '#' : '-';
+            access(base.access);
             append(base.type);
         }
         for (auto& field : r.fields) {
             key += ";" + field.var.name.text + "@" + std::to_string(field.offset);
+            access(field.var.flags.access);
             if (field.var.flags.mutable_) key += "m";
             append(field.var.type);
         }
@@ -77,8 +103,7 @@ class InterfaceType {
             record(type);
             break;
         case Tag::Enum:
-            key += "enum " + type->name + (type->count ? "!" : "");
-            append(type->sub);
+            enumeration(type);
             break;
         case Tag::Auto:
         case Tag::Query:

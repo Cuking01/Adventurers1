@@ -352,6 +352,19 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
         if combined.read_bytes() != prior:
             raise RuntimeError("failed link clobbered the previous image")
 
+    # A stale action ID must be caught even when both sides return a word.
+    plan.write_text("module team act.cpp decide\nmodule hero skill.cpp pick\n"
+                    "bind team.offer hero.pick\nentry team.decide\n", encoding="utf-8")
+    (team / "act.cpp").write_text("enum class Act {wait, cast}; extern Act offer();\n"
+                                  "int decide(){return offer()==Act::cast ? 42 : 0;}\n")
+    (team / "skill.cpp").write_text("enum class Act {wait, cast=2}; Act pick(){return Act::cast;}\n")
+    run(plan, "-o", combined, fails=True, contains="incompatible import 'offer' from 'hero.pick'")
+    if combined.read_bytes() != prior:
+        raise RuntimeError("incompatible module replaced the previous image")
+    (team / "skill.cpp").write_text("enum class Act {wait, cast=1}; Act pick(){return Act::cast;}\n")
+    output("42\n", "--run", plan, "-o", combined)
+    output("42\n", "--run", combined)
+
     # Never clobber a non-image file, even if it has an image extension.
     not_image = root / "bad.advm"
     not_image.write_text("not an image")

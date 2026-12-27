@@ -20,8 +20,8 @@ template <class F> void rejects(F action, std::string_view message = {}) {
     } catch (const Error& error) {
         if (std::string_view(error.what()).find(message) != std::string_view::npos) return;
         throw;
-    } catch (const std::invalid_argument&) {
-        if (message.empty()) return;
+    } catch (const std::invalid_argument& error) {
+        if (std::string_view(error.what()).find(message) != std::string_view::npos) return;
         throw;
     }
     throw std::runtime_error("accepted invalid module");
@@ -65,17 +65,26 @@ void interfaces() {
     rejects([] { compile({"closed.cpp", "extern int x;int main(){return x;}"}); }, "external storage");
 
     rejects([] { object("struct A{A(){}}; struct B:A{}; B x;", {"x"}); }, "data record");
+    rejects([] { object("enum {Wait,Cast}; decltype(Wait) f;", {"f"}); }, "named, non-local enumeration");
     // IR word types alone are insufficient to describe these interfaces.
     auto mismatch = [](std::string producer, std::string consumer) {
         auto a = object(producer, {"f"});
         auto b = object(consumer + " int run(){return 0;}", {"run"});
         std::array plan{LinkInstance{"a", &a}, LinkInstance{"b", &b, {{"g", {"a", "f"}}}}};
-        rejects([&] { link(plan, {"b", "run"}); });
+        rejects([&] { link(plan, {"b", "run"}); }, "incompatible import 'g' from 'a.f'");
     };
     mismatch("int f(int n){return n;}", "extern bool g(int);");
     mismatch("int f(int* p){return *p;}", "extern int g(const int*);");
     mismatch("int f(int& p){return p;}", "extern int g(int*);");
     mismatch("struct Bid{int score,slot;}; Bid f;", "struct Bid{int slot,score;}; extern Bid g;");
+    mismatch("struct Bid{int score;}; Bid f;", "struct Bid{private: int score;}; extern Bid g;");
+    mismatch("enum class Act{wait,cast}; Act f;", "enum class Act{wait,cast=2}; extern Act g;");
+    mismatch("enum class Act{wait,cast}; Act f;", "enum class Act{wait,hit}; extern Act g;");
+    mismatch("enum Act{wait,cast}; Act f;", "enum Act:int{wait,cast}; extern Act g;");
+    mismatch("enum class Act{wait,cast}; struct Bid{Act a;}; Bid f;",
+             "enum class Act{cast,wait}; struct Bid{Act a;}; extern Bid g;");
+    mismatch("enum class Act{wait,cast}; Act f(int){return Act::cast;}",
+             "enum class Act{wait,cast,hit}; extern Act g(int);");
     mismatch("int f[2][3];", "extern int g[3][2];");
     // Neither the template argument nor its instance ordering is a VM
     // value. Preserve the qualified template identity in the module key.
@@ -95,6 +104,31 @@ void interfaces() {
     mismatch(bases + "struct P:A{}; P f;", bases + "struct P:private A{}; extern P g;");
     mismatch(bases + "struct P:A,B{}; int(P::*f)()const;",
              bases + "struct P:B,A{}; extern int(P::*g)()const;");
+}
+
+void sharedEnums() {
+    auto policy = object(R"(
+        enum class Act {none = -1, hit, cast = 1 + 2, ult = cast};
+        struct Bid {Act first, second;};
+        Bid propose() {return {Act::none, Act::cast};}
+    )",
+                         {"propose"});
+    auto team = object(R"(
+        enum class Act : int {none = -1, hit = 0, cast = 3, ult = 3};
+        struct Bid {Act first, second;};
+        extern Bid offer();
+        int decide() {
+            Bid b = offer();
+            return b.first == Act::none && b.second == Act::ult ? 11 : 0;
+        }
+    )",
+                       {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"offer", {"hero", "propose"}}}},
+                    LinkInstance{"hero", &policy}};
+    for (unsigned level : {0u, 1u, 2u}) {
+        Instance state(buildImage(link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(state.initialize() && state.run({}) && state.result() == 11);
+    }
 }
 
 const std::string contract = "struct Bid { int slot; int score; };\n";
@@ -816,6 +850,7 @@ void initializationPhases() {
 
 int main() {
     interfaces();
+    sharedEnums();
     headerDeclarations();
     staticBindings();
     initializationPhases();
