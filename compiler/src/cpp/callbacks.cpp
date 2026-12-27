@@ -25,6 +25,7 @@ Value Generator::contextual(E expr, Ty expected) {
     if (expected->reference() && expr->form == Form::unary) return eval(expr);
     E source = functionName(expr);
     if (!source) return eval(expr);
+    resolveTemplate(source);
     auto& at = source->token;
     auto signature = expected->sub;
     std::vector<Callable> group;

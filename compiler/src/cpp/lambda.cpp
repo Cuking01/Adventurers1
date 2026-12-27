@@ -43,8 +43,9 @@ E Parser::lambda() {
         expect("]");
     }
     Scope scope(*this);
+    names.back().closureBoundary = true;
     for (auto& capture : lambda.captures)
-        names.back().locals.insert(capture.name.text);
+        names.back().locals.emplace(capture.name.text, nullptr);
     if (genericLambda()) {
         lambdaTemplate(lambda);
         return result;
@@ -52,8 +53,8 @@ E Parser::lambda() {
     if (eat("(")) lambda.parameters = parameters();
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& param : lambda.parameters)
-        if (!param.name.text.empty() &&
-            (captured.contains(param.name.text) || !names.back().locals.insert(param.name.text).second))
+        if (!param.name.text.empty() && (captured.contains(param.name.text) ||
+                                         !names.back().locals.emplace(param.name.text, param.type).second))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     lambdaQualifiers(lambda);
     lambda.result = eat("->") ? typeId() : types.deduced;
@@ -142,11 +143,12 @@ void Parser::instantiateLambda(Record& closure) {
     expect("(");
     auto params = parameters();
     Scope scope(*this);
+    names.back().closureBoundary = true;
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& param : params) {
         auto& name = param.name.text;
         if (name.empty()) continue;
-        if (!names.back().locals.insert(name).second ||
+        if (!names.back().locals.emplace(name, param.type).second ||
             std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
@@ -223,6 +225,8 @@ struct Uses {
         if (!e) return;
         if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
         type(e->type);
+        for (auto arg : e->arguments)
+            type(arg.type);
         if (e->form == Form::size || e->form == Form::align) needed = false;
         if (e->form == Form::name) use(e->token, needed);
         if (e->form == Form::lambda) {
@@ -240,6 +244,7 @@ struct Uses {
     }
     void statement(S s, bool needed) {
         if (!s) return;
+        type(s->aliasType);
         if (s->kind == Stmt::declarations) {
             variables(s->variables, needed);
             return;
@@ -410,8 +415,15 @@ Ty Generator::closureType(E e) {
         if (auto v = local(token)) {
             if (needed && v->staticStorage == none)
                 captured.push_back({token, nullptr, lambda.captureDefault == '&'});
-            else
-                bindings.emplace(name, Translation::LexicalBinding{v->type, v->declared, v->staticStorage});
+            else {
+                // For decltype((x)), a non-mutable copy default gives the
+                // type of a hypothetical const member even without odr-use.
+                // An unparenthesized id still uses the original declaration.
+                bool asConst = v->staticStorage == none && lambda.captureDefault == '=' && !lambda.mutable_;
+                auto type = asConst ? t.qualified(v->type) : v->type;
+                bindings.emplace(name, Translation::LexicalBinding{type, v->declared ? v->declared : v->type,
+                                                                   v->staticStorage});
+            }
         } else if (auto binding = lexicalBinding(name)) {
             bindings.emplace(name, *binding);
         } else if (parent.type && !hasThis) {

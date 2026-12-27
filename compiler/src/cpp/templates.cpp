@@ -493,7 +493,14 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
 
 Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(templateName(name.text));
-    auto& result = instantiate(unit, decl, templateArguments());
+    auto args = templateArguments();
+    if (pendingTypes(args)) {
+        auto id = unit.make(Form::name, decl.name);
+        id->pendingTemplate = &decl;
+        id->arguments = std::move(args);
+        return unit.query(id);
+    }
+    auto& result = instantiate(unit, decl, std::move(args));
     if (!result.type) fail(name, "recursive incomplete specialization");
     return result.type;
 }

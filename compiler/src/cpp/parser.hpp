@@ -26,6 +26,7 @@ class Parser {
     std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
+    Ty declaredType(E expression);
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;
     Token referenceName();
@@ -62,7 +63,6 @@ class Parser {
     bool expand(PackUse use, const std::function<void(Parser&)>& parse);
     E fold();
     E packLength();
-    static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
     Ty specializeClass(const Token& name);
     void valueTemplate(Pattern decl, std::size_t first);
     std::vector<std::vector<Token>> specializationArguments();
@@ -123,7 +123,7 @@ class Parser {
     Variable parameter();
     std::vector<Variable> parameters();
     E lambda();
-    void alias(bool local = false);
+    Ty alias(bool local = false);
     S declarations(bool global, bool terminate = true);
     void global();
     E initializer();
@@ -144,6 +144,8 @@ class Parser {
     Parser(Unit& unit, std::vector<Token> tokens)
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
+    static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
+    static std::string memberKey(Unit& unit, Ty owner, const Token& name);
     static Ty deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& args);
     static Ty listType(Unit& unit, Ty element, const Token& at);
     static std::vector<Function*> specialize(Unit& unit, const Token& name,

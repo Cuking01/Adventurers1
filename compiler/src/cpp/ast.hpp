@@ -130,6 +130,12 @@ struct TemplateArgument {
     bool operator==(const TemplateArgument&) const = default;
 };
 
+inline bool pendingTypes(const std::vector<TemplateArgument>& args) {
+    for (auto arg : args)
+        if (arg.type && arg.type->needsLookup()) return true;
+    return false;
+}
+
 struct Expr {
     Form form;
     Token token; // operator, literal or name
@@ -140,6 +146,9 @@ struct Expr {
     Lambda* lambda{};
     bool copyList = false;
     bool parenthesized = false;
+    // A class/alias or variable template whose argument types need lexical
+    // information. Lookup must precede matching specializations and caching.
+    Pattern* pendingTemplate{};
 };
 
 enum class Access { public_, protected_, private_ };
@@ -196,6 +205,7 @@ struct Statement {
     bool compileTime = false;
     bool ifConsteval = false;
     Ty classContext{};
+    Ty aliasType{};
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
@@ -287,7 +297,10 @@ struct Names {
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, std::string> imports;
     std::vector<std::string> usingSpaces;
-    std::set<std::string> locals;
+    // A null type denotes a binding whose type is known only during
+    // expression checking, such as a structured binding or capture.
+    std::map<std::string, Ty> locals;
+    bool closureBoundary = false;
     Packs packs;
     std::string typePack;
 };
@@ -370,6 +383,12 @@ struct Unit {
     std::map<std::string, std::vector<std::string>> enumerators;
     std::unordered_map<std::string, ConstantObject> constantObjects;
     std::size_t constantCells{};
+    std::set<std::string> pendingConstants;
+
+    Ty query(E expression) {
+        queries.push_back(expression);
+        return types.get({Tag::Query, nullptr, false, Index(queries.size() - 1)});
+    }
 
     E make(Form kind, Token token, std::vector<E> args = {}, Ty type = nullptr) {
         expressions.push_back({kind, std::move(token), std::move(args), type});
@@ -395,6 +414,7 @@ Literal literal(Types& types, const Token& token);
 Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr,
                          Ty target = nullptr, bool allowExplicit = false);
 void prepareConstantObject(Unit& unit, Variable& variable);
+void prepareConstantDeclaration(Unit& unit, Variable& variable, Ty context);
 void parse(Unit& unit, std::vector<Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);
 

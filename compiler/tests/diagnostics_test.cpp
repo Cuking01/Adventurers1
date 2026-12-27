@@ -30,6 +30,14 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int main(){using Missing=decltype(absent);}", "undeclared identifier 'absent'"},
+    {"template<class T> struct A{}; int main(){auto x=1;using V=typename A<decltype(x)>::wrong;}",
+     "unknown nested type 'wrong'"},
+    {"template<class T> constexpr bool value=false; int main(){auto x=1;static_assert(value<decltype(x)>);}",
+     "static assertion failed"},
+    {"template<class T> constexpr bool value=true; int main(){auto x=1;constexpr int "
+     "k=value<decltype(x)>?x:4;}",
+     "constant expression"},
     {"int f(int x){return x;} int main(){ int (&g)(int) = &f; }", "expected matching function"},
     {"int f(int x){return x;} int main(){ int (&g)(double) = f; }", "no matching function address"},
     {"int f(int x){return x;} int main(){ auto& g = f; g = f; }", "expected a modifiable lvalue"},

@@ -157,6 +157,30 @@ std::string Parser::templateName(const std::string& name) const {
     return resolveName(name);
 }
 
+// Resolve id-expressions immediately when the declaration already has a
+// concrete type. Besides keeping aliases bound across shadowing, this lets
+// constexpr function bodies use traits on their parameters during parsing.
+Ty Parser::declaredType(E e) {
+    if (e->form != Form::name || e->type || !e->arguments.empty() || e->token.text == "this") return nullptr;
+    auto& name = e->token.text;
+    auto knownType = [&](Ty type) -> Ty {
+        if (!type || type->needsLookup() || type->undeduced() || (type->tag == Tag::Array && !type->count))
+            return nullptr;
+        return e->parenthesized ? types.reference(type) : type;
+    };
+    for (auto i = names.rbegin(); i != names.rend(); ++i) {
+        if (auto item = i->locals.find(name); item != i->locals.end()) return knownType(item->second);
+        // The closure may expose a different cv-qualification. Members
+        // and implicit captures require the actual receiver.
+        if (i->owner || i->closureBoundary) return nullptr;
+    }
+    for (auto i = unit.globals.rbegin(); i != unit.globals.rend(); ++i)
+        if (i->name.text == name) return knownType(i->type);
+    if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())
+        return knownType(it->second.type);
+    return nullptr;
+}
+
 Ty Parser::findType(const std::string& name) const {
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
         if (i->locals.contains(name)) return nullptr;
@@ -164,6 +188,12 @@ Ty Parser::findType(const std::string& name) const {
     }
     auto it = unit.aliases.find(resolveName(name));
     return it == unit.aliases.end() ? nullptr : it->second;
+}
+
+std::string Parser::memberKey(Unit& unit, Ty owner, const Token& name) {
+    if (owner->tag != Tag::Record && owner->tag != Tag::Enum)
+        fail(name, "expected class or enum before '::'");
+    return Parser(unit, {}).resolveName(owner->name + "::" + name.text);
 }
 
 Token Parser::referenceName() {
@@ -219,17 +249,20 @@ void Parser::usingEnum(bool local) {
     expect(";");
 }
 
-void Parser::alias(bool local) {
+Ty Parser::alias(bool local) {
     Token name;
     Ty type;
     if (eat("using")) {
-        if (eat("enum")) return usingEnum(local);
+        if (eat("enum")) {
+            usingEnum(local);
+            return nullptr;
+        }
         if (eat("namespace")) {
             auto target = referenceName();
             if (!unit.namespaces.contains(target.text)) fail(target, "unknown namespace");
             names.back().usingSpaces.push_back(target.text + "::");
             expect(";");
-            return;
+            return nullptr;
         }
         if (peek(1).text != "=") {
             auto target = referenceName();
@@ -240,7 +273,7 @@ void Parser::alias(bool local) {
             if (!local && unit.aliases.contains(target.text))
                 unit.aliases.emplace(space + shortName, unit.aliases.at(target.text));
             expect(";");
-            return;
+            return nullptr;
         }
         name = identifier();
         expect("=");
@@ -255,6 +288,7 @@ void Parser::alias(bool local) {
     auto [it, inserted] = table.emplace(local ? name.text : space + name.text, type);
     if (!inserted && it->second != type) fail(name, "type alias redefinition");
     expect(";");
+    return type;
 }
 
 void Parser::enumeration(bool local) {

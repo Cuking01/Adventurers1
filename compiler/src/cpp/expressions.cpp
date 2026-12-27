@@ -165,6 +165,12 @@ E Parser::primary() {
     }
     if (startsType(0, TypeUse::expression)) {
         auto type = specifier(true);
+        if (type->tag == Tag::Query && eat("::")) {
+            eat("template");
+            auto member = unit.make(Form::name, qualifiedName(), {}, type);
+            if (at("<") && memberArguments()) member->arguments = templateArguments();
+            return member;
+        }
         if (type->tag == Tag::Record && eat("::")) {
             eat("template");
             auto member = qualifiedName();
@@ -191,8 +197,12 @@ E Parser::primary() {
             value->arguments = templateArguments();
         else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
             auto& pattern = unit.variableTemplates.at(value->token.text);
-            auto& object = instantiate(unit, pattern, templateArguments());
-            value->token.text = object.name;
+            auto args = templateArguments();
+            if (pendingTypes(args)) {
+                value->pendingTemplate = &pattern;
+                value->arguments = std::move(args);
+            } else
+                value->token.text = instantiate(unit, pattern, std::move(args)).name;
         }
         return value;
     }
@@ -309,11 +319,12 @@ S Parser::statement() {
     if (at("{")) return compound();
     if (at("static_assert")) return assertion();
     if (enumStart() || at("using") || at("typedef")) {
+        auto statement = unit.make(Stmt::expression, token);
         if (at("enum"))
             enumeration(true);
         else
-            alias(true);
-        return unit.make(Stmt::expression, token);
+            statement->aliasType = alias(true);
+        return statement;
     }
     if (eat("return")) {
         auto s = unit.make(Stmt::ret, token);

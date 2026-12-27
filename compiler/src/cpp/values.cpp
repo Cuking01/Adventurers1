@@ -319,6 +319,11 @@ void Generator::staticLocal(const Variable& var, Ty type) {
 }
 
 void Generator::local(const Variable& var) {
+    if (var.flags.constant && unit.pendingConstants.contains(var.name.text)) {
+        auto resolved = var;
+        completeConstant(resolved);
+        return local(resolved);
+    }
     if (!var.bindings.empty()) return decompose(var);
     if (var.flags.external) fail(var.name, "unsupported local storage class");
     Ty type = resolveType(arrayBound(t, var), var.name);
@@ -374,6 +379,7 @@ void Translation::allocate(Variable& v) {
             fail(v.name, "external data import needs an explicit type and no initializer");
     }
     Generator probe(*this, "$global", unit.types.unit);
+    if (v.flags.constant && unit.pendingConstants.contains(v.name.text)) probe.completeConstant(v);
     v.type = probe.storageType(v, arrayBound(unit.types, v));
     auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
     if (!added || functions.contains(v.name.text)) fail(v.name, "redefinition of '" + v.name.text + "'");

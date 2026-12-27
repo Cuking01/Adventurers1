@@ -58,3 +58,11 @@ int main() {
 推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
 
 目前只从主模板的直接非模板构造函数、简单成员列表中收集隐式候选。带基类或复杂声明的聚合、构造函数模板、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序未覆盖。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。
+
+## 依赖表达式类型的模板实参
+
+`decltype(x)` 取得名字的声明类型，`decltype((x))` 保留表达式的值类别。如果需要先推导局部 auto 变量、确定成员的 const 限定或检查函数调用，前端先保留模板及其参数，在相应词法作用域中查询类型。只有类型确定后才进行特化匹配和实例复用。查询表达式不会在 VM 中执行。
+
+例如，compiler/tests/corpus/decltype/query_variable.cpp 中的 `points<decltype(read())>` 与 `points<int>` 共用一个变量，即使 read 有副作用，作为 decltype 操作数时也不会增加调用次数。compiler/tests/corpus/decltype/nested_template.cpp 覆盖函数实参、别名、类型特征及嵌套的 typename。
+
+实例化仍有阶段限制。数组边界、非类型模板实参等必须在解析时计算的位置，不能依赖尚未推导的局部 auto 对象。需要通过这类值确定类型时，可以把逻辑放进以该对象为实参的函数模板，让函数体使用已确定的模板参数。

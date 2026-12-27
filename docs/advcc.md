@@ -97,3 +97,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值支持 move、forward、右值引用、简单 decltype(auto)、默认移动与复制回退。编译期排序可接收显式比较器。新增 15 个正例和 9 个负例，独立 26 项 CTest、440 个三档程序通过。自定义移动尚未开放，边界见 docs/advcc-constexpr.md。
 - 2026-12-28，支持块内枚举和 C++20 using enum、C++23 多参数及空参数 operator[]、静态调用运算符与静态 Lambda。下标按参数列表解析，内建数组仍要求恰好一个下标，逗号表达式需写成 a[(i, j)]。包含 constexpr、索引包、引用与错误用法。独立 26 项 CTest、447 个三档程序通过，另有 76 个 GCC 和 Clang 原生 UBSan 对照全部一致。
 - 2026-12-28，函数名与解引用的函数指针保留函数左值类别，只有读值时才转为指针。支持函数引用参数和返回值、目标签名选择重载、通过转发引用、move 与 Lambda 传递函数，并拒绝写函数地址。独立 26 项 CTest、452 个三档程序通过，另有 37 个 GCC 和 Clang 原生 UBSan 对照通过。
+- 2026-12-28，1d5fc71 完整验证。根工程 Linux 35 项测试通过。独立 GCC 与 Clang ASan/UBSan 各通过 26 项 CTest、447 个三档程序。另有 567 个程序逐档核对两份 advcc 的映像及原生结果，含 128 个生成样例、134 个脚本头对照。Windows x64 Wine、Android arm64 平板均通过工具链单测、宿主与基准检查，四组样例各三档映像与 Linux 字节一致，双向加载通过。
+- 2026-12-28，先解析 decltype 的真实类型，再对模板变量、类、别名与函数实参做实例匹配。修正局部类型别名遮蔽、默认按值捕获的隐含 const、类型查询中误选特化等问题。独立 26 项 CTest、464 个三档程序通过，另有 98 个 GCC 和 Clang 原生 UBSan 对照通过。见 docs/advcc-templates.md。

@@ -372,7 +372,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Scope parameters(*this);
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& p : fn.parameters)
-        names.back().locals.insert(p.name.text);
+        names.back().locals.emplace(p.name.text, p.type);
     if (special == Special::constructor && eat(":")) {
         do {
             auto member = qualifiedName();

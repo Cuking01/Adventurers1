@@ -378,12 +378,14 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
 
 Value Generator::call(E e, Value destination) {
     E callee = e->args[0];
+    resolveTemplate(callee);
     auto name = callee->token;
     Value base{};
     bool named = callee->form == Form::name && !localName(name.text);
     if (named && tx.functions.contains(name.text) &&
         std::ranges::all_of(tx.functions.at(name.text),
                             [](auto& target) { return target.syntax->flags.immediate; })) {
+        prepareConstant(e);
         auto value = evaluateConstant(unit, e, staticContext, active);
         return {value.type, constant(value.bits, value.type)};
     }

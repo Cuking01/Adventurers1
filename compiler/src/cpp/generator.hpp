@@ -92,6 +92,9 @@ class Generator {
     Ty deductionPattern{};
     Ty deduce(Ty pattern, E expr, Value value, const Token& at);
     Ty resolveType(Ty type, const Token& at);
+    void resolveTemplate(E expression);
+    void prepareConstant(E expression);
+    void completeConstant(Variable& var);
     void resolveSignature(Function& syntax);
     std::map<E, Value> inspected;
     Value inspect(E expr);

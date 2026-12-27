@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "parser.hpp"
 
 namespace advcc::cpp {
 namespace {
@@ -35,11 +36,70 @@ Ty Generator::deduce(Ty pattern, E e, Value v, const Token& at) {
     return pointerMatch(t, pattern, source, at);
 }
 
+// Queries in explicit template arguments refer to the caller's scope. A
+// declaration such as auto t = make_tuple(...) need not have a type at parse
+// time. Never enter the query itself into the specialization cache.
+void Generator::resolveTemplate(E e) {
+    for (auto& arg : e->arguments)
+        arg.type = resolveType(arg.type, e->token);
+    if (e->pendingTemplate) {
+        auto& object = Parser::instantiate(unit, *e->pendingTemplate, std::move(e->arguments));
+        e->token.text = object.name;
+        e->arguments.clear();
+        e->pendingTemplate = nullptr;
+        tx.synchronize();
+    }
+    if (e->form == Form::name && e->type && e->type->needsLookup()) {
+        auto owner = resolveType(e->type, e->token);
+        e->token.text = Parser::memberKey(unit, owner, e->token);
+        e->type = nullptr;
+    }
+}
+
+// The constant evaluator has no runtime local storage. Resolve names that
+// depend only on its types before passing an assertion or condition to it.
+void Generator::prepareConstant(E e) {
+    if (!e) return;
+    std::vector<E> pending{e};
+    while (!pending.empty()) {
+        auto next = pending.back();
+        pending.pop_back();
+        resolveTemplate(next);
+        if (next->type && next->type->needsLookup()) next->type = resolveType(next->type, next->token);
+        pending.insert(pending.end(), next->args.begin(), next->args.end());
+    }
+}
+
+void Generator::completeConstant(Variable& var) {
+    var.type = resolveType(var.type, var.name);
+    prepareConstant(var.init);
+    prepareConstantDeclaration(unit, var, active ? active->owner : staticContext);
+    unit.pendingConstants.erase(var.name.text);
+}
+
 Ty Generator::resolveType(Ty type, const Token& at) {
     if (!type->needsLookup()) return type;
     if (type->tag == Tag::Query) {
         auto expression = unit.queries.at(type->count);
-        auto target = expressionType(t, expression, inspect(expression));
+        Ty target;
+        if (auto pattern = expression->pendingTemplate) {
+            auto args = expression->arguments;
+            for (auto& arg : args)
+                arg.type = resolveType(arg.type, at);
+            target = Parser::instantiate(unit, *pattern, std::move(args)).type;
+            if (!target) fail(at, "recursive incomplete specialization");
+            tx.synchronize();
+            if (target->needsLookup()) target = resolveType(target, at);
+        } else
+            target = expressionType(t, expression, inspect(expression));
+        if (!type->name.empty()) {
+            auto member = at;
+            member.text = type->name.substr(2);
+            auto key = Parser::memberKey(unit, target, member);
+            auto it = unit.aliases.find(key);
+            if (it == unit.aliases.end()) fail(at, "unknown nested type '" + member.text + "'");
+            target = resolveType(it->second, member);
+        }
         return type->readOnly ? t.qualified(target) : target;
     }
     auto sub = resolveType(type->sub, at);

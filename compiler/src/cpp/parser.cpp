@@ -138,8 +138,9 @@ Ty Parser::specifier(bool deduction) {
             take();
             type = types.exact;
         } else {
-            unit.queries.push_back(expr());
-            type = types.get({Tag::Query, nullptr, false, Index(unit.queries.size() - 1)});
+            auto operand = expr();
+            type = declaredType(operand);
+            if (!type) type = unit.query(operand);
         }
         expect(")");
     } else if (eat("auto"))
@@ -168,7 +169,8 @@ Ty Parser::specifier(bool deduction) {
         }
         type = uns ? types.natural : types.integer;
     } else {
-        if (at("typename") || at("struct") || at("class") || at("enum")) take();
+        bool nestedType = eat("typename");
+        if (at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
         if (at("<") && unit.classTemplates.contains(templateName(name.text)))
             type = specializeClass(name);
@@ -180,6 +182,11 @@ Ty Parser::specifier(bool deduction) {
                 type = types.get({Tag::Auto, nullptr, false, 0, it->first});
         }
         if (!type) fail(name, "unknown type '" + name.text + "'");
+        if (type->tag == Tag::Query && nestedType && eat("::")) {
+            auto qualified = *type;
+            qualified.name += "::" + qualifiedName().text;
+            type = types.get(std::move(qualified));
+        }
         while ((type->tag == Tag::Record || type->tag == Tag::Enum) && at("::") &&
                peek(1).kind == TokenKind::identifier) {
             auto nested = findType(type->name + "::" + peek(1).text);
@@ -365,6 +372,32 @@ E Parser::initializer() {
     return nullptr;
 }
 
+namespace {
+bool needsTypeContext(const Unit& unit, const Variable& var) {
+    if (var.type->needsLookup()) return true;
+    if (!var.init) return false;
+    std::vector<E> pending{var.init};
+    while (!pending.empty()) {
+        auto e = pending.back();
+        pending.pop_back();
+        if (e->pendingTemplate || pendingTypes(e->arguments) || (e->type && e->type->needsLookup()) ||
+            (e->form == Form::name && unit.pendingConstants.contains(e->token.text)))
+            return true;
+        pending.insert(pending.end(), e->args.begin(), e->args.end());
+    }
+    return false;
+}
+} // namespace
+
+void prepareConstantDeclaration(Unit& unit, Variable& v, Ty context) {
+    if (v.type->object() || v.type->tag == Tag::Auto) {
+        prepareConstantObject(unit, v);
+    } else if (v.init) {
+        auto x = evaluateConstant(unit, v.init, context, nullptr, v.type);
+        unit.constants[v.name.text] = castConstant(unit.types, v.name, x, v.type);
+    }
+}
+
 S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
@@ -379,7 +412,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
         Variable var{expect("["), base};
         do {
             auto item = identifier();
-            names.back().locals.insert(item.text);
+            names.back().locals.emplace(item.text, nullptr);
             var.bindings.push_back(std::move(item));
         } while (eat(","));
         expect("]");
@@ -396,7 +429,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             d.name.text = instance ? instance->name : space + d.name.text;
             if (!classScope) unit.names.insert(d.name.text);
         } else
-            names.back().locals.insert(d.name.text);
+            names.back().locals.emplace(d.name.text, d.type);
         if (base->deducedClass() && !d.type->deducedClass())
             fail(d.name, "invalid class deduction declarator");
         if (d.type->tag == Tag::Function) {
@@ -439,12 +472,10 @@ S Parser::declarations(bool globalScope, bool terminate) {
                     names.back().imports[d.name.text] = key;
                     v.name.text = key;
                 }
-                if (v.type->object() || v.type->tag == Tag::Auto) {
-                    prepareConstantObject(unit, v);
-                } else if (v.init) {
-                    auto x = evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
-                    unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
-                }
+                if (needsTypeContext(unit, v))
+                    unit.pendingConstants.insert(v.name.text);
+                else
+                    prepareConstantDeclaration(unit, v, enclosingClass());
             }
             if (globalScope) {
                 unit.globals.push_back(v);
@@ -466,7 +497,10 @@ bool Parser::enumStart() const {
 
 void Parser::global() {
     if (eat(";")) return;
-    if (at("using") || at("typedef")) return alias();
+    if (at("using") || at("typedef")) {
+        alias();
+        return;
+    }
     if (at("namespace")) return namespaceBlock();
     if (at("template")) return templateDeclaration();
     if (enumStart()) return enumeration();

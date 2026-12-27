@@ -225,6 +225,7 @@ Ty Generator::deducedClass(E e) {
 
 Value Generator::eval(E e) {
     if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
+    resolveTemplate(e);
     Value value;
     if (e->form == Form::construct && e->type->deducedClass()) {
         Expr substitution = *e;

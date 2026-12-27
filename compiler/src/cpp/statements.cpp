@@ -159,6 +159,9 @@ void Generator::emit(S s) {
         }
         break;
     case Stmt::expression:
+        // Inspect dependent aliases in their declaration scope, before
+        // another block can shadow a name used in decltype.
+        if (s->aliasType) (void)resolveType(s->aliasType, s->token);
         if (s->expr) eval(s->expr);
         endExpression();
         break;
@@ -178,6 +181,7 @@ void Generator::emit(S s) {
             break;
         }
         if (s->compileTime) {
+            prepareConstant(s->expr);
             auto decision = [&] {
                 if (!s->variables.empty()) {
                     const auto& var = s->variables.front();
@@ -230,6 +234,7 @@ void Generator::emit(S s) {
             if (!scopes[i].empty()) fail(s->token, "jump to case crosses a declaration");
         auto target = f.addBlock();
         if (s->expr) {
+            prepareConstant(s->expr);
             auto value = evaluateConstant(unit, s->expr, s->classContext, active);
             if (!value.type->integral() && value.type->tag != Tag::Enum)
                 fail(s->token, "case requires integer");
@@ -252,6 +257,7 @@ void Generator::emit(S s) {
         go(continues.back().block);
         break;
     case Stmt::assertion:
+        prepareConstant(s->expr);
         if (!castConstant(t, s->token,
                           evaluateConstant(unit, s->expr, s->classContext, active, t.boolean, true),
                           t.boolean)
