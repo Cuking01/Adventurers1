@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import shutil
 import tempfile
 
-from differential import execute
+from differential import execute, invoke
 
 
 TEAM = Path(__file__).resolve().parent / "link" / "team"
@@ -77,6 +78,21 @@ def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
     return execute([program], 10)
 
 
+def reload_image(command: list[str], label: str, reference: str) -> None:
+    # Measure the saved image, without counting compilation or optimization.
+    result = invoke([*command, "--stats"], 10)
+    if result.returncode:
+        raise RuntimeError(f"{label} ADVM failed\n{result.stderr}")
+    check(f"{label} ADVM", result.stdout, reference)
+    size = re.search(r"^instructions (\d+), functions (\d+), globals (\d+)", result.stderr, re.M)
+    init = re.search(r"^initialization cost (\d+)/", result.stderr, re.M)
+    costs = [int(v) for v in re.findall(r"^decision cost (\d+)/", result.stderr, re.M)]
+    if not size or not init or len(costs) != len(reference.splitlines()):
+        raise RuntimeError(f"{label} incomplete statistics\n{result.stderr}")
+    print(f"{label}: instructions={size[1]} functions={size[2]} globals={size[3]} "
+          f"init={init[1]} total={sum(costs)} peak={max(costs)}")
+
+
 def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> None:
     reference = None
     for cxx in compilers:
@@ -94,7 +110,7 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
             cmd = [advcc, level, "-o", binary, *run, str(root / name)]
             label = f"{root.name} {level} {name}"
             check(label, execute(cmd, 10), reference)
-            check(f"{label} ADVM", execute([advcc, *run, binary], 10), reference)
+            reload_image([advcc, *run, binary], label, reference)
     print(f"{root.name}: 128 decisions matched for single and linked sources, O0/O1/O2 and ADVM, "
           f"native UBSan {', '.join(compilers)}")
 
