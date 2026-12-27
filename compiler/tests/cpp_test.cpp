@@ -730,14 +730,134 @@ void constantLambdas() {
     )cpp",
            "dangling constexpr reference to a temporary");
     reject(R"cpp(
-        constexpr int run() {
+        constexpr auto run() {
             int x = 2;
-            return [p = &x] { return *p; }();
+            return [p = &x] { return *p; };
         }
-        constexpr int result = run();
+        constexpr auto result = run();
         int main() {}
     )cpp",
-           "unsupported constexpr capture type");
+           "pointer cannot escape constant evaluation");
+}
+
+void constantCaptures() {
+    reject(R"cpp(
+        struct Gauge { int n; constexpr int read(){return []{return this->n;}();} };
+        constexpr int bad=Gauge{1}.read();
+        int main(){}
+    )cpp",
+           "this was not captured");
+    reject(R"cpp(
+        struct Gauge { int n; constexpr int read(){return [*this]{return ++n;}();} };
+        constexpr int bad=Gauge{1}.read();
+        int main(){}
+    )cpp",
+           "modification of const variable");
+    reject(R"cpp(
+        struct Gauge {
+            int n;
+            constexpr Gauge(int x):n(x){}
+            constexpr Gauge(const Gauge& other):n(other.n+1){}
+            constexpr int read(){return [*this]{return n;}();}
+        };
+        constexpr int bad=Gauge{1}.read();
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy operation");
+    reject(R"cpp(
+        struct Gauge {
+            int n;
+            constexpr Gauge(int x):n(x){}
+            template<class T> constexpr Gauge(T&):n(99){}
+        };
+        constexpr int run(){Gauge g{2};auto f=[g]{return g.n;};return f();}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "competing member template");
+    reject(R"cpp(
+        struct Gauge { int n; constexpr auto reader() const{return [this]{return n;};} };
+        constexpr Gauge gauge{2};
+        constexpr auto bad=gauge.reader();
+        int main(){}
+    )cpp",
+           "pointer cannot escape constant evaluation");
+    reject(R"cpp(
+        struct Gauge { int n; constexpr auto reader(){return [this]{return n;};} };
+        constexpr auto get(){Gauge gauge{2};return gauge.reader();}
+        constexpr int bad=get()();
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct Gauge { int n; constexpr auto reader(){return [this]{return n;};} };
+        constexpr int run(){auto get=Gauge{2}.reader();return get();}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        constexpr auto leak(int& n){int* p=&n;return [&p]{return *p;};}
+        constexpr int run(){int n=3;auto read=leak(n);return read();}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct View { const int* p; };
+        constexpr int values[]{1,2};
+        constexpr View bad{values};
+        int main(){}
+    )cpp",
+           "pointer cannot escape constant evaluation");
+    reject(R"cpp(
+        struct View { int* p; };
+        struct Record { View view; };
+        constexpr Record leak(){int n=3;Record r{{nullptr}};r.view.p=&n;auto copy=r;return copy;}
+        constexpr Record bad=leak();
+        int main(){}
+    )cpp",
+           "pointer cannot escape constant evaluation");
+    reject(R"cpp(
+        struct View { int* p; };
+        constexpr View leak(){int n=3;return {&n};}
+        constexpr int bad=*leak().p;
+        int main(){}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct View { int* p; };
+        constexpr int run(){int n=3;const View v{&n};v.p=nullptr;return n;}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "modification of const variable");
+    reject(R"cpp(
+        struct Base {int n=7;};
+        struct Hidden : private Base {};
+        struct Derived : Hidden {constexpr Base* leak(){return this;}};
+        constexpr int bad=Derived{}.leak()->n;
+        int main(){}
+    )cpp",
+           "inaccessible base class");
+    reject(R"cpp(
+        struct A {int a;};
+        struct B {int b;};
+        struct C : A,B {};
+        constexpr int run(){C c[]{{{1},{2}},{{3},{4}}};B* p=c;return p[1].b;}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "past-the-end");
+    // A named return copies the pointer, even when it points into the
+    // original object. Only complete prvalues donate their identity.
+    reject(R"cpp(
+        struct State {int n;int* p;constexpr State(int x):n(x),p(&n){}};
+        constexpr State make(){State s{3};return s;}
+        constexpr int bad=*make().p;
+        int main(){}
+    )cpp",
+           "dangling pointer");
 }
 
 void constantBindings() {
@@ -894,6 +1014,7 @@ int main() {
     constantPointers();
     constantMove();
     constantLambdas();
+    constantCaptures();
     constantBindings();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);

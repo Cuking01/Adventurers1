@@ -109,7 +109,7 @@ int main() { return rank(4) * 100 + rank(3.5); }
 
 求值器与运行期共用重载选择逻辑。选择成员后，函数体在对应的基类子对象上执行。显式导入的成员按 using 所在位置的访问级别检查。多个基类提供同名方法且没有显式导入时，直接调用会报告歧义。
 
-派生对象可以绑定到可访问且路径唯一的基类引用，引用的有效期受完整对象约束。普通聚合也可以按值复制基类部分。目标基类有用户声明的构造函数，或在切片赋值时存在自定义赋值重载，求值器会保守拒绝直接复制。当前不支持派生类指针到基类指针的编译期调整。
+派生对象可以绑定到可访问且路径唯一的基类引用，引用的有效期受完整对象约束。普通聚合也可以按值复制基类部分。目标基类有用户声明的构造函数，或在切片赋值时存在自定义赋值重载，求值器会保守拒绝直接复制。派生类指针可以转换到路径唯一且可访问的基类指针，空指针仍为空。指针比较和条件运算符会先确定共同类型。指向基类子对象的指针仅覆盖该子对象，即使原对象属于数组也不能用基类指针遍历整个数组。
 
 ## 运算符和返回引用
 
@@ -171,7 +171,7 @@ int main() { return best(4); }
 
 指针记录所属对象和所在位置。数组元素的地址保留原数组的范围，记录里一个字段的地址只能访问这个字段。允许形成数组尾后指针，解引用时必须回到有效区间。指针相减或比较先后次序时必须属于同一范围。差值以元素为单位。求值器检查空指针解引用、越界偏移、只读写入，以及局部变量离开作用域或临时对象过期后继续解引用的情况。
 
-函数可以通过指针修改调用方的存储，也可返回指向调用方对象或只读表的指针。指针编号只在本次求值内有效。跨求值保存非空指针、把地址转换成整数、在记录或数组里保存指针以及对指针变量再取地址都不支持。若要把查找结果留给运行期，可以像上例一样保存下标。
+函数可以通过指针修改调用方的存储，也可返回指向调用方对象或只读表的指针。指针编号只在本次求值内有效。同一次求值里可以在记录和闭包中保存指针。例如，可以取 std::span 的子区间进行排序，也可以用 std::string_view 查找分隔符。跨求值保存非空指针、把地址转换成整数、声明指针数组及对指针变量再取地址仍不支持。若要把查找结果留给运行期，可以像上例一样保存下标。
 
 已对照 C++20 测试 std::array 的 data、begin、end 和 fill，以及 find、count、copy、transform、max_element、iota、accumulate 和 inner_product 等算法。排序和二分查找可以直接使用脚本库默认比较器，也可以传入函数对象或 Lambda。
 
@@ -196,7 +196,28 @@ int main() { return ready(7); }
 
 支持显式捕获、默认值捕获和默认引用捕获，包括嵌套闭包及初始化捕获。按值捕获保留创建时的内容，带 mutable 的闭包可独立修改自己的副本。引用捕获保留原对象的身份，副本也会引用同一对象。advcc 按捕获列表的书写顺序完成初始化。为了让原生 C++ 编译器也得到一致结果，建议先把有先后依赖的表达式分开求值。
 
-可以按值返回闭包，保存在全局 constexpr 变量中，也可以在同一次求值里返回引用调用方存储的闭包。引用捕获只在当前求值中有效，即使包在另一层闭包里也不能写入全局常量。求值器会拒绝通过引用读取已离开作用域的变量。暂不支持捕获 this、捕获指针、将 Lambda 转成函数指针后间接调用。
+可以按值返回闭包，保存在全局 constexpr 变量中，也可以在同一次求值里返回引用调用方存储的闭包。引用捕获只在当前求值中有效，即使包在另一层闭包里也不能写入全局常量。求值器会拒绝通过引用读取已离开作用域的变量。暂不支持将 Lambda 转成函数指针后间接调用。
+
+在成员函数中，`[this]` 捕获当前对象的指针，`[*this]` 捕获对象的副本。默认捕获也可以隐式引用当前对象。嵌套 Lambda 的 this 仍指向它的外层代码所访问的对象。下例中 preview 修改自己的副本，apply 修改原对象。
+
+~~~cpp
+struct Mana {
+    int left;
+    constexpr int run() {
+        auto preview = [*this](int n) mutable { return left -= n; };
+        auto apply = [this](int n) { return left -= n; };
+        int next = preview(3);
+        return 10 * next + apply(1);
+    }
+};
+
+static_assert(Mana{9}.run() == 68);
+int main() { return Mana{8}.run(); }
+~~~
+
+捕获局部指针时，`[p]` 保存当前指针值，`[&p]` 访问原来的指针变量。两者都不会延长所指对象的生命。含非空指针的对象、闭包及其嵌套副本都不能写入全局常量。空指针字段可保存。通过 std::ref 或 std::cref 引用局部数据时也受相同限制。
+
+类可以在构造函数中记录 this 或成员地址。用纯右值直接初始化时，构造期间取得的地址属于目标对象，包括嵌套成员。普通复制和移动保留指针原值。按值返回具名局部变量时，若其中的指针指向该局部变量，调用方不能继续解引用。
 
 泛型 Lambda 可以推导实参类型，也可以显式调用 `f.operator()<int>(x)`。模板实参、局部类型和尾置返回类型中的 decltype 查询使用当前作用域的类型，不会执行被查询的表达式。只在 sizeof 或 decltype 中出现的外部变量可以保留类型信息，无须复制其值。
 
@@ -232,14 +253,14 @@ int main() { return run(); }
 
 std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会写回原对象。临时值直接绑定到局部右值引用时可以延长生命周期。通过函数返回的引用不会延长临时实参的生命周期，例如把 `std::move(Order{2})` 的结果保存为局部引用会被拒绝。
 
-必须实际传递记录时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制或移动，也支持公开的常规 `= default` 操作。允许删除复制并保留默认移动，按值返回具名局部记录时可隐式移动。只有复制函数时，右值也可使用匹配的 const 引用复制。若选中自定义、删除或不可访问的操作，或存在可能竞争的成员模板，求值器会保守报错。嵌套字段同样适用。
+必须实际传递记录时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制或移动，也支持公开的常规 `= default` 操作。允许删除复制并保留默认移动，按值返回具名局部记录时可隐式移动。只有复制函数时，右值也可使用匹配的 const 引用复制。若选中自定义、删除或不可访问的操作，或存在可能胜出的成员模板，求值器会保守报错。匹配的构造模板都只接受同类型 const 左值引用时，普通复制优先，这允许按值捕获 std::span 等视图。嵌套字段同样适用。
 
 编译期排序可以显式提供带 constexpr 调用运算符的比较器，写成 `std::sort(items.begin(), items.end(), Better{})`。只支持移动的记录示例见 compiler/tests/corpus/modern/constexpr_move_noncopyable_sort.cpp。
 
 ## 边界与诊断
 
-常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段、指针或引用字段的用户记录。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段或引用字段的用户记录。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance、compiler/tests/corpus/constant_captures 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
