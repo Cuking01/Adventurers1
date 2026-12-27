@@ -17,13 +17,15 @@ struct Place {
     Index first = none;
     std::span<const Word> frozen{};
     Category category = Category::lvalue;
+    // An alias returned by a call may outlive the call but not the
+    // full-expression containing its temporary receiver or argument.
+    bool temporaryReference = false;
 };
 
 struct Argument {
     Literal value{};
     Place place{};
     Index snapshot = none;
-    bool temporaryReference = false;
     Ty type() const { return place.type ? place.type : value.type; }
     bool lvalue() const { return place.type && place.category == Category::lvalue; }
 };
@@ -37,6 +39,7 @@ struct Frame {
     const Function* active{};
     std::vector<Local> locals;
     Place self;
+    std::vector<Place> borrowed;
     Ty staticContext{};
     Ty context() const { return self.type ? self.type : staticContext; }
     std::optional<Argument> result;
@@ -142,9 +145,15 @@ class Evaluator {
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
                                     const Function*& selected, Select select);
     void bind(Frame& frame, const Variable& param, Argument arg, const Frame& caller);
+    Argument returnedReference(const Frame& frame, Ty type, const Token& name);
+    Argument subscript(E e, Frame& frame, bool execute);
+    Place methodOwner(Place object, const Token& method);
+    std::optional<Argument> overloaded(const Token& at, std::string symbol, Argument first,
+                                       std::vector<Argument> rest, Frame& frame, bool execute);
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
-    Literal modify(E e, Frame& frame);
+    Argument operation(E e, Frame& frame, bool execute);
+    Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
     Argument invoke(const Function& fn, Place self, const Frame& frame, const Token& name,
                     const std::vector<Argument>& args, bool execute);
@@ -152,6 +161,8 @@ class Evaluator {
     void specializations(std::vector<Function*>& candidates, Token name, const std::vector<Argument>& args,
                          const std::vector<TemplateArgument>& explicitArgs = {});
     const Function& select(E callee, const std::vector<Argument>& args, Place self);
+    std::vector<Function*> freeFunctions(const Token& name, const std::vector<Argument>& args,
+                                         const std::vector<TemplateArgument>& explicitArgs = {});
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
     void enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
@@ -213,6 +224,7 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     else if (!base.frozen.empty())
         result.frozen = base.frozen.subspan(offset, width);
     if (base.category != Category::lvalue) result.category = Category::subobject;
+    result.temporaryReference = base.temporaryReference;
     return result;
 }
 
@@ -264,7 +276,9 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         temp.category = Category::temporary;
         return temp;
     }
-    if (e->form == Form::call || e->form == Form::conditional ||
+    if (e->form == Form::call || e->form == Form::conditional || e->form == Form::index ||
+        e->form == Form::binary || e->form == Form::postfix ||
+        (e->form == Form::unary && !dereferencesThis(e)) ||
         (e->form == Form::convert && e->type->reference())) {
         auto value = argument(e, frame, execute);
         if (!value.place.type) fail(at, "expected an object in constant expression");
@@ -274,13 +288,6 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         auto base = receiver(e, frame, execute);
         if (auto result = field(base, e->member, frame, at); result.type) return result;
         fail(at, "unknown member '" + e->member + "'");
-    }
-    if (e->form == Form::index) {
-        auto base = address(e->args[0], frame, execute);
-        auto subscript = operand(e->args[1], frame, execute);
-        if (!subscript.type->integral()) fail(at, "array subscript must be integral");
-        if (base.type->tag != Tag::Array) fail(at, "constant subscript requires an array");
-        return element(base, execute ? subscript.bits : 0, at);
     }
     if (e->form == Form::name) {
         auto& name = at.text;
@@ -606,6 +613,7 @@ Argument Evaluator::capture(Place place, const Token& at, bool execute) const {
 
 Argument Evaluator::argument(E e, Frame& frame, bool execute) {
     if (e->form == Form::call) return call(e, frame, execute);
+    if (e->form == Form::index) return subscript(e, frame, execute);
     if (e->form == Form::conditional) return conditional(e, frame, execute);
     if (e->form == Form::convert && e->type->tag == Tag::Reference && e->args.size() == 1) {
         Step step(*this, e->token);
@@ -618,11 +626,28 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
         value.place.type = target;
         return value;
     }
-    if (e->form == Form::name || e->form == Form::index || e->form == Form::member || dereferencesThis(e) ||
+    if (e->form == Form::name || e->form == Form::member || dereferencesThis(e) ||
         e->token.kind == TokenKind::string || (e->form == Form::construct && e->type->tag == Tag::Record)) {
         return capture(address(e, frame, execute), e->token, execute);
     }
+    if (e->form == Form::binary || e->form == Form::unary || e->form == Form::postfix)
+        return operation(e, frame, execute);
     return {expr(e, frame, execute)};
+}
+
+Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
+    Step step(*this, e->token);
+    auto base = argument(e->args[0], frame, execute);
+    if (base.type()->tag == Tag::Record) {
+        auto index = argument(e->args[1], frame, execute);
+        if (auto value = overloaded(e->token, "[]", base, {index}, frame, execute)) return *value;
+    }
+    if (base.type()->tag != Tag::Array || !base.place.type)
+        fail(e->token, "constant subscript requires an array or operator[]");
+    auto index = operand(e->args[1], frame, execute);
+    if (!index.type->integral()) fail(e->token, "array subscript must be integral");
+    auto place = element(base.place, execute ? index.bits : 0, e->token);
+    return capture(place, e->token, execute);
 }
 
 template <class Select>
@@ -673,12 +698,16 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     if (ref && arg.place.type && t.plain(arg.place.type) == t.plain(type)) {
         // A reference returned by an operator does not extend the lifetime
         // of a temporary receiver. A call parameter only lasts for this call.
-        if (&frame == &caller && arg.temporaryReference)
-            fail(param.name, "dangling constexpr conversion reference to a temporary");
+        if (&frame == &caller && arg.place.temporaryReference)
+            fail(param.name, "dangling constexpr reference to a temporary");
         if (readOnly(arg.place.type) && !readOnly(type)) fail(param.name, "reference discards const");
         if (param.type->tag == Tag::Reference && !readOnly(type) && !arg.lvalue())
             fail(param.name, "non-const reference requires an lvalue");
         arg.place.type = type;
+        if (&frame != &caller) {
+            if (frame.active->type->sub->tag == Tag::Reference) frame.borrowed.push_back(arg.place);
+            arg.place.temporaryReference = false;
+        }
         arg.place.category = Category::lvalue;
         frame.locals.push_back({param.name.text, arg.place});
         return;
@@ -693,6 +722,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     auto x = castConstant(t, param.name, arg.value, type);
     auto slot = storage(type, param.name);
     cells[slot.first] = {x.bits, true};
+    if (ref && &frame != &caller && frame.active->type->sub->tag == Tag::Reference)
+        frame.borrowed.push_back({type, slot.first, {}, Category::temporary});
     if (!param.name.text.empty()) frame.locals.push_back({param.name.text, slot});
 }
 
@@ -708,36 +739,108 @@ Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) c
     return {plan.result, *bits};
 }
 
-Literal Evaluator::modify(E e, Frame& frame) {
-    const bool increment = e->form != Form::binary;
-    auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, true);
+Argument Evaluator::modify(E e, Frame& frame, bool execute) {
+    const auto& at = e->token;
+    bool increment = e->form != Form::binary;
+    auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute);
     auto lhs = e->args[0];
-    if (value.type()->tag == Tag::Record) {
-        auto target = e->token.text == "=" ? address(lhs, frame, false).type : nullptr;
-        value = converted(value, frame, e->token, true, target);
+    if (at.text == "=" && value.type()->tag == Tag::Record) {
+        auto target = argument(lhs, frame, false).type();
+        value = converted(value, frame, at, execute, target);
     }
-    auto rhs = value.type()->tag == Tag::Record ? Literal{} : scalar(value, e->token, true);
     // Evaluate the index expressions exactly once, after the right hand side.
-    auto slot = address(lhs, frame, true);
-    if (slot.first == none) fail(lhs->token, "constant expression may only modify local variables");
+    auto left = argument(lhs, frame, execute);
+    auto slot = left.place;
+    if (at.text != "=" && (left.type()->tag == Tag::Record || value.type()->tag == Tag::Record)) {
+        std::vector<Argument> rest;
+        if (!increment) rest.push_back(value);
+        if (e->form == Form::postfix) rest.push_back({{t.integer, 0}});
+        if (auto result = overloaded(at, at.text, left, std::move(rest), frame, execute)) return *result;
+        value = converted(value, frame, at, execute, nullptr);
+    }
+    if (!execute) return left;
+    if (!slot.type || slot.first == none)
+        fail(lhs->token, "constant expression may only modify local variables");
     if (slot.type->readOnly) fail(lhs->token, "modification of const variable");
-    if (slot.type->tag == Tag::Record && e->token.text == "=") {
-        transfer(slot, value, e->token, true);
-        return {t.unit, 0}; // only discarded record assignments are supported
+    if (slot.type->tag == Tag::Record && at.text == "=") {
+        transfer(slot, value, at, true);
+        return {{t.unit, 0}}; // only discarded record assignments are supported
     }
     if (slot.type->object()) fail(lhs->token, "expected a modifiable scalar in constant expression");
-    if (!rhs.type) fail(e->token, "unsupported record conversion in constant expression");
-    if (increment && slot.type == t.boolean) fail(e->token, "cannot increment or decrement bool");
+    auto rhs = scalar(value, at, true);
+    if (increment && slot.type == t.boolean) fail(at, "cannot increment or decrement bool");
     Literal before{};
-    if (e->token.text != "=") {
+    if (at.text != "=") {
         before = read(slot, lhs->token, true);
-        auto op = e->token;
+        auto op = at;
         op.text.pop_back();
         rhs = binary(op, before, rhs, true);
     }
-    auto after = castConstant(t, e->token, rhs, slot.type);
+    auto after = castConstant(t, at, rhs, slot.type);
     cells[slot.first] = {after.bits, true};
-    return e->form == Form::postfix ? before : after;
+    return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
+}
+
+Argument Evaluator::operation(E e, Frame& frame, bool execute) {
+    const auto& at = e->token;
+    const auto& op = at.text;
+    Step step(*this, at);
+    if (op == "++" || op == "--" ||
+        (op.ends_with('=') && op != "!=" && op != "==" && op != "<=" && op != ">="))
+        return modify(e, frame, execute);
+    auto first = argument(e->args[0], frame, execute);
+    auto number = [&](Argument arg) {
+        return scalar(converted(arg, frame, at, execute, nullptr), at, execute);
+    };
+    auto boolean = [&](Argument arg) {
+        if (!execute) return false;
+        auto x = scalar(converted(arg, frame, at, true, t.boolean, true), at, true);
+        return castConstant(t, at, x, t.boolean).bits != 0;
+    };
+    if (e->form != Form::binary) {
+        if (auto result = overloaded(at, op, first, {}, frame, execute)) return *result;
+        if (op == "!") return {{t.boolean, !boolean(first)}};
+        auto x = number(first);
+        if (x.type->numeric()) {
+            auto promoted = common(t, x.type, t.integer);
+            if (op == "+") return {{promoted, x.bits}};
+            if (op == "-")
+                return {
+                    {promoted, *adventure::vm::evaluate(promoted == t.real ? Op::FNEG : Op::NEG, x.bits)}};
+            if (op == "~" && promoted != t.real) return {{promoted, ~x.bits}};
+        }
+        fail(at, "not a constant expression");
+    }
+    if (op == ",") return argument(e->args[1], frame, execute);
+    if (op == "&&" || op == "||") {
+        // A user-defined logical operator is a call. Probe its signature
+        // without evaluating the RHS of a built-in short-circuit operation.
+        auto method = at;
+        method.text = "operator" + op;
+        if (methodOwner(first.place, method).type || unit.adlNames.contains(method.text) ||
+            unit.names.contains(method.text) || unit.functionTemplates.contains(method.text)) {
+            auto type = argument(e->args[1], frame, false);
+            if (auto result = overloaded(at, op, first, {type}, frame, false)) {
+                if (!execute) return *result;
+                auto second = argument(e->args[1], frame, true);
+                if (auto value = overloaded(at, op, first, {second}, frame, true)) return *value;
+                fail(at, "no matching overloaded logical operator");
+            }
+        }
+        bool lhs = boolean(first);
+        if (lhs == (op == "||")) return {{t.boolean, lhs}};
+        return {{t.boolean, truth(e->args[1], frame, execute)}};
+    }
+    auto second = argument(e->args[1], frame, execute);
+    if (first.type()->tag == Tag::Record || second.type()->tag == Tag::Record) {
+        if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
+        if (op == "!=")
+            if (auto result = overloaded(at, "==", first, {second}, frame, execute))
+                return {{t.boolean, !boolean(*result)}};
+    }
+    auto a = number(first);
+    auto b = number(second);
+    return {binary(at, a, b, execute)};
 }
 
 void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
@@ -773,7 +876,13 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
             return choose(at, candidates, args, self);
         }
     }
-    if (callee->arguments.empty()) {
+    return choose(name, freeFunctions(name, args, callee->arguments), args, {});
+}
+
+std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::vector<Argument>& args,
+                                                const std::vector<TemplateArgument>& explicitArgs) {
+    std::vector<Function*> candidates;
+    if (explicitArgs.empty()) {
         std::set<std::string> names;
         if (unit.adlNames.contains(name.text)) {
             std::vector<Ty> types;
@@ -792,8 +901,42 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
                 *prior = &fn;
         }
     }
-    specializations(candidates, name, args, callee->arguments);
-    return choose(name, candidates, args, {});
+    specializations(candidates, name, args, explicitArgs);
+    return candidates;
+}
+
+Place Evaluator::methodOwner(Place object, const Token& method) {
+    if (!object.type || object.type->tag != Tag::Record) return {};
+    while (true) {
+        auto& record = unit.record(object.type);
+        auto qualified = record.type->name + "::" + method.text;
+        if (unit.functionTemplates.contains(qualified) ||
+            std::ranges::any_of(record.methods, [&](auto fn) { return fn->name.text == qualified; }))
+            return object;
+        if (record.bases.empty() || !supportedClass(unit, record)) return {};
+        auto base = record.bases.front();
+        object = part(object, t.qualified(base.type, readOnly(object.type)), base.offset, method);
+    }
+}
+
+std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
+                                              std::vector<Argument> rest, Frame& frame, bool execute) {
+    if (first.type()->tag != Tag::Record &&
+        std::ranges::none_of(rest, [](const Argument& x) { return x.type()->tag == Tag::Record; }))
+        return {};
+    Token name = at;
+    name.text = "operator" + symbol;
+    if (auto self = methodOwner(first.place, name); self.type) {
+        Expr member{Form::member, name};
+        member.member = name.text;
+        auto& fn = select(&member, rest, self);
+        return invoke(fn, self, frame, name, rest, execute);
+    }
+    rest.insert(rest.begin(), first);
+    auto candidates = freeFunctions(name, rest);
+    if (candidates.empty()) return {};
+    auto& fn = choose(name, candidates, rest, {});
+    return invoke(fn, {}, frame, name, rest, execute);
 }
 
 const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,
@@ -818,8 +961,10 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
         fail(at, "call to '" + fn.name.text + "' requires a constexpr definition");
     auto skip = std::size_t(fn.method());
     if (fn.method()) {
+        if (fn.type->sub->tag == Tag::Reference) child.borrowed.push_back(child.self);
         child.self.type = fn.parameters.front().type->sub;
         child.self.category = Category::lvalue;
+        child.self.temporaryReference = false;
     }
     Frame defaults;
     defaults.staticContext = fn.owner;
@@ -834,14 +979,28 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
 Argument Evaluator::call(E e, Frame& frame, bool execute) {
     Step step(*this, e->token);
     auto callee = e->args[0];
-    const auto& name = callee->token;
-    Place self;
-    if (callee->form == Form::member)
+    auto name = callee->token;
+    Place self, object;
+    if (callee->form == Form::member) {
         self = receiver(callee, frame, execute);
-    else if (callee->form == Form::name && !frame.lookup(name.text).type)
+        object = field(self, callee->member, frame, name);
+    } else if (callee->form == Form::name) {
         self = frame.self;
-    else
-        fail(name, "expected a direct function call in constant expression");
+        if (frame.lookup(name.text).type || unit.constantObjects.contains(name.text))
+            object = address(callee, frame, execute);
+        else if (self.type)
+            object = field(self, name.text, frame, name);
+    } else {
+        object = argument(callee, frame, execute).place;
+        if (!object.type) fail(name, "expected a callable in constant expression");
+    }
+    Expr functor{Form::member, name};
+    if (object.type) {
+        name.text = functor.member = "operator()";
+        self = methodOwner(object, name);
+        if (!self.type) fail(name, "expected a callable in constant expression");
+        callee = &functor;
+    }
     const Function* fn = nullptr;
     auto pick = [&](const std::vector<Argument>& args) -> const Function& {
         return select(callee, args, self);
@@ -856,20 +1015,20 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
 Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, const Token& name,
                            const std::vector<Argument>& args, bool execute) {
     Ty result = fn.type->sub;
-    bool scalarRef = fn.special == Special::conversion && result->tag == Tag::Reference &&
-                     (result->sub->numeric() || result->sub->tag == Tag::Enum);
+    bool reference =
+        result->tag == Tag::Reference && (result->sub->numeric() || result->sub->tag == Tag::Enum ||
+                                          result->sub->object() || result->sub->tag == Tag::Auto);
     if (result->tag != Tag::Record) result = t.plain(result);
     if (!execute) {
         if (result->tag == Tag::Record) return {{}, {result, none, {}, Category::temporary}};
-        if (scalarRef) return {{}, {result->sub}};
+        if (reference) return {{}, {result->sub}};
         return {{result, 0}};
     }
     if (!result->numeric() && result->tag != Tag::Enum && result->tag != Tag::Record && result != t.unit &&
-        result != t.deduced && !scalarRef)
+        result != t.deduced && !reference)
         fail(name, "unsupported constexpr return type");
 
     Frame child;
-    const auto firstLocal = cells.size();
     if (fn.method()) child.self = self;
     enter(child, frame, name, fn, args);
     auto flow = statement(fn.body, child);
@@ -882,21 +1041,34 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
         value.category = Category::temporary;
         return {{}, value};
     }
-    if (scalarRef) {
-        auto source = child.result->place;
-        if (!child.result->lvalue() || t.plain(source.type) != t.plain(result->sub) ||
-            (readOnly(source.type) && !readOnly(result->sub)) ||
-            (source.first == none ? source.frozen.empty() : source.first >= firstLocal))
-            fail(name, "invalid or dangling constexpr conversion reference");
-        source.type = result->sub;
-        auto reference = capture(source, name, true);
-        reference.temporaryReference = self.category != Category::lvalue && self.first != none &&
-                                       source.first >= self.first &&
-                                       source.first - self.first < unit.cells(self.type, name.location);
-        return reference;
-    }
+    if (reference) return returnedReference(child, result->sub, name);
     auto value = converted(*child.result, child, name, true, result);
     return {castConstant(t, name, scalar(value, name, true), result)};
+}
+
+// Index order alone cannot prove that a cell predates a call: a by-value
+// parameter may take over a prvalue's existing storage. Only an immutable
+// table, this object or a reference parameter can supply a lasting alias.
+Argument Evaluator::returnedReference(const Frame& frame, Ty type, const Token& name) {
+    const auto& value = *frame.result;
+    auto source = value.place;
+    if (type->tag == Tag::Auto) type = t.qualified(value.type(), readOnly(type) || readOnly(value.type()));
+    if (!value.lvalue() || t.plain(source.type) != t.plain(type) ||
+        (readOnly(source.type) && !readOnly(type)))
+        fail(name, "invalid constexpr reference return");
+    source.type = type;
+    if (!source.frozen.empty()) return capture(source, name, true);
+    if (source.first != none) {
+        auto width = unit.cells(type, name.location);
+        for (auto& owner : frame.borrowed) {
+            if (owner.first == none || owner.first > source.first) continue;
+            auto extent = unit.cells(owner.type, name.location);
+            if (width > extent || source.first - owner.first > extent - width) continue;
+            source.temporaryReference = owner.temporaryReference || owner.category != Category::lvalue;
+            return capture(source, name, true);
+        }
+    }
+    fail(name, "dangling constexpr reference return");
 }
 
 Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
@@ -904,12 +1076,13 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     bool yes = truth(e->args[0], frame, execute);
     auto a = argument(e->args[1], frame, yes);
     auto b = argument(e->args[2], frame, execute && !yes);
+    if (a.lvalue() && b.lvalue() && t.plain(a.type()) == t.plain(b.type())) {
+        auto chosen = yes ? a : b;
+        chosen.place.type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
+        return chosen;
+    }
     if (a.type()->tag == Tag::Record && t.plain(a.type()) == t.plain(b.type())) {
         auto chosen = yes ? a : b;
-        if (a.lvalue() && b.lvalue()) {
-            chosen.place.type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
-            return chosen;
-        }
         auto type = t.plain(a.type());
         Place value = execute ? byValue(type, chosen, e->token) : Place{type};
         value.category = Category::temporary;
@@ -935,7 +1108,6 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     const auto& at = e->token;
     Step step(*this, at);
     auto arg = [&](int i) { return operand(e->args[i], frame, execute); };
-    const auto& op = at.text;
     switch (e->form) {
     case Form::allocation:
     case Form::deleteObject:
@@ -964,34 +1136,6 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         auto type = e->type ? e->type : argument(e->args[0], frame, false).type();
         const auto cells = unit.cells(type->reference() ? type->sub : type, at.location);
         return {t.natural, e->form == Form::size ? cells : 1};
-    }
-    case Form::postfix:
-    case Form::unary: {
-        if (op == "++" || op == "--") return execute ? modify(e, frame) : arg(0);
-        if (op == "!") return {t.boolean, !truth(e->args[0], frame, execute)};
-        auto x = arg(0);
-        if (!x.type->numeric()) break;
-        auto promoted = common(t, x.type, t.integer);
-        if (op == "+") return {promoted, x.bits};
-        if (op == "-")
-            return {promoted, *adventure::vm::evaluate(promoted == t.real ? Op::FNEG : Op::NEG, x.bits)};
-        if (op == "~" && promoted != t.real) return {promoted, ~x.bits};
-        break;
-    }
-    case Form::binary: {
-        if (op.ends_with('=') && op != "!=" && op != "==" && op != "<=" && op != ">=")
-            return execute ? modify(e, frame) : arg(0);
-        if (op == "&&")
-            return {t.boolean, truth(e->args[0], frame, execute) && truth(e->args[1], frame, execute)};
-        if (op == "||")
-            return {t.boolean, truth(e->args[0], frame, execute) || truth(e->args[1], frame, execute)};
-        if (op == ",") {
-            argument(e->args[0], frame, execute);
-            return arg(1);
-        }
-        auto a = arg(0);
-        auto b = arg(1);
-        return binary(at, a, b, execute);
     }
     default:
         break;

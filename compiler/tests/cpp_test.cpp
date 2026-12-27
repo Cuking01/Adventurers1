@@ -302,14 +302,14 @@ void constantConversions() {
         constexpr int n=A{};
         int main(){}
     )cpp",
-           "dangling constexpr conversion reference");
+           "dangling constexpr reference");
     reject(R"cpp(
         struct A {int n; constexpr operator int&(){return n;}};
         constexpr int run(){int& x=A{2}; return x;}
         constexpr int n=run();
         int main(){}
     )cpp",
-           "dangling constexpr conversion reference");
+           "dangling constexpr reference");
     reject(R"cpp(
         struct A {int n;constexpr operator int()const{return n;}};
         struct B : A {};
@@ -317,6 +317,82 @@ void constantConversions() {
         int main(){}
     )cpp",
            "unsupported constexpr class");
+}
+
+void constantOperators() {
+    // Check lifetime against the owner of an alias, not when its storage
+    // was allocated. A prvalue may become a by-value parameter in place.
+    reject(R"cpp(
+        struct Box { int n; };
+        constexpr int& borrow(Box value) { return value.n; }
+        constexpr int n = borrow(Box{7});
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        struct Box { int n; };
+        constexpr int& borrow(Box value, Box& other) { return value.n; }
+        constexpr int run() { Box value{3}; return borrow(value, value); }
+        constexpr int n = run();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        struct Table {
+            constexpr int& operator[](int i) { int local = i; return local; }
+        };
+        constexpr int n = Table{}[4];
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        constexpr const int& pass(const int& value) { return value; }
+        constexpr const int& leak() { return pass(2); }
+        constexpr int value = leak();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        struct Box { int n; };
+        constexpr const Box& pass(const Box& value) { return value; }
+        constexpr int run() { const int& alias = pass(Box{3}).n; return alias; }
+        constexpr int n = run();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference to a temporary");
+    reject(R"cpp(
+        struct Box { int n; constexpr int& operator()() { return n; } };
+        constexpr int run() { int& alias = Box{3}(); return alias; }
+        constexpr int n = run();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference to a temporary");
+    reject(R"cpp(
+        constexpr int table[2] = {1, 2};
+        constexpr int& first() { return table[0]; }
+        constexpr int n = first();
+        int main(){}
+    )cpp",
+           "invalid constexpr reference return");
+    reject(R"cpp(
+        struct Box { int n; constexpr const int& operator()() const { return n; } };
+        constexpr int run() { Box b{1}; b() = 3; return b.n; }
+        constexpr int n = run();
+        int main(){}
+    )cpp",
+           "modification of const variable");
+    reject(R"cpp(
+        struct Box { int n; int operator[](int i) const { return n+i; } };
+        constexpr int n = Box{4}[0];
+        int main(){}
+    )cpp",
+           "requires a constexpr definition");
+    reject(R"cpp(
+        struct Box { int n; constexpr int* operator()() { return &n; } };
+        constexpr int n = *Box{3}();
+        int main(){}
+    )cpp",
+           "unsupported constexpr return type");
 }
 
 void reentrantStatic(unsigned level) {
@@ -380,6 +456,7 @@ int main() {
     captures();
     constantValues();
     constantConversions();
+    constantOperators();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);
