@@ -81,6 +81,9 @@ struct Type {
     bool pointer() const { return tag == Tag::Pointer; }
     bool memberPointer() const { return tag == Tag::MemberPointer; }
     bool memberFunction() const { return memberPointer() && sub->tag == Tag::Function; }
+    bool functionPointer() const { return pointer() && sub->tag == Tag::Function; }
+    bool dataPointer() const { return pointer() && sub->tag != Tag::Function; }
+    bool codePointer() const { return functionPointer() || memberFunction(); }
     bool object() const { return tag == Tag::Record || tag == Tag::Array; }
 };
 
@@ -465,11 +468,12 @@ struct Unit {
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
-    // Compile-time method identity is independent of the order in which
+    // Compile-time function identity is independent of the order in which
     // functions acquire an IR slot. The high half remains the adjustment.
-    std::vector<Function*> methodSymbols;
-    std::unordered_map<Function*, Index> methodNumbers;
-    Function& symbolicMethod(Word value, const Token& at) const;
+    std::vector<Function*> functionSymbols;
+    std::unordered_map<Function*, Index> functionNumbers;
+    Index functionSymbol(Function& fn);
+    Function& symbolicFunction(Word value, const Token& at);
     std::deque<LocalBinding> bindings;
     std::set<Ty> fixedEnums;
     bool probingListConstant = false;

@@ -457,7 +457,7 @@ Index Translation::storage(Global& global) {
         data.push_back(castConstant(unit.types, v.name, value->second, v.type).bits);
     } else
         fail(v.name, "missing constant initializer");
-    if (v.flags.constant && !v.type->reference()) materializeMethods(global.address - 1, v.type, v.name);
+    if (v.flags.constant && !v.type->reference()) materializeFunctions(global.address - 1, v.type, v.name);
     return global.address;
 }
 

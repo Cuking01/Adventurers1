@@ -30,12 +30,6 @@ Id Translation::virtualAddress(const Function& fn) {
     return it->second;
 }
 
-Function& Unit::symbolicMethod(Word value, const Token& at) const {
-    auto number = functionNumber(value);
-    if (!number || number > methodSymbols.size()) fail(at, "invalid constant member function pointer");
-    return *methodSymbols[number - 1];
-}
-
 std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
                                            Ty context, const std::function<Ty(Function&)>& deduce) {
     auto& t = unit.types;
@@ -124,38 +118,14 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     if (fn.flags.deleted) fail(at, "use of deleted function");
     if (!unit.accessible(path->type, best->access, active, context)) fail(at, "inaccessible function");
     if (fn.flags.immediate) fail(at, "cannot take the address of an immediate function");
-    auto [it, added] = unit.methodNumbers.try_emplace(&fn, Index(unit.methodSymbols.size()) + 1);
-    if (added) unit.methodSymbols.push_back(&fn);
-    return Literal{t.memberPointer(fn.owner, signature), it->second};
-}
-
-Callable Translation::methodCallable(Function& fn) {
-    if (declared < unit.functions.size()) synchronize();
-    auto& group = functions.at(fn.name.text);
-    auto entry = std::ranges::find(group, &fn, &Callable::syntax);
-    if (entry == group.end()) fail(fn.name, "missing method declaration");
-    return require(*entry);
-}
-
-Word Translation::methodCode(Word value, const Token& at) {
-    auto& fn = unit.symbolicMethod(value, at);
-    auto target = fn.virtualSlot != none ? virtualAddress(fn) : methodCallable(fn).id;
-    if (target == none) fail(at, "member function has no definition");
-    return withFunctionNumber(value, target + 1);
-}
-
-Id Generator::methodConstant(Word value, const Token& at) {
-    auto code = tx.methodCode(value, at);
-    auto entry = f.emit(block, {ir::Kind::function, ir::Type::pointer, functionNumber(code) - 1});
-    auto delta = withFunctionNumber(code, 0);
-    return delta ? op(Op::ADD, ir::Type::pointer, {entry, constant(delta, t.natural)}) : entry;
+    return Literal{t.memberPointer(fn.owner, signature), unit.functionSymbol(fn)};
 }
 
 std::optional<Value> Generator::methodAddress(E source, Ty expected) {
     if (source->form != Form::name) return {};
     resolveTemplate(source);
     auto deduce = [&](Function& fn) {
-        auto candidate = tx.methodCallable(fn);
+        auto candidate = tx.callableFor(fn);
         if (candidate.id == none) fail(source->token, "cannot deduce method return type");
         tx.define(candidate);
         return fn.type->sub;
@@ -164,29 +134,7 @@ std::optional<Value> Generator::methodAddress(E source, Ty expected) {
                                      inDefaultMember ? self.type : staticContext, deduce);
     if (!value) return {};
     return Value{value->type,
-                 unevaluated ? constant(0, value->type) : methodConstant(value->bits, source->token)};
+                 unevaluated ? constant(0, value->type) : functionConstant(value->bits, source->token)};
 }
 
-// Frozen objects store symbolic method numbers. Walk their declared layout
-// so integer fields with identical bits are never treated as relocations.
-void Translation::materializeMethods(Index slot, Ty type, const Token& at) {
-    if (unit.methodSymbols.empty()) return;
-    if (type->memberFunction()) {
-        auto raw = result.module.globals.at(slot);
-        if (!raw) return;
-        auto code = methodCode(raw, at);
-        result.module.globals.at(slot) = code;
-        functionCells.push_back(slot);
-    } else if (type->tag == Tag::Array) {
-        auto stride = unit.cells(type->sub, at.location);
-        for (Index i = 0; i < type->count; ++i)
-            materializeMethods(slot + i * stride, type->sub, at);
-    } else if (type->tag == Tag::Record) {
-        auto& r = unit.record(type);
-        for (auto& b : r.bases)
-            materializeMethods(slot + b.offset, b.type, at);
-        for (auto& field : r.fields)
-            materializeMethods(slot + field.offset, field.var.type, at);
-    }
-}
 } // namespace advcc::cpp

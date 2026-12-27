@@ -38,45 +38,152 @@ Value Generator::contextual(E expr, Ty expected) {
     resolveTemplate(source);
     auto& at = source->token;
     auto signature = expected->sub;
-    std::vector<Callable> group;
-    if (source->arguments.empty() && tx.functions.contains(at.text)) group = tx.functions.at(at.text);
+    std::vector<Function*> group;
+    if (source->arguments.empty() && tx.functions.contains(at.text))
+        for (auto& item : tx.functions.at(at.text))
+            group.push_back(item.syntax);
+    auto pointer = selectCallback(unit, source, signature, std::move(group), active,
+                                  inDefaultMember ? self.type : staticContext, [&](Function& fn) {
+                                      auto candidate = tx.callableFor(fn);
+                                      if (candidate.id == none)
+                                          fail(at, "cannot deduce callback return type");
+                                      tx.define(candidate);
+                                      return fn.type->sub;
+                                  });
+    auto id = functionConstant(pointer.bits, at);
+    return expected->reference() ? Value{signature, id, true} : Value{t.plain(expected), id};
+}
+
+Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> group,
+                       const Function* active, Ty context, const std::function<Ty(Function&)>& deduce) {
+    const auto& at = source->token;
     if (unit.functionTemplates.contains(at.text)) {
         std::vector<std::pair<Ty, bool>> types;
-        for (Ty p : signature->parameters)
-            types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);
+        if (signature)
+            for (Ty p : signature->parameters)
+                types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);
         auto instances = Parser::specialize(unit, at, source->arguments, types);
-        tx.synchronize();
-        for (auto fn : instances)
-            group.push_back(tx.functions.at(fn->name.text).front());
+        group.insert(group.end(), instances.begin(), instances.end());
     }
-    std::vector<Callable*> viable;
-    for (auto& candidate : group) {
-        auto& fn = *candidate.syntax;
-        if (fn.method() || signature->parameters != fn.type->parameters) continue;
-        if (fn.type->sub->undeduced()) {
-            candidate = tx.require(candidate);
-            if (candidate.id == none) fail(at, "cannot deduce callback return type");
-            tx.define(candidate);
+    struct Candidate {
+        Function* fn;
+        Ty signature;
+    };
+    std::vector<Candidate> viable;
+    for (auto fn : group) {
+        if (fn->method() || (signature && signature->parameters != fn->type->parameters)) continue;
+        auto type = fn->type;
+        if (type->sub->undeduced() || type->sub->needsLookup()) {
+            auto result = deduce(*fn);
+            if (result->undeduced()) fail(at, "cannot deduce callback return type");
+            type = unit.types.function(result, type->parameters);
         }
-        if (signature != fn.type) continue;
-        viable.push_back(&candidate);
+        if (!signature || type == signature) viable.push_back({fn, type});
     }
     if (viable.empty()) fail(at, "no matching function address for '" + at.text + "'");
-    auto better = [&](auto a, auto b) {
-        return preferredTemplate(*a->syntax, *b->syntax, signature->parameters.size());
+    auto better = [&](const Candidate& a, const Candidate& b) {
+        return signature && preferredTemplate(*a.fn, *b.fn, signature->parameters.size());
     };
-    auto match = viable.front();
-    for (auto candidate : viable)
-        if (better(candidate, match)) match = candidate;
-    for (auto candidate : viable)
-        if (candidate != match && !better(match, candidate)) fail(at, "ambiguous function address");
-    auto& fn = *match->syntax;
+    auto match = &viable.front();
+    for (auto& candidate : viable)
+        if (better(candidate, *match)) match = &candidate;
+    for (auto& candidate : viable)
+        if (&candidate != match && !better(*match, candidate)) fail(at, "ambiguous function address");
+    auto& fn = *match->fn;
     unit.deprecated(at, fn.flags.attributes);
     if (fn.flags.deleted) fail(at, "address of deleted function");
-    if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");
-    *match = tx.require(*match);
-    if (match->system || match->id == none) fail(at, "cannot take address of external function");
-    auto id = f.emit(block, {ir::Kind::function, ir::Type::pointer, match->id});
-    return expected->reference() ? Value{signature, id, true} : Value{t.plain(expected), id};
+    if (fn.flags.immediate) fail(at, "cannot take the address of an immediate function");
+    if (fn.owner && !unit.accessible(fn.owner, fn.flags.access, active, context))
+        fail(at, "inaccessible static function");
+    return {unit.types.pointer(match->signature), unit.functionSymbol(fn)};
+}
+
+Index Unit::functionSymbol(Function& fn) {
+    if (auto it = functionNumbers.find(&fn); it != functionNumbers.end()) return it->second;
+    // If we saw a prototype first, keep its identity across redeclarations.
+    if (fn.body) {
+        for (Index i = 0; i < functionSymbols.size(); ++i) {
+            const auto& other = *functionSymbols[i];
+            if (other.body || other.name.text != fn.name.text || other.type != fn.type ||
+                other.refQualifier != fn.refQualifier)
+                continue;
+            functionSymbols[i] = &fn;
+            return functionNumbers[&fn] = i + 1;
+        }
+    }
+    functionSymbols.push_back(&fn);
+    return functionNumbers[&fn] = Index(functionSymbols.size());
+}
+
+Function& Unit::symbolicFunction(Word value, const Token& at) {
+    auto number = functionNumber(value);
+    if (!number || number > functionSymbols.size()) fail(at, "invalid constant function pointer");
+    auto& fn = *functionSymbols[number - 1];
+    if (!fn.body)
+        for (auto& item : functions)
+            if (item.body && item.name.text == fn.name.text && item.type == fn.type &&
+                item.refQualifier == fn.refQualifier)
+                return item;
+    return fn;
+}
+
+Callable Translation::callableFor(Function& fn) {
+    if (declared < unit.functions.size()) synchronize();
+    auto& group = functions.at(fn.name.text);
+    auto entry = std::ranges::find(group, &fn, &Callable::syntax);
+    if (entry == group.end()) {
+        // A constexpr table can be declared between a forward declaration
+        // and its definition. The IR overload set retains just the latter.
+        entry = std::ranges::find_if(group, [&](auto& c) {
+            return c.syntax->type == fn.type && c.syntax->refQualifier == fn.refQualifier;
+        });
+    }
+    if (entry == group.end()) fail(fn.name, "missing function declaration");
+    return require(*entry);
+}
+
+Word Translation::functionCode(Word value, const Token& at) {
+    auto& fn = unit.symbolicFunction(value, at);
+    Id target;
+    if (fn.virtualSlot != none) {
+        target = virtualAddress(fn);
+    } else {
+        auto callable = callableFor(fn);
+        if (callable.system || callable.id == none)
+            fail(at, "cannot take address of external function '" + fn.name.text + "'");
+        target = callable.id;
+    }
+    return withFunctionNumber(value, target + 1);
+}
+
+Id Generator::functionConstant(Word value, const Token& at) {
+    auto code = tx.functionCode(value, at);
+    auto entry = f.emit(block, {ir::Kind::function, ir::Type::pointer, functionNumber(code) - 1});
+    auto delta = withFunctionNumber(code, 0);
+    return delta ? op(Op::ADD, ir::Type::pointer, {entry, constant(delta, t.natural)}) : entry;
+}
+
+// Frozen objects store symbolic function numbers. Walk their declared layout
+// so integer fields with identical bits are never treated as relocations.
+void Translation::materializeFunctions(Index slot, Ty type, const Token& at) {
+    if (unit.functionSymbols.empty()) return;
+    if (type->codePointer()) {
+        auto raw = result.module.globals.at(slot);
+        if (!raw) return;
+        auto code = functionCode(raw, at);
+        result.module.globals.at(slot) = code;
+        functionCells.push_back(slot);
+    } else if (type->tag == Tag::Array) {
+        if (!type->sub->codePointer() && !type->sub->object()) return;
+        auto stride = unit.cells(type->sub, at.location);
+        for (Index i = 0; i < type->count; ++i)
+            materializeFunctions(slot + i * stride, type->sub, at);
+    } else if (type->tag == Tag::Record) {
+        auto& r = unit.record(type);
+        for (auto& b : r.bases)
+            materializeFunctions(slot + b.offset, b.type, at);
+        for (auto& field : r.fields)
+            materializeFunctions(slot + field.offset, field.var.type, at);
+    }
 }
 } // namespace advcc::cpp

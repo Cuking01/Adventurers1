@@ -76,6 +76,23 @@ int main() {
 
 对应回归在 compiler/tests/corpus/member_pointers 和 compiler/tests/object_test.cpp。
 
+## 编译期回调表
+
+普通函数和静态成员函数可直接存入 constexpr 变量、记录和数组。已知目标类型时，编译器用完整签名选择重载。传入非类型模板形参可使用 `template<auto F>` 或先用 `using` 声明函数指针类型。
+
+```cpp
+using Score = int (*)(int);
+constexpr int low(int hp) { return -hp; }
+constexpr int high(int hp) { return hp; }
+constexpr Score table[] = {low, &high};
+template<auto F>
+constexpr int rank(int hp) { return F(hp); }
+static_assert(table[0](5) == -5);
+static_assert(rank<&high>(7) == 7);
+```
+
+编译期可以取得运行期函数的地址，实际调用的路径必须有可用的 constexpr 定义。空指针、实参数量错误及不兼容的目标签名均有诊断。全局或跨模块使用回调表时按类型重定位。表中只有地址被导出、函数体在本模块没有直接调用者的情况也会触发模板实例化。普通数据指针仍遵守常量求值中的存储期限制。
+
 ## 用成员函数指针选择操作
 
 ```cpp

@@ -355,6 +355,55 @@ void methodPointers() {
     rejects([&] { advcc::link(plan, {"team", "decide"}); });
 }
 
+void exportedCallbacks() {
+    auto rules = object(R"(
+        template<class T> T boost(T n){return n*4;}
+        using Rule=int(*)(int);
+        constexpr Rule callback = boost;
+    )",
+                        {"callback"});
+    auto caller = object(
+        "using Rule=int(*)(int);extern const Rule callback; int decide(){return callback(8);}", {"decide"});
+    CHECK(rules.initializer == ir::none && rules.functionCells.size() == 1);
+    std::array plan{LinkInstance{"team", &caller, {{"callback", {"rules", "callback"}}}},
+                    LinkInstance{"rules", &rules}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 32);
+    }
+}
+
+void constantCallbacks() {
+    auto provider = object("int state; int tick(int n){state+=n;return state;}", {"tick"});
+    auto consumer = object(R"(
+        extern int add(int);
+        constexpr int twice(int n){return 2*n;}
+        struct Row{int n; int(*fn)(int);};
+        constexpr Row rows[]={{3,&add},{1,twice},{2,nullptr}};
+        static_assert(rows[1].fn(6)==12);
+        int run(){
+            int total=0;
+            for(int i=0;i<3;++i)
+                if(rows[i].fn) total+=rows[i].fn(rows[i].n);
+            return total;
+        }
+    )",
+                           {"run"});
+    CHECK(consumer.initializer == ir::none && consumer.functionCells.size() == 2);
+    auto team = object("extern int a();extern int b();int decide(){return a()*100+b();}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"first", "run"}}, {"b", {"second", "run"}}}},
+                    LinkInstance{"first", &consumer, {{"add", {"left", "tick"}}}},
+                    LinkInstance{"second", &consumer, {{"add", {"right", "tick"}}}},
+                    LinkInstance{"left", &provider}, LinkInstance{"right", &provider}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none && linked.functionCells.size() == 4);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 505);
+        CHECK(vm.run({}) && vm.result() == 808);
+    }
+}
+
 void constantMethods() {
     auto source = object(R"(
         int discarded(){return 3;}
@@ -491,6 +540,8 @@ int main() {
     methodPointers();
     adjustedMethods();
     constantMethods();
+    constantCallbacks();
+    exportedCallbacks();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

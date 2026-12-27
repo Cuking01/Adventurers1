@@ -147,3 +147,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 对已算好的单值分支生成 SEL，按整数比较合并最值选择，简化移位掩码和乘加。29 项 CTest 和 820 个三档程序通过。1,024 份生成策略的 128 轮决策累计预算由 26,523,841 降至 26,252,374，原有 12 个基准的静态指令与预算不变。见 docs/advcc-numeric-opt.md。
 - 2026-12-28，构造目标类型比较前解析依赖 decltype 的类模板实例，允许直接返回删除复制和移动构造函数的结果。29 项 CTest、821 个三档程序和 13 个 GCC、Clang UBSan 专项对照通过。
 - 2026-12-28，冻结 fefc2a6，Linux GCC 13 Release 和 Clang 18 ASan/UBSan 各通过 29 项 CTest 与 821 个程序。两版编译器对 1,025 个程序逐档输出相同映像，与原生 GCC、Clang UBSan 差分通过，其中 278 个同时用脚本头对照。Clang 的系统库缺少 expected，该组原生参考用 GCC。Wine 下的 Windows x64 与 Android ARM64 真机各通过 20 个测试程序、host、bench，另各 15 份映像与 Linux 逐字节一致。
+- 2026-12-28，普通函数与静态成员函数共享回调签名选择、编译期取址和调用，支持函数指针模板实参及混合回调表。导出是回调模板唯一使用点时也会生成函数体，两个使用相同回调表的模块可分别绑定外部函数。29 项 CTest 和 831 个三档程序通过，109 个 GCC、Clang UBSan 专项对照中有 41 个双头验证。见 docs/advcc-functional.md。

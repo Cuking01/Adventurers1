@@ -30,6 +30,23 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"using F=int(*)();constexpr F f=nullptr;static_assert(f());int main(){}", "null function pointer"},
+    {"constexpr int f(int n=1){return n;}constexpr auto p=f;static_assert(p());int main(){}",
+     "wrong number of arguments"},
+    {"int f(){return 1;}constexpr auto p=f;static_assert(p());int main(){}",
+     "requires a constexpr definition"},
+    {"constexpr int f(){return 3;}constexpr auto p=&f;constexpr auto b=p+1;int main(){}",
+     "invalid function pointer operands"},
+    {"constexpr int f(){return 3;}constexpr auto p=&f;constexpr auto b=p-p;int main(){}",
+     "invalid function pointer operands"},
+    {"constexpr int f(){return 3;}constexpr double(*p)()=&f;int main(){}", "no matching function address"},
+    {"constexpr int f(){return 1;}constexpr int f(int n){return n;}constexpr auto p=f;int main(){}",
+     "ambiguous function address"},
+    {"constexpr int f()=delete;constexpr auto p=&f;int main(){}", "address of deleted function"},
+    {"class A{static constexpr int f(){return 1;}};constexpr auto p=&A::f;int main(){}",
+     "inaccessible static function"},
+    {"consteval int f(){return 1;}constexpr auto p=&f;int main(){}", "address of an immediate function"},
+
     {"struct A{};constexpr int(A::*p)()=nullptr;static_assert((A{}.*p)());int main(){}",
      "null member function pointer"},
     {"struct A{constexpr int f(int n=3){return n;}};static_assert((A{}.*&A::f)());int main(){}",

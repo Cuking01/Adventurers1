@@ -183,7 +183,8 @@ class Evaluator {
         Borrow borrow{}; // evaluator-only handle, never serialized
 
         static Cell scalar(Literal value) {
-            return {value.bits, true, value.type->pointer() && value.bits ? Borrow::pointer : Borrow::none};
+            return {value.bits, true,
+                    value.type->dataPointer() && value.bits ? Borrow::pointer : Borrow::none};
         }
     };
     std::vector<Cell> cells;
@@ -308,6 +309,7 @@ class Evaluator {
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute);
     Argument operation(E e, Frame& frame, bool execute);
+    std::optional<Literal> callback(E source, Frame& frame, Ty expected = nullptr);
     std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
     Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
     Argument probeValue(Ty result);
@@ -341,7 +343,7 @@ class Evaluator {
         frame.active = active;
         auto value = operand(e, frame, true, target, allowExplicit);
         if (target && target->memberPointer()) return cast(e->token, value, target, &frame);
-        if (value.type->pointer() && value.bits) {
+        if (value.type->dataPointer() && value.bits) {
             if (target && t.plain(target) == t.boolean) return cast(e->token, value, t.boolean);
             fail(e->token, "non-null pointer cannot escape constant evaluation");
         }
@@ -422,7 +424,7 @@ Index Evaluator::remember(Cursor value, const Token& at) {
 }
 
 const Cursor& Evaluator::cursor(Literal ptr, const Token& at) const {
-    if (!ptr.type->pointer() || !ptr.bits || ptr.bits > pointers.size())
+    if (!ptr.type->dataPointer() || !ptr.bits || ptr.bits > pointers.size())
         fail(at, "invalid or null pointer in constant expression");
     auto& value = pointers[ptr.bits - 1];
     auto lifetime = value.owner.lifetime;
@@ -432,7 +434,7 @@ const Cursor& Evaluator::cursor(Literal ptr, const Token& at) const {
 
 Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool elements) {
     auto type = elements ? object.type->sub : object.type;
-    if (type->pointer() || type->tag == Tag::Function || type->tag == Tag::Void)
+    if (type->dataPointer() || type->tag == Tag::Function || type->tag == Tag::Void)
         fail(at, "unsupported constexpr pointer target");
     auto result = t.pointer(type);
     if (!execute) return {result, 0};
@@ -441,7 +443,7 @@ Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool ele
 }
 
 Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
-    if (!ptr.type->pointer()) fail(at, "expected a pointer in constant expression");
+    if (!ptr.type->dataPointer()) fail(at, "expected a pointer in constant expression");
     if (!execute) return {ptr.type->sub};
     auto value = cursor(ptr, at);
     if (value.index >= value.count()) fail(at, "dereference of past-the-end pointer in constant expression");
@@ -455,7 +457,7 @@ Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
 }
 
 Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* frame) {
-    if (value.type->pointer() && value.bits) {
+    if (value.type->dataPointer() && value.bits) {
         if (at.text == "reinterpret_cast") fail(at, "reinterpret_cast in constant expression");
         (void)cursor(value, at);
     }
@@ -487,6 +489,14 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
 
 Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool execute) {
     const auto& op = at.text;
+    if (a.type->functionPointer() || b.type->functionPointer()) {
+        if (op != "==" && op != "!=") fail(at, "invalid function pointer operands in constant expression");
+        if (a.type->integral() && !a.bits) a.type = t.null;
+        if (b.type->integral() && !b.bits) b.type = t.null;
+        if (a.type != b.type && a.type != t.null && b.type != t.null)
+            fail(at, "incompatible function pointers in constant expression");
+        return {t.boolean, execute && ((a.bits == b.bits) == (op == "=="))};
+    }
     if (op == "+" && a.type->integral()) std::swap(a, b);
     if ((op == "+" || op == "-") && a.type->pointer() && b.type->integral()) {
         if (!execute || !b.bits) return a;
@@ -892,6 +902,10 @@ Literal Evaluator::operand(E e, Frame& frame, bool execute, Ty target, bool allo
         allowExplicit = !e->copyList;
         e = e->args.front();
     }
+    if (target && target->functionPointer()) {
+        auto source = e->form == Form::unary && e->token.text == "&" ? e->args[0] : e;
+        if (auto fn = callback(source, frame, target)) return *fn;
+    }
     if (target && target->memberFunction() && e->form == Form::unary && e->token.text == "&") {
         if (auto method = methodAddress(e->args[0], frame, target)) return *method;
     }
@@ -1225,7 +1239,8 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
         return;
     }
     if (type->tag == Tag::Array) {
-        if (type->sub->pointer()) fail(at, "arrays of pointers in constant expressions are not supported");
+        if (type->sub->dataPointer())
+            fail(at, "arrays of pointers in constant expressions are not supported");
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
             auto source = string(init).frozen;
             if (source.size() > type->count) fail(at, "string does not fit including its terminator");
@@ -1262,10 +1277,11 @@ ConstantObject Evaluator::object(Variable& var) {
     if (var.type->tag == Tag::Auto) {
         auto value = argument(var.init, frame, true);
         var.type = t.qualified(value.type());
-        if (var.type->pointer() || var.type->tag == Tag::Array)
+        if (var.type->dataPointer() || var.type->tag == Tag::Array)
             fail(var.name, "pointer cannot escape constant evaluation");
         if (var.type->tag != Tag::Record) {
-            if (!var.type->numeric() && !var.type->memberPointer() && var.type->tag != Tag::Enum)
+            if (!var.type->numeric() && !var.type->functionPointer() && !var.type->memberPointer() &&
+                var.type->tag != Tag::Enum)
                 fail(var.name, "unsupported constexpr auto type");
             return {var.type, {scalar(value, var.name, true).bits}};
         }
@@ -1335,6 +1351,8 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
     }
     if (e->form == Form::name && e->token.text == "this")
         return {pointer(requireThis(frame, e->token, execute), e->token, execute)};
+    if (e->form == Form::name)
+        if (auto fn = callback(e, frame)) return {*fn};
     if (e->form == Form::call) return call(e, frame, execute);
     if (e->form == Form::index) return subscript(e, frame, execute);
     if (e->form == Form::conditional) return conditional(e, frame, execute);
@@ -1487,7 +1505,7 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
         fail(param.name, "unsupported constexpr parameter type");
     if (!arg.value.type) fail(param.name, "expected an initialized constant scalar argument");
     auto x = cast(param.name, arg.value, type, &caller);
-    if (&frame != &caller && frame.canReturnAddress() && x.type->pointer() && x.bits)
+    if (&frame != &caller && frame.canReturnAddress() && x.type->dataPointer() && x.bits)
         frame.borrowed.push_back(cursor(x, param.name).owner);
     auto slot = storage(type, param.name);
     if (ref) slot.declared = t.reference(type, rvalue);
@@ -1632,6 +1650,40 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
 
+std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) {
+    if (source->form != Form::name || source->local) return {};
+    std::optional<Expr> copy;
+    if (pending(source)) {
+        copy = resolved(source, frame);
+        source = &*copy;
+    }
+    const auto& at = source->token;
+    const auto& name = at.text;
+    const bool generic = unit.functionTemplates.contains(name);
+    if ((!generic && !unit.names.contains(name) && name.find("::") == std::string::npos) ||
+        frame.lookup(name).type || uncaptured(frame, at) || unit.constants.contains(name) ||
+        unit.constantObjects.contains(name))
+        return {};
+    if (frame.self.type && memberOwner(frame.self, name, frame, at, false).type) return {};
+    std::vector<Function*> group;
+    if (source->arguments.empty()) {
+        for (auto& fn : unit.functions) {
+            if (fn.method() || fn.name.text != name) continue;
+            auto prior = std::ranges::find(group, fn.type, &Function::type);
+            if (prior == group.end())
+                group.push_back(&fn);
+            else if (fn.body)
+                *prior = &fn;
+        }
+    }
+    if (group.empty() && !generic) return {};
+    return selectCallback(unit, source, expected ? expected->sub : nullptr, std::move(group), frame.active,
+                          frame.context(), [&](Function& fn) {
+                              Parser::completeBody(unit, fn);
+                              return probeResult(fn);
+                          });
+}
+
 std::optional<Literal> Evaluator::methodAddress(E source, Frame& frame, Ty expected) {
     if (source->form != Form::name) return {};
     std::optional<Expr> copy;
@@ -1669,7 +1721,7 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
         checkMethodObject(type, object.type, object.category == Category::lvalue, at);
         if (!execute) return {{type, 0}};
         if (!member.bits) fail(at, "null member function pointer in constant expression");
-        auto& fn = unit.symbolicMethod(member.bits, at);
+        auto& fn = unit.symbolicFunction(member.bits, at);
         if (fn.virtualSlot != none) fail(at, "virtual member pointer call in constant expression");
         auto adjustment = static_cast<Signed>(member.bits) >> 32;
         Signed offset = Signed(path.offset) + adjustment;
@@ -1704,6 +1756,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     auto access = e->args[0];
     if (op == "&" && e->form == Form::unary) {
         if (auto fn = methodAddress(access, frame)) return {*fn};
+        if (auto fn = callback(access, frame)) return {*fn};
         if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
     }
     if (op == ".*" || op == "->*") return projected(e, frame, execute);
@@ -1741,7 +1794,14 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
             if (!first.lvalue()) fail(at, "address of a temporary in constant expression");
             return {pointer(first.place, at, execute)};
         }
-        if (op == "*") return capture(dereference(number(first), at, execute), at, execute);
+        if (op == "*") {
+            auto ptr = number(first);
+            if (ptr.type->functionPointer()) {
+                if (execute && !ptr.bits) fail(at, "null function pointer in constant expression");
+                return {ptr};
+            }
+            return capture(dereference(ptr, at, execute), at, execute);
+        }
         auto x = number(first);
         if (x.type->numeric()) {
             auto promoted = common(t, x.type, t.integer);
@@ -2026,18 +2086,28 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         value.place.category = Category::xvalue;
         return value;
     }
+    auto indirect = [&](Ty signature, Target target) {
+        auto rest = std::span(e->args).subspan(1);
+        if (rest.size() != signature->parameters.size()) fail(name, "wrong number of arguments");
+        if (!execute) return probeValue(signature->sub);
+        auto fn = target.fn;
+        auto args = arguments(rest, frame, true, fn, [&](const auto&) -> const Function& { return *fn; });
+        return invoke(target, frame, name, args, true);
+    };
+    auto callbackCall = [&](Argument value) {
+        Target target;
+        if (execute) {
+            auto pointer = scalar(value, name, true);
+            if (!pointer.bits) fail(name, "null function pointer in constant expression");
+            target.fn = &unit.symbolicFunction(pointer.bits, name);
+        }
+        return indirect(value.type()->sub, target);
+    };
     Place self, object;
     if (callee->form == Form::binary && (name.text == ".*" || name.text == "->*")) {
         Target target;
         auto value = projected(callee, frame, execute, &target);
-        if (value.type()->tag == Tag::Function) {
-            auto rest = std::span(e->args).subspan(1);
-            if (rest.size() != value.type()->parameters.size()) fail(name, "wrong number of arguments");
-            if (!execute) return probeValue(value.type()->sub);
-            auto fn = target.fn;
-            auto args = arguments(rest, frame, true, fn, [&](const auto&) -> const Function& { return *fn; });
-            return invoke(target, frame, name, args, true);
-        }
+        if (value.type()->tag == Tag::Function) return indirect(value.type(), target);
         object = value.place;
         if (!object.type) fail(name, "expected a callable in constant expression");
     } else if (callee->form == Form::member) {
@@ -2049,7 +2119,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         if (!self.type) object = field(base, name.text, frame, name, execute);
     } else if (callee->form == Form::name) {
         if (frame.lookup(name.text).type || uncaptured(frame, name) ||
-            unit.constantObjects.contains(name.text))
+            unit.constantObjects.contains(name.text) || unit.constants.contains(name.text) || callee->local)
             object = address(callee, frame, execute);
         else if (frame.self.type) {
             self = methodOwner(frame.self, name, frame);
@@ -2063,9 +2133,12 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
             }
         }
     } else {
-        object = argument(callee, frame, execute).place;
+        auto value = argument(callee, frame, execute);
+        if (value.type()->functionPointer()) return callbackCall(value);
+        object = value.place;
         if (!object.type) fail(name, "expected a callable in constant expression");
     }
+    if (object.type && object.type->functionPointer()) return callbackCall(capture(object, name, execute));
     Expr functor{Form::member, name};
     if (object.type) {
         functor.arguments = callee->arguments;
@@ -2176,7 +2249,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     if (result->reference()) return returnedReference(child, result, name);
     auto value = converted(*child.result, child, name, true, result);
     auto returned = cast(name, scalar(value, name, true), result, &child);
-    if (result->pointer() && returned.bits) {
+    if (result->dataPointer() && returned.bits) {
         auto id = cursor(returned, name).owner.lifetime;
         if (id != none) {
             bool borrowed =

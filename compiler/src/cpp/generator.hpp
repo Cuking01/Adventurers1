@@ -35,9 +35,9 @@ struct Translation {
     std::map<std::string, std::vector<Vptr>> tables;
     std::map<const Function*, Id> virtualAddresses;
     Id virtualAddress(const Function& fn);
-    Callable methodCallable(Function& fn);
-    Word methodCode(Word value, const Token& at);
-    void materializeMethods(Index slot, Ty type, const Token& at);
+    Callable callableFor(Function& fn);
+    Word functionCode(Word value, const Token& at);
+    void materializeFunctions(Index slot, Ty type, const Token& at);
     void dispatchTables();
     void synchronize();
     std::map<Id, unsigned> generation;
@@ -185,9 +185,9 @@ class Generator {
     Value closurePointer(Value closure, Ty target, const Token& at);
 
     ir::Module& module() { return tx.result.module; }
-    Id methodConstant(Word value, const Token& at);
+    Id functionConstant(Word value, const Token& at);
     Id constant(Word value, Ty type) {
-        if (value && type->memberFunction()) return methodConstant(value, active ? active->name : Token{});
+        if (value && type->codePointer()) return functionConstant(value, active ? active->name : Token{});
         return f.constant(block, value, wordType(type));
     }
     Id op(Op code, ir::Type type, std::vector<Id> args) {

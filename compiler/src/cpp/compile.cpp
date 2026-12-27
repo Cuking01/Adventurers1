@@ -25,7 +25,7 @@ void Generator::initializeGlobal(const Variable& global) {
         return;
     else if (auto value = staticValue(unit, global, staticContext)) {
         module().globals[index - 1] = value->bits;
-        if (global.type->memberFunction()) tx.materializeMethods(index - 1, global.type, global.name);
+        if (global.type->codePointer()) tx.materializeFunctions(index - 1, global.type, global.name);
     } else if (global.type->reference()) {
         auto source = staticReference(global.init, global.type, global.name);
         store(address(index, true), source);
@@ -83,6 +83,11 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
     if (object) {
         m.entry = none; // init() is never the entry while building an object
         prepareImports(*object);
+        // An exported constant may be the only use of a callback template.
+        // Request its body before we drain the translation work list.
+        for (const auto& name : exports)
+            if (auto it = globals.find(name); it != globals.end() && it->second.syntax->flags.constant)
+                storage(it->second);
     } else {
         const auto entry =
             options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
