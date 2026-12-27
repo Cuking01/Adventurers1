@@ -19,6 +19,8 @@ void simplify(Module& m, std::vector<PassReport>& reports);
 // known indirect targets and replaces simple self-tail recursion with loops.
 void inlineCalls(Module& m, std::vector<PassReport>& reports);
 void optimizeCalls(Module& m, std::vector<PassReport>& reports);
+// Trial-expand fixed local array loops before combine and LICM.
+void unrollLocalLoops(Module& m, std::vector<PassReport>& reports);
 void combine(Module& m, std::vector<PassReport>& reports);
 bool scalarize(Function& f);
 bool simplifyCFG(Function& f);

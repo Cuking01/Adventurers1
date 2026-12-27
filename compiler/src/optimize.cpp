@@ -57,6 +57,7 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         // Inlining helpers and threading return blocks can expose a
         // tail position. Do not run a new round of inlining.
         detail::retryTailCalls(m, reports);
+        unrollLocalLoops(m, reports);
         combine(m, reports);
         verify(m);
         local("licm", hoistInvariants);

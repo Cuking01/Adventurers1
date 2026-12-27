@@ -33,6 +33,7 @@ add_library(advcc_ir STATIC
     src/ranges.cpp
     src/scalarize.cpp
     src/simplify.cpp
+    src/unroll.cpp
 )
 target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
@@ -115,6 +116,7 @@ if(BUILD_TESTING)
     advcc_test(combine advcc_ir)
     advcc_test(cfg advcc_ir)
     advcc_test(licm advcc_ir)
+    advcc_test(unroll advcc_ir)
     advcc_test(memory advcc_ir)
     advcc_test(ranges advcc_ir)
     advcc_test(link advcc_cpp)
