@@ -775,6 +775,12 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         result.declared = var.type;
         return result;
     }
+    // The receiver has already been evaluated. Static storage inherits
+    // neither the receiver's value category nor its lifetime or cv qualifiers.
+    if (!record.lambda && !unit.staticMembers.empty()) {
+        auto key = record.type->name + "::" + std::string(name);
+        if (unit.staticMembers.contains(key)) return global(key, frame, at, execute);
+    }
     return {};
 }
 
@@ -919,10 +925,16 @@ Place Evaluator::namedStorage(const Variable& var) {
 }
 
 Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, bool execute) {
-    if (auto it = unit.staticMembers.find(name);
-        it != unit.staticMembers.end() &&
-        !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
-        mismatch(at, "inaccessible static data member");
+    if (auto it = unit.staticMembers.find(name); it != unit.staticMembers.end()) {
+        const auto& member = it->second;
+        if (!unit.accessible(member.owner, member.access, frame.active, frame.context()))
+            mismatch(at, "inaccessible static data member");
+        if (!execute && !member.defined) {
+            Place result{member.type->reference() ? member.type->sub : member.type};
+            result.declared = member.type;
+            return result;
+        }
+    }
     if (unit.constants.contains(name) || unit.constantObjects.contains(name)) return immutable(name);
     for (const auto& var : unit.globals) {
         if (var.name.text != name) continue;
@@ -2291,10 +2303,12 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
         name.remove_prefix(pos + 2);
     }
     auto matches = [&](const Record& record) {
-        if (!method)
-            return !record.lambda && std::ranges::any_of(record.fields, [&](const Field& f) {
-                return f.var.name.text == name;
-            });
+        if (!method) {
+            if (record.lambda) return false;
+            if (unit.staticMembers.contains(record.type->name + "::" + std::string(name))) return true;
+            return std::ranges::any_of(record.fields,
+                                       [&](const Field& f) { return f.var.name.text == name; });
+        }
         if (record.lambda && name == "operator()") return true;
         auto key = std::string(name);
         if (record.usingMethods.contains(key)) return true;
@@ -2309,7 +2323,11 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
         pending.pop_back();
         auto& record = unit.record(path.type);
         if (matches(record)) {
-            if (found) mismatch(at, "ambiguous base class");
+            if (found) {
+                if (found->type != path.type || !unit.staticMember(path.type, name, method))
+                    mismatch(at, "ambiguous base class");
+                if (unit.accessibleBase(object.type, *found, frame.active, frame.context())) continue;
+            }
             found = path;
             continue;
         }

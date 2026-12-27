@@ -216,6 +216,7 @@ class Generator {
     Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
     Id bind(Value value, Ty ref, const Token& at);
     Value lookup(const Token& token);
+    std::optional<Value> lookupGlobal(const Token& token);
     void define(const Token& name, Value value);
     void assign(Value lhs, Value rhs, const Token& token);
     void initialize(Id dest, Ty type, E init, const Token& at);

@@ -350,6 +350,40 @@ void constantConversions() {
 
 void constantInheritance() {
     reject(R"cpp(
+        class Limits { static constexpr int hidden = 7; };
+        constexpr int bad = Limits{}.hidden;
+        int main(){}
+    )cpp",
+           "inaccessible static data member");
+    reject(R"cpp(
+        struct Limits { inline static int count = 3; };
+        constexpr int bad = Limits{}.count;
+        int main(){}
+    )cpp",
+           "non-constant global");
+    reject(R"cpp(
+        struct Left { static constexpr int n = 1; };
+        struct Right { static constexpr int n = 2; };
+        struct Both : Left, Right {};
+        constexpr int bad = Both{}.n;
+        int main(){}
+    )cpp",
+           "ambiguous base class");
+    reject(R"cpp(
+        struct Limits { static constexpr int n = 1; };
+        struct Private : private Limits {};
+        constexpr int bad = Private{}.n;
+        int main(){}
+    )cpp",
+           "inaccessible base class");
+    reject(R"cpp(
+        struct Limits { static constexpr int n = 1; };
+        Limits get() { return {}; }
+        constexpr int bad = get().n;
+        int main(){}
+    )cpp",
+           "requires a constexpr definition");
+    reject(R"cpp(
         struct A {int n=2;};
         struct B : private A {};
         struct D : B {constexpr int read() const { return n; }};

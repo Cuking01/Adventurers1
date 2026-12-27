@@ -564,6 +564,7 @@ struct Unit {
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;
+    bool staticMember(Ty owner, std::string_view name, bool method) const;
 };
 
 [[noreturn]] inline void fail(const Token& token, std::string message) {

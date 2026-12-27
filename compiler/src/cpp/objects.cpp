@@ -73,17 +73,7 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
     }
     auto qualified = at;
     qualified.text = owner.type->name + "::" + at.text;
-    if (auto found = unit.staticMembers.find(qualified.text);
-        found != unit.staticMembers.end() && !accessible(found->second.owner, found->second.access))
-        fail(at, "inaccessible static data member '" + at.text + "'");
-    if (auto i = tx.globals.find(qualified.text); i != tx.globals.end()) {
-        auto& g = i->second;
-        if (g.syntax) unit.deprecated(at, g.syntax->flags.attributes);
-        auto addr = address(unevaluated ? g.address : tx.storage(g), true);
-        if (g.type->reference()) return Value{g.type->sub, load(addr, g.type), true};
-        return Value{g.type, addr, true};
-    }
-    return {};
+    return lookupGlobal(qualified);
 }
 
 void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignment) {

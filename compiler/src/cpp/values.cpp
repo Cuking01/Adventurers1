@@ -224,6 +224,36 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     return slot;
 }
 
+std::optional<Value> Generator::lookupGlobal(const Token& token) {
+    const auto& name = token.text;
+    if (auto found = unit.staticMembers.find(name); found != unit.staticMembers.end()) {
+        const auto& member = found->second;
+        if (!accessible(member.owner, member.access))
+            fail(token, "inaccessible static data member '" + name + "'");
+        if (unevaluated && !member.defined) {
+            auto type = member.type->reference() ? member.type->sub : member.type;
+            return Value{type, constant(0, t.pointer(type)), true, false, member.type};
+        }
+    }
+    // A trailing return type can mention an earlier global while function
+    // signatures are still being registered. Resolve only that declaration.
+    if (!tx.globals.contains(name) && tx.allocated < unit.globals.size()) {
+        for (auto& var : unit.globals) {
+            if (var.name.text != name) continue;
+            tx.allocate(var);
+            break;
+        }
+    }
+    if (auto it = tx.globals.find(name); it != tx.globals.end()) {
+        auto& g = it->second;
+        if (g.syntax) unit.deprecated(token, g.syntax->flags.attributes);
+        Id a = address(unevaluated ? g.address : tx.storage(g), true);
+        if (g.type->reference()) return Value{g.type->sub, load(a, g.type), true, false, g.type};
+        return Value{g.type, a, true};
+    }
+    return {};
+}
+
 Value Generator::lookup(const Token& token) {
     const auto& name = token.text;
     if (!inDefaultMember)
@@ -262,25 +292,7 @@ Value Generator::lookup(const Token& token) {
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
     }
-    if (auto found = unit.staticMembers.find(name);
-        found != unit.staticMembers.end() && !accessible(found->second.owner, found->second.access))
-        fail(token, "inaccessible static data member '" + name + "'");
-    // A trailing return type can mention an earlier global while function
-    // signatures are still being registered. Resolve only that declaration.
-    if (!tx.globals.contains(name) && tx.allocated < unit.globals.size()) {
-        for (auto& var : unit.globals) {
-            if (var.name.text != name) continue;
-            tx.allocate(var);
-            break;
-        }
-    }
-    if (auto it = tx.globals.find(name); it != tx.globals.end()) {
-        auto& g = it->second;
-        if (g.syntax) unit.deprecated(token, g.syntax->flags.attributes);
-        Id a = address(unevaluated ? g.address : tx.storage(g), true);
-        if (g.type->reference()) return {g.type->sub, load(a, g.type), true, false, g.type};
-        return {g.type, a, true};
-    }
+    if (auto global = lookupGlobal(token)) return *global;
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
         auto [type, bits] = it->second;
         return {type, constant(bits, type)};

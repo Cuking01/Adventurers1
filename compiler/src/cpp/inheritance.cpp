@@ -205,6 +205,22 @@ Id Generator::adjustPointer(Id pointer, Word delta) {
     return op(Op::SEL, ir::Type::pointer, {pointer, adjusted, pointer});
 }
 
+// Static declarations need no unique base subobject. A mixed overload set
+// or a pending template can still select an instance method.
+bool Unit::staticMember(Ty owner, std::string_view name, bool method) const {
+    auto full = owner->name + "::" + std::string(name);
+    if (!method) return staticMembers.contains(full);
+    const auto& rec = record(owner);
+    if (rec.usingMethods.contains(std::string(name)) || functionTemplates.contains(full)) return false;
+    bool found = false;
+    for (auto fn : rec.methods) {
+        if (fn->name.text != full) continue;
+        if (fn->method()) return false;
+        found = true;
+    }
+    return found;
+}
+
 std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {
     const auto& rec = unit.record(type);
     tx.synchronize();
@@ -220,14 +236,21 @@ std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, boo
     const auto full = type->name + "::" + name;
     if (method ? (rec.usingMethods.contains(name) || tx.functions.contains(full) ||
                   unit.functionTemplates.contains(full))
-               : (tx.globals.contains(full) ||
+               : (unit.staticMembers.contains(full) || tx.globals.contains(full) ||
                   std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })))
         return Base{rec.type, 0, Access::public_};
     std::optional<Base> result;
     for (auto b : rec.bases) {
         auto part = memberOwner(b.type, name, method);
         if (!part) continue;
-        if (result) return Base{part->type, none, Access::private_};
+        if (result) {
+            if (result->offset == none || part->offset == none || result->type != part->type ||
+                !unit.staticMember(part->type, name, method))
+                return Base{part->type, none, Access::private_};
+            // Keep any accessible path to the same static declaration.
+            if (unit.accessibleBase(type, *result, active, inDefaultMember ? self.type : staticContext))
+                continue;
+        }
         result = combine(b, *part);
     }
     return result;
