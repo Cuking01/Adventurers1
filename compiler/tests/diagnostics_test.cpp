@@ -201,6 +201,9 @@ constexpr Invalid cases[] = {
 
     {"struct A{A& operator->(){return *this;} int n;};int main(){A a;return a->n;}", "recursive operator"},
     {"using T=double;int main(){int n=1;n.~T();}", "invalid explicit destructor"},
+    {"int main(){__adv_addressof(4);}", "address of a temporary"},
+    {"int main(){__adv_addressof();}", "address operand"},
+    {"static_assert(__adv_addressof(3)); int main(){}", "address of a temporary"},
     {"int main(){__adv_trap(1.5);}", "trap code"},
     {"int main(){__adv_trap();}", "trap code"},
 

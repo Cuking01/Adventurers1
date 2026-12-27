@@ -407,6 +407,12 @@ Value Generator::call(E e, Value destination) {
         block = f.addBlock(); // continue checking the unreachable suffix
         return {t.unit, none};
     }
+    if (named && name.text == "__adv_addressof") {
+        if (e->args.size() != 2) fail(name, "expected a single address operand");
+        auto value = eval(e->args[1]);
+        if (!value.lvalue()) fail(name, "address of a temporary");
+        return {t.pointer(value.type), value.id};
+    }
     if (named && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = eval(e->args[1]);

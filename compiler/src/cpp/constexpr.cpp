@@ -1478,6 +1478,12 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         callee = &*replacement;
     }
     auto name = callee->token;
+    if (callee->form == Form::name && name.text == "__adv_addressof") {
+        if (e->args.size() != 2) fail(name, "expected a single address operand");
+        auto value = argument(e->args[1], frame, execute);
+        if (!value.lvalue()) fail(name, "address of a temporary in constant expression");
+        return {pointer(value.place, name, execute)};
+    }
     if (callee->form == Form::name && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = argument(e->args[1], frame, execute);
