@@ -91,7 +91,9 @@ def output(args: list[str], timeout: float) -> int:
 def fixtures(suites: list[str], temp: Path, seed: int, generated: int):
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
-            yield path.relative_to(CORPUS).as_posix(), path, "c++20" if suite == "modern" else "c++17"
+            name = path.relative_to(CORPUS).as_posix()
+            standard = "c++20" if suite == "modern" or name == "stdlib/bit.cpp" else "c++17"
+            yield name, path, standard
         if suite == "basic":
             for i in range(generated):
                 path = temp / f"generated_{seed + i}.cpp"
