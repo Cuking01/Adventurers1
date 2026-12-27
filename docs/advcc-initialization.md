@@ -1,0 +1,35 @@
+# advcc 的列表初始化和数值转换
+
+花括号中的每个实参或聚合元素在选定形参、成员或数组元素类型后检查。构造函数存在重载时，先按重载规则选择，再对选中的签名检查窄化。显式转换和圆括号初始化仍使用各自的转换规则。
+
+```cpp
+struct Cost { unsigned mana; double score; bool ready; };
+int decide(int used) {
+    const int base = 4;
+    Cost c{base + 1, 0x1p20, true};
+    if (used < 0) return 0;
+    c.mana = {static_cast<unsigned>(used)};
+    return int(c.mana);
+}
+```
+
+## 64 位单元下的检查
+
+| 源与目标 | 花括号的规则 |
+| --- | --- |
+| double 到整数或 bool | 拒绝，包括数值恰好是整数的情形 |
+| 指针到 bool | 拒绝。可先写 `p != nullptr` |
+| 有符号与无符号整数互转 | 仅允许常量表达式，且在目标类型的范围内 |
+| 整数到 bool | 仅允许常量 0 和 1 |
+| 整数到 double | 仅允许能由 binary64 精确表示的常量。去掉绝对值末尾的零位后，有效位数不得超过 53 |
+| 整数直接列表初始化固定底层类型的枚举 | 先检查底层整数类型。作用域枚举省略底层类型时使用 int |
+
+脚本中的 int 和 char 算术都使用有符号 64 位。宿主的 char 宽度与脚本不同。数值转换对照时使用范围相同的 long long 和 unsigned long long，或把输入限制在共有范围内。
+
+`9007199254740993LL` 在 double 中不能精确表示，`9007199254740994LL` 可以。正负数按无符号幅值计算，覆盖 INT64_MIN。对 `0xffffffffffffffffULL`，本机 GCC 13 给出窄化诊断，Clang 18 接受。advcc 在这个边界坚持精确表示规则，单独设拒绝测试。
+
+## 作用域和验证
+
+局部 const 整数在初始化式可常量求值时保留该值和声明身份。运行期仍可以取得它的地址。内部同名变量会遮住外部常量。执行 consteval 时，形参在一次调用里恰好取到了小值，不能因此满足列表初始化的常量表达式要求。常量求值器不能验证的转换会保守拒绝，可先用检查和显式转换表明意图。
+
+正例与跨编译器拒绝用例在 compiler/tests/corpus/narrowing。对 reject.cpp 依次定义 REJECT_CASE 为 1 到 30 可独立复查拒绝路径。默认不定义时作为普通程序参加数值差分。

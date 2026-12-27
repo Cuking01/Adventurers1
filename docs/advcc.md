@@ -130,3 +130,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，修复模块里重复 extern 与定义的合并、静态地址和函数指针表重定位。Compilation 保留函数地址所在单元，支持手工再优化后裁剪。独立 27 项 CTest 与 707 个三档程序通过。新增的链接差分连续执行 128 次决策，对照单文件、原生多翻译单元、重复模块实例与映像重载。见 docs/advcc-link.md。
 - 2026-12-28，在 b9b96e3 的同一源码快照上，Linux GCC Release 和 Clang ASan/UBSan 各通过 27 项 CTest、707 个三档程序。Wine 的 Windows x64 版与 Android arm64 平板通过 19 个单测程序、宿主和基准自检，5 组样例共 15 份映像逐字节匹配 Linux。
 - 2026-12-28，差分工具可用 --jobs 控制并行度。相同的 676 项快照输出逐字节相同，串行 45.10 秒，4 个线程 12.57 秒。新调度器测试纳入常规回归，独立 28 项 CTest 和 707 个三档程序通过。见 docs/advcc-corpus.md。
+- 2026-12-28，按方言的整数范围与 binary64 精度检查列表初始化窄化，统一局部声明的常量和类型查询记录。独立 28 项 CTest 与 713 个三档程序通过。78 个 GCC 与 Clang UBSan 对照含 20 个脚本头用例，两套原生编译器和三档 advcc 均拒绝 30 个窄化反例。另检查 3968 组整数的精确表示边界。见 docs/advcc-initialization.md。

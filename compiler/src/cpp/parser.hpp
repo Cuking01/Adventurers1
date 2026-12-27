@@ -43,7 +43,7 @@ class Parser {
     std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
-    bool declareLocal(const Token& name, Ty type);
+    LocalBinding* declareLocal(const Token& name, Ty type);
     Ty declaredType(E expression);
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;

@@ -48,6 +48,7 @@ struct Argument {
     Literal value{};
     Place place{};
     Index snapshot = none;
+    E listSource{};
     Ty type() const { return place.type ? place.type : value.type; }
     bool lvalue() const { return place.type && place.category == Category::lvalue; }
     bool xvalue() const { return place.type && place.category == Category::xvalue; }
@@ -770,6 +771,13 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
                     return field(captureThis(frame, at, execute), name, frame, at, execute);
             }
         }
+        if (auto local = e->local) {
+            if (!execute && local->type && !local->type->undeduced() && !local->type->needsLookup())
+                return {local->type->reference() ? local->type->sub : local->type};
+            if (!local->integer)
+                fail(at, "non-constant local variable '" + name + "' in constant expression");
+            return {local->type, none, {&*local->integer, 1}};
+        }
         if (auto it = unit.staticMembers.find(name);
             it != unit.staticMembers.end() &&
             !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
@@ -867,12 +875,17 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
 }
 
 Literal Evaluator::operand(E e, Frame& frame, bool execute, Ty target, bool allowExplicit) {
+    bool directEnum = target && target->tag == Tag::Enum && e->form == Form::list && e->token.text == "{" &&
+                      !e->copyList && unit.fixedEnums.contains(t.plain(target));
     if (target && e->form == Form::list && e->args.size() == 1) {
         allowExplicit = !e->copyList;
         e = e->args.front();
     }
     auto value = argument(e, frame, execute);
-    return scalar(converted(value, frame, e->token, execute, target, allowExplicit), e->token, execute);
+    auto x = scalar(converted(value, frame, e->token, execute, target, allowExplicit), e->token, execute);
+    if (execute) checkListConversion(unit, e, x.type, target, x.bits, frame.context(), frame.active);
+    if (directEnum && x.type->integral()) return {t.plain(target), x.bits};
+    return x;
 }
 
 const Function& Evaluator::constructor(const Record& record, const Token& at,
@@ -1399,6 +1412,7 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
             auto width = unit.cells(place.type, e->token.location);
             std::copy_n(cells.begin() + place.first, width, cells.begin() + arg.snapshot);
         }
+        if (e->listElement || e->form == Form::list) arg.listSource = e;
         args.push_back(arg);
     }
     return args;
@@ -1408,7 +1422,11 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     if (!param.bindings.empty()) return decompose(frame, param, arg);
     auto pattern = typeContext(frame).resolve(param.type, param.name);
     if (pattern == t.exact && param.init) pattern = expressionType(param.init, arg);
+    auto init = &frame == &caller ? param.init : arg.listSource;
     arg = converted(arg, caller, param.name, true, pattern);
+    if (init && arg.value.type)
+        checkListConversion(unit, init, arg.value.type, pattern, arg.value.bits, caller.context(),
+                            caller.active);
     bool ref = pattern->reference();
     bool forward = pattern->tag == Tag::RReference && pattern->sub == t.deduced;
     bool rvalue = pattern->tag == Tag::RReference && !(forward && arg.lvalue());
@@ -2226,6 +2244,9 @@ Flow Evaluator::statement(S s, Frame& frame) {
                 frame.result = Argument{{}, temp};
             } else {
                 auto value = argument(s->expr, frame, true);
+                if (value.value.type)
+                    checkListConversion(unit, s->expr, value.value.type, type, value.value.bits,
+                                        frame.context(), frame.active);
                 if (type == t.exact) {
                     frame.exactResult = expressionType(s->expr, value);
                     type = frame.exactResult;

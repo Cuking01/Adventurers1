@@ -84,6 +84,7 @@ struct Value {
     Index staticStorage = none; // address of the static declaration, including reference cells
     const Attributes* warning{};
     LocalUse* localUse{};
+    E listSource{}; // conversion function still to be selected
     bool lvalue() const { return place && !expiring; }
 };
 

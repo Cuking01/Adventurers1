@@ -157,6 +157,12 @@ std::string Parser::templateName(const std::string& name) const {
     return resolveName(name);
 }
 
+LocalBinding* Parser::declareLocal(const Token& name, Ty type) {
+    auto [it, added] = names.back().locals.try_emplace(name.text, nullptr);
+    if (!added) return nullptr;
+    return it->second = &unit.bindings.emplace_back(type);
+}
+
 // Resolve id-expressions immediately when the declaration already has a
 // concrete type. Besides keeping aliases bound across shadowing, this lets
 // constexpr function bodies use traits on their parameters during parsing.
@@ -170,14 +176,9 @@ Ty Parser::declaredType(E e) {
     };
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
         if (auto item = i->locals.find(name); item != i->locals.end()) {
-            auto type = knownType(item->second);
+            auto type = knownType(item->second->type);
             // Eager decltype queries never reach Generator::lookup.
-            if (type && unit.extraWarnings()) {
-                if (auto it = i->declarations.find(name); it != i->declarations.end()) {
-                    const auto& loc = it->second;
-                    unit.typeUses.emplace(loc.file, loc.line, loc.column);
-                }
-            }
+            if (type) item->second->typeUse = true;
             return type;
         }
         // The closure may expose a different cv-qualification. Members
@@ -314,9 +315,11 @@ void Parser::enumeration(bool local) {
     // including when the same function template is instantiated again.
     auto shortName = name.text;
     name.text = (local ? "$enum_scope" + std::to_string(unit.uniqueName++) + "::" : space) + shortName;
+    const bool fixed = at(":") || scoped;
     auto underlying = eat(":") ? specifier() : types.integer;
     if (underlying != types.integer && underlying != types.natural) fail(name, "invalid underlying type");
     auto type = types.get({Tag::Enum, underlying, false, Index(scoped), name.text});
+    if (fixed) unit.fixedEnums.insert(type);
     if (attrs) unit.annotated[type] = attrs;
     if (!unit.aliases.emplace(name.text, type).second) fail(name, "redefinition of enumeration");
     if (local && !names.back().aliases.emplace(shortName, type).second)

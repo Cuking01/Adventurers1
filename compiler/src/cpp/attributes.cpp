@@ -79,12 +79,6 @@ const Attributes* Parser::attributes(bool statement) {
     return &attrs;
 }
 
-bool Parser::declareLocal(const Token& name, Ty type) {
-    if (!names.back().locals.emplace(name.text, type).second) return false;
-    if (unit.extraWarnings()) names.back().declarations.emplace(name.text, name.location);
-    return true;
-}
-
 void Generator::useLocal(const Value& value, const Token& at) {
     if (auto use = value.localUse) {
         use->used = true;
@@ -121,14 +115,13 @@ void Generator::track(const Variable& var, bool parameter) {
     if (it == scopes.back().end()) return;
     auto& value = it->second;
     bool exempt = (attrs && attrs->maybeUnused) || (!parameter && value.type->tag == Tag::Record);
-    value.localUse = &uses.emplace_back(name, attrs, parameter, exempt);
+    value.localUse = &uses.emplace_back(name, attrs, parameter, exempt || (var.local && var.local->typeUse));
 }
 
 void Generator::finishWarnings() {
     if (!unit.extraWarnings()) return;
     for (const auto& use : uses) {
-        const auto& loc = use.name.location;
-        if (use.used || unit.typeUses.contains({loc.file, loc.line, loc.column})) continue;
+        if (use.used) continue;
         auto kind = use.parameter ? "parameter" : "variable";
         unit.warn(use.name, std::string("unused-") + kind,
                   std::string("unused ") + kind + " '" + use.name.text + "'");

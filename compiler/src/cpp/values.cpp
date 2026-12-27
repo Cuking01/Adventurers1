@@ -49,7 +49,10 @@ Value Generator::scalarConversion(Value value, Ty to, const Token& at, bool allo
     name.text = fn->name.text;
     std::vector<Value> args{{t.pointer(receiver.type), receiver.id}};
     auto choice = select(name, args, tx.functions.at(name.text));
-    return invokeSelected(choice, name, std::move(args), {}, true);
+    auto result = invokeSelected(choice, name, std::move(args), {}, true);
+    if (value.listSource)
+        checkListConversion(unit, value.listSource, result.type, to, {}, staticContext, active);
+    return result;
 }
 
 Value Generator::asBool(Value value, const Token& at, bool flip) {
@@ -263,18 +266,20 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at);
     if (type->tag == Tag::Array) return initializeArray(dest, type, init, at);
     bool direct = init && init->form == Form::list && !init->copyList;
+    bool directEnum = direct && init->token.text == "{" && type->tag == Tag::Enum &&
+                      unit.fixedEnums.contains(t.plain(type));
     while (init && init->form == Form::list) {
         if (init->args.size() > 1) fail(at, "too many scalar initializers");
         init = init->args.empty() ? nullptr : init->args[0];
     }
     if (type->reference()) {
         if (!init) fail(at, "reference requires an initializer");
-        store(dest, bind(eval(init), type, at));
+        store(dest, bind(contextual(init, type), type, at));
         return;
     }
     if (!init) return store(dest, constant(0, type));
     auto value = contextual(init, type);
-    store(dest, convert(value, type, at, direct && value.type->tag == Tag::Record).id);
+    store(dest, convert(value, type, at, directEnum || (direct && value.type->tag == Tag::Record)).id);
 }
 
 Ty Generator::storageType(const Variable& var, Ty pattern) {

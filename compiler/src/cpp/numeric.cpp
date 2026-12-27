@@ -136,6 +136,63 @@ std::optional<Literal> intrinsicConstant(Types& t, std::string_view name) {
     return {};
 }
 
+void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word> known, Ty context,
+                         const Function* active) {
+    if (!to) return;
+    while (init->form == Form::list && init->args.size() == 1)
+        init = init->args.front();
+    if (!init->listElement) return;
+    auto& t = unit.types;
+    if (to->reference()) to = to->sub;
+    if (t.plain(to) == t.plain(from)) return;
+    if (to->tag == Tag::Enum) {
+        if (!unit.fixedEnums.contains(t.plain(to)))
+            fail(init->token, "list conversion requires a fixed enum underlying type");
+        to = to->sub;
+    }
+    if (from->tag == Tag::Enum && !from->count) from = from->sub;
+    if (!to->numeric()) return;
+    const bool toBool = to->tag == Tag::Bool;
+    const bool toDouble = to->tag == Tag::Double;
+    const bool fromPointer = from->pointer() || from->tag == Tag::Array || from->tag == Tag::Function;
+    if (fromPointer) {
+        if (!toBool) return;
+    } else if (from->tag == Tag::Double) {
+        if (toDouble) return;
+    } else {
+        if (!from->integral() || (from->tag == Tag::Bool && !toDouble)) return;
+        // int and char share the signed 64-bit range in this dialect.
+        const bool fromUnsigned = from->tag == Tag::UInt;
+        if (!toBool && !toDouble && fromUnsigned == (to->tag == Tag::UInt)) return;
+        auto exact = [&](Word bits) {
+            if (!toDouble) return bits <= (toBool ? Word(1) : Word(INT64_MAX));
+            // Powers of two above 2^53 can still be represented exactly.
+            // Work with an unsigned magnitude, including for INT64_MIN.
+            Word n = !fromUnsigned && bits > INT64_MAX ? Word(0) - bits : bits;
+            return std::bit_width(n) <= 53 + std::countr_zero(n);
+        };
+        // A parameter remains non-constant inside a consteval function,
+        // even when this particular call supplied a representable value.
+        // Recheck in a fresh frame. Nested conversions in a probe already
+        // have their values and must not recursively repeat the same work.
+        if (known && (!active || unit.probingListConstant || init->form == Form::literal)) {
+            if (exact(*known)) return;
+        } else {
+            bool valid = false;
+            auto saved = std::exchange(unit.probingListConstant, true);
+            try {
+                valid = exact(evaluateConstant(unit, init, context, active).bits);
+            } catch (const Error&) {
+                // Only a constant expression can take the exact-value exception.
+            }
+            unit.probingListConstant = saved;
+            if (valid) return;
+        }
+    }
+    fail(init->token, "narrowing conversion from '" + describe(from) + "' to '" + describe(to) +
+                          "' in list initialization");
+}
+
 Op numericCast(Ty from, Ty to) {
     if (from->tag == Tag::Enum) from = from->sub;
     if (to->tag == Tag::Enum) to = to->sub;

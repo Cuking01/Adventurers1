@@ -97,6 +97,14 @@ std::vector<E> Parser::arguments(std::string_view close) {
         if (close == "}" && at("}")) break;
     } while (true);
     expect(close);
+    if (close == "}") {
+        for (auto arg : args) {
+            // A designator wraps its initializer for member lookup. The
+            // actual conversion applies to the expression inside it.
+            if (arg->form == Form::list && !arg->member.empty()) arg = arg->args.front();
+            arg->listElement = true;
+        }
+    }
     return args;
 }
 
@@ -224,6 +232,12 @@ E Parser::primary() {
 
 E Parser::nameExpression(Token name) {
     auto value = unit.make(Form::name, std::move(name));
+    for (auto scope = names.rbegin(); scope != names.rend(); ++scope) {
+        if (auto it = scope->locals.find(value->token.text); it != scope->locals.end()) {
+            value->local = it->second;
+            break;
+        }
+    }
     if (at("<") && (unit.functionTemplates.contains(value->token.text) ||
                     (unit.memberTemplateNames.contains(value->token.text) && memberArguments())))
         value->arguments = templateArguments();

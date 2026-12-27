@@ -132,6 +132,9 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
+    narrow = Path(__file__).resolve().parent / "corpus" / "narrowing" / "reject.cpp"
+    for case in range(1, 31):
+        run("--check", f"-DREJECT_CASE={case}", narrow, fails=True, contains="narrowing conversion")
     literals = Path(__file__).resolve().parent / "corpus" / "user_literals" / "signatures.cpp"
     for cases, expected in (
         ((1, 2, 3), "invalid literal operator parameters"),

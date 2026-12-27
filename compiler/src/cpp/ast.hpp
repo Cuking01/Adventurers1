@@ -98,6 +98,11 @@ ir::Type wordType(Ty type);
 std::string describe(Ty type);
 
 struct Expr;
+struct LocalBinding {
+    Ty type;
+    std::optional<Word> integer{};
+    bool typeUse = false;
+};
 struct Statement;
 struct Lambda;
 struct Pattern;
@@ -146,10 +151,14 @@ struct Expr {
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     bool copyList = false;
+    bool listElement = false; // immediate element of a braced list, including aggregate fields
     bool parenthesized = false;
     // A class/alias or variable template whose argument types need lexical
     // information. Lookup must precede matching specializations and caching.
     Pattern* pendingTemplate{};
+    // Keep lexical identity when a stand-alone constant expression is
+    // checked without its surrounding runtime frame.
+    const LocalBinding* local{};
 };
 
 enum class Access { public_, protected_, private_ };
@@ -186,6 +195,7 @@ struct Variable {
     E init = nullptr;
     Flags flags{};
     std::vector<Token> bindings{};
+    LocalBinding* local{};
 };
 
 enum class Stmt {
@@ -326,8 +336,7 @@ struct Names {
     std::vector<std::string> usingSpaces;
     // A null type denotes a binding whose type is known only during
     // expression checking, such as a structured binding or capture.
-    std::map<std::string, Ty> locals;
-    std::map<std::string, Location> declarations; // only collected for unused warnings
+    std::map<std::string, LocalBinding*> locals;
     bool closureBoundary = false;
     Packs packs;
     std::string typePack;
@@ -390,7 +399,6 @@ struct Unit {
     std::deque<Attributes> attributes;
     std::map<Ty, const Attributes*> annotated;
     std::set<std::tuple<std::string, unsigned, unsigned, std::string>> warned;
-    std::set<std::tuple<std::string, unsigned, unsigned>> typeUses;
     bool extraWarnings() const { return options && options->onWarning && options->extraWarnings; }
     void warn(const Token& at, std::string category, std::string message);
     void deprecated(const Token& at, const Attributes* attrs);
@@ -422,6 +430,9 @@ struct Unit {
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
+    std::deque<LocalBinding> bindings;
+    std::set<Ty> fixedEnums;
+    bool probingListConstant = false;
     std::map<std::string, std::vector<std::string>> enumerators;
     std::unordered_map<std::string, ConstantObject> constantObjects;
     std::size_t constantCells{};

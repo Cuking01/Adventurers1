@@ -30,6 +30,17 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"enum E{A};int main(){return E{1};}", "fixed enum underlying type"},
+    {"consteval double f(int n){return {n};}int main(){return int(f(2));}", "narrowing conversion"},
+    {"consteval int f(int x){unsigned n{x+1};return int(n);}int main(){return f(1);}", "narrowing conversion"},
+    {"double value{0xffffffffffffffffULL};int main(){}", "narrowing conversion"},
+    {"unsigned n{-9223372036854775807LL-1};int main(){}", "narrowing conversion"},
+    {"int n{0x8000000000000000ULL};int main(){}", "narrowing conversion"},
+    {"struct Data{int n;};int main(){Data d{.n=1.5};}", "narrowing conversion"},
+    {"struct X{operator int(){return -1;}};int main(){unsigned n{X{}};}", "narrowing conversion"},
+    {"int f(){return 1;}int main(){const int n=f();double d{n};}", "narrowing conversion"},
+    {"int main(){const int x=1; {int x=0;unsigned n{x};}}", "narrowing conversion"},
+    {"const int n=1;int f(int n){unsigned value{n};return 0;}int main(){}", "narrowing conversion"},
     {"[[nodiscard(1)]] int f(){return 1;} int main(){}", "attribute message string"},
     {"[[nodiscard,nodiscard]] int f(){return 1;} int main(){}", "duplicate attribute"},
     {"[[fallthrough]] int f(){return 1;} int main(){}", "fallthrough requires"},

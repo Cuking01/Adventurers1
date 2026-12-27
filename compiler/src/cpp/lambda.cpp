@@ -62,7 +62,7 @@ E Parser::lambda() {
     names.back().closureBoundary = true;
     names.back().packs = std::move(initPacks);
     for (auto& capture : lambda.captures)
-        names.back().locals.emplace(capture.name.text, nullptr);
+        declareLocal(capture.name, nullptr);
     if (genericLambda()) {
         lambdaTemplate(lambda);
         return result;
@@ -71,10 +71,12 @@ E Parser::lambda() {
     for (auto& [name, items] : std::exchange(pendingPacks, {}))
         if (!names.back().packs.emplace(name, std::move(items)).second)
             fail(result->token, "lambda parameter pack conflicts with a capture");
-    for (auto& param : lambda.parameters)
-        if (!param.name.text.empty() &&
-            (captured.contains(param.name.text) || !declareLocal(param.name, param.type)))
+    for (auto& param : lambda.parameters) {
+        if (param.name.text.empty()) continue;
+        param.local = declareLocal(param.name, param.type);
+        if (captured.contains(param.name.text) || !param.local)
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
+    }
     lambdaQualifiers(lambda);
     lambda.result = eat("->") ? typeId() : types.deduced;
     lambda.body = compound();
@@ -167,7 +169,8 @@ void Parser::instantiateLambda(Record& closure) {
     for (auto& param : params) {
         auto& name = param.name.text;
         if (name.empty()) continue;
-        if (!declareLocal(param.name, param.type) ||
+        param.local = declareLocal(param.name, param.type);
+        if (!param.local ||
             std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }

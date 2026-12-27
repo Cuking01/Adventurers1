@@ -38,6 +38,10 @@ Ty common(Types& types, Ty a, Ty b);
 Ty commonPointer(Unit& unit, Ty a, Ty b, const Token& at);
 Arithmetic arithmetic(Types& types, const Token& token, Ty a, Ty b);
 Op numericCast(Ty from, Ty to);
+// The destination is known only after overload resolution or aggregate layout.
+// Supply an already evaluated value when inside constant evaluation.
+void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word> known = {},
+                         Ty context = nullptr, const Function* active = nullptr);
 std::optional<Literal> intrinsicConstant(Types& types, std::string_view name);
 Literal castConstant(Types& types, const Token& token, Literal input, Ty to);
 } // namespace advcc::cpp

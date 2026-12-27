@@ -518,7 +518,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
         Variable var{expect("["), base};
         do {
             auto item = identifier();
-            names.back().locals.emplace(item.text, nullptr);
+            declareLocal(item, nullptr);
             var.bindings.push_back(std::move(item));
         } while (eat(","));
         expect("]");
@@ -529,13 +529,14 @@ S Parser::declarations(bool globalScope, bool terminate) {
     }
     do {
         auto d = declarator(base);
+        LocalBinding* binding = nullptr;
         std::optional<Scope> classScope;
         if (globalScope) {
             if (auto owner = qualifier(d.name)) classScope.emplace(*this, owner);
             d.name.text = instance ? instance->name : space + d.name.text;
             if (!classScope) unit.names.insert(d.name.text);
         } else
-            declareLocal(d.name, d.type);
+            binding = declareLocal(d.name, d.type);
         if (base->deducedClass() && !d.type->deducedClass())
             fail(d.name, "invalid class deduction declarator");
         if (d.type->tag == Tag::Function) {
@@ -566,6 +567,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (spec.attributes && spec.attributes->nodiscard)
                 unit.warn(d.name, "attributes", "nodiscard ignored on variable");
             Variable v{d.name, d.type, initializer(), spec};
+            v.local = binding;
             if (d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
@@ -584,6 +586,21 @@ S Parser::declarations(bool globalScope, bool terminate) {
                     unit.pendingConstants.insert(v.name.text);
                 else
                     prepareConstantDeclaration(unit, v, enclosingClass());
+            }
+            // A const integral local can be used in later constant
+            // expressions without losing its identity as a runtime lvalue.
+            if (binding && !spec.constant && v.type->readOnly && v.init &&
+                (v.type->integral() || v.type->tag == Tag::Auto) && !needsTypeContext(unit, v)) {
+                try {
+                    auto value = evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
+                    if (v.type->tag != Tag::Auto) value = castConstant(types, v.name, value, v.type);
+                    if (value.type->integral()) {
+                        binding->type = types.qualified(value.type);
+                        binding->integer = value.bits;
+                    }
+                } catch (const Error&) {
+                    // A const local is allowed a runtime initializer.
+                }
             }
             if (globalScope) {
                 unit.globals.push_back(v);

@@ -484,7 +484,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Scope parameters(*this);
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& p : fn.parameters)
-        declareLocal(p.name, p.type);
+        p.local = declareLocal(p.name, p.type);
     if (special == Special::constructor && eat(":")) {
         auto addInitializer = [&](Parser& p) {
             auto member = p.peek();

@@ -19,8 +19,14 @@ E Generator::functionName(E expr) const {
 // Unlike calling an overload, this cannot apply a numeric conversion or a
 // default argument. Template parameters can be deduced from that signature.
 Value Generator::contextual(E expr, Ty expected) {
-    if (!expected || (!expected->pointer() && !expected->reference()) || expected->sub->tag != Tag::Function)
-        return eval(expr);
+    if (!expected || (!expected->pointer() && !expected->reference()) ||
+        expected->sub->tag != Tag::Function) {
+        auto value = eval(expr);
+        if (value.type->tag == Tag::Record && (expr->listElement || expr->form == Form::list))
+            value.listSource = expr;
+        checkListConversion(unit, expr, value.type, expected, {}, staticContext, active);
+        return value;
+    }
     // The name denotes the function itself. Taking its address produces a
     // pointer prvalue, which cannot bind to a reference to that function.
     if (expected->reference() && expr->form == Form::unary) return eval(expr);

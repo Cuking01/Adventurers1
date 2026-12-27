@@ -310,8 +310,9 @@ Value Generator::evaluate(E e) {
                     return lhs;
                 }
             }
-            auto rhs =
-                s == "=" && functionName(args[1]) ? read(contextual(args[1], target), at) : rvalue(args[1]);
+            auto rhs = s == "=" && args[1]->form == Form::list ? argument(args[1], target)
+                       : s == "=" && functionName(args[1])     ? read(contextual(args[1], target), at)
+                                                               : rvalue(args[1]);
             // Built-in assignment evaluates the right operand, including a
             // potentially stateful conversion, before evaluating the left.
             if (s == "=" && rhs.type->tag == Tag::Record && !target->object()) rhs = convert(rhs, target, at);
