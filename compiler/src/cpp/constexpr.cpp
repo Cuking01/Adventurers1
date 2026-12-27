@@ -332,6 +332,8 @@ Flow Evaluator::statement(S s, Frame& frame) {
     case Stmt::assertion:
         if (!test()) fail(s->token, "static assertion failed");
         break;
+    case Stmt::range:
+        fail(s->token, "range loop in scalar constant expression");
     case Stmt::case_:
         fail(s->token, "unsupported nested case label in constant expression");
     }

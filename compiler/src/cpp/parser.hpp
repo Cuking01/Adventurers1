@@ -78,7 +78,7 @@ class Parser {
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
     std::vector<Variable> parameters();
     void alias(bool local = false);
-    S declarations(bool global);
+    S declarations(bool global, bool range = false);
     void global();
     E initializer();
 

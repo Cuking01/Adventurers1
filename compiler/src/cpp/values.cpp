@@ -267,6 +267,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
 }
 
 void Generator::local(const Variable& var) {
+    if (!var.bindings.empty()) return decompose(var);
     if (var.flags.external) fail(var.name, "unsupported local storage class");
     Ty type = arrayBound(t, var);
     if (var.flags.internal) return staticLocal(var, type);

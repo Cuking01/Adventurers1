@@ -279,11 +279,28 @@ E Parser::initializer() {
     return nullptr;
 }
 
-S Parser::declarations(bool globalScope) {
+S Parser::declarations(bool globalScope, bool range) {
     auto start = peek();
     auto spec = flags();
     auto base = specifier();
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
+    if (!globalScope && base->tag == Tag::Auto &&
+        (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
+        if (spec.internal || spec.external || spec.constant)
+            fail(start, "invalid structured binding specifier");
+        if (at("&") || at("&&")) base = types.reference(base, take().text == "&&");
+        Variable var{expect("["), base};
+        do {
+            auto item = identifier();
+            names.back().locals.insert(item.text);
+            var.bindings.push_back(std::move(item));
+        } while (eat(","));
+        expect("]");
+        var.init = initializer();
+        locals->variables.push_back(std::move(var));
+        if (!range || !at(":")) expect(";");
+        return locals;
+    }
     do {
         auto d = declarator(base);
         if (globalScope) {
@@ -319,7 +336,7 @@ S Parser::declarations(bool globalScope) {
                 locals->variables.push_back(v);
         }
     } while (eat(","));
-    expect(";");
+    if (!range || !at(":")) expect(";");
     return locals;
 }
 

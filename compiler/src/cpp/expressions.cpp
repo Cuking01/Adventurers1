@@ -237,10 +237,17 @@ S Parser::statement() {
         auto s = unit.make(Stmt::loop, token);
         expect("(");
         if (token.text == "for") {
-            s->init = simple();
-            if (!at(";")) s->expr = expr();
-            expect(";");
-            if (!at(")")) s->update = expr();
+            s->init = startsDeclaration() ? declarations(false, true) : simple();
+            if (eat(":")) {
+                if (s->init->variables.size() != 1 || s->init->variables.front().init)
+                    fail(token, "expected a range declaration");
+                s->kind = Stmt::range;
+                s->expr = expr();
+            } else {
+                if (!at(";")) s->expr = expr();
+                expect(";");
+                if (!at(")")) s->update = expr();
+            }
         } else
             s->expr = expr();
         expect(")");

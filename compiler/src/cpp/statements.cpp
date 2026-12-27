@@ -138,6 +138,9 @@ void Generator::emit(S s) {
         endScope();
         break;
     }
+    case Stmt::range:
+        range(s);
+        break;
     case Stmt::loop:
     case Stmt::doWhile:
         loop(s);

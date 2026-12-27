@@ -145,6 +145,7 @@ struct Variable {
     Ty type = nullptr;
     E init = nullptr;
     Flags flags{};
+    std::vector<Token> bindings{};
 };
 
 enum class Stmt {
@@ -155,6 +156,7 @@ enum class Stmt {
     test,
     loop,
     doWhile,
+    range,
     stop,
     next,
     switch_,

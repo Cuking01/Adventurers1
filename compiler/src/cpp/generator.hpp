@@ -154,6 +154,8 @@ class Generator {
     void emit(S stmt);
     void scoped(S stmt);
     void loop(S stmt);
+    void range(S stmt);
+    void decompose(const Variable& var);
     void switchStatement(S stmt);
     void exit(E expr, const Token& token);
 
