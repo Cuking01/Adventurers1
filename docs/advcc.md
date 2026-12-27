@@ -90,3 +90,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 在所有可到达的入边同意时复用已知的内存单元，保留间接地址检查和潜在故障前写入。对照 1024 个策略共 131072 次决策，静态指令合计减少 1.77%，动态预算减少 1.08%。入口栈槽总和增加 35，峰值仍为 83。独立 26 项 CTest、383 个三档程序通过。限制与测量见 docs/advcc-memory.md。
 - 2026-12-28，泛型 Lambda 与普通模板共用实参推导和实例缓存。显式模板参数、参数包、捕获外层包、嵌套捕获、显式调用 operator() 和无捕获闭包转函数指针已对照。独立 26 项 CTest、394 个三档程序通过。泛型闭包的默认捕获仍依赖词法识别，边界见 docs/advcc-lambda.md。
 - 2026-12-28，常量求值器支持单层对象指针、数组位置与尾后指针，跟踪局部和临时对象的生命周期，指针仅在本次求值内有效。独立 26 项 CTest、413 个三档程序通过，102 例专项差分通过 GCC 与 Clang ASan/UBSan 两份 advcc 的映像比对及原生双编译器对照。示例与边界见 docs/advcc-constexpr.md。
+- 2026-12-28，5725a36 平台复测。GCC Release 与 Clang ASan/UBSan 各 26 项 CTest、394 个三档程序通过。另对 482 个程序逐档核对两份 advcc 映像及原生结果，包含 96 个生成样例、102 个脚本头对照。Windows x64 Wine、Android arm64 平板均通过 19 个工具链单测、宿主和基准检查。四组样例各三档映像与 Linux 字节一致，双向加载通过。新增样例见 compiler/tests/targets/templates.cpp。
