@@ -88,18 +88,51 @@ void Parser::valueTemplate(Pattern decl, std::size_t first) {
     if (!table.emplace(key, std::move(decl)).second) fail(terminator, "template redefinition");
 }
 
+// For an ordinary declaration, only an auto directly in the parameter
+// list introduces invented template parameters. Skip decltype operands
+// and the empty parentheses in the name of a call operator.
+bool Parser::abbreviatedTemplate() const {
+    std::size_t i = 0;
+    while (peek(i).kind != TokenKind::end) {
+        const auto& token = peek(i++).text;
+        if (token == ";" || token == "=" || token == "{") break;
+        if (token != "(") continue;
+        bool callOperator = i >= 4 && peek(i - 4).text == "operator" && peek(i - 3).text == "(" &&
+                            peek(i - 2).text == ")";
+        if (!callOperator && (i < 2 || peek(i - 2).kind != TokenKind::identifier)) break;
+        bool skip = peek(i - 2).text == "decltype" || peek(i - 2).text == "operator";
+        unsigned depth = 1;
+        bool defaulted = false;
+        while (depth && peek(i).kind != TokenKind::end) {
+            const auto& part = peek(i++).text;
+            if (depth == 1) {
+                if (part == "=") defaulted = true;
+                if (part == ",") defaulted = false;
+                if (!skip && !defaulted && part == "auto") return true;
+            }
+            if (part == "(" || part == "[" || part == "{") ++depth;
+            if (part == ")" || part == "]" || part == "}") --depth;
+        }
+        if (!skip) break;
+    }
+    return false;
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
-void Parser::templateDeclaration(Record* owner, Access visibility) {
-    auto start = expect("template");
-    expect("<");
+void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated) {
+    auto start = peek();
+    if (!abbreviated) {
+        expect("template");
+        expect("<");
+    }
     Pattern decl;
     decl.context = names;
     decl.space = space;
     decl.owner = owner ? owner->type : nullptr;
     decl.access = visibility;
-    bool special = at(">");
-    if (!special) do {
+    bool special = !abbreviated && at(">");
+    if (!special && !abbreviated) do {
             Ty type = nullptr;
             if (!eat("class") && !eat("typename")) {
                 type = specifier();
@@ -130,7 +163,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility) {
                 slot.fallback.push_back(eof(param));
             }
         } while (eat(","));
-    closeAngle();
+    if (!abbreviated) closeAngle();
     auto first = pos;
     if (eat("using")) {
         if (owner) fail(start, "member alias templates are not supported yet");
@@ -198,6 +231,12 @@ void Parser::templateDeclaration(Record* owner, Access visibility) {
                 auto& formal = decl.formals.emplace_back();
                 while (nesting || (!at(")") && !at(","))) {
                     if (!nesting && at("=")) defaulted = true;
+                    if (!nesting && !defaulted && at("auto")) {
+                        // Both the deduction pattern and the stored body
+                        // must refer to the same invented type parameter.
+                        tokens[pos].text = "$auto" + std::to_string(unit.uniqueName++);
+                        decl.parameters.emplace_back(peek());
+                    }
                     if (at("(") || at("[") || at("<") || at("{")) ++nesting;
                     if (at(")") || at("]") || at(">") || at("}")) --nesting;
                     if (at(">>")) nesting -= 2;

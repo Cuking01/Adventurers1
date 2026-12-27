@@ -104,7 +104,10 @@ void Parser::record(Ty enclosing) {
             space = previous;
             continue;
         }
-        member(owner, visibility);
+        if (abbreviatedTemplate())
+            templateDeclaration(&owner, visibility, true);
+        else
+            member(owner, visibility);
     }
     instance = outerInstance;
     unit.layout(owner);

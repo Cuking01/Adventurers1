@@ -107,8 +107,8 @@ constexpr Invalid cases[] = {
     {"struct A{static operator int(){return 1;}};int main(){}", "static special member"},
 
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.
-    {"int f(auto x){return 1;} int main(){}", "auto"},
-    {"int f(auto& x){return x;} int main(){}", "auto"},
+    {"int f(auto x){return 1;} int main(){return f();}", "no matching function"},
+    {"int f(auto& x){return x;} int main(){return f(1);}", "no matching call"},
     {"using T=auto; int f(T x){return 1;} int main(){}", "auto"},
     {"int main(){const auto *p=nullptr; return *p;}", "auto"},
     {"int main(){return auto{};}", "construction"},

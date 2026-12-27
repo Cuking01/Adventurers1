@@ -25,7 +25,9 @@ class Parser {
     Ty findType(const std::string& name) const;
     Token referenceName();
     void enumeration();
-    void templateDeclaration(Record* owner = nullptr, Access visibility = Access::public_);
+    bool abbreviatedTemplate() const;
+    void templateDeclaration(Record* owner = nullptr, Access visibility = Access::public_,
+                             bool abbreviated = false);
     bool memberArguments();
     void closeAngle();
     std::vector<TemplateArgument> templateArguments();

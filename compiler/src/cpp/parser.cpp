@@ -457,6 +457,7 @@ void Parser::global() {
         unit.assertions.push_back(assertion());
         return;
     }
+    if (!instance && abbreviatedTemplate()) return templateDeclaration(nullptr, Access::public_, true);
     declarations(true);
 }
 
