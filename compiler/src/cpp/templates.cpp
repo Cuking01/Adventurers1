@@ -345,20 +345,27 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                     }
                 } while (eat(","));
         }
-        while (!at("{")) {
+        while (!at("{") && !(at("=") && peek(1).text == "delete")) {
             if (at(";")) fail(start, "template function requires a definition");
             take();
         }
     }
-    expect("{");
-    unsigned braces = 1;
-    while (braces) {
-        if (end()) fail(start, "unterminated template");
-        auto token = take();
-        if (token.text == "{") ++braces;
-        if (token.text == "}") --braces;
+    if (!decl.record && eat("=")) {
+        // A deleted overload participates in deduction like any other.
+        // Diagnose only if overload resolution actually selects it.
+        expect("delete");
+        expect(";");
+    } else {
+        expect("{");
+        unsigned braces = 1;
+        while (braces) {
+            if (end()) fail(start, "unterminated template");
+            auto token = take();
+            if (token.text == "{") ++braces;
+            if (token.text == "}") --braces;
+        }
+        if (decl.record) expect(";");
     }
-    if (decl.record) expect(";");
     if (body) {
         decl.tokens.assign(tokens.begin() + first, tokens.begin() + first + 2);
         decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);

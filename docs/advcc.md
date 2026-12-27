@@ -106,3 +106,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，脚本标准库增加 tuple、按类型或下标的 get、tie、apply、forward_as_tuple 和 make_from_tuple。运行期结构化绑定可拆开元组、引用元组和仅一个基类含字段的记录，保留元素 const、mutable 和引用类型。独立 26 项 CTest、526 个三档程序通过。另有 79 个 GCC 和 Clang UBSan 对照，含 67 个脚本头测试。边界见 docs/advcc-tuple.md。
 - 2026-12-28，C++20 参数包初始化捕获覆盖值与引用、移动转发、空包和多包，支持运行期与常量求值。独立 26 项 CTest、531 个三档程序通过，另有 102 个 GCC 和 Clang UBSan 对照通过。用法见 docs/advcc-lambda.md。
 - 2026-12-28，非虚基类列表和构造初始化器支持参数包展开，验证空包、模板基类、析构次序和多个虚接口。修正 CTAD 隐式指引中 T&& 的判断。内建数组按值与按引用解构都保留元素 const。独立 26 项 CTest、539 个三档程序通过，另有 74 个 GCC 和 Clang UBSan 对照通过。
+- 2026-12-28，函数模板和成员模板可声明为 = delete，参与正常的推导和排序。选中已删除函数或获取它的地址时诊断。独立 26 项 CTest、540 个三档程序通过。

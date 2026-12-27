@@ -30,6 +30,12 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T> int ref(const T&&) = delete; template<class T> int ref(const T&){return 1;} int "
+     "main(){return ref(3);}",
+     "use of deleted function"},
+    {"template<class T> int score(T) = delete; int main(){int (*f)(int)=score;}",
+     "address of deleted function"},
+    {"struct A{template<class T> int f(T)=delete;}; int main(){return A{}.f(3);}", "use of deleted function"},
     {"int main(){const int a[]={3,4}; auto [x,y]=a; ++x;}", "modifiable lvalue"},
     {"int main(){const int a[]={3,4}; auto& [x,y]=a; y=0;}", "modifiable lvalue"},
     {"int main(){const int a[2][2]={}; auto&& [x,y]=a; x[0]=9;}", "modifiable lvalue"},
