@@ -157,13 +157,11 @@ struct Deduction {
         std::vector<Tokens> nested;
         if (pos < pattern.size() && pattern[pos].text == "<") {
             std::size_t start = ++pos;
-            unsigned depth = 1;
-            while (pos < pattern.size() && depth) {
+            TemplateNesting depth{1};
+            while (pos < pattern.size() && depth.angles > 0) {
                 auto& op = pattern[pos].text;
-                if (op == "<") ++depth;
-                if (op == ">") --depth;
-                if (op == ">>") depth = depth > 1 ? depth - 2 : 0;
-                if (!depth || (op == "," && depth == 1)) {
+                depth.accept(op);
+                if (depth.angles <= 0 || (op == "," && depth.at(1))) {
                     nested.push_back(pattern.subspan(start, pos - start));
                     start = pos + 1;
                 }

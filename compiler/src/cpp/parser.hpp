@@ -26,6 +26,30 @@ struct SubstitutionFailure : Error {
     using Error::Error;
 };
 
+[[noreturn]] inline void rejectOperand(bool substituting, const Token& token, std::string message) {
+    if (substituting) throw SubstitutionFailure(token.location, std::move(message));
+    fail(token, std::move(message));
+}
+
+// Scanners retain a template-id for later parsing. Inside ( ), [ ] and
+// { }, commas, shifts and comparisons belong to the enclosed expression.
+struct TemplateNesting {
+    int angles{}, groups{};
+    bool at(int level) const { return !groups && angles == level; }
+    bool valid() const { return groups >= 0 && angles >= 0; }
+    void accept(std::string_view op) {
+        if (op == "(" || op == "[" || op == "{")
+            ++groups;
+        else if (op == ")" || op == "]" || op == "}")
+            --groups;
+        else if (!groups) {
+            if (op == "<") ++angles;
+            if (op == ">") --angles;
+            if (op == ">>") angles -= 2;
+        }
+    }
+};
+
 class Parser {
     Unit& unit;
     Types& types;
@@ -49,12 +73,15 @@ class Parser {
     std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
+    Ty namedType(const Token& name) const;
     LocalBinding* declareLocal(const Token& name, Ty type);
     Ty declaredType(E expression);
+    Ty resolveDeclaredType(Ty type, const Token& at) const;
+    Literal templateValue(E expression) const;
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;
     Token referenceName();
-    void enumeration(bool local = false);
+    void enumeration(bool local = false, Access typeAccess = Access::public_);
     void usingEnum(bool local);
     void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
@@ -126,7 +153,7 @@ class Parser {
     Access access(Access fallback);
     bool recordStart() const;
     bool enumStart() const;
-    void record(Ty enclosing = nullptr);
+    void record(Ty enclosing = nullptr, Access typeAccess = Access::public_);
     bool qualifiedSpecial(Flags spec);
     void specialMember(Record& owner, Flags spec);
     void friendDeclaration(Record& owner);
@@ -169,7 +196,7 @@ class Parser {
     Variable parameter();
     std::vector<Variable> parameters();
     E lambda();
-    Ty alias(bool local = false);
+    Ty alias(bool local = false, Access typeAccess = Access::public_);
     S declarations(bool global, bool terminate = true);
     void global();
     E initializer();

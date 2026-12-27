@@ -56,25 +56,18 @@ std::vector<Token> Parser::dependentValueType(const Pattern& decl) {
     auto name = qualifiedName();
     if (at("<") && unit.classTemplates.contains(templateName(name.text))) {
         take();
-        int depth = 1;
-        while (depth) {
-            if (end()) fail(name, "unterminated template parameter type");
-            if (eat("<"))
-                ++depth;
-            else if (eat(">"))
-                --depth;
-            else if (at(">>") && depth >= 2) {
-                take();
-                depth -= 2;
-            } else if (at(">>")) {
+        TemplateNesting depth{1};
+        while (!depth.at(0)) {
+            if (end() || !depth.valid()) fail(name, "unterminated template parameter type");
+            if (at(">>") && depth.at(1)) {
                 // The other half belongs to the enclosing parameter list.
                 closeAngle();
                 std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
                 result.push_back(peek());
                 result.push_back({TokenKind::end, {}, name.location});
                 return result;
-            } else
-                take();
+            }
+            depth.accept(take().text);
         }
         if (eat("::")) qualifiedName();
     } else if (!name.text.contains("::") || (!namedType && findType(name.text))) {
@@ -189,17 +182,13 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         // Name lookup distinguishes List<T>::value_type from List<T>::size.
         // Materialize the specialization only when a qualifier follows it.
         auto first = offset;
-        int depth = 1;
+        TemplateNesting depth{1};
         ++offset;
-        while (depth > 0 && peek(offset).kind != TokenKind::end) {
-            auto& op = peek(offset++).text;
-            if (op == "<") ++depth;
-            if (op == ">") --depth;
-            if (op == ">>") depth -= 2;
-        }
+        while (depth.angles > 0 && peek(offset).kind != TokenKind::end)
+            depth.accept(peek(offset++).text);
         // The second half of ">>" closes an enclosing template-id.
         // A following brace belongs to that outer construction.
-        if (depth < 0) return true;
+        if (depth.angles < 0) return true;
         if (peek(offset).text != "::") return followsType(offset);
         if (discarded) return false;
         std::vector<Token> arguments(tokens.begin() + pos + first, tokens.begin() + pos + offset);
@@ -289,7 +278,7 @@ Ty Parser::specifier(bool deduction) {
         } else if (at("<") && unit.classTemplates.contains(templateName(name.text)))
             type = specializeClass(name);
         else
-            type = findType(name.text);
+            type = namedType(name);
         if (!type && deduction) {
             auto it = unit.classTemplates.find(templateName(name.text));
             if (it != unit.classTemplates.end() && it->second.record)
@@ -316,7 +305,7 @@ Ty Parser::specifier(bool deduction) {
                 type = specializeClass(member);
                 continue;
             }
-            auto nested = component == 1 ? findType(member.text) : nullptr;
+            auto nested = component == 1 ? namedType(member) : nullptr;
             if (!nested) {
                 if (nestedType) {
                     auto message = "missing nested type '" + peek(1).text + "'";
@@ -329,6 +318,9 @@ Ty Parser::specifier(bool deduction) {
             pos += 2;
         }
     }
+    // A dependent expression must contribute to overload and partial
+    // specialization viability, even through a previously cached alias.
+    if (substituting && !discarded) type = resolveDeclaredType(type, tokens[pos - 1]);
     if (auto attrs = unit.typeAttributes(type)) unit.deprecated(tokens[pos - 1], attrs);
     if (eat("const")) {
         if (isConst) fail(peek(), "duplicate const qualifier");
@@ -496,10 +488,10 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
     for (auto i = parts.rbegin(); i != parts.rend(); ++i) {
         if (base->reference() && i->tag != Tag::Function && i->tag != Tag::Reference &&
             i->tag != Tag::RReference)
-            fail(i->token, "invalid declarator applied to reference");
+            rejectOperand(substituting, i->token, "invalid declarator applied to reference");
         switch (i->tag) {
         case Tag::MemberPointer:
-            if (base->tag == Tag::Void) fail(i->token, "pointer to void member");
+            if (base->tag == Tag::Void) rejectOperand(substituting, i->token, "pointer to void member");
             base = types.qualified(types.memberPointer(i->owner, base), i->constant);
             break;
         case Tag::Pointer:
@@ -507,17 +499,17 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
             break;
         case Tag::Reference:
         case Tag::RReference:
-            if (base->tag == Tag::Void) fail(i->token, "reference to void");
+            if (base->tag == Tag::Void) rejectOperand(substituting, i->token, "reference to void");
             base = types.reference(base, i->tag == Tag::RReference);
             break;
         case Tag::Array:
             if (base->tag == Tag::Void || base->tag == Tag::Function)
-                fail(i->token, "invalid array element type");
+                rejectOperand(substituting, i->token, "invalid array element type");
             base = types.array(base, i->count);
             break;
         case Tag::Function: {
             if (base->tag == Tag::Array || base->tag == Tag::Function)
-                fail(i->token, "invalid function return type");
+                rejectOperand(substituting, i->token, "invalid function return type");
             std::vector<Ty> args;
             for (const auto& arg : i->parameters)
                 args.push_back(arg.type);

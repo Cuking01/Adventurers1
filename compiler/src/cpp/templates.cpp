@@ -12,8 +12,8 @@ Token eof(const Token& last) {
 
 // Keep both nested terminators in deduction patterns. Unlike the full
 // declaration, a pattern is recursively split into independent token spans.
-void appendPattern(std::vector<Token>& pattern, Token token) {
-    if (token.text == ">>") {
+void appendPattern(std::vector<Token>& pattern, Token token, bool grouped) {
+    if (!grouped && token.text == ">>") {
         token.text = ">";
         pattern.push_back(token);
         ++token.location.column;
@@ -58,7 +58,7 @@ TemplateArgument Parser::templateArgument(bool expectsTemplate) {
     auto operand = expr(2);
     angle = save;
     if (discarded) return {types.integer, 0};
-    auto value = evaluateConstant(unit, operand, enclosingClass());
+    auto value = templateValue(operand);
     if (!value.type->integral() && !value.type->memberPointer() && !value.type->functionPointer() &&
         value.type->tag != Tag::Enum && value.type != types.null)
         fail(peek(), "expected an integral, function pointer or member pointer template argument");
@@ -90,20 +90,18 @@ std::vector<std::vector<Token>> Parser::specializationArguments() {
     std::vector<std::vector<Token>> result;
     do {
         auto& part = result.emplace_back();
-        int nested = 0;
-        while (nested || (!at(">") && !at(">>") && !at(","))) {
-            if (at(">>") && nested == 1) {
+        TemplateNesting nested;
+        while (!nested.at(0) || (!at(">") && !at(">>") && !at(","))) {
+            if (at(">>") && nested.at(1)) {
                 auto token = peek();
                 token.text = ">";
                 part.push_back(token);
                 closeAngle();
                 break;
             }
-            if (at("<") || at("(") || at("[")) ++nested;
-            if (at(">") || at(")") || at("]")) --nested;
-            if (at(">>")) nested -= 2;
-            if (nested < 0) fail(peek(), "unbalanced specialization pattern");
-            appendPattern(part, take());
+            nested.accept(peek().text);
+            if (!nested.valid()) fail(peek(), "unbalanced specialization pattern");
+            appendPattern(part, take(), nested.groups != 0);
         }
         if (part.empty()) fail(peek(), "empty specialization pattern");
     } while (eat(","));
@@ -177,12 +175,12 @@ void Parser::templateFormals(Pattern& decl) {
             // Declarations keep their attributes in the replayed source,
             // but attributes cannot participate in argument deduction.
             attributes();
-            int nesting = 0;
+            TemplateNesting nesting;
             bool defaulted = false, invented = false;
             auto& formal = decl.formals.emplace_back();
-            while (nesting || (!at(")") && !at(","))) {
-                if (!nesting && at("=")) defaulted = true;
-                if (!nesting && !defaulted && at("auto")) {
+            while (!nesting.at(0) || (!at(")") && !at(","))) {
+                if (nesting.at(0) && at("=")) defaulted = true;
+                if (nesting.at(0) && !defaulted && at("auto")) {
                     // Both the deduction pattern and the stored body
                     // must refer to the same invented type parameter.
                     tokens[pos].text = "$auto" + std::to_string(unit.uniqueName++);
@@ -190,19 +188,17 @@ void Parser::templateFormals(Pattern& decl) {
                     decl.parameters.emplace_back(peek());
                     invented = true;
                 }
-                if (!nesting && !defaulted && at("...")) {
+                if (nesting.at(0) && !defaulted && at("...")) {
                     if (invented) decl.parameters.back().pack = true;
                     if (!decl.variadic()) fail(peek(), "missing template parameter pack");
                     decl.parameterPack = true;
                     take();
                     continue;
                 }
-                if (at("(") || at("[") || at("<") || at("{")) ++nesting;
-                if (at(")") || at("]") || at(">") || at("}")) --nesting;
-                if (at(">>")) nesting -= 2;
-                if (nesting < 0) fail(peek(), "unbalanced parameter declaration");
+                nesting.accept(peek().text);
+                if (!nesting.valid()) fail(peek(), "unbalanced parameter declaration");
                 auto token = take();
-                if (!defaulted) appendPattern(formal, std::move(token));
+                if (!defaulted) appendPattern(formal, std::move(token), nesting.groups != 0);
             }
             if (formal.empty()) fail(peek(), "empty template function parameter");
             if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
@@ -284,8 +280,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (owner) fail(start, "define member specializations outside the class");
             return explicitFunction(start);
         }
-        while (!at("(") && !at("operator")) {
-            if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
+        TemplateNesting prefix;
+        while (!prefix.at(0) || (!at("(") && !at("operator"))) {
+            if (prefix.at(0) && at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
                 if (owner && std::none_of(tokens.begin() + first, tokens.begin() + pos,
                                           [](auto& token) { return token.text == "static"; }))
                     fail(start, "member variable template requires static");
@@ -302,8 +299,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                 }
                 continue;
             }
-            if (at(";") || at("{")) fail(start, "expected function template");
-            take();
+            if (at(";") || (prefix.at(0) && at("{"))) fail(start, "expected function template");
+            prefix.accept(take().text);
+            if (!prefix.valid()) fail(start, "unbalanced function template header");
         }
         if (at("operator")) {
             if (peek(1).kind == TokenKind::string)
@@ -346,9 +344,11 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                     }
                 } while (eat(","));
         }
-        while (!at("{") && !(at("=") && peek(1).text == "delete")) {
+        TemplateNesting suffix;
+        while (!suffix.at(0) || (!at("{") && !(at("=") && peek(1).text == "delete"))) {
             if (at(";")) fail(start, "template function requires a definition");
-            take();
+            suffix.accept(take().text);
+            if (!suffix.valid()) fail(start, "unbalanced trailing return type");
         }
     }
     if (forward) {
@@ -736,7 +736,7 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
 Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(templateName(name.text));
     if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
-        fail(name, "inaccessible member type template");
+        rejectOperand(substituting, name, "inaccessible member type template");
     auto args = templateArguments(&decl);
     if (discarded) return types.integer;
     args = boundArguments(name, std::move(args));

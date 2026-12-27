@@ -161,6 +161,10 @@ int decide(int n) {
     for case in range(1, 11):
         message = "modifiable lvalue" if case in (6, 7, 8) else "deleted function"
         run("--check", f"-DREJECT_CASE={case}", lifetime, fails=True, contains=message)
+    declval = Path(__file__).resolve().parent / "corpus" / "sfinae" / "declval.cpp"
+    for case in range(1, 4):
+        run("--check", f"-DREJECT_CASE={case}", declval, fails=True,
+            contains="std::declval is only valid in unevaluated operands")
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"

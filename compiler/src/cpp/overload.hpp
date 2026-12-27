@@ -21,6 +21,8 @@ int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool ca
 bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
+bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
+
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target);
@@ -30,7 +32,8 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
 Function* conversionOperator(Unit& unit, ArgumentType from, Ty to, bool allowExplicit,
                              const Token* at = nullptr);
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                         std::span<const ArgumentType> args, ArgumentType receiver = {});
+                         std::span<const ArgumentType> args, ArgumentType receiver = {},
+                         bool substituting = false);
 struct MemberChoice {
     Function* fn;
     Base receiver; // subobject offset and access through the using-declaration
@@ -48,7 +51,7 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
                             const std::vector<TemplateArgument>& explicitArgs,
-                            const std::function<void()>& synchronize = {});
+                            const std::function<void()>& synchronize = {}, bool substituting = false);
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index);
 
 } // namespace advcc::cpp

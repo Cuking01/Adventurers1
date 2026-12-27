@@ -203,6 +203,10 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
 
 } // namespace
 
+bool canPass(Unit& unit, ArgumentType arg, Ty parameter) {
+    return rank(unit, arg, parameter).has_value();
+}
+
 Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, const Token* at) {
     Ty from = object.type;
     // A derived declaration hides conversions to the same type, but not
@@ -307,7 +311,7 @@ std::optional<bool> memberConst(Unit& unit, const Function& fn) {
 }
 
 Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                          std::span<const ArgumentType> args, ArgumentType receiver) {
+                          std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
         if (!receiver.type && fn->refQualifier != RefQualifier::none) continue;
@@ -340,13 +344,13 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
         else if (fn->body)
             prior->fn = fn;
     }
-    if (viable.empty()) fail(name, "no matching call to '" + name.text + "'");
+    if (viable.empty()) rejectOperand(substituting, name, "no matching call to '" + name.text + "'");
     auto* best = &viable.front();
     for (auto& candidate : viable)
         if (better(unit, candidate, *best)) best = &candidate;
     for (auto& candidate : viable)
         if (&candidate != best && !better(unit, *best, candidate))
-            fail(name, "ambiguous call to '" + name.text + "'");
+            rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
     return *best->fn;
 }
 
@@ -360,8 +364,8 @@ bool hides(Unit& unit, const Function& derived, const Function& inherited) {
 } // namespace
 
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                         std::span<const ArgumentType> args, ArgumentType receiver) {
-    return resolveOverload(unit, name, candidates, args, receiver);
+                         std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
+    return resolveOverload(unit, name, candidates, args, receiver, substituting);
 }
 
 // Taking &f<Args...> without a target signature supplies no function
@@ -440,13 +444,13 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
                             const std::vector<TemplateArgument>& explicitArgs,
-                            const std::function<void()>& synchronize) {
+                            const std::function<void()>& synchronize, bool substituting) {
     auto group = memberCandidates(unit, receiver.type, name, args, explicitArgs, true);
     if (synchronize) synchronize();
     std::vector<Function*> candidates;
     for (auto& item : group)
         candidates.push_back(item.fn);
-    auto& winner = resolveOverload(unit, name, candidates, args, receiver);
+    auto& winner = resolveOverload(unit, name, candidates, args, receiver, substituting);
     return *std::ranges::find(group, &winner, &MemberChoice::fn);
 }
 } // namespace advcc::cpp

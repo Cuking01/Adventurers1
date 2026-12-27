@@ -109,15 +109,11 @@ const Pattern* Parser::templateReference(bool expectsTemplate) {
 
     std::size_t first = i, end = i;
     if (peek(i).text == "<") {
-        int angles = 1;
+        TemplateNesting nested{1};
         ++i;
-        while (angles > 0 && peek(i).kind != TokenKind::end) {
-            auto& op = peek(i++).text;
-            if (op == "<") ++angles;
-            if (op == ">") --angles;
-            if (op == ">>") angles -= 2;
-        }
-        if (angles || peek(i).text != "::") return nullptr;
+        while (nested.angles > 0 && peek(i).kind != TokenKind::end)
+            nested.accept(peek(i++).text);
+        if (!nested.at(0) || peek(i).text != "::") return nullptr;
         end = i++;
         if (peek(i).text == "template") ++i;
         if (peek(i).kind != TokenKind::identifier) return nullptr;
@@ -336,20 +332,17 @@ void Parser::templateHead(Pattern& decl) {
         slot.dependentType = std::move(deferred);
         if (eat("=")) {
             if (pack) fail(param, "a parameter pack cannot have a default");
-            int nesting = 0;
-            while (nesting || (!at(",") && !at(">") && !at(">>"))) {
-                if (at(">>") && nesting == 1) {
+            TemplateNesting nesting;
+            while (!nesting.at(0) || (!at(",") && !at(">") && !at(">>"))) {
+                if (at(">>") && nesting.at(1)) {
                     auto token = peek();
                     token.text = ">";
                     slot.fallback.push_back(token);
                     closeAngle();
-                    --nesting;
                     break;
                 }
-                if (at("<") || at("(")) ++nesting;
-                if (at(">") || at(")")) --nesting;
-                if (at(">>")) nesting -= 2;
-                if (nesting < 0) fail(peek(), "unbalanced template default");
+                nesting.accept(peek().text);
+                if (!nesting.valid()) fail(peek(), "unbalanced template default");
                 slot.fallback.push_back(take());
             }
             slot.fallback.push_back({TokenKind::end, {}, param.location});

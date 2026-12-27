@@ -495,6 +495,12 @@ struct Unit {
     std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
+    // Visibility belongs to the nested name, not to the aliased type.
+    struct TypeMember {
+        Ty owner;
+        Access access;
+    };
+    std::unordered_map<std::string, TypeMember> typeMembers;
     std::unordered_map<std::string, Literal> constants;
     // Compile-time function identity is independent of the order in which
     // functions acquire an IR slot. The high half remains the adjustment.

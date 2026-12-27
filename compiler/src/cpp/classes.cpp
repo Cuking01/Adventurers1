@@ -71,7 +71,7 @@ Access Parser::access(Access fallback) {
     return fallback;
 }
 
-void Parser::record(Ty enclosing) {
+void Parser::record(Ty enclosing, Access typeAccess) {
     Depth guard(*this);
     const auto initial = take().text == "class" ? Access::private_ : Access::public_;
     auto attrs = attributes();
@@ -84,6 +84,7 @@ void Parser::record(Ty enclosing) {
     if (attrs) unit.annotated[type] = unit.merge(unit.typeAttributes(type), attrs);
     auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
     owner.enclosing = enclosing;
+    if (enclosing && !instance) unit.typeMembers[type->name] = {enclosing, typeAccess};
     if (instance) {
         instance->type = type;
         owner.primary = pattern->name.text;
@@ -98,7 +99,9 @@ void Parser::record(Ty enclosing) {
             auto visibility = p.access(initial);
             if (p.at("virtual")) fail(p.peek(), "virtual base classes are not supported");
             auto where = p.peek();
-            auto base = p.specifier();
+            // A base class must be known before layout, including an
+            // alias or trait specialized with a dependent decltype.
+            auto base = p.resolveDeclaredType(p.specifier(), where);
             if (base->tag != Tag::Record || base->readOnly) fail(where, "expected a class as base");
             auto& parent = unit.record(base);
             if (!parent.size) fail(where, "incomplete base class");
@@ -145,11 +148,11 @@ void Parser::record(Ty enclosing) {
         if (at("using") || at("typedef") || enumStart() || recordStart()) {
             auto previous = std::exchange(space, type->name + "::");
             if (at("using") || at("typedef"))
-                alias();
+                alias(false, visibility);
             else if (at("enum"))
-                enumeration();
+                enumeration(false, visibility);
             else
-                record(type);
+                record(type, visibility);
             space = previous;
             continue;
         }
@@ -191,8 +194,13 @@ void Parser::memberUsing(Record& owner, Access visibility) {
             fail(name, "inaccessible base in using-declaration");
         auto full = base->name + "::" + name.text;
         if (auto it = unit.aliases.find(full); it != unit.aliases.end()) {
+            if (auto member = unit.typeMembers.find(full);
+                member != unit.typeMembers.end() &&
+                !unit.accessible(member->second.owner, member->second.access, nullptr, owner.type))
+                fail(name, "inaccessible type in using-declaration");
             auto [alias, added] = unit.aliases.emplace(owner.type->name + "::" + name.text, it->second);
             if (!added && alias->second != it->second) fail(name, "type alias redefinition");
+            unit.typeMembers[alias->first] = {owner.type, visibility};
             return;
         }
         if (typeOnly) fail(name, "expected a type in using-declaration");
@@ -435,6 +443,10 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Ty result = d.type->sub;
     if (eat("->")) {
         if (result != types.deduced) fail(d.name, "trailing return type requires auto");
+        Scope parameters(*this);
+        if (substituting)
+            for (const auto& p : d.parameters)
+                declareLocal(p.name, p.type);
         result = trailingReturnType();
     }
     substituting = false;

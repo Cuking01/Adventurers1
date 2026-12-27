@@ -1,0 +1,38 @@
+# C++17 模板探测与替换失败
+
+脚本可以用 `std::void_t` 判断某组类型或表达式能否成立，再用 `std::enable_if_t` 控制重载候选。下面的模板接收一个只读对象。如果它有公开、可调用的 `score()`，且返回类型为 `int`，就使用该值。其他类型走备用重载。
+
+```cpp
+#include <type_traits>
+#include <utility>
+
+template<class T, class = void>
+struct Scorable : std::false_type {};
+
+template<class T>
+struct Scorable<T, std::void_t<decltype(std::declval<const T&>().score())>>
+    : std::is_same<decltype(std::declval<const T&>().score()), int> {};
+
+template<class T, std::enable_if_t<Scorable<T>::value, int> = 0>
+int points(const T& x) { return x.score(); }
+
+template<class T, std::enable_if_t<!Scorable<T>::value, int> = 0>
+int points(const T&) { return 0; }
+
+struct Skill { int score() const { return 7; } };
+int main() { return points(Skill{}) + points(3); }
+```
+
+## 如何选择候选
+
+1. 按形参推导模板实参并代入默认值、形参类型、返回类型或偏特化实参。函数尾置返回类型能看到参数名，例如 `auto read(const T& x) -> decltype(x.get())`。
+2. 在需要立即判断的声明位置，`decltype` 复用常量求值器的不求值路径。成员不存在、不可访问、已删除、重载不匹配或引用限定符不符时，可排除相应候选。嵌套类型、属性常量、`sizeof`、下标和简单可调用对象也可用于探测。模板参数中的比较与移位建议像 `(sizeof(T) > 1)` 一样加圆括号。
+3. 在剩余候选中执行正常重载选择。全部失败时报告无匹配候选。选中的函数体与代换时额外实例化的定义仍须合法。例如推导另一个函数的 `auto` 返回类型时，如果它的返回表达式包含错误，错误会继续报告。
+
+## 使用边界
+
+- `std::declval<T>()` 由 `<utility>` 提供。它的声明类型为 `std::add_rvalue_reference_t<T>`，保留引用折叠和 `void` 特例。它可用于 `decltype` 等不求值操作数，不构造对象，也不执行被探测的方法。实际调用会触发编译错误。
+- `<type_traits>` 提供 `std::void_t` 和 `std::enable_if_t`。类型探测可以组合为 `std::void_t<typename T::key_type, decltype(std::declval<T&>().reset())>`。同一模板的类型形参默认值不构成新的签名。需要两个互斥重载时，推荐例子中的非类型形参写法。
+- 这里只支持脚本语言内常见的声明与表达式代换。尚未实现完整的两阶段名字查找、任意构造表达式与类型转换探测、任意嵌套访问路径、C 风格省略号函数和 concepts。尤其不应把无法通过探测当作通用的异常处理。语法错误、实例化深度和求值预算超限均会直接报错。
+
+正例位于 compiler/tests/corpus/sfinae/。选中函数体、被实例化的其他定义和无法直接执行的 `std::declval` 的诊断回归位于 compiler/tests/diagnostics_test.cpp 与 compiler/tests/cli.py。

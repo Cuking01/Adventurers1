@@ -396,6 +396,40 @@ constexpr Invalid cases[] = {
     {"int main(){switch(1){case 1: int x=1;\ncase 2:return x;}}", "crosses", 2},
     {"int main(){switch(1){case 0: int x=1;\ndefault: break;}}", "crosses", 2},
     {"int main(){switch(1){case 1: break; case 1: break;}}", "duplicate case"},
+    // Substitution cannot suppress a syntax error or a diagnostic from an instantiated definition.
+    {"template<class T>auto read(T x)->decltype(x.get()){return x.bad();} int read(double){return 1;} struct "
+     "S{int get();};int main(){return read(S{});}",
+     "no member named 'bad'"},
+    {"template<class T>auto read(T x)->decltype(x.get()){return value_error;} int read(double){return 1;} "
+     "struct S{int get();};int main(){return read(S{});}",
+     "undeclared identifier 'value_error'"},
+    {"template<class T>auto read(T x)->decltype(x.get()){return 1+;} int read(double){return 1;} struct "
+     "S{int get();};int main(){return read(S{});}",
+     "expected an expression"},
+    {"template<class T>auto read(T x)->decltype(x.get()){return 1;} int main(){return read(2);}",
+     "no matching function for 'read'"},
+    {"template<class T>auto read(T x)->decltype(x.get(,)){return 1;} int read(double){return 1;} int "
+     "main(){return read(2);}",
+     "expected an expression"},
+    {"template<class T>auto inner(T x){return x.unknown();} template<class T>auto test(T "
+     "x)->decltype(inner(x)){return inner(x);}int test(double){return 7;} int main(){return test(2);}",
+     "expected an object for member access"},
+    {"template<class T>struct X{using type=typename T::missing;};template<class T>auto hit(T x)->typename "
+     "X<T>::type{return x;}int hit(double){return 7;} int main(){return hit(2);}",
+     "unknown type 'T::missing'"},
+    {"template<class T>struct X{using type=typename T::missing;};template<class T>auto hit(T "
+     "x)->decltype(X<T>{}.bad()){return x;}int hit(double){return 7;} int main(){return hit(2);}",
+     "unknown type 'T::missing'"},
+    {"class P{using data=int;};int main(){P::data a=4;return a;}", "inaccessible member type"},
+    {"class P{using type=int;};struct S:P{using typename P::type;};int main(){}",
+     "inaccessible type in using-declaration"},
+    {"template<class T>auto f(T x) -> decltype(no_such()) {return 1;}int f(double){return 2;}int "
+     "main(){return f(3);}",
+     "undeclared function 'no_such'"},
+    {"template<class T>auto f(T x) -> decltype(no_such) {return 1;}int f(double){return 2;}int main(){return "
+     "f(3);}",
+     "undeclared identifier 'no_such'"},
+
     {"struct A; struct B : A {}; int main(){}", "incomplete base"},
     {"template<template<class>class C>struct W{}; W<int> w; int main(){}",
      "incompatible template template argument"},

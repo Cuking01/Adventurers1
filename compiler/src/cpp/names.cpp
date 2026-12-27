@@ -200,6 +200,22 @@ Ty Parser::declaredType(E e) {
         // and implicit captures require the actual receiver.
         if (i->owner || i->closureBoundary) return nullptr;
     }
+    if (auto it = unit.staticMembers.find(name);
+        it != unit.staticMembers.end() &&
+        !unit.accessible(it->second.owner, it->second.access, nullptr, enclosingClass()))
+        rejectOperand(substituting, e->token, "inaccessible static data member");
+    if (auto pos = name.rfind("::"); pos != std::string::npos) {
+        auto it = unit.records.find(name.substr(0, pos));
+        if (it != unit.records.end()) {
+            auto& rec = unit.record(it->second.type);
+            for (auto& field : rec.fields) {
+                if (field.var.name.text != name.substr(pos + 2)) continue;
+                if (!unit.accessible(rec.type, field.var.flags.access, nullptr, enclosingClass()))
+                    rejectOperand(substituting, e->token, "inaccessible data member");
+                return knownType(field.var.type);
+            }
+        }
+    }
     for (auto i = unit.globals.rbegin(); i != unit.globals.rend(); ++i)
         if (i->name.text == name) return knownType(i->type);
     if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())
@@ -214,6 +230,22 @@ Ty Parser::findType(const std::string& name) const {
     }
     auto it = unit.aliases.find(resolveName(name));
     return it == unit.aliases.end() ? nullptr : it->second;
+}
+
+// Check access only for an actual type-id, never during parsing lookahead.
+Ty Parser::namedType(const Token& name) const {
+    auto type = findType(name.text);
+    if (!type || !name.text.contains("::")) return type;
+    auto it = unit.typeMembers.find(resolveName(name.text));
+    if (it == unit.typeMembers.end()) return type;
+    auto [owner, access] = it->second;
+    auto context = enclosingClass();
+    if (!unit.accessible(owner, access, nullptr, context))
+        rejectOperand(substituting, name, "inaccessible member type '" + name.text + "'");
+    if (auto from = findType(name.text.substr(0, name.text.rfind("::"))); from && from != owner)
+        if (auto path = unit.base(from, owner); path && !unit.accessibleBase(from, *path, nullptr, context))
+            rejectOperand(substituting, name, "inaccessible base in nested type");
+    return type;
 }
 
 std::string Parser::memberKey(Unit& unit, Ty owner, const Token& name) {
@@ -275,7 +307,7 @@ void Parser::usingEnum(bool local) {
     expect(";");
 }
 
-Ty Parser::alias(bool local) {
+Ty Parser::alias(bool local, Access typeAccess) {
     Token name;
     Ty type;
     if (eat("using")) {
@@ -315,11 +347,12 @@ Ty Parser::alias(bool local) {
     auto& table = local ? names.back().aliases : unit.aliases;
     auto [it, inserted] = table.emplace(local ? name.text : space + name.text, type);
     if (!inserted && it->second != type) fail(name, "type alias redefinition");
+    if (!local && enclosingClass()) unit.typeMembers[it->first] = {enclosingClass(), typeAccess};
     expect(";");
     return type;
 }
 
-void Parser::enumeration(bool local) {
+void Parser::enumeration(bool local, Access typeAccess) {
     auto name = expect("enum");
     bool scoped = eat("class") || eat("struct");
     auto attrs = attributes();
@@ -339,6 +372,7 @@ void Parser::enumeration(bool local) {
     if (fixed) unit.fixedEnums.insert(type);
     if (attrs) unit.annotated[type] = attrs;
     if (!unit.aliases.emplace(name.text, type).second) fail(name, "redefinition of enumeration");
+    if (!local && enclosingClass()) unit.typeMembers[name.text] = {enclosingClass(), typeAccess};
     if (local && !names.back().aliases.emplace(shortName, type).second)
         fail(name, "redefinition of enumeration");
     expect("{");

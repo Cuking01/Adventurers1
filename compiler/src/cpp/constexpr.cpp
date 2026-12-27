@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <span>
+#include <utility>
 
 namespace advcc::cpp {
 namespace {
@@ -292,6 +293,12 @@ class Evaluator {
     void decompose(Frame& frame, const Variable& var, Argument source);
     Flow range(S s, Frame& frame);
     Argument returnedReference(const Frame& frame, Ty type, const Token& name);
+    // Expression mismatches in an immediate context discard a candidate.
+    // Keep syntax errors, compiler limits and nested definitions as errors.
+    bool substituting{};
+    [[noreturn]] void mismatch(const Token& at, std::string message) const {
+        rejectOperand(substituting, at, std::move(message));
+    }
     Ty probeResult(const Function& fn);
     Ty expressionType(E e, const Argument& value) {
         if (!e->parenthesized && (e->form == Form::name || e->form == Form::member))
@@ -347,7 +354,8 @@ class Evaluator {
     Flow switchBody(S body, Frame& frame, Literal key);
 
   public:
-    explicit Evaluator(Unit& unit) : unit(unit), t(unit.types) {}
+    explicit Evaluator(Unit& unit, bool substituting = false)
+        : unit(unit), t(unit.types), substituting(substituting) {}
 
     Literal run(E e, Ty context = nullptr, const Function* active = nullptr, Ty target = nullptr,
                 bool allowExplicit = false) {
@@ -361,6 +369,11 @@ class Evaluator {
             fail(e->token, "non-null pointer cannot escape constant evaluation");
         }
         return value;
+    }
+    Ty resolve(Ty type, const Token& at, Ty context) {
+        Frame frame;
+        frame.staticContext = context;
+        return typeContext(frame).resolve(type, at);
     }
     ConstantObject object(Variable& var);
 };
@@ -502,7 +515,8 @@ Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool ele
 }
 
 Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
-    if (!ptr.type->dataPointer()) fail(at, "expected a pointer in constant expression");
+    if (!ptr.type->dataPointer() || ptr.type->sub == t.unit)
+        mismatch(at, "expected a pointer in constant expression");
     if (!execute) return {ptr.type->sub};
     auto value = cursor(ptr, at);
     if (value.index >= value.count()) fail(at, "dereference of past-the-end pointer in constant expression");
@@ -536,10 +550,10 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
         bool reverse = !base && (at.text == "static_cast" || at.text == "(");
         if (reverse) base = unit.base(to, from);
         if (!base) fail(at, "invalid constexpr pointer conversion");
-        if (base->offset == none) fail(at, "ambiguous base class");
+        if (base->offset == none) mismatch(at, "ambiguous base class");
         if (!unit.accessibleBase(reverse ? to : from, *base, frame ? frame->active : nullptr,
                                  frame ? frame->context() : nullptr))
-            fail(at, "inaccessible base class");
+            mismatch(at, "inaccessible base class");
         if (!value.bits) return {t.plain(type), 0};
         // A base subobject is its own one-element range, even when the
         // derived object was an element of a larger array.
@@ -611,7 +625,7 @@ Place Evaluator::receiver(E member, Frame& frame, bool execute) {
     auto base = member->token.text == "->"
                     ? dereference(operand(object, frame, execute), member->token, execute)
                     : address(object, frame, execute);
-    if (base.type->tag != Tag::Record) fail(member->token, "expected an object for member access");
+    if (base.type->tag != Tag::Record) mismatch(member->token, "expected an object for member access");
     return base;
 }
 
@@ -648,7 +662,17 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         const auto& var = member.var;
         if (var.name.text != name) continue;
         if (!unit.accessible(base.type, var.flags.access, frame.active, frame.context()))
-            fail(at, "inaccessible data member");
+            mismatch(at, "inaccessible data member");
+        if (!execute) {
+            auto type = var.type->reference()                        ? var.type->sub
+                        : base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type)
+                                                                     : var.type;
+            Place result{type};
+            result.declared = var.type;
+            if (!var.type->reference() && base.category != Category::lvalue)
+                result.category = Category::xvalue;
+            return result;
+        }
         if ((record.lambda || referenceElements(record)) && var.type->reference()) {
             auto slot = part(base, t.pointer(var.type->sub), member.offset, at);
             auto result = dereference(read(slot, at, execute), at, execute);
@@ -830,14 +854,14 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         (e->form == Form::unary && !dereferencesThis(e)) ||
         (e->form == Form::convert && e->type->reference())) {
         auto value = argument(e, frame, execute);
-        if (!value.place.type) fail(at, "expected an object in constant expression");
+        if (!value.place.type) mismatch(at, "expected an object in constant expression");
         return value.place;
     }
     if (e->form == Form::member) {
         auto base = receiver(e, frame, execute);
         if (unit.record(base.type).lambda) fail(at, "cannot access a lambda capture as a member");
         if (auto result = field(base, e->member, frame, at, execute); result.type) return result;
-        fail(at, "unknown member '" + e->member + "'");
+        mismatch(at, "unknown member '" + e->member + "'");
     }
     if (e->form == Form::name) {
         auto& name = at.text;
@@ -866,7 +890,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         if (auto it = unit.staticMembers.find(name);
             it != unit.staticMembers.end() &&
             !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
-            fail(at, "inaccessible static data member");
+            mismatch(at, "inaccessible static data member");
         if (auto it = unit.constants.find(name); it != unit.constants.end())
             return {t.qualified(it->second.type), none, {&it->second.bits, 1}};
         if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())
@@ -887,7 +911,9 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             return {type};
         }
     }
-    fail(at, "expected an object in constant expression");
+    if (substituting && e->form == Form::name && !at.text.contains("::"))
+        fail(at, "undeclared identifier '" + at.text + "'");
+    mismatch(at, "expected an object in constant expression");
 }
 
 Literal Evaluator::read(Place src, const Token& at, bool execute) const {
@@ -913,9 +939,9 @@ Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const 
         return value;
     auto base = unit.base(value.type(), target);
     if (!base) return value;
-    if (base->offset == none) fail(at, "ambiguous base class");
+    if (base->offset == none) mismatch(at, "ambiguous base class");
     if (!unit.accessibleBase(value.type(), *base, frame.active, frame.context()))
-        fail(at, "inaccessible base class");
+        mismatch(at, "inaccessible base class");
     // Converting constructors and assignment overloads can observe the
     // original derived type. Never replace such calls by a cell copy.
     const auto& rec = unit.record(base->type);
@@ -979,7 +1005,9 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
         if (type->object() || type->tag == Tag::Auto) return value;
     }
     Step step(*this, at);
-    auto fn = conversionOperator(unit, argumentType(value), target, allowExplicit, &at);
+    auto fn =
+        conversionOperator(unit, argumentType(value), target, allowExplicit, substituting ? nullptr : &at);
+    if (!fn) mismatch(at, "invalid conversion in dependent expression");
     auto base = unit.base(value.type(), fn->owner);
     if (!base || base->offset == none ||
         !unit.accessibleBase(value.type(), *base, frame.active, frame.context()) ||
@@ -1446,7 +1474,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
 // A reference may initialize an as-yet unwritten cell. Keep the alias, and
 // take a scalar snapshot now if a by-value conversion would be legal.
 Argument Evaluator::capture(Place place, const Token& at, bool execute) const {
-    if (!place.type) fail(at, "expected an object in constant expression");
+    if (!place.type) mismatch(at, "expected an object in constant expression");
     bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
     if (!execute || place.type->object() || !available) return {{}, place};
     return {read(place, at, true), place};
@@ -1537,16 +1565,16 @@ Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
     if (e->args.size() != 2) fail(e->token, "built-in subscript requires exactly one index");
     if (base.type()->pointer()) {
         auto index = operand(e->args[1], frame, execute);
-        if (!index.type->integral()) fail(e->token, "array subscript must be integral");
+        if (!index.type->integral()) mismatch(e->token, "array subscript must be integral");
         auto add = e->token;
         add.text = "+";
         auto ptr = pointerArithmetic(add, scalar(base, e->token, execute), index, execute);
         return capture(dereference(ptr, e->token, execute), e->token, execute);
     }
     if (base.type()->tag != Tag::Array || !base.place.type)
-        fail(e->token, "constant subscript requires an array or operator[]");
+        mismatch(e->token, "constant subscript requires an array or operator[]");
     auto index = operand(e->args[1], frame, execute);
-    if (!index.type->integral()) fail(e->token, "array subscript must be integral");
+    if (!index.type->integral()) mismatch(e->token, "array subscript must be integral");
     auto place = element(base.place, execute ? index.bits : 0, e->token, execute);
     return capture(place, e->token, execute);
 }
@@ -1724,7 +1752,15 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
 Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) {
     if (a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null)
         return pointerArithmetic(at, a, b, execute);
-    auto plan = arithmetic(t, at, a.type, b.type);
+    // Arithmetic planning only checks the operand types. It does not
+    // instantiate declarations or evaluate either operand.
+    Arithmetic plan;
+    try {
+        plan = arithmetic(t, at, a.type, b.type);
+    } catch (const Error& error) {
+        if (substituting) throw SubstitutionFailure(error.location, error.what());
+        throw;
+    }
     if (!execute) return {plan.result, 0};
     auto x = cast(at, a, plan.lhs).bits;
     auto y = cast(at, b, plan.rhs).bits;
@@ -1930,7 +1966,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
             auto pos = operand(access->args[0], frame, true);
             if (access->form == Form::unary) return {pos};
             auto index = operand(access->args[1], frame, true);
-            if (!index.type->integral()) fail(at, "array subscript must be integral");
+            if (!index.type->integral()) mismatch(at, "array subscript must be integral");
             key.text = "+";
             return {pointerArithmetic(key, pos, index, true)};
         }
@@ -2035,8 +2071,12 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     Token name = callee->token;
     if (callee->form == Form::member) name.text = callee->member;
     if (!self.type) {
-        if (callee->form == Form::member) fail(name, "unknown class member '" + name.text + "'");
-        return {&choose(name, freeFunctions(name, args, callee->arguments), args, {})};
+        if (callee->form == Form::member) mismatch(name, "unknown class member '" + name.text + "'");
+        auto group = freeFunctions(name, args, callee->arguments);
+        if (substituting && group.empty() && args.empty() && callee->arguments.empty() &&
+            !name.text.contains("::"))
+            fail(name, "undeclared function '" + name.text + "'");
+        return {&choose(name, group, args, {})};
     }
 
     if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
@@ -2046,11 +2086,11 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
         for (auto& arg : args)
             types.push_back(argumentType(arg));
         auto [fn, base] = chooseImported(unit, {self.type, self.category == Category::lvalue}, name, types,
-                                         callee->arguments);
+                                         callee->arguments, {}, substituting);
         // Check the using-declaration in its own class, then invoke on the
         // selected subobject even if the original base method is protected.
         if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
-            fail(name, "inaccessible member function");
+            mismatch(name, "inaccessible member function");
         if (base.type != record.type)
             self = baseView(self, t.qualified(base.type, readOnly(self.type)), base.offset, name);
         return {fn, self, true};
@@ -2120,7 +2160,7 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
         if (alias == unit.aliases.end()) return {};
         auto base = unit.base(object.type, alias->second);
         if (!base) return {};
-        if (base->offset == none) fail(at, "ambiguous base class");
+        if (base->offset == none) mismatch(at, "ambiguous base class");
         initial = *base;
         name.remove_prefix(pos + 2);
     }
@@ -2143,7 +2183,7 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
         pending.pop_back();
         auto& record = unit.record(path.type);
         if (matches(record)) {
-            if (found) fail(at, "ambiguous base class");
+            if (found) mismatch(at, "ambiguous base class");
             found = path;
             continue;
         }
@@ -2156,7 +2196,7 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
     }
     if (!found) return {};
     if (!unit.accessibleBase(object.type, *found, frame.active, frame.context()))
-        fail(at, "inaccessible base class");
+        mismatch(at, "inaccessible base class");
     if (found->type == t.plain(object.type)) return object;
     return baseView(object, t.qualified(found->type, readOnly(object.type)), found->offset, at);
 }
@@ -2185,7 +2225,8 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
     std::vector<ArgumentType> types;
     for (auto& arg : args)
         types.push_back(argumentType(arg));
-    return chooseOverload(unit, name, candidates, types, {self.type, self.category == Category::lvalue});
+    return chooseOverload(unit, name, candidates, types, {self.type, self.category == Category::lvalue},
+                          substituting);
 }
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
@@ -2247,8 +2288,17 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     }
     auto indirect = [&](Ty signature, Target target) {
         auto rest = std::span(e->args).subspan(1);
-        if (rest.size() != signature->parameters.size()) fail(name, "wrong number of arguments");
-        if (!execute) return probeValue(signature->sub);
+        if (rest.size() != signature->parameters.size()) mismatch(name, "wrong number of arguments");
+        if (!execute) {
+            if (substituting) {
+                for (std::size_t i = 0; i < rest.size(); ++i) {
+                    auto arg = argument(rest[i], frame, false);
+                    if (!canPass(unit, argumentType(arg), signature->parameters[i]))
+                        mismatch(rest[i]->token, "incompatible indirect call argument");
+                }
+            }
+            return probeValue(signature->sub);
+        }
         auto fn = target.fn;
         auto args = arguments(rest, frame, true, fn, [&](const auto&) -> const Function& { return *fn; });
         return invoke(target, frame, name, args, true);
@@ -2268,7 +2318,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         auto value = projected(callee, frame, execute, &target);
         if (value.type()->tag == Tag::Function) return indirect(value.type(), target);
         object = value.place;
-        if (!object.type) fail(name, "expected a callable in constant expression");
+        if (!object.type) mismatch(name, "expected a callable in constant expression");
     } else if (callee->form == Form::member) {
         auto base = receiver(callee, frame, execute);
         if (unit.record(base.type).lambda && callee->member != "operator()")
@@ -2295,7 +2345,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         auto value = argument(callee, frame, execute);
         if (value.type()->functionPointer()) return callbackCall(value);
         object = value.place;
-        if (!object.type) fail(name, "expected a callable in constant expression");
+        if (!object.type) mismatch(name, "expected a callable in constant expression");
     }
     if (object.type && object.type->functionPointer()) return callbackCall(capture(object, name, execute));
     Expr functor{Form::member, name};
@@ -2303,7 +2353,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         functor.arguments = callee->arguments;
         name.text = functor.member = "operator()";
         self = methodOwner(object, name, frame);
-        if (!self.type) fail(name, "expected a callable in constant expression");
+        if (!self.type) mismatch(name, "expected a callable in constant expression");
         callee = &functor;
     }
     const Function* fn = nullptr;
@@ -2371,6 +2421,19 @@ Ty Evaluator::probeResult(const Function& fn) {
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
                            const std::vector<Argument>& args, bool execute) {
     const auto& fn = *target.fn;
+    if (substituting) {
+        if (fn.flags.deleted) mismatch(name, "use of deleted function");
+        if (!target.throughUsing &&
+            !unit.accessible(fn.owner, fn.flags.access, frame.active, frame.context()))
+            mismatch(name, "inaccessible member function");
+    }
+    // Instantiating another definition to deduce its auto return type is a
+    // side effect of substitution, outside the immediate context.
+    struct DefinitionScope {
+        bool& flag;
+        bool old = std::exchange(flag, false);
+        ~DefinitionScope() { flag = old; }
+    } guard{substituting};
     if (execute || fn.type->sub->undeduced()) Parser::completeBody(unit, fn);
     Ty result = execute && !fn.type->sub->needsLookup() ? fn.type->sub : probeResult(fn);
     if (result->tag != Tag::Record) result = t.plain(result);
@@ -2514,10 +2577,17 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         break;
     case Form::construct:
     case Form::convert:
+        if (!execute && e->type->tag == Tag::Void && e->args.size() <= 1) {
+            if (!e->args.empty()) argument(e->args.front(), frame, false);
+            return {e->type, 0};
+        }
         if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
         if (e->args.size() <= 1 && (e->type->numeric() || e->type->pointer() || e->type->memberPointer() ||
                                     e->type->tag == Tag::Enum)) {
-            if (!execute) return {t.plain(e->type), 0};
+            if (!execute) {
+                if (substituting && !e->args.empty()) argument(e->args.front(), frame, false);
+                return {t.plain(e->type), 0};
+            }
             auto x =
                 e->args.empty() ? Literal{t.integer, 0} : operand(e->args[0], frame, true, e->type, true);
             return cast(at, x, e->type, &frame);
@@ -2526,7 +2596,16 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     case Form::size:
     case Form::align: {
         auto type = e->type ? e->type : argument(e->args[0], frame, false).type();
-        const auto cells = unit.cells(type->reference() ? type->sub : type, at.location);
+        if (type->reference()) type = type->sub;
+        if (substituting) {
+            auto object = type;
+            while (object->tag == Tag::Array && object->count)
+                object = object->sub;
+            if (object->tag == Tag::Array || object->tag == Tag::Void || object->tag == Tag::Function ||
+                (object->tag == Tag::Record && !unit.record(object).size))
+                mismatch(at, "incomplete type in dependent size query");
+        }
+        const auto cells = unit.cells(type, at.location);
         return {t.natural, e->form == Form::size ? cells : 1};
     }
     default:
@@ -2742,6 +2821,15 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
 Literal evaluateConstant(Unit& unit, E expr, Ty context, const Function* active, Ty target,
                          bool allowExplicit) {
     return Evaluator(unit).run(expr, context, active, target, allowExplicit);
+}
+
+Ty Parser::resolveDeclaredType(Ty type, const Token& at) const {
+    if (!type->needsLookup()) return type;
+    return Evaluator(unit, substituting).resolve(type, at, enclosingClass());
+}
+
+Literal Parser::templateValue(E expression) const {
+    return Evaluator(unit, substituting).run(expression, enclosingClass());
 }
 
 void prepareConstantObject(Unit& unit, Variable& variable) {
