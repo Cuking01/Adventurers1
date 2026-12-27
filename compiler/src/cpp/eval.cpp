@@ -171,8 +171,10 @@ Value Generator::unary(E e, Value v) {
     const auto& at = e->token;
     if (at.text == "&") {
         if (auto fn = methodAddress(e->args.front())) return *fn;
-        if (auto m = unit.memberAddress(e->args.front(), active, inDefaultMember ? self.type : staticContext))
-            return {m->type, constant(m->bits, m->type)};
+        if (!e->args.front()->templateId())
+            if (auto m =
+                    unit.memberAddress(e->args.front(), active, inDefaultMember ? self.type : staticContext))
+                return {m->type, constant(m->bits, m->type)};
     }
     if (!v.type) v = eval(e->args.front());
     if (v.type->tag == Tag::Record) {
@@ -273,7 +275,7 @@ Value Generator::evaluate(E e) {
     case Form::deleteArray:
         return release(e);
     case Form::name:
-        if ((e->explicitTemplate || !e->arguments.empty() ||
+        if ((e->templateId() ||
              (e->lookup && (e->lookup->ordinary.size() > 1 || e->lookup->ordinary.begin()->second))) &&
             functionName(e))
             return callbackAddress(e, nullptr);

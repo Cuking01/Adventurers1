@@ -53,7 +53,7 @@ struct MemberChoice {
 };
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
-                                           const std::vector<TemplateArgument>& explicitArgs, bool deduce);
+                                           const std::vector<TemplateArgument>* explicitArgs, bool deduce);
 std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
                                               const std::vector<TemplateArgument>& arguments,
                                               const ImportedFunctions* visible = nullptr);
@@ -65,7 +65,7 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
                                            Ty context, const std::function<Ty(Function&)>& deduce);
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
-                            const std::vector<TemplateArgument>& explicitArgs,
+                            const std::vector<TemplateArgument>* explicitArgs,
                             const std::function<void()>& synchronize = {}, bool substituting = false);
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index);
 

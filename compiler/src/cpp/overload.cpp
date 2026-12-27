@@ -549,7 +549,7 @@ std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
 
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
-                                           const std::vector<TemplateArgument>& explicitArgs, bool deduce) {
+                                           const std::vector<TemplateArgument>* explicitArgs, bool deduce) {
     std::vector<ArgumentType> actual(args.begin(), args.end());
     std::vector<MemberChoice> group;
     auto collect = [&](auto&& visit, Ty type, std::optional<Access> visibility) -> void {
@@ -563,7 +563,7 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
             subobject->access = visibility.value_or(fn->flags.access);
             group.push_back({fn, *subobject});
         };
-        if (explicitArgs.empty()) {
+        if (!explicitArgs) {
             for (auto fn : rec.methods)
                 if (fn->special == Special::ordinary && fn->name.text == key.text) add(fn);
             if (rec.lambda && !rec.lambda->generic && name.text == "operator()")
@@ -571,10 +571,12 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
         }
         if (auto it = unit.functionTemplates.find(key.text); it != unit.functionTemplates.end()) {
             if (deduce) {
-                for (auto fn : Parser::specialize(unit, key, explicitArgs, actual))
+                auto instances = explicitArgs ? Parser::specialize(unit, key, *explicitArgs, actual)
+                                              : Parser::specialize(unit, key, {}, actual);
+                for (auto fn : instances)
                     add(fn);
-            } else if (!explicitArgs.empty()) {
-                for (auto fn : addressSpecializations(unit, key, explicitArgs))
+            } else if (explicitArgs) {
+                for (auto fn : addressSpecializations(unit, key, *explicitArgs))
                     add(fn);
             }
         }
@@ -598,7 +600,7 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
 
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
-                            const std::vector<TemplateArgument>& explicitArgs,
+                            const std::vector<TemplateArgument>* explicitArgs,
                             const std::function<void()>& synchronize, bool substituting) {
     auto group = memberCandidates(unit, receiver.type, name, args, explicitArgs, true);
     if (synchronize) synchronize();

@@ -51,12 +51,16 @@ Value Generator::memberValue(E member, Ty expected) {
     // The expression naming the object is evaluated exactly once, even
     // for a static function. Data members retain their cv and category.
     auto receiver = object(member);
-    if (auto value = field(receiver, name)) return *value;
+    if (auto value = field(receiver, name)) {
+        if (member->templateId()) fail(name, "expected a member template");
+        return *value;
+    }
     if (!hasMethod(receiver.type, name.text)) fail(name, "unknown data member '" + name.text + "'");
     auto owner = resolve(receiver, name, true);
     name.text = owner.type->name + "::" + name.text;
     Expr source{Form::name, name};
     source.arguments = member->arguments;
+    source.explicitTemplate = member->explicitTemplate;
     // Keep the function lvalue until unary & or function-to-pointer decay.
     return callbackAddress(&source, expected ? t.reference(expected->sub) : nullptr);
 }
@@ -65,7 +69,7 @@ Value Generator::callbackAddress(E source, Ty expected) {
     auto& at = source->token;
     auto signature = expected ? expected->sub : nullptr;
     std::vector<Function*> group;
-    if (!source->explicitTemplate && source->arguments.empty()) {
+    if (!source->templateId()) {
         for (const auto& [name, visible] : source->ordinaryNames()) {
             if (!tx.functions.contains(name)) continue;
             for (auto& item : tx.functions.at(name))
@@ -93,6 +97,9 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
     // does not contribute any associated namespaces.
     for (const auto& [name, visible] : source->ordinaryNames()) {
         if (!unit.functionTemplates.contains(name)) continue;
+        if (!signature && !source->templateId() && (!visible || !visible->templates.empty()))
+            rejectOperand(substituting, at,
+                          "function template address requires a target type or explicit arguments");
         auto target = at;
         target.text = name;
         std::vector<ArgumentType> types;
@@ -103,6 +110,11 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
                                    : addressSpecializations(unit, target, source->arguments, visible);
         group.insert(group.end(), instances.begin(), instances.end());
     }
+    // Without an explicit target neither a static nor an instance
+    // overload can be discarded merely because of the address syntax.
+    if (!signature && std::ranges::any_of(group, [](auto fn) { return fn->method(); }) &&
+        std::ranges::any_of(group, [](auto fn) { return !fn->method(); }))
+        rejectOperand(substituting, at, "ambiguous function address");
     struct Candidate {
         Function* fn;
         Ty signature;

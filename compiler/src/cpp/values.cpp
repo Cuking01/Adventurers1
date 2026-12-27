@@ -302,6 +302,10 @@ Value Generator::lookupNamespace(const Token& token) {
         auto [type, bits] = it->second;
         return {type, constant(bits, type)};
     }
+    // Reach this point only after checking locals and implicit members,
+    // which can hide a same-named template in an enclosing namespace.
+    if (unit.functionTemplates.contains(name))
+        fail(token, "function template address requires a target type or explicit arguments");
     if (auto it = tx.functions.find(name); it != tx.functions.end()) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
         if (it->second.front().syntax->method())

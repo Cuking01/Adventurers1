@@ -256,7 +256,7 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
 
 std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token& name,
                                                     std::span<const Value> args,
-                                                    const std::vector<TemplateArgument>& explicitArgs) {
+                                                    const std::vector<TemplateArgument>* explicitArgs) {
     std::vector<ArgumentType> types;
     for (auto& arg : args)
         types.push_back(arg.argumentType());
@@ -274,7 +274,7 @@ std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token&
 
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
                            Value destination, CallMode mode,
-                           const std::vector<TemplateArgument>& explicitArgs, E delayedReceiver) {
+                           const std::vector<TemplateArgument>* explicitArgs, E delayedReceiver) {
     if (receiver.type && !unit.record(receiver.type).usingMethods.empty()) {
         auto member = name;
         member.text.erase(0, receiver.type->name.size() + 2);
@@ -297,9 +297,9 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
         std::vector<Value> shapes;
         for (auto expr : expressions)
             shapes.push_back(callShape(expr));
-        specialized = specialize(name, shapes, explicitArgs);
+        specialized = explicitArgs ? specialize(name, shapes, *explicitArgs, true) : specialize(name, shapes);
         if (specialized.empty()) fail(name, "no matching function for '" + name.text + "'");
-    } else if (!explicitArgs.empty())
+    } else if (explicitArgs)
         fail(name, "expected a member template");
     const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
     return callSet(name, choices, expressions, receiver, destination, mode, delayedReceiver);
@@ -417,7 +417,7 @@ std::vector<Callable> Generator::associated(const Token& name, std::span<const V
     for (auto arg : args)
         types.push_back(arg.type);
     auto names = unit.callNames(name, source, std::move(types));
-    bool onlyTemplates = source && (source->explicitTemplate || !source->arguments.empty());
+    bool onlyTemplates = source && source->templateId();
     std::vector<Callable> candidates;
     for (const auto& [full, visible] : names) {
         if (unit.functionTemplates.contains(full) &&
@@ -562,12 +562,13 @@ Value Generator::call(E e, Value destination) {
     }
     if (named && !base.type && unit.functionTemplates.contains(name.text))
         return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,
-                         callee->arguments);
+                         callee->templateId());
     Ty signature = nullptr;
     Id pointer = none;
     if (!named || (base.type ? !hasMethod(base.type, name.text) : !tx.functions.contains(name.text))) {
         Value fn;
         if (base.type) {
+            if (callee->templateId()) fail(name, "expected a member template");
             auto data = field(base, name);
             if (!data) fail(name, "no member named '" + name.text + "'");
             fn = read(*data, name);
@@ -608,7 +609,7 @@ Value Generator::call(E e, Value destination) {
         name.text = base.type->name + "::" + name.text;
     }
     return callNamed(name, expressions, base, destination, dispatch ? CallMode::dynamic : CallMode::ordinary,
-                     callee->arguments);
+                     callee->templateId());
 }
 
 ir::Function Generator::body(Function& fun) {

@@ -213,6 +213,11 @@ struct Expr {
     bool listElement = false; // immediate element of a braced list, including aggregate fields
     bool parenthesized = false;
     bool explicitTemplate = false; // includes f<>()
+    // A null pointer means ordinary overloads participate. An empty
+    // vector means an explicitly written <> and selects only templates.
+    const std::vector<TemplateArgument>* templateId() const {
+        return explicitTemplate || !arguments.empty() ? &arguments : nullptr;
+    }
     const FunctionLookup* lookup{};
     LookupSet ordinaryNames() const { return lookup ? lookup->ordinary : LookupSet{{token.text, nullptr}}; }
     bool globalName() const { return lookup && lookup->adl.empty() && !token.text.contains("::"); }

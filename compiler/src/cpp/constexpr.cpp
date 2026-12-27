@@ -1680,7 +1680,10 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
     const auto& at = e->token;
     auto base = receiver(e, frame, execute);
     if (unit.record(base.type).lambda) fail(at, "cannot access a lambda capture as a member");
-    if (auto result = field(base, e->member, frame, at, execute); result.type) return {{}, result};
+    if (auto result = field(base, e->member, frame, at, execute); result.type) {
+        if (e->templateId()) mismatch(at, "expected a member template");
+        return {{}, result};
+    }
     auto name = at;
     name.text = e->member;
     if (auto owner = methodOwner(base, name, frame); owner.type) {
@@ -1688,6 +1691,7 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
         name.text = owner.type->name + "::" + name.text;
         Expr source{Form::name, name};
         source.arguments = e->arguments;
+        source.explicitTemplate = e->explicitTemplate;
         if (auto fn = callback(&source, frame, callbackType)) return {*fn};
         mismatch(at, "cannot take an instance method through an object");
     }
@@ -2116,15 +2120,21 @@ std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) 
         (!source->globalName() && (frame.lookup(name).type || uncaptured(frame, at))) ||
         unit.constants.contains(name) || unit.constantObjects.contains(name))
         return {};
-    if (!source->globalName() && frame.self.type && memberOwner(frame.self, name, frame, at, false).type)
-        return {};
+    if (!source->globalName() && frame.self.type) {
+        if (memberOwner(frame.self, name, frame, at, false).type) return {};
+        if (unit.record(frame.self.type).lambda) {
+            auto parent = captureThis(frame, at, false);
+            if (parent.type && memberOwner(parent, name, frame, at, false).type) return {};
+        }
+    }
     std::vector<Function*> group;
-    if (!source->explicitTemplate && source->arguments.empty()) {
+    if (!source->templateId()) {
         for (auto& fn : unit.functions) {
             auto path = names.find(fn.name.text);
-            if (fn.method() || path == names.end() || (path->second && !path->second->contains(fn))) continue;
-            auto prior = std::ranges::find_if(
-                group, [&](auto f) { return f->name.text == fn.name.text && f->type == fn.type; });
+            if (path == names.end() || (path->second && !path->second->contains(fn))) continue;
+            auto prior = std::ranges::find_if(group, [&](auto f) {
+                return f->name.text == fn.name.text && f->type == fn.type && f->method() == fn.method();
+            });
             if (prior == group.end())
                 group.push_back(&fn);
             else if (fn.body)
@@ -2209,7 +2219,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     // usual overload path when a class can define its own operator&.
     auto access = e->args[0];
     if (op == "&" && e->form == Form::unary) {
-        if (auto fn = methodAddress(access, frame)) return {*fn};
+        if (!callbackType)
+            if (auto fn = methodAddress(access, frame)) return {*fn};
         if (auto fn = callback(access, frame, callbackType)) return {*fn};
         if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
     }
@@ -2340,7 +2351,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     if (!self.type) {
         if (callee->form == Form::member) mismatch(name, "unknown class member '" + name.text + "'");
         auto group = freeFunctions(name, args, callee);
-        if (substituting && group.empty() && args.empty() && callee->arguments.empty() &&
+        if (substituting && group.empty() && args.empty() && !callee->templateId() &&
             !name.text.contains("::"))
             fail(name, "undeclared function '" + name.text + "'");
         return {&choose(name, group, args, {})};
@@ -2353,7 +2364,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
         for (auto& arg : args)
             types.push_back(argumentType(arg));
         auto [fn, base] = chooseImported(unit, {self.type, self.category == Category::lvalue}, name, types,
-                                         callee->arguments, {}, substituting);
+                                         callee->templateId(), {}, substituting);
         // Check the using-declaration in its own class, then invoke on the
         // selected subobject even if the original base method is protected.
         if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
@@ -2366,7 +2377,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
         if (record.lambda->mutable_ && self.type->readOnly)
             fail(name, "mutable lambda requires a non-const closure");
         if (!record.lambda->generic) {
-            if (!callee->arguments.empty()) fail(name, "expected a template lambda");
+            if (callee->templateId()) fail(name, "expected a template lambda");
             auto& fn = ordinaryClosureCall(unit, record, name);
             return {&choose(name, {&fn}, args, self), self};
         }
@@ -2375,7 +2386,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     Token qualified = name;
     qualified.text = self.type->name + "::" + name.text;
     std::vector<Function*> candidates;
-    if (callee->arguments.empty())
+    if (!callee->templateId())
         for (auto fn : record.methods)
             if ((fn->special == Special::ordinary || fn->special == Special::conversion) &&
                 fn->name.text == qualified.text)
@@ -2399,7 +2410,7 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
         else
             specializations(candidates, target, args, {}, visible);
     }
-    if (!source || (!source->explicitTemplate && source->arguments.empty())) {
+    if (!source || !source->templateId()) {
         for (auto& fn : unit.functions) {
             auto path = names.find(fn.name.text);
             if (fn.method() || path == names.end() || (path->second && !path->second->contains(fn))) continue;
@@ -2555,6 +2566,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
             fail(name, "cannot access a lambda capture as a member");
         name.text = callee->member;
         self = methodOwner(base, name, frame);
+        if (!self.type && callee->templateId()) mismatch(name, "expected a member template");
         if (!self.type) object = field(base, name.text, frame, name, execute);
     } else if (callee->form == Form::name) {
         if ((!callee->globalName() && (frame.lookup(name.text).type || uncaptured(frame, name))) ||
@@ -2584,6 +2596,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     Expr functor{Form::member, name};
     if (object.type) {
         functor.arguments = callee->arguments;
+        functor.explicitTemplate = callee->explicitTemplate;
         name.text = functor.member = "operator()";
         self = methodOwner(object, name, frame);
         if (!self.type) mismatch(name, "expected a callable in constant expression");

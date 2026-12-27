@@ -324,13 +324,19 @@ E Parser::primary() {
         if (discarded && eat("::")) {
             eat("template");
             auto member = unit.make(Form::name, qualifiedName());
-            if (at("<") && memberArguments()) member->arguments = templateArguments();
+            if (at("<") && memberArguments()) {
+                member->explicitTemplate = true;
+                member->arguments = templateArguments();
+            }
             return member;
         }
         if (type->tag == Tag::Query && eat("::")) {
             eat("template");
             auto member = unit.make(Form::name, qualifiedName(), {}, type);
-            if (at("<") && memberArguments()) member->arguments = templateArguments();
+            if (at("<") && memberArguments()) {
+                member->explicitTemplate = true;
+                member->arguments = templateArguments();
+            }
             return member;
         }
         if (type->tag == Tag::Record && eat("::")) {
@@ -403,9 +409,8 @@ bool Parser::memberArguments() {
             // A static member template can name a function value without
             // a call. None of these delimiters can begin the RHS of >.
             const auto& next = peek(i + 1).text;
-            return next == "(" || next == ";" || next == ")" || next == "]" || next == "}" ||
-                   next == "," || next == "?" || next == ":" || next == "==" || next == "!=" ||
-                   next == "||" || next == "&&";
+            return next == "(" || next == ";" || next == ")" || next == "]" || next == "}" || next == "," ||
+                   next == "?" || next == ":" || next == "==" || next == "!=" || next == "||" || next == "&&";
         }
     }
     return false;
@@ -461,7 +466,10 @@ E Parser::postfix(E value) {
             } else {
                 bool dependent = eat("template");
                 value->member = qualifiedName().text;
-                if (dependent || memberArguments()) value->arguments = templateArguments();
+                if (dependent || memberArguments()) {
+                    value->explicitTemplate = true;
+                    value->arguments = templateArguments();
+                }
             }
         } else if (at("++") || at("--")) {
             value = unit.make(Form::postfix, take(), {value});

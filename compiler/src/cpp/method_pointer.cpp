@@ -75,7 +75,7 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
         for (auto p : expected->sub->parameters)
             actual.push_back({p->reference() ? p->sub : p, p->tag == Tag::Reference});
     }
-    auto choices = memberCandidates(unit, path->type, token, actual, source->arguments, bool(expected));
+    auto choices = memberCandidates(unit, path->type, token, actual, source->templateId(), bool(expected));
     struct Candidate {
         Function* symbol;
         Ty signature;
@@ -103,6 +103,10 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
         if (!expected || expected->sub == signature) viable.push_back({syntax, signature, subobject.access});
     }
     if (!found) return {};
+    if (!expected &&
+        (std::ranges::any_of(choices, [](auto& item) { return !item.fn->method(); }) ||
+         (!source->templateId() && unit.functionTemplates.contains(path->type->name + "::" + name))))
+        fail(at, "ambiguous member function address");
     if (viable.empty()) fail(at, "no matching member function address");
     auto better = [&](const auto& a, const auto& b) {
         return preferredTemplate(*a.symbol, *b.symbol, a.signature->parameters.size() + 1);

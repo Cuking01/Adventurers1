@@ -349,6 +349,21 @@ void constantConversions() {
 }
 
 void constantInheritance() {
+    reject("struct R{static int f(int);int f(double);};int main(){auto p=R{}.f;}",
+           "ambiguous function address");
+    reject("struct R{static int f(int);int f(double);};int main(){auto p=&R::f;}",
+           "ambiguous member function address");
+    reject("struct R{static constexpr int f(int x){return x;}int f(double);};"
+           "constexpr auto fn=R{}.f;int main(){}",
+           "ambiguous function address");
+    reject("struct R{template<class T=int>static int f(T){return 0;}};int main(){auto p=R{}.f;}",
+           "template address requires a target");
+    reject("struct R{static int f(int);template<class T>static int f(T){return 0;}};"
+           "int main(){auto p=&R{}.f;}",
+           "template address requires a target");
+    reject("struct R{int f(int x){return x;}};int main(){return R{}.f<>(1);}", "expected a member template");
+    reject("struct R{int n;};int main(){return R{}.n<>;}", "expected a member template");
+    reject("int main(){auto f=[](int x){return x;};return f.operator()<>(1);}", "expected a template lambda");
     reject(R"cpp(
         struct A { static constexpr int n = 5; };
         struct B { static constexpr int n(int x){return x+1;} };

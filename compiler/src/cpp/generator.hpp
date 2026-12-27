@@ -193,7 +193,7 @@ class Generator {
     bool localName(const std::string& name) const;
     Value captureThis(const Token& at);
     Callable closureFunction(Record& record, const std::vector<Value>& args, const Token& at,
-                             const std::vector<TemplateArgument>& explicitArgs = {});
+                             const std::vector<TemplateArgument>* explicitArgs = nullptr);
     Value callClosure(Value closure, E call, Value destination);
     Value closurePointer(Value closure, Ty target, const Token& at);
 
@@ -268,7 +268,7 @@ class Generator {
     enum class CallMode { ordinary, dynamic, copyList };
     Value callNamed(const Token& name, std::span<const E> expressions, Value receiver = {},
                     Value destination = {}, CallMode mode = CallMode::ordinary,
-                    const std::vector<TemplateArgument>& explicitArgs = {}, E delayedReceiver = nullptr);
+                    const std::vector<TemplateArgument>* explicitArgs = nullptr, E delayedReceiver = nullptr);
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
                   Value receiver, Value destination = {}, CallMode mode = CallMode::ordinary,
                   E delayedReceiver = nullptr);
@@ -294,7 +294,7 @@ class Generator {
                     Value receiver = {});
     Callable requireSelected(const Token& name, Callable target, Ty owner, Access access);
     std::pair<Callable, Base> importedTarget(Value receiver, const Token& name, std::span<const Value> args,
-                                             const std::vector<TemplateArgument>& explicitArgs = {});
+                                             const std::vector<TemplateArgument>* explicitArgs = nullptr);
     Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,
                          bool dispatch);
     Value eval(E expr);

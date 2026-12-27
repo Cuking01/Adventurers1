@@ -581,7 +581,7 @@ Value Generator::lambda(E e, Value destination) {
 }
 
 Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args, const Token& at,
-                                    const std::vector<TemplateArgument>& explicitArgs) {
+                                    const std::vector<TemplateArgument>* explicitArgs) {
     auto& lambda = *rec.lambda;
     // A global constexpr closure can reach code generation without the
     // defining function ever being emitted.
@@ -593,12 +593,12 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
     if (lambda.generic) {
         auto key = at;
         key.text = rec.type->name + "::operator()";
-        auto choices = specialize(key, args, explicitArgs);
+        auto choices = explicitArgs ? specialize(key, args, *explicitArgs, true) : specialize(key, args);
         auto shapes = args;
         if (!rec.fields.empty()) shapes.insert(shapes.begin(), {t.pointer(rec.type), none});
         return select(at, shapes, choices);
     }
-    if (!explicitArgs.empty()) fail(at, "expected a template lambda");
+    if (explicitArgs) fail(at, "expected a template lambda");
     if (args.size() != lambda.parameters.size()) fail(at, "wrong number of lambda arguments");
     auto& fn = ordinaryClosureCall(unit, rec, at);
     tx.synchronize();
@@ -641,7 +641,7 @@ Value Generator::callClosure(Value closure, E call, Value destination) {
     std::vector<Value> args;
     for (std::size_t i = 1; i < call->args.size(); ++i)
         args.push_back(inspect(call->args[i]));
-    auto target = closureFunction(rec, args, call->token, call->args.front()->arguments);
+    auto target = closureFunction(rec, args, call->token, call->args.front()->templateId());
     args.clear();
     if (target.syntax->method()) args.push_back({t.pointer(closure.type), closure.id});
     arguments(args, std::span(call->args).subspan(1), target.syntax->type);
