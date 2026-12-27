@@ -15,13 +15,14 @@
 namespace advcc {
 namespace {
 
-// Preprocessing keeps two extra properties which the parser does not need.
+// Preprocessing keeps a few properties which the parser does not need.
 // Whitespace distinguishes F(x) from F (x) in a definition. Suppression
 // follows a token through rescanning, including across macro boundaries.
 using Disabled = std::vector<std::size_t>;
 using HideSet = std::shared_ptr<const Disabled>;
 struct Lexeme : Token {
     bool spaced = false;
+    bool angleHeader = false;
     HideSet hidden{};
 };
 using Tokens = std::vector<Lexeme>;
@@ -125,7 +126,10 @@ class Lexer {
                 spaced = true;
             } else {
                 consume(remaining, 1, location(), "source token limit exceeded");
-                out.push_back({scan(), spaced});
+                if (c == '<' && headerPosition(out))
+                    out.push_back({header(), spaced, true});
+                else
+                    out.push_back({scan(), spaced});
                 spaced = false;
             }
         }
@@ -136,6 +140,26 @@ class Lexer {
     Cursor cur;
     std::string file;
     std::size_t& remaining;
+
+    // A literal header is one token. Its spelling can contain repeated
+    // spaces, punctuation and even unmatched parentheses. Only a computed
+    // header (from a macro) is reconstructed from ordinary tokens later.
+    static bool headerPosition(Range line) {
+        if (line.size() < 2 || line.front().text != "#") return false;
+        if (line.size() == 2) return line[1].text == "include";
+        return (line[1].text == "if" || line[1].text == "elif") && line.back().text == "(" &&
+               line[line.size() - 2].text == "__has_include";
+    }
+
+    Token header() {
+        Token token{TokenKind::symbol, {}, location()};
+        while (cur.current() && cur.current() != '\n') {
+            const char c = cur.take();
+            token.text += c;
+            if (c == '>') break;
+        }
+        return token;
+    }
 
     void literal(Token& token, bool raw) {
         auto& text = token.text;
@@ -230,13 +254,20 @@ struct Integer {
 };
 
 Integer number(const Token& token) {
-    std::string text;
-    for (char c : token.text) {
-        if (c != '\'') text += c;
+    std::string text = token.text;
+    const bool hex = text.starts_with("0x") || text.starts_with("0X");
+    auto digitInLiteral = [&](char c) {
+        return digit(c) || (hex && std::string_view("abcdefABCDEF").contains(c));
+    };
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '\'') continue;
+        if (!i || i + 1 == text.size() || !digitInLiteral(text[i - 1]) || !digitInLiteral(text[i + 1]))
+            throw Error(token.location, "invalid digit separator in #if");
     }
+    std::erase(text, '\'');
     std::string_view digits = text;
     int base = 10;
-    if (digits.starts_with("0x") || digits.starts_with("0X")) base = 16;
+    if (hex) base = 16;
     else if (digits.starts_with("0b") || digits.starts_with("0B")) base = 2;
     else if (digits.starts_with('0')) base = 8;
     if (base == 16 || base == 2) digits.remove_prefix(2);
@@ -552,11 +583,15 @@ class Preprocessor {
         }
         validateBody(m, args);
         m.body.assign(args.begin(), args.end());
+        // Leading definition whitespace is outside the replacement list.
+        if (!m.body.empty()) m.body.front().spaced = false;
         auto [it, inserted] = macros.try_emplace(name, std::move(m));
         if (!inserted) {
             const auto& prev = it->second;
             if (m.function != prev.function || m.variadic != prev.variadic || m.parameters != prev.parameters ||
-                !std::ranges::equal(m.body, prev.body, {}, &Token::text, &Token::text))
+                !std::ranges::equal(m.body, prev.body, [](const Lexeme& a, const Lexeme& b) {
+                    return a.text == b.text && a.spaced == b.spaced;
+                }))
                 throw Error(where, "different redefinition of macro '" + name + "'");
         }
     }
@@ -591,9 +626,13 @@ class Preprocessor {
 
     Lexeme stringify(const Location& loc, const Tokens& raw) {
         std::string text = "\"";
+        bool spaced = false;
         for (const auto& token : raw) {
-            if (text.size() > 1 && token.spaced) text += ' ';
+            spaced |= token.spaced;
+            if (token.kind == TokenKind::end) continue; // placemarker inside #__VA_OPT__
+            if (text.size() > 1 && spaced) text += ' ';
             escape(text, token.text);
+            spaced = false;
         }
         text += '"';
         charge(loc, text.size());
@@ -601,7 +640,11 @@ class Preprocessor {
     }
 
     Lexeme paste(const Location& loc, const Lexeme& left, const Lexeme& right) {
-        if (left.text.empty()) return right;
+        if (left.text.empty()) {
+            Lexeme t = right;
+            t.spaced = left.spaced;
+            return t;
+        }
         if (right.text.empty()) return left;
         charge(loc, left.text.size() + right.text.size());
         Source combined{loc.file, left.text + right.text};
@@ -672,18 +715,21 @@ class Preprocessor {
                 charge(loc, t.text.size());
                 replacement.push_back({{t.kind, t.text, loc}});
             }
-            // An omitted VA_OPT or empty parameter beside ## contributes a
-            // placemarker, not the preceding/following unrelated token.
-            if (first == replacement.size() && (join || (i + 1 < body.size() && body[i + 1].text == "##")))
+            // Preserve a missing operand through paste, and remember the
+            // leading whitespace even when an ordinary parameter vanishes.
+            if (first == replacement.size()) {
+                charge(loc, 0);
                 replacement.push_back({{TokenKind::end, "", loc}});
-            if (first < replacement.size()) replacement[first].spaced = spaced;
+            }
+            replacement[first].spaced = spaced;
             if (join) {
                 replacement[first - 1] = paste(loc, replacement[first - 1], replacement[first]);
                 replacement.erase(replacement.begin() + first);
                 join = false;
             }
         }
-        std::erase_if(replacement, [](const Lexeme& token) { return token.kind == TokenKind::end; });
+        // Placemarkers at either end of __VA_OPT__(...) still participate
+        // in ## in the enclosing list. Remove them only before rescanning.
         return replacement;
     }
 
@@ -698,10 +744,13 @@ class Preprocessor {
         if (mask->size() > limits.maxExpansionDepth) throw Error(loc, "macro expansion depth exceeded");
 
         auto replacement = replace(macro.body, macro, args, loc, context);
-        bool initialSpace = invocation.spaced;
+        // A later macro may stringify the rescan. Only the invocation
+        // supplies a leading separator, never the definition or argument.
+        bool space = invocation.spaced;
         for (auto& token : replacement) {
-            token.spaced |= initialSpace;
-            initialSpace = false;
+            token.spaced |= space;
+            space = token.kind == TokenKind::end && token.spaced;
+            if (token.kind == TokenKind::end) continue;
             if (token.hidden && token.hidden != previous) {
                 auto merged = std::make_shared<Disabled>(*mask);
                 for (auto id : *token.hidden)
@@ -712,8 +761,9 @@ class Preprocessor {
         }
         // Rescan together with unconsumed input, so an object-like macro
         // expanding to a function-like name can use the following '('.
+        if (space && !queue.empty()) queue.front().spaced = true;
         for (auto& t : std::views::reverse(replacement))
-            queue.push_front(std::move(t));
+            if (t.kind != TokenKind::end) queue.push_front(std::move(t));
     }
 
     Tokens expand(Tokens tokens, Expansion context = {}) {
@@ -787,6 +837,13 @@ class Preprocessor {
     };
 
     Header headerName(Range args, const Location& where, Expansion context = {}) {
+        if (!args.empty() && args.front().angleHeader) {
+            if (args.size() > 1) throw Error(args[1].location, "unexpected token after header name");
+            const auto& raw = args.front().text;
+            if (raw.size() <= 2 || !raw.ends_with('>'))
+                throw Error(where, "expected a header name in angle brackets");
+            return {raw.substr(1, raw.size() - 2), true};
+        }
         Tokens expanded;
         if (!args.empty() && args.front().text != "<" && args.front().kind != TokenKind::string) {
             expanded = expand(Tokens(args.begin(), args.end()), context);
@@ -874,13 +931,18 @@ class Preprocessor {
         const auto& where = line[1].location;
         const auto args = line.subspan(2);
         const bool active = branches.empty() || branches.back().active;
+        auto selected = [&] {
+            if (word == "if" || word == "elif") return condition(args, where, lexer.sourceName);
+            return defined(macroName(args, where)) == (word == "ifdef" || word == "elifdef");
+        };
         if (word == "if" || word == "ifdef" || word == "ifndef") {
-            bool enter = active && (word == "if" ? condition(args, where, lexer.sourceName)
-                                                 : defined(macroName(args, where)) == (word == "ifdef"));
+            bool enter = active && selected();
             branches.push_back({where, active, enter, enter});
-        } else if (word == "elif" || word == "else" || word == "endif") {
+        } else if (word == "elif" || word == "elifdef" || word == "elifndef" ||
+                   word == "else" || word == "endif") {
             if (branches.empty()) throw Error(where, "unmatched #" + word);
-            if (word != "elif" && !args.empty()) throw Error(where, "unexpected tokens after #" + word);
+            if ((word == "else" || word == "endif") && !args.empty())
+                throw Error(where, "unexpected tokens after #" + word);
             if (word == "endif") {
                 branches.pop_back();
                 return;
@@ -888,7 +950,7 @@ class Preprocessor {
             auto& b = branches.back();
             if (b.sawElse) throw Error(where, "#" + word + " after #else");
             b.sawElse = word == "else";
-            b.active = b.parent && !b.taken && (b.sawElse || condition(args, where, lexer.sourceName));
+            b.active = b.parent && !b.taken && (b.sawElse || selected());
             b.taken |= b.active;
         } else if (!active) return;
         else if (word == "define") define(args, where);

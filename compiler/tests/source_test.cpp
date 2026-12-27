@@ -187,6 +187,105 @@ S(   a  b/**/ c "d" )
     fails("#define F(x) x\nF(1,2)", "too many", 2);
 }
 
+void rescanning() {
+    CHECK(run(R"cpp(
+#define RAW(...) #__VA_ARGS__
+#define SPELL(...) RAW(__VA_ARGS__)
+#define X 42
+#define ID(x) x
+#define NIL
+#define NOTHING()
+#define EXPR(x) a x+b
+#define TAIL(x) a x
+#define CAT(x,y) a+x ## y+b
+SPELL((X+X)*ID( X ))
+SPELL(left NIL+right) SPELL(left NOTHING()+right)
+SPELL(EXPR()) SPELL(EXPR(NIL)) SPELL(1+TAIL()+2)
+SPELL(CAT(,X)) SPELL(CAT(X,)) SPELL(CAT(,))
+)cpp") == R"out("(42+42)*42" "left +right" "left +right" "a +b" "a +b" "1+a +2" "a+42+b" "a+42+b" "a++b")out");
+
+    CHECK(run(R"cpp(
+#define M(x) x
+#define PATH M
+#define ID(x) x
+#define A(x) B(x)
+#define B(x) A(x)
+M(M)(4) M(M(4)) ID(PATH)(14) A(B(8))
+)cpp") == "M ( 4 ) 4 14 A ( B ( 8 ) )");
+
+    CHECK(run("#define F(x) x + x\n#define F(x)x/**/+   x\nF(7)") == "7 + 7");
+    fails("#define F(x) x+x\n#define F(x) x +x", "redefinition", 2);
+    // Even empty parameters consume work while creating placemarkers.
+    fails("#define DROP(x) x x x x x x x x x\nDROP() DROP() DROP() DROP() DROP()",
+          "macro expansion token", 2, {.maxTokens = 30});
+}
+
+void conditionalBranches() {
+    CHECK(run(R"cpp(
+#define SET 0
+#if 0
+#error skipped
+#elifdef UNKNOWN
+#error skipped
+#elifdef SET
+one
+#elif 1/0
+#error skipped
+#endif
+#ifndef SET
+#error skipped
+#elifndef SET
+#error skipped
+#elifndef UNKNOWN
+two
+#else
+#error skipped
+#endif
+#if 0
+#if 0
+#elifdef SET
+#error parent is inactive
+#endif
+#endif
+#if 0xF'Fu == 255 && 1'234 == 1234 && 0b1'01 == 5
+three
+#endif
+)cpp") == "one two three");
+    fails("#elifdef X", "unmatched #elifdef");
+    fails("#if 0\n#elifndef A B\n#endif", "single macro name", 2);
+    fails("#if 0\n#else\n#elifdef SET\n#endif", "after #else", 3);
+    fails("#if 0x'FF\n#endif", "digit separator");
+    fails("#if 0b'11\n#endif", "digit separator");
+    fails("#if 12'ULL\n#endif", "digit separator");
+    fails("#if 12u'LL\n#endif", "digit separator");
+}
+
+void literalHeaders() {
+    std::vector<std::string> names;
+    Include lookup = [&](auto name, auto from, bool angle) -> std::optional<Source> {
+        CHECK(angle && from == "root");
+        names.emplace_back(name);
+        return Source{std::string(name), "hit"};
+    };
+    CHECK(run(R"cpp(
+#define folder hidden
+#if __has_include(<folder/a)@1.hpp>)
+#include <folder/a)@1.hpp>
+#endif
+#include <folder/spell  key.hpp>
+#include <folder/pre\
+fix.hpp>
+#define COMPUTE(a) <folder/a.hpp>
+#include COMPUTE(item)
+)cpp", lookup) == "hit hit hit hit");
+    CHECK(names == (std::vector<std::string>{"folder/a)@1.hpp", "folder/a)@1.hpp", "folder/spell  key.hpp",
+                                              "folder/prefix.hpp", "hidden/item.hpp"}));
+    fails("#include <>", "header name");
+    fails("#include <a> extra", "unexpected token after header");
+    fails("#include <incomplete", "header name");
+    fails("#if __has_include(<>)\n#endif", "header name");
+}
+
 void conditions() {
     CHECK(run(R"cpp(
 #define M 2
@@ -275,6 +374,15 @@ JOIN(A) JOIN() ITEMS() ITEMS(,)
 #define SPELL(...) #__VA_OPT__(x __VA_ARGS__) __VA_OPT__(#__VA_ARGS__)
 TAG(X) TAG() SPELL(X) SPELL()
 )cpp") == R"(tag1 tag "x 1" "X" "")");
+    CHECK(run(R"cpp(
+#define RAW(...) #__VA_ARGS__
+#define SPELL(...) RAW(__VA_ARGS__)
+#define PAIR(x,y,...) left ## __VA_OPT__(x middle y) ## right
+#define MSG(x,...) #__VA_OPT__(v x + __VA_ARGS__)
+#define NUMBER 2
+SPELL(PAIR(,,yes)) SPELL(PAIR(X,Y,yes)) SPELL(PAIR(X,Y,))
+MSG(,NUMBER) MSG(NUMBER,NUMBER)
+)cpp") == R"("left middle right" "leftX middle Yright" "leftright" "v + 2" "v 2 + 2")");
     fails("#define F(x) __VA_OPT__(x)", "variadic macro");
     fails("#define F(...) __VA_OPT__ x", "expected '('");
     fails("#define F(...) __VA_OPT__(x", "unterminated");
@@ -407,6 +515,9 @@ int main() {
     literals();
     adjacentStrings();
     macros();
+    rescanning();
+    conditionalBranches();
+    literalHeaders();
     conditions();
     headers();
     variadics();
