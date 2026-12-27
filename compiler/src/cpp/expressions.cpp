@@ -1,3 +1,4 @@
+#include "numeric.hpp"
 #include "parser.hpp"
 
 namespace advcc::cpp {
@@ -318,6 +319,12 @@ E Parser::primary() {
     }
     if (startsType(0, TypeUse::expression)) {
         auto type = specifier(true);
+        if (discarded && eat("::")) {
+            eat("template");
+            auto member = unit.make(Form::name, qualifiedName());
+            if (at("<") && memberArguments()) member->arguments = templateArguments();
+            return member;
+        }
         if (type->tag == Tag::Query && eat("::")) {
             eat("template");
             auto member = unit.make(Form::name, qualifiedName(), {}, type);
@@ -361,6 +368,7 @@ E Parser::nameExpression(Token name) {
     else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
         auto& pattern = unit.variableTemplates.at(value->token.text);
         auto args = templateArguments();
+        if (discarded) return value;
         if (pendingTypes(args)) {
             value->pendingTemplate = &pattern;
             value->arguments = std::move(args);
@@ -393,7 +401,7 @@ bool Parser::memberArguments() {
 // member access or sizeof needs a class body here. Waiting for lowering
 // would incorrectly let a later definition or specialization affect it.
 void Parser::requireOperand(E operand, const Token& op) {
-    if (pattern) return; // dependent expressions are checked at instantiation
+    if (pattern || discarded) return; // dependent expressions are checked at instantiation
     bool indirect = op.text == "->";
     if (!indirect && operand->form == Form::unary && operand->token.text == "*") {
         indirect = true;
@@ -509,9 +517,12 @@ S Parser::assertion() {
 S Parser::statement(bool blockItem) {
     Depth guard(*this);
     auto token = peek();
-    auto substatement = [&] {
+    auto substatement = [&](bool discard = false) {
         Scope scope(*this);
-        return statement();
+        auto saved = std::exchange(discarded, discarded || discard);
+        auto result = statement();
+        discarded = saved;
+        return result;
     };
     if (at("{")) return compound();
     if (attributeStart() && peek(2).text == "fallthrough") {
@@ -590,8 +601,29 @@ S Parser::statement(bool blockItem) {
         }
         condition(s, clause);
         expect(")");
-        s->body.push_back(substatement());
-        if (s->kind == Stmt::test && eat("else")) s->body.push_back(substatement());
+        // Template arguments are already bound here. Decide before
+        // resolving aliases and array bounds in the two arms. Conditions
+        // that still need local auto types are handled during lowering.
+        if (!discarded && pattern && s->compileTime) {
+            try {
+                if (s->variables.empty()) {
+                    auto value =
+                        evaluateConstant(unit, s->expr, enclosingClass(), nullptr, types.boolean, true);
+                    s->selectedBranch = castConstant(types, token, value, types.boolean).bits != 0;
+                } else {
+                    const auto& var = s->variables.front();
+                    if (var.type->readOnly && var.type->integral()) {
+                        auto value = evaluateConstant(unit, var.init, enclosingClass(), nullptr, var.type);
+                        s->selectedBranch = castConstant(types, var.name, value, var.type).bits != 0;
+                    }
+                }
+            } catch (const Error&) {
+                // Retry with the enclosing function's type context during
+                // lowering. That path must diagnose any remaining error.
+            }
+        }
+        s->body.push_back(substatement(s->selectedBranch == false));
+        if (s->kind == Stmt::test && eat("else")) s->body.push_back(substatement(s->selectedBranch == true));
         checkControlScope(s);
         return s;
     }

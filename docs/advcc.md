@@ -152,3 +152,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，独立表达式语句识别临时对象构造及随后的成员调用，同时保留带括号的声明和函数指针声明。29 项 CTest、853 个三档程序和 49 个 GCC、Clang UBSan 专项对照通过。
 - 2026-12-28，optional、expected、unexpected 的取值接口保留对象引用类别，新增 and_then、or_else、transform 和 expected 的 transform_error，覆盖 void、不可移动结果和错误路径。29 项 CTest、868 个三档程序及 63 个 GCC、Clang UBSan 专项对照通过。见 docs/advcc-optional.md 和 docs/advcc-expected.md。
 - 2026-12-28，仓库根目录 881291a 的 38 项 CTest 全部通过。修正不定长数组 T[] 与定长 T[N] 的特化匹配，保留对显式零长数组的诊断。此后独立构建 29 项 CTest、870 个三档程序及 23 个 GCC、Clang UBSan 专项对照通过。
+- 2026-12-28，模板中的 if constexpr 能在解析时确定条件时，未选分支保留语法检查并跳过依赖类型和数值的实例化。新增 10 个正例和 5 个拒绝用例，29 项 CTest、880 个三档程序和 46 个 GCC、Clang UBSan 专项对照通过。见 docs/advcc-templates.md。

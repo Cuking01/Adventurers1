@@ -241,6 +241,9 @@ struct Statement {
     std::vector<S> body{};
     std::vector<Variable> variables{};
     bool compileTime = false;
+    // A known template condition prevents substitution in the other arm.
+    // Both arms are still parsed, including label and scope checks.
+    std::optional<bool> selectedBranch{};
     bool ifConsteval = false;
     Ty classContext{};
     Ty aliasType{};

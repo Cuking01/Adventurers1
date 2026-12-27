@@ -129,3 +129,23 @@ int weight(T n) { return int(n * 5); }
 类内可以定义别名模板、嵌套类模板和有初始化器的静态变量模板。模板的查找保留外围类的模板实参。每组外围和内部参数共享自己的静态变量。比如 Store<int>::calls<double> 与 Store<double>::calls<int> 相互独立。
 
 在依赖类型中可用 `typename T::template Rebind<int>` 引用成员别名。当前要求嵌套类模板直接在类内定义，暂不支持类外定义、嵌套类模板的显式特化和任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
+
+## 模板中的 if constexpr
+
+实例化时已经可以确定条件时，解析器会先选定分支。两个分支仍要符合语法、词法作用域和标签规则。在未选中的分支内，依赖的嵌套类型、别名模板、变量模板、数组边界和非类型模板实参无需有对应的实例。选定的结果供常量求值、返回类型推导和运行时代码生成共用。
+
+```cpp
+#include <type_traits>
+template<class T> constexpr int score(T item) {
+    if constexpr (std::is_same_v<T, int>) {
+        return item;
+    } else {
+        using Value = typename T::value_type;
+        Value bonus = 3;
+        return item.strength + bonus;
+    }
+}
+static_assert(score(9) == 9);
+```
+
+仍需等待局部 auto 推导或函数上下文的条件留给后续阶段求值。这时某些在解析阶段就需要具体类型或数值的声明，仍可能在未选分支中被过早检查。对未选分支内非依赖名的诊断也尚未覆盖完整的两阶段查找。测试位于 compiler/tests/corpus/discarded。

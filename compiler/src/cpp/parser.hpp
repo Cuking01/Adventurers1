@@ -33,6 +33,7 @@ class Parser {
     Instance* instance{};
     bool angle{};
     bool substituting{};
+    bool discarded{}; // parsing a discarded statement in a template specialization
     std::string space;
     std::vector<Names> names{1};
     struct Scope {

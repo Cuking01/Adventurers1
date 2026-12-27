@@ -197,7 +197,7 @@ void Generator::emit(S s) {
             break;
         }
         if (s->compileTime) {
-            prepareConstant(s->expr);
+            if (!s->selectedBranch) prepareConstant(s->expr);
             auto decision = [&] {
                 if (!s->variables.empty()) {
                     const auto& var = s->variables.front();
@@ -209,7 +209,8 @@ void Generator::emit(S s) {
                 }
                 return evaluateConstant(unit, s->expr, s->classContext, active, t.boolean, true);
             };
-            bool yes = castConstant(t, s->token, decision(), t.boolean).bits;
+            bool yes = s->selectedBranch ? *s->selectedBranch
+                                         : castConstant(t, s->token, decision(), t.boolean).bits;
             if (yes)
                 scoped(s->body.front());
             else if (s->body.size() > 1)

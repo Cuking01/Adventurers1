@@ -30,6 +30,18 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T>int f(){if constexpr(true)return 1;else return 2+;}int main(){return f<int>();}",
+     "expected an expression"},
+    {"template<class T>int f(){if constexpr(false)return 1;else{using U=typename T::bad;return 2;}}"
+     "int main(){return f<int>();}",
+     "unknown type"},
+    {"template<class T>int f(){if constexpr(true)return 1;else{using U=typename Absent::type;return 2;}}"
+     "int main(){return f<int>();}",
+     "unknown type"},
+    {"template<int N>int f(){if constexpr(!N){int a[N];}return 1;}int main(){return f<0>();}",
+     "invalid array bound"},
+    {"int main(){if constexpr(false){using T=typename Missing::Type;}return 2;}", "unknown type"},
+
     {"template<class T>struct Data{};Data<int[0]> d;int main(){}", "invalid array bound"},
     {"using F=int(*)();constexpr F f=nullptr;static_assert(f());int main(){}", "null function pointer"},
     {"constexpr int f(int n=1){return n;}constexpr auto p=f;static_assert(p());int main(){}",

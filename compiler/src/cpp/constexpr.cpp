@@ -2197,7 +2197,8 @@ Ty Evaluator::probeResult(const Function& fn) {
             ret = next;
         } else if (ret->kind == Stmt::test && ret->compileTime && !ret->init && ret->variables.empty()) {
             Expression condition{*this};
-            auto branch = std::size_t(!truth(ret->expr, frame));
+            auto branch =
+                std::size_t(!(ret->selectedBranch ? *ret->selectedBranch : truth(ret->expr, frame)));
             if (branch >= ret->body.size()) return result;
             ret = ret->body[branch];
         } else {
@@ -2459,7 +2460,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
             }();
             return switchBody(s->body.front(), frame, key);
         }
-        if (s->ifConsteval || test()) return branch(s->body[0]);
+        if (s->ifConsteval || (s->selectedBranch ? *s->selectedBranch : test())) return branch(s->body[0]);
         if (s->body.size() == 2) return branch(s->body[1]);
         break;
     }

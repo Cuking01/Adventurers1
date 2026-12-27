@@ -52,8 +52,10 @@ void Parser::closeAngle() {
 TemplateArgument Parser::templateArgument() {
     if (startsType()) return {typeId()};
     auto save = std::exchange(angle, true);
-    auto value = evaluateConstant(unit, expr(2), enclosingClass());
+    auto operand = expr(2);
     angle = save;
+    if (discarded) return {types.integer, 0};
+    auto value = evaluateConstant(unit, operand, enclosingClass());
     if (!value.type->integral() && !value.type->memberPointer() && !value.type->functionPointer() &&
         value.type->tag != Tag::Enum && value.type != types.null)
         fail(peek(), "expected an integral, function pointer or member pointer template argument");
@@ -937,6 +939,7 @@ Ty Parser::specializeClass(const Token& name) {
     if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
         fail(name, "inaccessible member type template");
     auto args = templateArguments();
+    if (discarded) return types.integer;
     if (pendingTypes(args)) {
         auto id = unit.make(Form::name, decl.name);
         id->pendingTemplate = &decl;

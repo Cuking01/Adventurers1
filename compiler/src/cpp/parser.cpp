@@ -201,6 +201,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         // A following brace belongs to that outer construction.
         if (depth < 0) return true;
         if (peek(offset).text != "::") return followsType(offset);
+        if (discarded) return false;
         std::vector<Token> arguments(tokens.begin() + pos + first, tokens.begin() + pos + offset);
         arguments.push_back({TokenKind::end, {}, peek(offset).location});
         Parser probe(unit, std::move(arguments));
@@ -271,7 +272,21 @@ Ty Parser::specifier(bool deduction) {
         bool nestedType = eat("typename");
         if (at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
-        if (at("<") && unit.classTemplates.contains(templateName(name.text)))
+        auto qualifier = name.text.find("::");
+        if (discarded && nestedType &&
+            ((qualifier != std::string::npos && findType(name.text.substr(0, qualifier))) ||
+             (at("<") && unit.classTemplates.contains(templateName(name.text))))) {
+            // Parse nested template-ids, but the selected specialization
+            // need not provide any of these dependent members. The dummy
+            // type lives only in the discarded lexical scope.
+            while (true) {
+                if (at("<")) templateArguments();
+                if (!eat("::")) break;
+                eat("template");
+                qualifiedName();
+            }
+            type = types.integer;
+        } else if (at("<") && unit.classTemplates.contains(templateName(name.text)))
             type = specializeClass(name);
         else
             type = findType(name.text);
@@ -430,7 +445,9 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             auto op = take();
             Index count = 0;
             if (!at("]")) {
-                const auto n = evaluateConstant(unit, expr(2), enclosingClass());
+                auto bound = expr(2);
+                const auto n =
+                    discarded ? Literal{types.integer, 1} : evaluateConstant(unit, bound, enclosingClass());
                 if (!n.type->integral() || !n.bits || n.bits >= none) fail(op, "invalid array bound");
                 count = Index(n.bits);
             }
@@ -611,17 +628,17 @@ S Parser::declarations(bool globalScope, bool terminate) {
             }
             if (spec.attributes && spec.attributes->nodiscard)
                 unit.warn(d.name, "attributes", "nodiscard ignored on variable");
-            if (!spec.external || at("=") || at("{")) unit.requireDefinition(d.type, d.name);
+            if (!discarded && (!spec.external || at("=") || at("{"))) unit.requireDefinition(d.type, d.name);
             Variable v{d.name, d.type, initializer(), spec};
             v.local = binding;
-            if (d.type->deducedClass()) deducedInitializer(v);
+            if (!discarded && d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
-            if (spec.staticInit && v.init) {
+            if (!discarded && spec.staticInit && v.init) {
                 if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
                 (void)evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
             }
-            if (spec.constant && !v.type->reference()) {
+            if (!discarded && spec.constant && !v.type->reference()) {
                 if (!globalScope) {
                     auto key = "$constant" + std::to_string(unit.uniqueName++);
                     names.back().locals.erase(d.name.text);
@@ -635,7 +652,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             }
             // A const integral local can be used in later constant
             // expressions without losing its identity as a runtime lvalue.
-            if (binding && !spec.constant && v.type->readOnly && v.init &&
+            if (!discarded && binding && !spec.constant && v.type->readOnly && v.init &&
                 (v.type->integral() || v.type->tag == Tag::Auto) && !needsTypeContext(unit, v)) {
                 try {
                     auto value = evaluateConstant(unit, v.init, enclosingClass(), nullptr, v.type);
