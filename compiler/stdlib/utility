@@ -2,22 +2,18 @@
 #include <type_traits>
 
 namespace std {
-// No object is needed in decltype. An evaluated call must never return
-// a fabricated reference, including for a type with no constructor.
-#ifdef __ADVCC__
 template<class T>
-add_rvalue_reference_t<T> declval() noexcept {
-    static_assert(!is_same_v<T, T>, "std::declval is only valid in unevaluated operands");
+constexpr underlying_type_t<T> to_underlying(T x) {
+    return static_cast<underlying_type_t<T>>(x);
 }
 
+#ifdef __ADVCC__
 // The intrinsic preserves the referred-to object and only changes its category.
 template<class T>
 constexpr decltype(auto) move(T&& value) {
     return __adv_move(value);
 }
 #else
-template<class T> add_rvalue_reference_t<T> declval() noexcept;
-
 template<class T>
 constexpr typename remove_reference<T>::type&& move(T&& value) {
     return static_cast<typename remove_reference<T>::type&&>(value);

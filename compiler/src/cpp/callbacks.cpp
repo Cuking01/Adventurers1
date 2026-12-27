@@ -54,13 +54,14 @@ Value Generator::callbackAddress(E source, Ty expected) {
                                       tx.define(candidate);
                                       return fn.type->sub;
                                   });
-    auto id = functionConstant(pointer.bits, at);
+    auto id = unevaluated ? constant(0, pointer.type) : functionConstant(pointer.bits, at);
     if (!expected || expected->reference()) return {pointer.type->sub, id, true};
     return {t.plain(expected), id};
 }
 
 Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> group,
-                       const Function* active, Ty context, const std::function<Ty(Function&)>& deduce) {
+                       const Function* active, Ty context, const std::function<Ty(Function&)>& deduce,
+                       bool substituting) {
     const auto& at = source->token;
     if (unit.functionTemplates.contains(at.text)) {
         std::vector<ArgumentType> types;
@@ -86,7 +87,7 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
         }
         if (!signature || type == signature) viable.push_back({fn, type});
     }
-    if (viable.empty()) fail(at, "no matching function address for '" + at.text + "'");
+    if (viable.empty()) rejectOperand(substituting, at, "no matching function address for '" + at.text + "'");
     auto better = [&](const Candidate& a, const Candidate& b) {
         return signature && preferredTemplate(*a.fn, *b.fn, signature->parameters.size());
     };
@@ -94,7 +95,8 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
     for (auto& candidate : viable)
         if (better(candidate, *match)) match = &candidate;
     for (auto& candidate : viable)
-        if (&candidate != match && !better(*match, candidate)) fail(at, "ambiguous function address");
+        if (&candidate != match && !better(*match, candidate))
+            rejectOperand(substituting, at, "ambiguous function address");
     auto& fn = *match->fn;
     unit.deprecated(at, fn.flags.attributes);
     if (fn.flags.deleted) fail(at, "address of deleted function");

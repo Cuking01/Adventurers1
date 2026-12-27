@@ -32,6 +32,9 @@ bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
 bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
+// After selecting an overload, check conversion access and deleted operations.
+bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, const Function* active,
+                   Ty context);
 
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
@@ -54,7 +57,8 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
 std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
                                               const std::vector<TemplateArgument>& arguments);
 Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> candidates,
-                       const Function* active, Ty context, const std::function<Ty(Function&)>& deduce);
+                       const Function* active, Ty context, const std::function<Ty(Function&)>& deduce,
+                       bool substituting = false);
 void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at);
 std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
                                            Ty context, const std::function<Ty(Function&)>& deduce);

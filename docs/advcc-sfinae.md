@@ -29,9 +29,15 @@ int main() { return points(Skill{}) + points(3); }
 2. 在需要立即判断的声明位置，`decltype` 复用常量求值器的不求值路径。成员不存在、不可访问、已删除、重载不匹配或引用限定符不符时，可排除相应候选。嵌套类型、属性常量、`sizeof`、下标和简单可调用对象也可用于探测。模板参数中的比较与移位建议像 `(sizeof(T) > 1)` 一样加圆括号。
 3. 在剩余候选中执行正常重载选择。全部失败时报告无匹配候选。选中的函数体与代换时额外实例化的定义仍须合法。例如推导另一个函数的 `auto` 返回类型时，如果它的返回表达式包含错误，错误会继续报告。
 
+## 隐式转换
+
+模板在不求值的调用表达式中先选择最佳重载，再检查用于初始化参数的转换。已删除的最佳匹配会让探测失败，其他较差的候选不会接替。数据指针、成员指针和记录引用的基类路径必须可访问且唯一。复制或移动记录时也会检查特殊成员和子对象，按值传入同类型纯右值时保留强制消除复制的语义。无捕获 Lambda 转换到函数指针时必须匹配参数列表和返回类型。
+
+`std::is_convertible_v<From, To>` 用这些规则探测按值或引用传参。目的类型是数组或普通函数时返回 false，两个类型都是 void 时返回 true。结果限于当前方言支持的转换，例如不能借此检测尚未支持的任意用户定义类到类转换链。用例见 compiler/tests/corpus/type_traits/convertible.cpp、compiler/tests/corpus/type_traits/closure_pointers.cpp 和 compiler/tests/corpus/sfinae/implicit_arguments.cpp。
+
 ## 使用边界
 
-- `std::declval<T>()` 由 `<utility>` 提供。它的声明类型为 `std::add_rvalue_reference_t<T>`，保留引用折叠和 `void` 特例。它可用于 `decltype` 等不求值操作数，不构造对象，也不执行被探测的方法。实际调用会触发编译错误。
+- `std::declval<T>()` 可通过 `<utility>` 引入，脚本库也在 `<type_traits>` 中提供。它的声明类型为 `std::add_rvalue_reference_t<T>`，保留引用折叠和 `void` 特例。它可用于 `decltype` 等不求值操作数，不构造对象，也不执行被探测的方法。实际调用会触发编译错误。
 - `<type_traits>` 提供 `std::void_t` 和 `std::enable_if_t`。类型探测可以组合为 `std::void_t<typename T::key_type, decltype(std::declval<T&>().reset())>`。同一模板的类型形参默认值不构成新的签名。需要两个互斥重载时，推荐例子中的非类型形参写法。
 - 这里只支持脚本语言内常见的声明与表达式代换。尚未实现完整的两阶段名字查找、任意构造表达式与类型转换探测、任意嵌套访问路径、C 风格省略号函数和 concepts。尤其不应把无法通过探测当作通用的异常处理。语法错误、实例化深度和求值预算超限均会直接报错。
 

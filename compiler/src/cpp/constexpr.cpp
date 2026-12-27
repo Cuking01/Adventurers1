@@ -346,6 +346,7 @@ class Evaluator {
     Argument operation(E e, Frame& frame, bool execute);
     std::optional<Literal> callback(E source, Frame& frame, Ty expected = nullptr);
     Literal closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at);
+    void checkArgument(const Argument& arg, Ty parameter, const Frame& frame, const Token& at);
     std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
     Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
     Argument probeValue(Ty result);
@@ -2035,10 +2036,20 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
 
+void Evaluator::checkArgument(const Argument& arg, Ty parameter, const Frame& frame, const Token& at) {
+    if (!validArgument(unit, argumentType(arg), parameter, !arg.lvalue() && !arg.xvalue(), frame.active,
+                       frame.context()))
+        mismatch(at, "invalid argument initialization");
+    auto target = parameter->reference() ? parameter->sub : parameter;
+    if (target->functionPointer() && arg.type() && arg.type()->tag == Tag::Record &&
+        unit.record(arg.type()).lambda)
+        (void)closurePointer(arg.type(), target, frame, at);
+}
+
 Literal Evaluator::closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at) {
     auto& rec = unit.record(closure);
     if (!rec.fields.empty() || rec.lambda->captureDefault)
-        fail(at, "cannot convert a capturing lambda to a function pointer");
+        mismatch(at, "cannot convert a capturing lambda to a function pointer");
     if (rec.lambda->generic && !target) fail(at, "generic lambda requires a target signature");
     // Captureless call operators already have no receiver. Reuse the
     // ordinary symbolic function identity and the target's exact signature.
@@ -2046,13 +2057,15 @@ Literal Evaluator::closurePointer(Ty closure, Ty target, const Frame& frame, con
     source.token.text = rec.type->name + "::operator()";
     std::vector<Function*> candidates;
     if (!rec.lambda->generic) candidates.push_back(&ordinaryClosureCall(unit, rec, at));
-    return selectCallback(unit, &source, target ? target->sub : nullptr, std::move(candidates), frame.active,
-                          frame.context(), [&](Function& fn) {
-                              Parser::completeBody(unit, fn);
-                              auto result = probeResult(fn);
-                              if (result->undeduced()) fail(at, "cannot deduce constexpr lambda return type");
-                              return result;
-                          });
+    return selectCallback(
+        unit, &source, target ? target->sub : nullptr, std::move(candidates), frame.active, frame.context(),
+        [&](Function& fn) {
+            Parser::completeBody(unit, fn);
+            auto result = probeResult(fn);
+            if (result->undeduced()) fail(at, "cannot deduce constexpr lambda return type");
+            return result;
+        },
+        substituting);
 }
 
 std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) {
@@ -2510,8 +2523,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
             if (substituting) {
                 for (std::size_t i = 0; i < rest.size(); ++i) {
                     auto arg = callShape(rest[i], frame);
-                    if (!canPass(unit, argumentType(arg), signature->parameters[i]))
-                        mismatch(rest[i]->token, "incompatible indirect call argument");
+                    checkArgument(arg, signature->parameters[i], frame, rest[i]->token);
                 }
             }
             return probeValue(signature->sub);
@@ -2643,6 +2655,11 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
         if (!target.throughUsing &&
             !unit.accessible(fn.owner, fn.flags.access, frame.active, frame.context()))
             mismatch(name, "inaccessible member function");
+        const std::size_t skip = fn.method();
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            if (i + skip >= fn.parameters.size()) mismatch(name, "too many call arguments");
+            checkArgument(args[i], fn.parameters[i + skip].type, frame, name);
+        }
     }
     // Instantiating another definition to deduce its auto return type is a
     // side effect of substitution, outside the immediate context.

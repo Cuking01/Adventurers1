@@ -183,3 +183,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，新增花括号实参的模板推导、数组引用、列表构造、CTAD、std::to_array 和列表 min、max、minmax。普通及泛型闭包引用静态成员时无需捕获接收对象。合并后 31 项 CTest、1077 个三档程序通过。列表专项另测 14 项拒绝用例和空列表故障，原有 1035 个三档 VM 文件保持一致。见 docs/advcc-list-deduction.md。
 - 2026-12-28，冻结 d6883dd，GCC Release 和 Clang ASan、UBSan 各通过 31 项 CTest、1060 个三档程序。Windows x64 在 Wine 下与 Android arm64 平板均通过 21 个测试程序、宿主样例、基准和 6 组样例的三档 VM 文件对照。
 - 2026-12-28，支持类、枚举、继承、抽象类、虚析构、聚合及标量等分类，增加 underlying_type、conjunction、disjunction 和 negation。类布局完成后即可查询继承而来的纯虚函数，运行时同用这份结果。31 项 CTest、1084 个三档程序、135 个双编译器专项程序通过，64 个另测脚本库头。见 docs/advcc-stdlib.md。
+- 2026-12-28，扩大 d6883dd 的跨宿主复核到 1388 个程序，GCC 与 Clang 构建的 advcc 对应优化档的文件逐字节一致。原生执行结果通过，393 个另测脚本头，Clang 的宿主标准库缺少 expected。
+- 2026-12-28，新增 is_convertible、is_scoped_enum、to_underlying。模板调用探测在选出候选后检查基类访问路径、转换与特殊成员、按值复制、强制消除复制和 Lambda 签名，单纯取函数的指针类型不要求定义。31 项 CTest、1089 个三档程序及 153 个双编译器专项程序通过。见 docs/advcc-sfinae.md。

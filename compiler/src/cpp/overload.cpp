@@ -328,6 +328,124 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
     return result;
 }
 
+namespace {
+// Ranking considers private and deleted conversions. Only after overload
+// resolution do these make the selected expression ill-formed. Keep this
+// separate from viability so a worse overload never wins by accident.
+struct Initialization {
+    Unit& unit;
+    const Function* active;
+    Ty context;
+
+    bool usable(const Function& fn) const {
+        return !fn.flags.deleted && unit.accessible(fn.owner, fn.flags.access, active, context);
+    }
+
+    bool path(Ty from, Ty to) const {
+        if (from->tag == Tag::Record && to->tag == Tag::Record) {
+            auto base = unit.base(from, to);
+            return base && unit.accessibleBase(from, *base, active, context);
+        }
+        if (from->memberPointer() && to->memberPointer())
+            return path(unit.memberClass(to), unit.memberClass(from));
+        if (to->pointer() && (from->pointer() || from->tag == Tag::Array) && from->sub->tag == Tag::Record &&
+            to->sub->tag == Tag::Record)
+            return path(from->sub, to->sub);
+        return true;
+    }
+
+    bool destructible(const Record& r) const {
+        for (auto fn : r.methods)
+            if (fn->special == Special::destructor && !usable(*fn)) return false;
+        return true;
+    }
+
+    // Implicit copy and move need usable special members on every base
+    // and field. A declared body owns its own initialization decisions.
+    bool copy(const Record& r, ArgumentType arg) const {
+        bool declared = false, moveAssigned = false;
+        bool suppressMove = r.destructor && !r.implicitDestructor;
+        for (auto fn : r.methods) {
+            if (fn->parameters.size() < 2 || fn->origin) continue;
+            bool ctor = fn->special == Special::constructor;
+            if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
+            if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
+            auto p = fn->parameters[1].type;
+            if (!p->reference() || unit.types.plain(p->sub) != r.type) continue;
+            suppressMove = true;
+            declared |= ctor;
+            moveAssigned |= !ctor && p->tag == Tag::RReference;
+        }
+        const Function* selected = nullptr;
+        if (declared) {
+            selected = constructor(r, arg);
+            if (!selected) return false;
+            if (!selected->flags.defaulted) return true;
+            auto p = selected->parameters[1].type;
+            arg = {p->sub, p->tag == Tag::Reference};
+        } else if (moveAssigned) {
+            return false;
+        } else if (suppressMove) {
+            arg = {unit.types.qualified(r.type), true};
+        }
+        Initialization inner{unit, selected, r.type};
+        auto member = [&](Ty type) {
+            while (type->tag == Tag::Array)
+                type = type->sub;
+            if (type->tag == Tag::RReference) return !arg.lvalue && !readOnly(arg.type);
+            if (type->tag != Tag::Record) return true;
+            auto& record = unit.record(type);
+            return inner.destructible(record) &&
+                   inner.copy(record,
+                              {unit.types.qualified(type, readOnly(arg.type) || readOnly(type)), arg.lvalue});
+        };
+        for (auto b : r.bases)
+            if (!member(b.type)) return false;
+        for (auto& field : r.fields)
+            if (!member(field.var.type)) return false;
+        return true;
+    }
+
+    const Function* constructor(const Record& rec, ArgumentType arg) const {
+        auto candidates = conversionConstructors(unit, arg, rec.type);
+        std::erase_if(candidates, [](auto fn) { return fn->flags.explicit_; });
+        if (candidates.empty()) return nullptr;
+        try {
+            auto& chosen = chooseOverload(unit, rec.name, candidates, {&arg, 1}, {rec.type, true}, true);
+            auto p = chosen.parameters[1].type;
+            if (!usable(chosen) || !path(arg.type, p->reference() ? p->sub : p)) return nullptr;
+            return &chosen;
+        } catch (const SubstitutionFailure&) {
+            return nullptr;
+        }
+    }
+};
+} // namespace
+
+bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, const Function* active,
+                   Ty context) {
+    auto step = rank(unit, arg, parameter);
+    if (!step) return false;
+    if (arg.elements) return true; // list shapes are handled during ranking
+    auto to = parameter->reference() ? parameter->sub : parameter;
+    Initialization check{unit, active, context};
+    if (auto fn = step->conversion) {
+        auto result = fn->type->sub;
+        return check.usable(*fn) && check.path(arg.type, fn->owner) &&
+               check.path(result->reference() ? result->sub : result, to);
+    }
+    if (to->tag != Tag::Record) return check.path(arg.type, to);
+    auto& rec = unit.record(to);
+    bool direct = unit.base(arg.type, to).has_value();
+    if (direct && !check.path(arg.type, to)) return false;
+    if (direct && parameter->reference()) return true;
+    if (rec.abstract() || !check.destructible(rec)) return false;
+    if (!direct) return check.constructor(rec, arg) != nullptr;
+    // Guaranteed elision is different from moving out of a T&&.
+    if (prvalue && unit.types.plain(arg.type) == rec.type) return true;
+    return check.copy(rec, arg);
+}
+
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
     if (auto init = fn.parameters[index].init) return init;
     // During parsing the forward declaration and definition may not have

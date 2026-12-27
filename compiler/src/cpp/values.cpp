@@ -301,10 +301,14 @@ Value Generator::lookup(const Token& token) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
         if (it->second.front().syntax->method())
             fail(token, "expected '&Class::member' for a non-static method");
-        auto decl = tx.require(it->second.front());
+        auto decl = it->second.front();
         unit.deprecated(token, decl.syntax->flags.attributes);
         if (decl.syntax->owner && !accessible(decl.syntax->owner, decl.syntax->flags.access))
             fail(token, "inaccessible static function");
+        if (decl.syntax->flags.deleted) fail(token, "address of deleted function");
+        if (unevaluated && !decl.syntax->type->sub->undeduced())
+            return {decl.syntax->type, constant(0, t.pointer(decl.syntax->type)), true};
+        decl = tx.require(decl);
         if (decl.system || decl.id == none)
             fail(token, "cannot take address of external function '" + name + "'");
         if (decl.syntax->type->sub->undeduced()) tx.define(decl);
