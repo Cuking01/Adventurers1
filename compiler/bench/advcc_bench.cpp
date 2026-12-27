@@ -161,6 +161,44 @@ const Workload workloads[]{
              value = (x & bit) ? 5 * (value ^ y) : value + 3 * x;
          return value;
      }},
+    {"fixed_virtual", R"cpp(
+        struct Tag { U id = 1; };
+        struct Rating {
+            U weight = 0;
+            virtual U apply(U value) const = 0;
+        };
+        struct Boost : Tag, Rating {
+            U apply(U value) const override { return value + weight; }
+        };
+        U decide(U x, U y) {
+            Boost boosted;
+            boosted.weight = x;
+            const Rating& policy = boosted;
+            for (U slot = 0; slot < 5; ++slot) y = policy.apply(y);
+            return y;
+        }
+    )cpp",
+     [](Word x, Word y) { return y + 5 * x; }},
+    {"adjusted_member", R"cpp(
+        struct Weight { U factor = 2; U bonus = 3; };
+        struct Stats {
+            U hp = 0;
+            U read(U x) const { return hp + x; }
+        };
+        struct Unit : Weight, Stats {
+            U score(U base) const { return factor * base + bonus * hp; }
+        };
+        using Read = U(Unit::*)(U) const;
+        using Score = U(Stats::*)(U) const;
+        U decide(U x, U y) {
+            Unit u;
+            u.hp = x;
+            Read read = &Stats::read;
+            Score score = static_cast<Score>(&Unit::score);
+            return (u.*read)(y) + (u.*score)(y);
+        }
+    )cpp",
+     [](Word x, Word y) { return 4 * x + 3 * y; }},
     {"fp64", R"cpp(
         U decide(U x, U y) {
             double a = static_cast<double>(x & 65535);
