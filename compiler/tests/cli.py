@@ -84,8 +84,17 @@ int decide(int n) {
     return total;
 }
 """)
+    placement = root / "placement.cpp"
+    placement.write_text("int main(){ int x=0; return *new (&x) int(7); }\n")
+    pool = root / "pool.cpp"
+    pool.write_text("#include <new>\nint main(){ return *new int(8); }\n")
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        # Placement construction is independent of the optional script heap.
+        run(opt, "--run", "--stats", placement, contains=", globals 0\n")
+        run(opt, "--run", "--stats", pool, contains=", globals 512\n")
+        run(opt, "--run", "--stats", "-DADVCC_HEAP_CELLS=3", pool, contains=", globals 3\n")
+        run(opt, "--run", "-DADVCC_HEAP_CELLS=2", pool, fails=True, contains="(trap) code 2")
         output("100\n97\n94\n", "-Iheaders", opt, "--run", "--repeat", 3, "--arg", -3, "-o", file, source)
         output("105\n", "--run", "--arg", 2, file)
         # The first object is persistent. Five elements, the count cell and
