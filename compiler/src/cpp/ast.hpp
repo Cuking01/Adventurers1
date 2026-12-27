@@ -370,7 +370,7 @@ struct Unit {
     std::map<std::string, Pattern> variableTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
     std::set<std::string> memberTemplateNames;
-    std::size_t instanceCount{}, templateDepth{}, uniqueName{}, packTokens{};
+    std::size_t instanceCount{}, templateDepth{}, queryDepth{}, uniqueName{}, packTokens{};
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }
 

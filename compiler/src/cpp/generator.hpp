@@ -10,6 +10,7 @@ namespace advcc::cpp {
 // character array. Arrays of pointers or records consume one literal per item.
 E characterInitializer(Types& t, Ty array, E init);
 
+struct TypeContext;
 struct Callable {
     Function* syntax;
     Id id = none;
@@ -91,6 +92,7 @@ class Generator {
     Function* deducing{};
     Ty deductionPattern{};
     Ty deduce(Ty pattern, E expr, Value value, const Token& at);
+    TypeContext typeContext();
     Ty resolveType(Ty type, const Token& at);
     void resolveTemplate(E expression);
     void prepareConstant(E expression);

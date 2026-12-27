@@ -6,6 +6,16 @@
 
 namespace advcc::cpp {
 
+// Template argument matching is shared. Each execution context supplies
+// its own unevaluated expression typing and optional declaration hook.
+struct TypeContext {
+    Unit& unit;
+    std::function<Ty(E)> expressionType;
+    std::function<void()> synchronize{};
+    Ty resolve(Ty type, const Token& at) const;
+    void resolve(Expr& expression) const;
+};
+
 class Parser {
     Unit& unit;
     Types& types;
