@@ -92,7 +92,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int):
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            standard = "c++20" if suite in ("modern", "bit", "views", "string_view", "constant_pointers", "constant_lambdas") or name == "stdlib/bit.cpp" else "c++17"
+            standard = "c++20" if suite in ("modern", "bit", "views", "string_view", "constant_pointers", "constant_lambdas", "constant_captures") or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23"):
                 standard = "c++23"
             yield name, path, standard

@@ -151,40 +151,21 @@ bool returnsValue(S body) {
     return std::ranges::any_of(body->body, returnsValue);
 }
 
-// A chain of empty public marker bases (e.g. is_same : true_type) has
-// no fields or constructors to execute. Keep general base construction
-// out of the evaluator until it can model each subobject's lifetime.
-bool supportedClass(const Unit& unit, const Record& record) {
-    if (!record.virtuals.empty() || record.destructor || record.lambda) return false;
-    if (record.bases.empty()) return true;
-    for (auto current = &record;;) {
-        if (!current->fields.empty() || current->constructors || !current->virtuals.empty() ||
-            current->destructor || current->lambda || current->size != 1)
-            return false;
-        if (current->bases.empty()) return true;
-        auto base = current->bases.front();
-        if (current->bases.size() != 1 || base.access != Access::public_ || base.offset != 0) return false;
-        current = &unit.record(base.type);
-    }
+// Members and bases are checked recursively by construct/checkCopy. Only
+// non-virtual objects without user-defined destruction have arena storage.
+bool supportedClass(const Record& record) {
+    return record.virtuals.empty() && !record.destructor && !record.lambda;
 }
 
-// Plain public aggregates may spread their storage over base subobjects.
-// Keep inherited conversion and method lookup on the narrower marker path.
-bool dataBases(const Unit& unit, const Record& record) {
-    if (record.bases.empty()) return false;
-    std::vector<const Record*> work{&record};
-    while (!work.empty()) {
-        auto current = work.back();
-        work.pop_back();
-        if (!current->methods.empty() || current->constructors || current->destructor || current->lambda ||
-            !current->virtuals.empty())
-            return false;
-        for (auto base : current->bases) {
-            if (base.access != Access::public_) return false;
-            work.push_back(&unit.record(base.type));
-        }
-    }
-    return true;
+struct Target {
+    const Function* fn{};
+    Place self{};
+    bool throughUsing{};
+};
+
+ArgumentType argumentType(const Argument& arg) {
+    return {arg.type(), arg.lvalue(),
+            !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits};
 }
 
 class Evaluator {
@@ -257,6 +238,8 @@ class Evaluator {
     Literal pointerArithmetic(const Token& at, Literal a, Literal b, bool execute);
     Literal cast(const Token& at, Literal value, Ty type) const;
     Place receiver(E member, Frame& frame, bool execute);
+    enum class Slice { reference, copy, assignment };
+    Argument asBase(Argument value, Ty target, const Frame& frame, const Token& at, Slice mode);
     Place dataOwner(Place object, const Token& at);
     Place field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute);
     const LexicalType* uncaptured(const Frame& frame, const Token& name) const;
@@ -303,7 +286,10 @@ class Evaluator {
         return copy;
     }
     Argument subscript(E e, Frame& frame, bool execute);
-    Place methodOwner(Place object, const Token& method);
+    Place memberOwner(Place object, std::string_view name, const Frame& frame, const Token& at, bool method);
+    Place methodOwner(Place object, const Token& method, const Frame& frame) {
+        return memberOwner(object, method.text, frame, method, true);
+    }
     std::optional<Argument> overloaded(const Token& at, std::string symbol, Argument first,
                                        std::vector<Argument> rest, Frame& frame, bool execute);
 
@@ -311,18 +297,18 @@ class Evaluator {
     Argument operation(E e, Frame& frame, bool execute);
     Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
-    Argument invoke(const Function& fn, Place self, const Frame& frame, const Token& name,
-                    const std::vector<Argument>& args, bool execute);
+    Argument invoke(Target target, const Frame& frame, const Token& name, const std::vector<Argument>& args,
+                    bool execute);
     Argument conditional(E e, Frame& frame, bool execute);
     void specializations(std::vector<Function*>& candidates, Token name, const std::vector<Argument>& args,
                          const std::vector<TemplateArgument>& explicitArgs = {});
-    const Function& select(E callee, const std::vector<Argument>& args, Place self);
+    Target select(E callee, const std::vector<Argument>& args, Place self, const Frame& frame);
     std::vector<Function*> freeFunctions(const Token& name, const std::vector<Argument>& args,
                                          const std::vector<TemplateArgument>& explicitArgs = {});
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
     void enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
-               const std::vector<Argument>& args);
+               const std::vector<Argument>& args, bool throughUsing = false);
 
     // Unevaluated operands need a type without reads, writes or a function call.
     Literal expr(E e, Frame& frame, bool execute = true);
@@ -539,6 +525,11 @@ Place Evaluator::dataOwner(Place object, const Token& at) {
 }
 
 Place Evaluator::field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute) {
+    if (!unit.record(base.type).bases.empty() || name.contains("::")) {
+        base = memberOwner(base, name, frame, at, false);
+        if (!base.type) return {};
+        if (auto pos = name.rfind("::"); pos != std::string_view::npos) name.remove_prefix(pos + 2);
+    }
     auto& record = unit.record(base.type);
     for (const auto& member : record.fields) {
         const auto& var = member.var;
@@ -557,10 +548,6 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         auto result = part(base, type, member.offset, at);
         result.declared = var.type;
         return result;
-    }
-    if (!record.bases.empty() && record.fields.empty()) {
-        auto owner = dataOwner(base, at);
-        if (owner.type) return field(owner, name, frame, at, execute);
     }
     return {};
 }
@@ -753,6 +740,33 @@ Literal Evaluator::scalar(Argument arg, const Token& at, bool execute) const {
     return read(arg.place, at, execute);
 }
 
+// References preserve the complete object's lifetime. A by-value conversion
+// copies only this slice, even when the original object was a prvalue.
+Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const Token& at, Slice mode) {
+    if (target->tag != Tag::Record || !value.place.type || t.plain(value.type()) == t.plain(target))
+        return value;
+    auto base = unit.base(value.type(), target);
+    if (!base) return value;
+    if (base->offset == none) fail(at, "ambiguous base class");
+    if (!unit.accessibleBase(value.type(), *base, frame.active, frame.context()))
+        fail(at, "inaccessible base class");
+    // Converting constructors and assignment overloads can observe the
+    // original derived type. Never replace such calls by a cell copy.
+    const auto& rec = unit.record(base->type);
+    if (mode == Slice::copy && rec.constructors)
+        fail(at, "unsupported constexpr slice with user-declared constructors");
+    if (mode == Slice::assignment) {
+        auto key = rec.type->name + "::operator=";
+        if (unit.functionTemplates.contains(key) || rec.usingMethods.contains("operator=") ||
+            std::ranges::any_of(rec.methods, [&](auto fn) { return fn->name.text == key; }))
+            fail(at, "unsupported constexpr slice with assignment overloads");
+    }
+    auto type = t.qualified(base->type, readOnly(value.type()));
+    value.place = part(value.place, type, base->offset, at);
+    if (value.snapshot != none) value.snapshot += base->offset;
+    return value;
+}
+
 Argument Evaluator::converted(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
                               bool allowExplicit) {
     if (value.type()->tag == Tag::Array && (!target || !target->reference())) {
@@ -762,17 +776,21 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
     if (value.type()->tag != Tag::Record) return value;
     if (target) {
         auto type = target->reference() ? target->sub : target;
+        if (type->tag == Tag::Record)
+            return asBase(value, type, frame, at, target->reference() ? Slice::reference : Slice::copy);
         if (type->object() || type->tag == Tag::Auto) return value;
     }
     Step step(*this, at);
     auto fn = conversionOperator(unit, value.type(), target, allowExplicit, &at);
     auto base = unit.base(value.type(), fn->owner);
-    if (!base || base->access != Access::public_ || !supportedClass(unit, unit.record(value.type())))
+    if (!base || base->offset == none ||
+        !unit.accessibleBase(value.type(), *base, frame.active, frame.context()) ||
+        !supportedClass(unit.record(value.type())))
         fail(at, "unsupported constexpr conversion receiver");
-    if (!execute) return invoke(*fn, {}, frame, at, {}, false);
+    if (!execute) return invoke({fn}, frame, at, {}, false);
     if (!value.place.type) fail(at, "expected a constexpr conversion receiver");
     auto receiver = part(value.place, base->type, base->offset, at);
-    return invoke(*fn, receiver, frame, at, {}, execute);
+    return invoke({fn, receiver}, frame, at, {}, execute);
 }
 
 Literal Evaluator::operand(E e, Frame& frame, bool execute, Ty target, bool allowExplicit) {
@@ -835,7 +853,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         }
         return;
     }
-    if (!supportedClass(unit, rec) && !dataBases(unit, rec)) fail(at, "unsupported constexpr class");
+    if (!supportedClass(rec)) fail(at, "unsupported constexpr class");
     auto name = rec.type->name + "::" + (assign ? "operator=" : rec.name.text);
     if (auto it = unit.functionTemplates.find(name); it != unit.functionTemplates.end())
         for (auto& pattern : it->second)
@@ -919,14 +937,23 @@ Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
 
 void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, bool zero) {
     const auto& record = unit.record(dest.type);
-    if (!supportedClass(unit, record) && !dataBases(unit, record)) fail(at, "unsupported constexpr class");
+    if (record.lambda) {
+        // A lambda expression constructs the matching closure base directly.
+        // Captures, including references, use the same checked storage as
+        // local closures. No separately invocable constructor exists.
+        if (init && init->form == Form::list && init->args.size() == 1) init = init->args.front();
+        if (!init || init->form == Form::list) fail(at, "missing constexpr closure initializer");
+        return transfer(dest, argument(init, frame, true), at);
+    }
+    if (!supportedClass(record)) fail(at, "unsupported constexpr class");
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
-        return transfer(dest, argument(init, frame, true), at);
+        return transfer(dest, asBase(argument(init, frame, true), record.type, frame, at, Slice::copy), at);
     if (!record.constructors && init && init->args.size() == 1 && init->args.front()->form != Form::list) {
         auto item = init->args.front();
-        if (t.plain(argument(item, frame, false).type()) == record.type)
-            return transfer(dest, argument(item, frame, true), at);
+        if (unit.base(argument(item, frame, false).type(), record.type))
+            return transfer(dest, asBase(argument(item, frame, true), record.type, frame, at, Slice::copy),
+                            at);
     }
 
     // Constructors see a non-const this, even when the destination is const.
@@ -976,8 +1003,19 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     std::size_t next = 0;
     bool designated = count && init->args.front()->form == Form::list && !init->args.front()->member.empty();
     for (auto base : record.bases) {
-        auto value = !designated && next < count ? init->args[next++] : nullptr;
-        initialize(part(dest, base.type, base.offset, at), value, frame, at, zero || init);
+        E value{};
+        if (ctor) {
+            if (auto entry = initializers.find(base.type->name); entry != initializers.end()) {
+                value = entry->second;
+                initializers.erase(entry);
+            }
+        } else if (!designated && next < count) {
+            if (base.access != Access::public_) fail(at, "inaccessible aggregate base");
+            value = init->args[next++];
+        }
+        auto partObject = part(dest, base.type, base.offset, at);
+        initialize(partObject, value, ctor ? child : frame, at,
+                   (zero || init) && (!ctor || ctor->flags.defaulted));
     }
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
@@ -1377,6 +1415,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
     }
     object = dataOwner(object, at);
     if (!object.type) fail(at, "member binding count mismatch");
+    if (unit.record(object.type).lambda) fail(at, "cannot decompose a lambda closure");
     auto& fields = unit.record(object.type).fields;
     if (fields.size() != var.bindings.size()) fail(at, "member binding count mismatch");
     for (std::size_t i = 0; i < fields.size(); ++i)
@@ -1404,7 +1443,8 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     auto lhs = e->args[0];
     if (at.text == "=" && value.type()->tag == Tag::Record) {
         auto target = argument(lhs, frame, false).type();
-        value = converted(value, frame, at, execute, target);
+        value = target->tag == Tag::Record ? asBase(value, target, frame, at, Slice::assignment)
+                                           : converted(value, frame, at, execute, target);
     }
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
@@ -1459,7 +1499,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
         key.text = "operator&";
         if ((type->pointer() || type->tag == Tag::Array) &&
             (type->sub->tag != Tag::Record ||
-             (!methodOwner({type->sub}, key).type && !unit.names.contains(key.text) &&
+             (!methodOwner({type->sub}, key, frame).type && !unit.names.contains(key.text) &&
               !unit.adlNames.contains(key.text)))) {
             auto pos = operand(access->args[0], frame, true);
             if (access->form == Form::unary) return {pos};
@@ -1503,7 +1543,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
         // without evaluating the RHS of a built-in short-circuit operation.
         auto method = at;
         method.text = "operator" + op;
-        if (methodOwner(first.place, method).type || unit.adlNames.contains(method.text) ||
+        if (methodOwner(first.place, method, frame).type || unit.adlNames.contains(method.text) ||
             unit.names.contains(method.text) || unit.functionTemplates.contains(method.text)) {
             auto type = argument(e->args[1], frame, false);
             if (auto result = overloaded(at, op, first, {type}, frame, false)) {
@@ -1542,37 +1582,49 @@ void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
 
 // Resolve the same overloads as the generator, then check whether the selected
 // definition is constexpr. Template arguments and deduction share Parser's cache.
-const Function& Evaluator::select(E callee, const std::vector<Argument>& args, Place self) {
-    const auto& name = callee->token;
-    std::vector<Function*> candidates;
-    if (self.type) {
-        auto method = callee->form == Form::member ? callee->member : name.text;
-        auto qualified = self.type->name + "::" + method;
-        auto& record = unit.record(self.type);
-        if (record.lambda && method == "operator()") {
-            if (record.lambda->mutable_ && self.type->readOnly)
-                fail(name, "mutable lambda requires a non-const closure");
-            if (!record.lambda->generic) {
-                if (!callee->arguments.empty()) fail(name, "expected a template lambda");
-                auto& fn = ordinaryClosureCall(unit, record, name);
-                return choose(name, {&fn}, args, self);
-            }
-        }
-        if (callee->arguments.empty())
-            for (auto fn : unit.record(self.type).methods)
-                if ((fn->special == Special::ordinary || fn->special == Special::conversion) &&
-                    fn->name.text == qualified)
-                    candidates.push_back(fn);
-        auto target = name;
-        target.text = qualified;
-        specializations(candidates, target, args, callee->arguments);
-        if (!candidates.empty() || callee->form == Form::member) {
-            auto at = name;
-            at.text = method;
-            return choose(at, candidates, args, self);
+Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self, const Frame& frame) {
+    Token name = callee->token;
+    if (callee->form == Form::member) name.text = callee->member;
+    if (!self.type) {
+        if (callee->form == Form::member) fail(name, "unknown class member '" + name.text + "'");
+        return {&choose(name, freeFunctions(name, args, callee->arguments), args, {})};
+    }
+
+    if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
+    auto& record = unit.record(self.type);
+    if (record.usingMethods.contains(name.text)) {
+        std::vector<ArgumentType> types;
+        for (auto& arg : args)
+            types.push_back(argumentType(arg));
+        auto [fn, base] = chooseImported(unit, self.type, name, types, callee->arguments);
+        // Check the using-declaration in its own class, then invoke on the
+        // selected subobject even if the original base method is protected.
+        if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
+            fail(name, "inaccessible member function");
+        if (base.type != record.type)
+            self = part(self, t.qualified(base.type, readOnly(self.type)), base.offset, name);
+        return {fn, self, true};
+    }
+    if (record.lambda && name.text == "operator()") {
+        if (record.lambda->mutable_ && self.type->readOnly)
+            fail(name, "mutable lambda requires a non-const closure");
+        if (!record.lambda->generic) {
+            if (!callee->arguments.empty()) fail(name, "expected a template lambda");
+            auto& fn = ordinaryClosureCall(unit, record, name);
+            return {&choose(name, {&fn}, args, self), self};
         }
     }
-    return choose(name, freeFunctions(name, args, callee->arguments), args, {});
+
+    Token qualified = name;
+    qualified.text = self.type->name + "::" + name.text;
+    std::vector<Function*> candidates;
+    if (callee->arguments.empty())
+        for (auto fn : record.methods)
+            if ((fn->special == Special::ordinary || fn->special == Special::conversion) &&
+                fn->name.text == qualified.text)
+                candidates.push_back(fn);
+    specializations(candidates, qualified, args, callee->arguments);
+    return {&choose(name, candidates, args, self), self};
 }
 
 std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::vector<Argument>& args,
@@ -1606,19 +1658,57 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
     return candidates;
 }
 
-Place Evaluator::methodOwner(Place object, const Token& method) {
+// Look up a declaration before overload resolution. Each declaration hides
+// names in its own bases. Sibling paths must not be combined unless the
+// class explicitly forms an overload set using a using-declaration.
+Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& frame, const Token& at,
+                             bool method) {
     if (!object.type || object.type->tag != Tag::Record) return {};
-    while (true) {
-        auto& record = unit.record(object.type);
-        if (record.lambda && method.text == "operator()") return object;
-        auto qualified = record.type->name + "::" + method.text;
-        if (unit.functionTemplates.contains(qualified) ||
-            std::ranges::any_of(record.methods, [&](auto fn) { return fn->name.text == qualified; }))
-            return object;
-        if (record.bases.empty() || !supportedClass(unit, record)) return {};
-        auto base = record.bases.front();
-        object = part(object, t.qualified(base.type, readOnly(object.type)), base.offset, method);
+    Base initial{unit.record(object.type).type, 0, Access::public_};
+    if (auto pos = name.rfind("::"); pos != std::string_view::npos) {
+        auto alias = unit.aliases.find(std::string(name.substr(0, pos)));
+        if (alias == unit.aliases.end()) return {};
+        auto base = unit.base(object.type, alias->second);
+        if (!base) return {};
+        if (base->offset == none) fail(at, "ambiguous base class");
+        initial = *base;
+        name.remove_prefix(pos + 2);
     }
+    auto matches = [&](const Record& record) {
+        if (!method)
+            return !record.lambda && std::ranges::any_of(record.fields, [&](const Field& f) {
+                return f.var.name.text == name;
+            });
+        if (record.lambda && name == "operator()") return true;
+        auto key = std::string(name);
+        if (record.usingMethods.contains(key)) return true;
+        auto qualified = record.type->name + "::" + key;
+        return unit.functionTemplates.contains(qualified) ||
+               std::ranges::any_of(record.methods, [&](auto fn) { return fn->name.text == qualified; });
+    };
+    std::optional<Base> found;
+    std::vector<Base> pending{initial};
+    while (!pending.empty()) {
+        auto path = pending.back();
+        pending.pop_back();
+        auto& record = unit.record(path.type);
+        if (matches(record)) {
+            if (found) fail(at, "ambiguous base class");
+            found = path;
+            continue;
+        }
+        for (auto base : record.bases) {
+            charge(at);
+            base.offset += path.offset;
+            base.access = std::max(base.access, path.access);
+            pending.push_back(base);
+        }
+    }
+    if (!found) return {};
+    if (!unit.accessibleBase(object.type, *found, frame.active, frame.context()))
+        fail(at, "inaccessible base class");
+    if (found->type == t.plain(object.type)) return object;
+    return part(object, t.qualified(found->type, readOnly(object.type)), found->offset, at);
 }
 
 std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
@@ -1628,17 +1718,16 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
         return {};
     Token name = at;
     name.text = "operator" + symbol;
-    if (auto self = methodOwner(first.place, name); self.type) {
+    if (auto self = methodOwner(first.place, name, frame); self.type) {
         Expr member{Form::member, name};
         member.member = name.text;
-        auto& fn = select(&member, rest, self);
-        return invoke(fn, self, frame, name, rest, execute);
+        return invoke(select(&member, rest, self, frame), frame, name, rest, execute);
     }
     rest.insert(rest.begin(), first);
     auto candidates = freeFunctions(name, rest);
     if (candidates.empty()) return {};
     auto& fn = choose(name, candidates, rest, {});
-    return invoke(fn, {}, frame, name, rest, execute);
+    return invoke({&fn}, frame, name, rest, execute);
 }
 
 const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,
@@ -1647,15 +1736,14 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
     if (self.type && !candidates.empty() && candidates.front()->method())
         types.push_back({t.pointer(self.type)});
     for (auto& arg : args)
-        types.push_back({arg.type(), arg.lvalue(),
-                         !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits});
+        types.push_back(argumentType(arg));
     return chooseOverload(unit, name, candidates, types);
 }
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
-                      const std::vector<Argument>& args) {
+                      const std::vector<Argument>& args, bool throughUsing) {
     child.active = &fn;
-    if (!unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
+    if (!throughUsing && !unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
     bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
     // Lambda call operators are implicitly constexpr when their executed
@@ -1692,9 +1780,8 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     }
     auto name = callee->token;
     if (callee->form == Form::name && name.text == "__adv_bit_cast") {
-        auto [to, value] = bitCastOperand(t, e, [&](E arg) {
-            return scalar(argument(arg, frame, execute), name, execute);
-        });
+        auto [to, value] =
+            bitCastOperand(t, e, [&](E arg) { return scalar(argument(arg, frame, execute), name, execute); });
         return {{to, value.bits}};
     }
     if (callee->form == Form::name && name.text == "__adv_addressof") {
@@ -1712,17 +1799,20 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     }
     Place self, object;
     if (callee->form == Form::member) {
-        self = receiver(callee, frame, execute);
-        if (unit.record(self.type).lambda && callee->member != "operator()")
+        auto base = receiver(callee, frame, execute);
+        if (unit.record(base.type).lambda && callee->member != "operator()")
             fail(name, "cannot access a lambda capture as a member");
-        object = field(self, callee->member, frame, name, execute);
+        name.text = callee->member;
+        self = methodOwner(base, name, frame);
+        if (!self.type) object = field(base, name.text, frame, name, execute);
     } else if (callee->form == Form::name) {
-        self = frame.self;
         if (frame.lookup(name.text).type || uncaptured(frame, name) ||
             unit.constantObjects.contains(name.text))
             object = address(callee, frame, execute);
-        else if (self.type)
-            object = field(self, name.text, frame, name, execute);
+        else if (frame.self.type) {
+            self = methodOwner(frame.self, name, frame);
+            if (!self.type) object = field(frame.self, name.text, frame, name, execute);
+        }
     } else {
         object = argument(callee, frame, execute).place;
         if (!object.type) fail(name, "expected a callable in constant expression");
@@ -1731,19 +1821,21 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     if (object.type) {
         functor.arguments = callee->arguments;
         name.text = functor.member = "operator()";
-        self = methodOwner(object, name);
+        self = methodOwner(object, name, frame);
         if (!self.type) fail(name, "expected a callable in constant expression");
         callee = &functor;
     }
     const Function* fn = nullptr;
+    Target selected;
     auto pick = [&](const std::vector<Argument>& args) -> const Function& {
-        return select(callee, args, self);
+        selected = select(callee, args, self, frame);
+        return *selected.fn;
     };
     auto args = arguments(std::span(e->args).subspan(1), frame, execute, fn, pick);
-    if (args.empty())
+    if (!self.type && args.empty())
         if (auto result = intrinsicConstant(t, name.text)) return {*result};
-    if (!fn) fn = &pick(args);
-    return invoke(*fn, self, frame, name, args, execute);
+    if (!fn) pick(args);
+    return invoke(selected, frame, name, args, execute);
 }
 
 // Type-only calls must retain the category of small forwarding functions
@@ -1797,8 +1889,9 @@ Ty Evaluator::probeResult(const Function& fn) {
     return t.reference(target, result->tag == Tag::RReference && !value.lvalue());
 }
 
-Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, const Token& name,
+Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
                            const std::vector<Argument>& args, bool execute) {
+    const auto& fn = *target.fn;
     Ty result = execute && !fn.type->sub->needsLookup() ? fn.type->sub : probeResult(fn);
     if (result->tag != Tag::Record) result = t.plain(result);
     if (!execute) {
@@ -1817,8 +1910,8 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
 
     Frame child;
     Frame::Scope scope{child, lives, true};
-    if (fn.method()) child.self = self;
-    enter(child, frame, name, fn, args);
+    if (fn.method()) child.self = target.self;
+    enter(child, frame, name, fn, args, target.throughUsing);
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
     if (!child.result) {
@@ -1832,7 +1925,7 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
         if (child.result->type()->tag == Tag::Array) result = t.pointer(child.result->type()->sub);
     }
     if (result->tag == Tag::Record) {
-        auto value = byValue(result, *child.result, name);
+        auto value = byValue(result, asBase(*child.result, result, child, name, Slice::copy), name);
         value.category = Category::temporary;
         return {{}, value};
     }
@@ -1857,7 +1950,7 @@ Argument Evaluator::invoke(const Function& fn, Place self, const Frame& frame, c
 // table, this object or storage borrowed from the caller can supply a
 // lasting alias, including the range reached via a pointer argument.
 Argument Evaluator::returnedReference(const Frame& frame, Ty result, const Token& name) {
-    const auto& value = *frame.result;
+    auto value = asBase(*frame.result, result->sub, frame, name, Slice::reference);
     auto source = value.place;
     auto type = result->sub;
     bool rvalue = result->tag == Tag::RReference && !(type == t.deduced && value.lvalue());
@@ -2098,14 +2191,14 @@ Flow Evaluator::range(S s, Frame& frame) {
         Expression init{*this};
         Token at{TokenKind::identifier, name, s->token.location};
         Argument value;
-        if (auto self = methodOwner(source, at); self.type) {
+        if (auto self = methodOwner(source, at, frame); self.type) {
             Expr method{Form::member, at};
             method.member = name;
-            value = invoke(select(&method, {}, self), self, frame, at, {}, true);
+            value = invoke(select(&method, {}, self, frame), frame, at, {}, true);
         } else {
             std::vector<Argument> args{{{}, source}};
             auto& fn = choose(at, freeFunctions(at, args), args, {});
-            value = invoke(fn, {}, frame, at, args, true);
+            value = invoke({&fn}, frame, at, args, true);
         }
         if (!value.type()->pointer()) fail(at, "constexpr range requires pointer iterators");
         return scalar(value, at, true);

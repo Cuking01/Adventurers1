@@ -83,7 +83,33 @@ int main() { return pool ? amount : 0; }
 
 转换可以返回标量左值引用。绑定局部变量后，对该引用的修改会写回对应字段。求值器会拒绝指向转换函数局部变量的返回引用，也会拒绝用临时接收对象的字段引用初始化一个存活更久的局部引用。可以把这种临时引用直接传给同一表达式中的函数。
 
-支持 `std::is_same<int, int>{}` 这类空标记对象从基类继承转换函数。继承链须为公有单继承，各层为空且没有构造函数、析构函数或虚函数。
+转换函数可以来自基类。求值器会定位转换函数所属的子对象，因此既能处理 `std::is_same<int, int>{}` 这样的空标记，也能读取多重继承中第二个基类的字段。
+
+## 非虚继承与重载组
+
+常量求值按声明顺序构造各个直接基类，再初始化派生类自己的字段。可以在聚合初始化中为每个基类单独写一组花括号，也可以在 constexpr 构造函数的初始化列表中调用基类构造函数。对同名字段可用 `actor.Mana::value` 指定访问路径。
+
+通过 `using` 可以把不同基类的同名成员组成重载组。下面的两个 Lambda 分别处理整数和浮点数。返回的对象保存了第二个 Lambda 捕获的加成。
+
+~~~cpp
+template<class... F> struct Overload : F... { using F::operator()...; };
+template<class... F> Overload(F...) -> Overload<F...>;
+
+constexpr auto build(int bonus) {
+    return Overload{
+        [](int hp) { return hp + 1; },
+        [bonus](double mp) { return int(mp * 2) + bonus; }
+    };
+}
+
+constexpr auto rank = build(8);
+static_assert(rank(4) == 5 && rank(3.5) == 15);
+int main() { return rank(4) * 100 + rank(3.5); }
+~~~
+
+求值器与运行期共用重载选择逻辑。选择成员后，函数体在对应的基类子对象上执行。显式导入的成员按 using 所在位置的访问级别检查。多个基类提供同名方法且没有显式导入时，直接调用会报告歧义。
+
+派生对象可以绑定到可访问且路径唯一的基类引用，引用的有效期受完整对象约束。普通聚合也可以按值复制基类部分。目标基类有用户声明的构造函数，或在切片赋值时存在自定义赋值重载，求值器会保守拒绝直接复制。当前不支持派生类指针到基类指针的编译期调整。
 
 ## 运算符和返回引用
 
@@ -212,8 +238,8 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 ## 边界与诊断
 
-常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段、指针或引用字段的用户记录。含数据基类的支持限于无成员函数的公有聚合。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段、指针或引用字段的用户记录。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。

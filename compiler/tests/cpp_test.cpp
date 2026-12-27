@@ -311,12 +311,97 @@ void constantConversions() {
     )cpp",
            "dangling constexpr reference");
     reject(R"cpp(
-        struct A {int n;constexpr operator int()const{return n;}};
-        struct B : A {};
-        constexpr int n=B{};
+        struct A {virtual int f()const{return 1;}};
+        constexpr A a{};
         int main(){}
     )cpp",
            "unsupported constexpr class");
+}
+
+void constantInheritance() {
+    reject(R"cpp(
+        struct A {int n=2;};
+        struct B : private A {};
+        struct D : B {constexpr int read() const { return n; }};
+        constexpr int bad = D{}.read();
+        int main(){}
+    )cpp",
+           "inaccessible base class");
+    reject(R"cpp(
+        struct A { int n; };
+        struct B { int n; };
+        struct C : A, B {};
+        constexpr int bad = C{{3}, {8}}.n;
+        int main(){}
+    )cpp",
+           "ambiguous base class");
+    reject(R"cpp(
+        struct A { constexpr int get(int) const {return 1;} };
+        struct B { constexpr int get(bool) const {return 2;} };
+        struct C : A, B {};
+        constexpr int bad = C{}.get(3);
+        int main(){}
+    )cpp",
+           "ambiguous base class");
+    reject(R"cpp(
+        struct A { constexpr int get() const {return 1;} };
+        class B : public A { using A::get; };
+        constexpr int bad = B{}.get();
+        int main(){}
+    )cpp",
+           "inaccessible member function");
+    reject(R"cpp(
+        struct A { int n = 3; };
+        class B : private A {};
+        constexpr int read(const A& a){return a.n;}
+        constexpr int bad = read(B{});
+        int main(){}
+    )cpp",
+           "inaccessible base class");
+    reject(R"cpp(
+        struct A { constexpr int get(int) const {return 1;} };
+        struct B { int get(bool) const {return 2;} };
+        struct C : A, B { using A::get, B::get; };
+        constexpr int bad = C{}.get(true);
+        int main(){}
+    )cpp",
+           "requires a constexpr definition");
+    reject(R"cpp(
+        struct A { int n; };
+        struct B { int n; constexpr int& get(){return n;} };
+        struct C : A, B { using B::get; };
+        constexpr int read(){int& p=C{{1},{2}}.get(); return p;}
+        constexpr int bad=read();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference");
+    reject(R"cpp(
+        struct A { int n; constexpr A(int x):n(x){} };
+        struct B : A {};
+        constexpr A bad = B{{1}};
+        int main(){}
+    )cpp",
+           "unsupported constexpr slice");
+    reject(R"cpp(
+        struct A { int n; template<class T> constexpr A& operator=(const T&){n=6;return *this;} };
+        struct B : A {};
+        constexpr int read(){A a{1}; a=B{{3}}; return a.n;}
+        constexpr int bad=read();
+        int main(){}
+    )cpp",
+           "unsupported constexpr slice");
+    reject(R"cpp(
+        template<class F> struct Policy : F {using F::operator();};
+        template<class F> Policy(F) -> Policy<F>;
+        constexpr int run(){
+            auto p=Policy{[n=2](int hp){return n+hp;}};
+            auto [hidden]=p;
+            return hidden;
+        }
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "cannot decompose a lambda closure");
 }
 
 void constantOperators() {
@@ -805,6 +890,7 @@ int main() {
     constantValues();
     constantConversions();
     constantOperators();
+    constantInheritance();
     constantPointers();
     constantMove();
     constantLambdas();
