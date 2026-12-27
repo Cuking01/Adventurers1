@@ -11,7 +11,7 @@
 
 namespace advcc {
 
-// Source positions use one-based physical lines and byte columns.
+// One-based lines and byte columns. #line can remap the filename and line.
 struct Location {
     std::string file;
     unsigned line = 1, column = 1;

@@ -38,8 +38,8 @@ bool letter(char c) {
 }
 bool horizontal(char c) { return c == ' ' || c == '\t' || c == '\v' || c == '\f'; }
 
-// Position always refers to the next physical byte. Only the *logical*
-// cursor skips escaped newlines, so R"(...)" can still read the original text.
+// Count physical lines (rebased by #line). Only the logical cursor skips
+// escaped newlines, so R"(...)" can still read the original text.
 class Cursor {
   public:
     explicit Cursor(std::string_view bytes) : rest(bytes) {
@@ -71,6 +71,7 @@ class Cursor {
             take(false);
         }
     }
+    void remap(unsigned next) { line = next; }
     Location location(const std::string& file) const { return {file, line, column}; }
     std::string_view rest;
 
@@ -81,20 +82,29 @@ class Cursor {
 class Lexer {
   public:
     Lexer(const Source& source, std::size_t& fuel)
-        : cur(source.text), file(source.name), remaining(fuel) {}
+        : sourceName(source.name), cur(source.text), file(source.name), remaining(fuel) {}
 
+    // Include resolution and #pragma once always use the real source identity.
+    const std::string& sourceName;
     Location location() const { return cur.location(file); }
+    void remap(unsigned next, std::optional<std::string> name) {
+        cur.remap(next);
+        if (name) file = std::move(*name);
+    }
 
     // An unspliced newline terminates a directive. A block comment counts
     // as a single space, including any newlines inside it.
     bool line(Tokens& out) {
         out.clear();
+        cur.splice();
         if (cur.rest.empty()) return false;
         bool spaced = false;
         while (!cur.rest.empty()) {
             const char c = cur.current();
             if (c == '\n') {
-                cur.take();
+                // The preceding directive may remap the next physical line
+                // before we splice any continuations at the start of it.
+                cur.take(false);
                 break;
             }
             if (horizontal(c)) {
@@ -124,7 +134,7 @@ class Lexer {
 
   private:
     Cursor cur;
-    const std::string& file;
+    std::string file;
     std::size_t& remaining;
 
     void literal(Token& token, bool raw) {
@@ -379,11 +389,18 @@ struct Macro {
     bool variadic = false;
     std::unordered_map<std::string, std::size_t> parameters;
     Tokens body;
+    std::vector<std::size_t> optionalEnds;
 };
 
 struct Argument {
     Tokens raw;
     std::optional<Tokens> expanded;
+};
+
+struct Expansion {
+    std::size_t depth = 0;
+    const std::string* conditionSource = nullptr; // only #if and #elif permit __has_include
+    Expansion nested() const { return {depth + 1, conditionSource}; }
 };
 
 bool hidden(const HideSet& set, std::size_t id) {
@@ -409,7 +426,11 @@ void escape(std::string& buffer, std::string_view value) {
 }
 
 bool builtin(std::string_view name) {
-    return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__";
+    return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__" || name == "__has_include";
+}
+
+bool variadicName(std::string_view name) {
+    return name == "__VA_ARGS__" || name == "__VA_OPT__";
 }
 
 Lexeme predefined(Lexeme token) {
@@ -423,6 +444,40 @@ Lexeme predefined(Lexeme token) {
         token.text = token.text == "__LINE__" ? std::to_string(token.location.line) : "1";
     }
     return token;
+}
+
+// #line receives a string literal (with escapes), whereas a quoted #include
+// receives a header name. Only the former changes the diagnostic spelling.
+std::string lineFilename(const Token& token) {
+    if (token.kind != TokenKind::string || !token.text.starts_with('"'))
+        throw Error(token.location, "expected an ordinary string literal after #line number");
+    auto text = std::string_view(token.text).substr(1, token.text.size() - 2);
+    std::string name;
+    while (!text.empty()) {
+        auto next = text.front();
+        text.remove_prefix(1);
+        if (next != '\\') {
+            name += next;
+            continue;
+        }
+        constexpr std::string_view simple = "'\"?\\abfnrtv";
+        auto i = simple.find(text.front());
+        if (i != simple.npos) {
+            name += "'\"?\\\a\b\f\n\r\t\v"[i];
+            text.remove_prefix(1);
+            continue;
+        }
+        const bool hex = text.front() == 'x';
+        if (hex) text.remove_prefix(1);
+        auto digits = hex ? text : text.substr(0, 3);
+        unsigned byte = 0;
+        auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), byte, hex ? 16 : 8);
+        if (ec != std::errc{} || byte == 0 || byte > 255)
+            throw Error(token.location, "invalid escape in #line filename");
+        name += static_cast<char>(byte);
+        text.remove_prefix(end - digits.data());
+    }
+    return name;
 }
 
 class Preprocessor {
@@ -454,11 +509,40 @@ class Preprocessor {
         consume(expansionBytes, bytes, where, "macro expansion byte limit exceeded");
     }
 
+    // A VA_OPT body is itself a replacement list. Validate its # and ##
+    // boundaries even if the variadic arguments will always be empty.
+    static void validateBody(Macro& m, Range body, bool optional = false) {
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            const auto& t = body[i];
+            if (t.text == "##" && (!i || i + 1 == body.size() || body[i - 1].text == "##"))
+                throw Error(t.location, "missing token for '##'");
+            if (m.function && t.text == "#" &&
+                (i + 1 == body.size() || (!m.parameters.contains(body[i + 1].text) &&
+                                          body[i + 1].text != "__VA_OPT__")))
+                throw Error(t.location, "expected macro parameter after '#'");
+            if (variadicName(t.text) && !m.variadic)
+                throw Error(t.location, "expected a variadic macro");
+            if (t.text != "__VA_OPT__") continue;
+            if (optional) throw Error(t.location, "nested __VA_OPT__ is not permitted");
+            if (i + 1 == body.size() || body[i + 1].text != "(")
+                throw Error(t.location, "expected '(' after __VA_OPT__");
+            auto start = i + 2;
+            unsigned nesting = 1;
+            for (i = start; i < body.size(); ++i) {
+                if (body[i].text == "(") ++nesting;
+                if (body[i].text == ")" && !--nesting) break;
+            }
+            if (i == body.size()) throw Error(t.location, "unterminated __VA_OPT__");
+            validateBody(m, body.subspan(start, i - start), true);
+            m.optionalEnds.push_back(i);
+        }
+    }
+
     void define(Range args, const Location& where) {
         if (args.empty() || args.front().kind != TokenKind::identifier)
             throw Error(where, "expected macro name");
         const std::string& name = args.front().text;
-        if (builtin(name) || name == "defined") throw Error(where, "reserved macro name");
+        if (builtin(name) || name == "defined" || variadicName(name)) throw Error(where, "reserved macro name");
         args = args.subspan(1);
         Macro m;
         m.id = nextId++;
@@ -470,7 +554,7 @@ class Preprocessor {
                     if (args.empty()) throw Error(where, "unterminated macro parameter list");
                     const auto& token = args.front();
                     m.variadic = token.text == "...";
-                    if (!m.variadic && token.kind != TokenKind::identifier)
+                    if (!m.variadic && (token.kind != TokenKind::identifier || variadicName(token.text)))
                         throw Error(token.location, "expected macro parameter");
                     if (!m.parameters.emplace(m.variadic ? "__VA_ARGS__" : token.text, m.parameters.size()).second)
                         throw Error(token.location, "duplicate macro parameter");
@@ -482,15 +566,7 @@ class Preprocessor {
             if (args.empty() || args.front().text != ")") throw Error(where, "expected ')' after macro parameters");
             args = args.subspan(1);
         }
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            if (args[i].text == "##" && (!i || i + 1 == args.size() || args[i - 1].text == "##"))
-                throw Error(args[i].location, "missing token for '##'");
-            if (m.function && args[i].text == "#" &&
-                (i + 1 == args.size() || !m.parameters.contains(args[i + 1].text)))
-                throw Error(args[i].location, "expected macro parameter after '#'");
-            if (args[i].text == "__VA_OPT__" || (args[i].text == "__VA_ARGS__" && !m.variadic))
-                throw Error(args[i].location, "invalid or unsupported variadic macro construct");
-        }
+        validateBody(m, args);
         m.body.assign(args.begin(), args.end());
         auto [it, inserted] = macros.try_emplace(name, std::move(m));
         if (!inserted) {
@@ -560,7 +636,74 @@ class Preprocessor {
         return t;
     }
 
-    void substitute(Queue& queue, const Macro& macro, const Lexeme& invocation, std::size_t depth) {
+    Tokens replace(Range body, const Macro& macro, std::vector<Argument>& args,
+                   const Location& loc, Expansion context) {
+        // Keep both spellings. Ordinary references and VA_OPT's emptiness
+        // test use prescanned arguments, while # and ## require raw tokens.
+        auto prescan = [&](Argument& arg) -> const Tokens& {
+            if (!arg.expanded) {
+                for (const auto& value : arg.raw) charge(loc, value.text.size());
+                arg.expanded = expand(arg.raw, context.nested());
+            }
+            return *arg.expanded;
+        };
+
+        Tokens replacement;
+        std::size_t optional = 0;
+        bool join = false;
+        for (std::size_t i = 0; i < body.size(); ++i) {
+            if (body[i].text == "##") {
+                join = true;
+                continue;
+            }
+            const auto first = replacement.size();
+            const auto spaced = body[i].spaced;
+            const bool quote = macro.function && body[i].text == "#";
+            if (quote) ++i;
+            const auto& t = body[i];
+            if (t.text == "__VA_OPT__") {
+                charge(loc, t.text.size());
+                auto end = macro.optionalEnds[optional++];
+                Tokens contents;
+                if (!prescan(args.back()).empty())
+                    contents = replace(body.subspan(i + 2, end - i - 2), macro, args, loc, context);
+                if (quote)
+                    replacement.push_back(stringify(loc, contents));
+                else
+                    replacement.insert(replacement.end(), std::make_move_iterator(contents.begin()),
+                                       std::make_move_iterator(contents.end()));
+                i = end;
+            } else if (auto it = macro.parameters.find(t.text); it != macro.parameters.end()) {
+                auto& arg = args[it->second];
+                if (quote) {
+                    replacement.push_back(stringify(loc, arg.raw));
+                } else {
+                    bool pasted = join || (i + 1 < body.size() && body[i + 1].text == "##");
+                    for (const auto& value : pasted ? arg.raw : prescan(arg)) {
+                        charge(loc, value.text.size());
+                        replacement.push_back(value);
+                    }
+                }
+            } else {
+                charge(loc, t.text.size());
+                replacement.push_back({{t.kind, t.text, loc}});
+            }
+            // An omitted VA_OPT or empty parameter beside ## contributes a
+            // placemarker, not the preceding/following unrelated token.
+            if (first == replacement.size() && (join || (i + 1 < body.size() && body[i + 1].text == "##")))
+                replacement.push_back({{TokenKind::end, "", loc}});
+            if (first < replacement.size()) replacement[first].spaced = spaced;
+            if (join) {
+                replacement[first - 1] = paste(loc, replacement[first - 1], replacement[first]);
+                replacement.erase(replacement.begin() + first);
+                join = false;
+            }
+        }
+        std::erase_if(replacement, [](const Lexeme& token) { return token.kind == TokenKind::end; });
+        return replacement;
+    }
+
+    void substitute(Queue& queue, const Macro& macro, const Lexeme& invocation, Expansion context) {
         const auto& loc = invocation.location;
         HideSet previous = invocation.hidden;
         std::vector<Argument> args;
@@ -570,50 +713,9 @@ class Preprocessor {
         mask->push_back(macro.id);
         if (mask->size() > limits.maxExpansionDepth) throw Error(loc, "macro expansion depth exceeded");
 
-        Tokens replacement;
-        bool join = false;
-        for (std::size_t i = 0; i < macro.body.size(); ++i) {
-            const auto& t = macro.body[i];
-            const auto first = replacement.size();
-            if (t.text == "##") {
-                join = true;
-                continue;
-            }
-            if (macro.function && t.text == "#") {
-                auto param = macro.parameters.at(macro.body[++i].text);
-                replacement.push_back(stringify(loc, args[param].raw));
-            } else if (auto it = macro.parameters.find(t.text); it != macro.parameters.end()) {
-                auto& arg = args[it->second];
-                bool pasteArg = join || (i + 1 < macro.body.size() && macro.body[i + 1].text == "##");
-                if (!pasteArg && !arg.expanded) {
-                    // Prescanning needs a copy: another occurrence of this
-                    // parameter may use its original spelling for # or ##.
-                    for (const auto& value : arg.raw) charge(loc, value.text.size());
-                    arg.expanded = expand(arg.raw, depth + 1);
-                }
-                const Tokens& values = pasteArg ? arg.raw : *arg.expanded;
-                for (const auto& value : values) {
-                    charge(loc, value.text.size());
-                    replacement.push_back(value);
-                }
-                if (pasteArg && values.empty()) replacement.push_back({{TokenKind::end, "", loc}});
-            } else {
-                charge(loc, t.text.size());
-                replacement.push_back({{t.kind, t.text, loc}});
-            }
-            if (first < replacement.size()) replacement[first].spaced = t.spaced;
-            if (join) {
-                // One boundary token on each side is pasted, even if a
-                // parameter expands to multiple tokens. Empty arguments are
-                // placemarkers until every paste has been processed.
-                replacement[first - 1] = paste(loc, replacement[first - 1], replacement[first]);
-                replacement.erase(replacement.begin() + first);
-                join = false;
-            }
-        }
+        auto replacement = replace(macro.body, macro, args, loc, context);
         bool initialSpace = invocation.spaced;
         for (auto& token : replacement) {
-            if (token.kind == TokenKind::end) continue;
             token.spaced |= initialSpace;
             initialSpace = false;
             if (token.hidden && token.hidden != previous) {
@@ -627,26 +729,48 @@ class Preprocessor {
         // Rescan together with unconsumed input, so an object-like macro
         // expanding to a function-like name can use the following '('.
         for (auto& t : std::views::reverse(replacement))
-            if (t.kind != TokenKind::end) queue.push_front(std::move(t));
+            queue.push_front(std::move(t));
     }
 
-    Tokens expand(Tokens tokens, std::size_t depth = 0) {
+    Tokens expand(Tokens tokens, Expansion context = {}) {
         if (tokens.empty()) return {};
-        if (depth > limits.maxExpansionDepth) throw Error(tokens.front().location, "macro expansion depth exceeded");
+        if (context.depth > limits.maxExpansionDepth)
+            throw Error(tokens.front().location, "macro expansion depth exceeded");
         Queue queue(std::make_move_iterator(tokens.begin()), std::make_move_iterator(tokens.end()));
         tokens.clear();
         while (!queue.empty()) {
             auto t = std::move(queue.front());
             queue.pop_front();
             if (t.kind == TokenKind::identifier) {
-                if (builtin(t.text)) {
+                if (context.conditionSource && t.text == "defined") {
+                    // Consume the raw operand in place, just like __has_include.
+                    // In particular, a header called <defined> is not an operator.
+                    bool paren = !queue.empty() && queue.front().text == "(";
+                    if (paren) queue.pop_front();
+                    if (queue.empty() || queue.front().kind != TokenKind::identifier)
+                        throw Error(t.location, "expected macro name after defined");
+                    t.kind = TokenKind::number;
+                    t.text = defined(queue.front().text) ? "1" : "0";
+                    queue.pop_front();
+                    if (paren) {
+                        if (queue.empty() || queue.front().text != ")")
+                            throw Error(t.location, "expected ')' after defined");
+                        queue.pop_front();
+                    }
+                } else if (t.text == "__has_include") {
+                    if (!context.conditionSource)
+                        throw Error(t.location, "__has_include requires #if or #elif");
+                    t.kind = TokenKind::number;
+                    t.text = hasInclude(queue, t.location, context) ? "1" : "0";
+                    charge(t.location, 1);
+                } else if (builtin(t.text)) {
                     t = predefined(std::move(t));
                     charge(t.location, t.text.size());
                 } else if (auto it = macros.find(t.text); it != macros.end()) {
                     const auto& macro = it->second;
                     if (!hidden(t.hidden, macro.id) &&
                         (!macro.function || (!queue.empty() && queue.front().text == "("))) {
-                        substitute(queue, macro, t, depth);
+                        substitute(queue, macro, t, context);
                         continue;
                     }
                 }
@@ -658,28 +782,8 @@ class Preprocessor {
 
     bool defined(const std::string& name) const { return macros.contains(name) || builtin(name); }
 
-    bool condition(Range args, const Location& where) {
-        Tokens input;
-        while (!args.empty()) {
-            auto token = args.front();
-            args = args.subspan(1);
-            if (token.text == "defined") {
-                bool paren = !args.empty() && args.front().text == "(";
-                if (paren) args = args.subspan(1);
-                if (args.empty() || args.front().kind != TokenKind::identifier)
-                    throw Error(token.location, "expected macro name after defined");
-                token.kind = TokenKind::number;
-                token.text = defined(args.front().text) ? "1" : "0";
-                args = args.subspan(1);
-                if (paren) {
-                    if (args.empty() || args.front().text != ")")
-                        throw Error(token.location, "expected ')' after defined");
-                    args = args.subspan(1);
-                }
-            }
-            input.push_back(std::move(token));
-        }
-        auto tokens = expand(std::move(input));
+    bool condition(Range args, const Location& where, const std::string& from) {
+        auto tokens = expand(Tokens(args.begin(), args.end()), {0, &from});
         for (auto& token : tokens) {
             if (token.kind != TokenKind::identifier) continue;
             static const std::unordered_map<std::string, std::string> alternatives{
@@ -693,10 +797,15 @@ class Preprocessor {
         return Condition(tokens, where, limits.maxExpansionDepth).value();
     }
 
-    void header(Range args, const Location& where, std::size_t depth) {
+    struct Header {
+        std::string name;
+        bool angled;
+    };
+
+    Header headerName(Range args, const Location& where, Expansion context = {}) {
         Tokens expanded;
         if (!args.empty() && args.front().text != "<" && args.front().kind != TokenKind::string) {
-            expanded = expand(Tokens(args.begin(), args.end()));
+            expanded = expand(Tokens(args.begin(), args.end()), context);
             args = expanded;
         }
         std::string name;
@@ -712,7 +821,34 @@ class Preprocessor {
             }
         }
         if (name.empty()) throw Error(where, "expected a header name in quotes or angle brackets");
-        auto resolved = include ? include(name, where.file, angled) : std::nullopt;
+        return {std::move(name), angled};
+    }
+
+    // Consume the operand before rescanning: names inside a literal <...>
+    // belong to the header, even when a macro has the same spelling.
+    bool hasInclude(Queue& queue, const Location& where, Expansion context) {
+        if (queue.empty() || queue.front().text != "(")
+            throw Error(where, "expected '(' after __has_include");
+        queue.pop_front();
+        Tokens operand;
+        unsigned nesting = 0;
+        while (!queue.empty()) {
+            auto token = std::move(queue.front());
+            queue.pop_front();
+            if (token.text == ")" && !nesting) {
+                auto [name, angled] = headerName(operand, where, context.nested());
+                return include && include(name, *context.conditionSource, angled).has_value();
+            }
+            if (token.text == "(") ++nesting;
+            if (token.text == ")") --nesting;
+            operand.push_back(std::move(token));
+        }
+        throw Error(where, "unterminated __has_include");
+    }
+
+    void header(Range args, const Location& where, const std::string& from, std::size_t depth) {
+        auto [name, angled] = headerName(args, where);
+        auto resolved = include ? include(name, from, angled) : std::nullopt;
         if (!resolved) throw Error(where, "cannot resolve header '" + name + "'");
         if (once.contains(resolved->name)) return;
         if (depth >= limits.maxIncludeDepth) throw Error(where, "include depth limit exceeded");
@@ -727,20 +863,35 @@ class Preprocessor {
         bool sawElse = false;
     };
 
-    static const std::string& macroName(Range args, const Location& where) {
+    static std::string macroName(Range args, const Location& where) {
         if (args.size() != 1 || args.front().kind != TokenKind::identifier)
             throw Error(where, "expected a single macro name");
         return args.front().text;
     }
 
-    void directive(Range line, std::size_t depth, std::vector<Branch>& branches) {
+    void remap(Lexer& lexer, Range args, const Location& where) {
+        auto tokens = expand(Tokens(args.begin(), args.end()));
+        if (tokens.empty() || tokens.front().kind != TokenKind::number)
+            throw Error(where, "expected decimal line number after #line");
+        const auto& text = tokens.front().text;
+        unsigned next = 0;
+        auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), next);
+        if (ec != std::errc{} || end != text.data() + text.size() || !next || next > 2147483647)
+            throw Error(tokens.front().location, "invalid #line number");
+        if (tokens.size() > 2) throw Error(tokens[2].location, "unexpected token after #line");
+        std::optional<std::string> file;
+        if (tokens.size() == 2) file = lineFilename(tokens[1]);
+        lexer.remap(next, std::move(file));
+    }
+
+    void directive(Range line, std::size_t depth, std::vector<Branch>& branches, Lexer& lexer) {
         if (line.size() == 1) return;
         const auto& word = line[1].text;
         const auto& where = line[1].location;
         const auto args = line.subspan(2);
         const bool active = branches.empty() || branches.back().active;
         if (word == "if" || word == "ifdef" || word == "ifndef") {
-            bool enter = active && (word == "if" ? condition(args, where)
+            bool enter = active && (word == "if" ? condition(args, where, lexer.sourceName)
                                                  : defined(macroName(args, where)) == (word == "ifdef"));
             branches.push_back({where, active, enter, enter});
         } else if (word == "elif" || word == "else" || word == "endif") {
@@ -753,17 +904,18 @@ class Preprocessor {
             auto& b = branches.back();
             if (b.sawElse) throw Error(where, "#" + word + " after #else");
             b.sawElse = word == "else";
-            b.active = b.parent && !b.taken && (b.sawElse || condition(args, where));
+            b.active = b.parent && !b.taken && (b.sawElse || condition(args, where, lexer.sourceName));
             b.taken |= b.active;
         } else if (!active) return;
         else if (word == "define") define(args, where);
         else if (word == "undef") {
-            const auto& name = macroName(args, where);
+            auto name = macroName(args, where);
             if (builtin(name) || name == "defined") throw Error(where, "cannot undefine built-in macro");
             macros.erase(name);
-        } else if (word == "include") header(args, where, depth);
+        } else if (word == "include") header(args, where, lexer.sourceName, depth);
+        else if (word == "line") remap(lexer, args, where);
         else if (word == "pragma" && args.size() == 1 && args.front().text == "once")
-            once.insert(where.file);
+            once.insert(lexer.sourceName);
         else if (word == "error") {
             std::string message = "#error";
             for (const auto& token : args) message += " " + token.text;
@@ -787,7 +939,7 @@ class Preprocessor {
             if (line.front().text == "#") {
                 append(std::move(pending));
                 pending.clear();
-                directive(line, depth, branches);
+                directive(line, depth, branches, lexer);
             } else if (branches.empty() || branches.back().active) {
                 if (!pending.empty()) line.front().spaced = true;
                 pending.insert(pending.end(), std::make_move_iterator(line.begin()), std::make_move_iterator(line.end()));

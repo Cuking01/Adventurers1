@@ -17,7 +17,8 @@ from typing import Callable
 
 
 ROOT = Path(__file__).resolve().parent.parent
-TESTS = ("source", "cpp", "ir", "simplify", "image", "backend", "promote", "inline", "runtime")
+TESTS = ("source", "cpp", "diagnostics", "ir", "simplify", "image", "backend", "promote",
+         "inline", "combine", "cfg", "scalarize", "licm", "runtime")
 LEVELS = (0, 1, 2)
 SOURCE = """#include "weights.hpp"
 unsigned pattern = 0x123456789abcdef0u;
@@ -25,11 +26,24 @@ double scale = 1.25;
 int initial() { return 10; }
 int state = initial();
 void init() { state += 3; }
+struct Config { int bonus = 1; };
+struct Rule { virtual int score(int x) const = 0; };
+struct Weighted final : Config, Rule {
+    int score(int x) const override { return (int)(scale * x) + bonus - 1; }
+};
+template<class F, int N>
+int total(int (&slots)[N], F weight) {
+    int value = 0;
+    for (int item : slots) value += weight(item);
+    return value;
+}
 int decide(int x) {
     int values[COUNT] = {x, -2, 1};
-    int sum = 0;
-    for (int i = 0; i < COUNT; ++i) sum += values[i];
-    state += (int)(scale * sum);
+    Weighted rule;
+    const Rule& active = rule;
+    int sign = 1;
+    int sum = total(values, [sign](int v){return sign * v;});
+    state += active.score(sum);
     return state - (int)(pattern & 255u);
 }
 """

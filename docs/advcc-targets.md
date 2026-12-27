@@ -35,7 +35,7 @@ python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --
 - 用 `--host-dir`、`--win-dir`、`--android-dir` 覆盖构建目录。支持从 compiler 单独构建，也会查找根工程的 compiler 子目录。
 - Windows 默认按环境变量 WINE、wine64、wine 的顺序查找。单独解包 Debian 或 Ubuntu 的 Wine 时可传 `--wine-tools DIR`，目录下需有 root/usr/lib/wine/wine64、root/usr/lib/wine/wineserver64、root/usr/lib/x86_64-linux-gnu/wine 和已初始化的 wine 前缀。
 - Android 可用 ADB 指定 adb 路径，多台设备时用 ANDROID_SERIAL 选定目标。脚本会固定设备序列号，在 /data/local/tmp 下新建随机目录，推送所选测试、程序和用例，结束时只清理本次创建的目录。请等脚本退出再断开设备。
-- 默认运行九组独立测试及 CLI 验证。`--tests cpp runtime` 只选两组独立测试，仍会验证 CLI。单写 `--tests` 只验证 CLI，`--skip-cli` 可单独跳过 CLI。缺少所选目标或命令失败时脚本以非零状态退出。
+- 默认运行脚本 TESTS 清单内的独立测试及 CLI 验证。`--tests cpp runtime` 只选两组独立测试，仍会验证 CLI。单写 `--tests` 只验证 CLI，`--skip-cli` 可单独跳过 CLI。缺少所选目标或命令失败时脚本以非零状态退出。
 
 ## 验证范围
 

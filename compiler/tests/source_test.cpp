@@ -163,6 +163,129 @@ void headers() {
     fails("#define A B\n#define B C\nA", "depth", 3, {.maxExpansionDepth = 1});
     fails("#define A 1 1 1 1 1\n#define B A A A A A\nB", "token limit", 3, {.maxTokens = 18});
 }
+
+void variadics() {
+    CHECK(run(R"cpp(
+#define EMPTY()
+#define LOG(id, ...) write(id __VA_OPT__(, wrap(__VA_ARGS__)))
+LOG(1)
+LOG(2,)
+LOG(3, EMPTY())
+LOG(4, pair(x,y), (z))
+LOG(5, ())
+)cpp") == "write ( 1 ) write ( 2 ) write ( 3 ) write ( 4 , wrap ( pair ( x , y ) , ( z ) ) ) "
+          "write ( 5 , wrap ( ( ) ) )");
+    CHECK(run(R"cpp(
+#define JOIN(...) head ## __VA_OPT__(pre ## __VA_ARGS__) ## tail
+#define ITEMS(...) __VA_OPT__(left) middle __VA_OPT__(right)
+JOIN(A) JOIN() ITEMS() ITEMS(,)
+)cpp") == "headpreAtail headtail middle left middle right");
+    CHECK(run(R"cpp(
+#define X 1
+#define TAG(...) tag ## __VA_OPT__(__VA_ARGS__)
+#define SPELL(...) #__VA_OPT__(x __VA_ARGS__) __VA_OPT__(#__VA_ARGS__)
+TAG(X) TAG() SPELL(X) SPELL()
+)cpp") == R"(tag1 tag "x 1" "X" "")");
+    fails("#define F(x) __VA_OPT__(x)", "variadic macro");
+    fails("#define F(...) __VA_OPT__ x", "expected '('");
+    fails("#define F(...) __VA_OPT__(x", "unterminated");
+    fails("#define F(...) __VA_OPT__(__VA_OPT__(x))", "nested");
+    fails("#define F(...) __VA_OPT__(## x)", "missing token");
+    fails("#define F(...) __VA_OPT__(x ##)", "missing token");
+    fails("#define F(...) __VA_OPT__(# x)", "expected macro parameter");
+    fails("#define A B\n#define B C\n#define F(...) __VA_OPT__(ok)\nF(A)", "depth", 4,
+          {.maxExpansionDepth = 1});
+}
+
+void probes() {
+    int hits = 0;
+    Include resolve = [&](auto name, auto from, bool angled) -> std::optional<Source> {
+        CHECK(from == "root");
+        ++hits;
+        if (name == "lib/foo.hpp" && angled) return Source{"foo", "#error must not process the header"};
+        if (name == "config" && !angled) return Source{"config", ""};
+        return std::nullopt;
+    };
+    CHECK(run(R"cpp(
+#define PROBE(x) __has_include(x)
+#define CONFIG() "config"
+#define foo hidden
+#if defined(__has_include) && __has_include(<lib/foo.hpp>)
+library
+#endif
+#if __has_include(<config>)
+wrong
+#elif PROBE(CONFIG())
+local
+#elif __has_include("ignored")
+wrong
+#endif
+#if 0
+#if __has_include(<ignored>)
+#endif
+#endif
+)cpp", resolve) == "library local");
+    CHECK(hits == 3);
+    CHECK(run("#ifdef __has_include\n#if !__has_include(<absent>)\nnone\n#endif\n#endif") == "none");
+    CHECK(run("#if !__has_include(<defined>)\nnone\n#endif") == "none");
+    fails("#if __has_include <x>\n#endif", "expected '('");
+    fails("#if __has_include(<x>\n#endif", "unterminated");
+    fails("#if __has_include()\n#endif", "header name");
+    fails("#if __has_include(\"a\", \"b\")\n#endif", "header name");
+    fails("#define __has_include(x) 1", "reserved");
+    fails("__has_include(\"x\")", "requires #if");
+}
+
+void lineControl() {
+    auto tokens = preprocess({"root", R"cpp(#define NEXT 40
+#define FILE "gen\\file.cpp"
+#line NEXT FILE
+__FILE__ __LINE__
+#line 010
+\
+  __LINE__
+#if 0
+#line 1 "inactive"
+#endif
+__FILE__ __LINE__
+)cpp"});
+    CHECK(spells(tokens) == R"("gen\\file.cpp" 40 11 "gen\\file.cpp" 15)");
+    CHECK(tokens[0].location.file == "gen\\file.cpp" && tokens[0].location.line == 40);
+    CHECK(tokens[2].location.line == 11 && tokens[2].location.column == 3);
+    CHECK(tokens.back().location.line == 16);
+    CHECK(run("#line 1 \"x\\101\\x42-quote\\\".cpp\"\n__FILE__") == R"("xAB-quote\".cpp")");
+    Include resolve = [](auto name, auto from, bool angled) -> std::optional<Source> {
+        CHECK(!angled);
+        if (name == "header") {
+            CHECK(from == "root");
+            return Source{"real", "#line 7 \"virtual\"\n#pragma once\n#include \"nested\"\n__LINE__"};
+        }
+        CHECK(name == "nested" && from == "real");
+        return Source{"nested", "__FILE__"};
+    };
+    CHECK(run(R"cpp(#line 20 "app"
+#if __has_include("header")
+#include "header"
+#include "header"
+#endif
+__FILE__ __LINE__
+)cpp", resolve) == R"("nested" 9 "app" 24)");
+    fails("#line", "decimal");
+    fails("#line 0", "invalid");
+    fails("#line 2147483648", "invalid");
+    fails("#line 0x10", "invalid");
+    fails("#line 2 3", "string literal");
+    fails("#line 10 \"bad\\q\"", "escape");
+    fails("#line 3 \"file\" junk", "unexpected");
+    fails("#line 50\n\n#error generated", "generated", 51);
+    try {
+        (void)run("#line 42 \"generated\"\n  /*");
+    } catch (const Error& e) {
+        CHECK(e.location.file == "generated" && e.location.line == 42 && e.location.column == 3);
+        return;
+    }
+    throw std::runtime_error("missing remapped lexer diagnostic");
+}
 } // namespace
 
 int main() {
@@ -170,5 +293,8 @@ int main() {
     macros();
     conditions();
     headers();
+    variadics();
+    probes();
+    lineControl();
     std::cout << "advcc source checks passed\n";
 }
