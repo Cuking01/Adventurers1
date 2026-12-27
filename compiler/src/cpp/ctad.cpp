@@ -123,8 +123,10 @@ void Parser::implicitGuides(Pattern& primary) {
             continue;
         }
         auto first = pos;
-        while (at("constexpr") || at("inline") || at("explicit") || at("consteval"))
-            take();
+        while (at("constexpr") || at("inline") || at("explicit") || at("consteval")) {
+            auto spec = take();
+            if (spec.text == "explicit" && at("(")) skipParentheses();
+        }
         bool constructor = at(className) && peek(1).text == "(";
         auto indexOfConstructor = pos + 1;
         if (constructor) aggregate = false;

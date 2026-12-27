@@ -355,7 +355,19 @@ Ty Parser::trailingReturnType() {
     return result;
 }
 
-Flags Parser::flags() {
+// During signature collection the dependent condition cannot be evaluated
+// until the template arguments have been bound.
+void Parser::skipParentheses() {
+    expect("(");
+    unsigned nesting = 1;
+    while (nesting) {
+        auto tok = take();
+        if (tok.text == "(") ++nesting;
+        if (tok.text == ")") --nesting;
+    }
+}
+
+Flags Parser::flags(bool* explicitSpecifier) {
     Flags f;
     f.attributes = attributes();
     while (true) {
@@ -367,9 +379,22 @@ Flags Parser::flags() {
             f.immediate = f.constant = true;
         else if (eat("constinit"))
             f.staticInit = true;
-        else if (eat("explicit"))
+        else if (at("explicit")) {
+            auto keyword = take();
+            if (!explicitSpecifier) fail(keyword, "explicit requires a constructor or conversion function");
+            if (*explicitSpecifier) fail(keyword, "duplicate explicit specifier");
+            *explicitSpecifier = true;
             f.explicit_ = true;
-        else if (eat("virtual"))
+            if (eat("(")) {
+                auto condition = expr(2);
+                expect(")");
+                if (!discarded) {
+                    auto result =
+                        evaluateConstant(unit, condition, enclosingClass(), nullptr, types.boolean, true);
+                    f.explicit_ = castConstant(types, keyword, result, types.boolean).bits != 0;
+                }
+            }
+        } else if (eat("virtual"))
             f.virtual_ = true;
         else if (eat("mutable"))
             f.mutable_ = true;

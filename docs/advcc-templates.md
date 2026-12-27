@@ -168,3 +168,7 @@ Clang 18 和 GCC 13 对先取址、后定义再经该地址常量调用的结果
 ## 显式空实参
 
 `obj.f<>()`、`C::f<>()` 和 `&C::f<>` 只考虑函数模板，包括可推导参数及带默认参数的模板。省略尖括号时普通重载也可参与选择。没有目标签名且同名组包含静态与非静态函数时需要明确指针类型。隐式对象的字段优先于外层同名函数模板。验证见 compiler/tests/corpus/member_templates。
+
+## 条件 explicit
+
+构造函数和类型转换函数可写成 `explicit(常量表达式)`。普通成员在解析声明时检查条件，模板按当前实例计算。条件为假时允许隐式转换，条件为真时保留直接初始化和显式转换。类模板推导收集构造签名时跳过条件内的括号，确定模板参数后再判断条件。这一轮没有扩展用户自定义推导指引的 explicit 语法。验证见 compiler/tests/corpus/modern/conditional_explicit.cpp 和 compiler/tests/corpus/modern/conditional_template.cpp。

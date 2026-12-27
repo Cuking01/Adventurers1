@@ -193,3 +193,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，命名空间可跨定义块延续，支持匿名与内联命名空间、别名、导入声明和按关联参数查找函数模板。32 项 CTest、1131 个三档程序通过。隔离基线的 1095 个原有程序在三档优化下的 ADVM 均未改变。见 docs/advcc-namespaces.md。
 - 2026-12-28，区分省略模板实参和显式空实参，覆盖成员调用、限定取址、导入和混合重载，修复成员字段与同名模板冲突。32 项 CTest、1139 个三档程序通过。合入字段修复前的 195 个双编译器专项用例通过，合入后另测含同名 count 的 CLI 回归。见 docs/advcc-templates.md。
 - 2026-12-28，隐含 this 与外层 Lambda 中的函数指针字段现在遮蔽外部同名模板。两份复现用例的结果从 308 和 109 修正为 115 和 27。32 项 CTest、1141 个三档程序通过。
+- 2026-12-28，支持 C++20 条件 explicit，覆盖依赖模板参数的构造函数、转换函数及类模板推导。32 项 CTest、1143 个三档程序和 158 个 GCC、Clang 专项程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，3cb1af0 的 Windows x64（MinGW 与 Wine）和 Android arm64 平板各通过 22 个测试程序、模拟宿主与基准自检。六组策略各三档 ADVM 均与 Linux x64 逐字节相同，连续执行结果一致。见 docs/advcc-targets.md。

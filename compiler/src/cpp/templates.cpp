@@ -289,14 +289,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                 decl.name = tokens[pos - 1];
                 return valueTemplate(std::move(decl), first);
             }
-            if (eat("decltype")) {
-                expect("(");
-                unsigned nesting = 1;
-                while (nesting) {
-                    auto tok = take();
-                    if (tok.text == "(") ++nesting;
-                    if (tok.text == ")") --nesting;
-                }
+            if (at("decltype") || (at("explicit") && peek(1).text == "(")) {
+                take();
+                skipParentheses();
                 continue;
             }
             if (at(";") || (prefix.at(0) && at("{"))) fail(start, "expected function template");

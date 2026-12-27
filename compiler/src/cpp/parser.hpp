@@ -192,7 +192,8 @@ class Parser {
     Ty trailingReturnType();
     bool attributeStart() const { return at("[") && peek(1).text == "["; }
     const Attributes* attributes(bool statement = false);
-    Flags flags();
+    Flags flags(bool* explicitSpecifier = nullptr);
+    void skipParentheses();
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false,
                     std::vector<TemplateArgument>* explicitArgs = nullptr);
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract,

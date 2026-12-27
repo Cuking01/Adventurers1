@@ -358,10 +358,13 @@ void Parser::specialMember(Record& owner, Flags spec) {
 }
 
 void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* delayed) {
-    auto spec = flags();
+    bool explicitSpecifier = false;
+    auto spec = flags(&explicitSpecifier);
     spec.access = visibility;
-    if (at("~") || (at(owner.name.text) && peek(1).text == "(") || (at("operator") && startsType(1)))
+    if ((at(owner.name.text) && peek(1).text == "(") || (at("operator") && startsType(1)))
         return specialMember(owner, spec);
+    if (explicitSpecifier) fail(peek(), "explicit requires a constructor or conversion function");
+    if (at("~")) return specialMember(owner, spec);
     auto base = specifier();
     do {
         auto d = declarator(base);
@@ -374,7 +377,7 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         bool deduceConstant = spec.internal && (spec.constant || spec.staticInit) && d.type->tag == Tag::Auto;
         if (d.type->tag == Tag::Void || (d.type->undeduced() && !deduceConstant))
             fail(d.name, "invalid member type");
-        if (spec.virtual_ || spec.explicit_) fail(d.name, "invalid data member specifier");
+        if (spec.virtual_) fail(d.name, "invalid data member specifier");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
             d.name.text = instance ? instance->name : owner.type->name + "::" + d.name.text;
