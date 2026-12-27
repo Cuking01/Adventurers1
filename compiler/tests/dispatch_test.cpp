@@ -215,6 +215,80 @@ void retainedBody() {
     CHECK(!indirect(closed));
     CHECK(lower(closed.module).code.size() <= lower(open.module).code.size());
 }
+
+// Function #4, global address 4, and a plain integer initially have the
+// same bits. Only the symbolic low half may change after renumbering.
+void addressBits() {
+    for (unsigned level : {0u, 1u, 2u}) {
+        Compilation c;
+        auto& m = c.module;
+        m.globals.resize(9);
+        m.functions.emplace_back("dead").ret(0);
+        m.entry = 1;
+        auto& f = m.functions.emplace_back("inspect");
+        auto word = [&](Word k) { return f.constant(0, k, Type::u64); };
+        auto global = [&](Word i) { return f.emit(0, {Kind::global, Type::pointer, i}); };
+        auto add = [&](Id p, Word delta) { return f.compute(0, Op::ADD, Type::pointer, {p, word(delta)}); };
+        auto store = [&](Word i, Id v) { f.emit(0, {Kind::store, Type::unit, 0, {global(i), v}}); };
+        auto low = [&](Id p) { return f.compute(0, Op::AND, Type::pointer, {p, word(0xffffffffu)}); };
+        const auto symbol = f.emit(0, {Kind::function, Type::pointer, 3});
+        const Word negative = Word(-3) << 32;
+        auto packed = add(symbol, negative);
+        store(1, low(packed));
+        store(2, f.compute(0, Op::SAR, Type::i64, {packed, word(96)}));
+        store(3, f.compute(0, Op::SHR, Type::u64, {packed, word(32)}));
+        store(4, low(add(global(4), negative)));
+        store(5, word(4));
+        // A change to the low half can carry into the adjustment or
+        // cancel the entire pointer. Neither projection is then fixed.
+        auto carry = add(symbol, 0xfffffffdu);
+        store(6, low(carry));
+        store(7, f.compute(0, Op::SHR, Type::u64, {carry, word(32)}));
+        auto cancel = add(symbol, Word(-4));
+        store(8, f.compute(0, Op::EQ, Type::mask, {cancel, word(0)}));
+        store(9, f.compute(0, Op::SEL, Type::u64, {cancel, word(13), word(21)}));
+        f.ret(0);
+        m.functions.emplace_back("unused").ret(0);
+        m.functions.emplace_back("code").ret(0);
+        optimize(m, level);
+        if (level) {
+            const auto& entry = m.functions[m.entry];
+            CHECK(std::ranges::any_of(entry.blocks[0].code, [&](Id id) {
+                const auto& n = entry.nodes[id];
+                return n.kind == Kind::store && entry.nodes[n.inputs[0]].data == 1 &&
+                       entry.nodes[n.inputs[1]].kind == Kind::function;
+            }));
+        }
+        for (Word id : {4, 2}) {
+            if (id == 2) pruneFunctions(c);
+            vm::Machine machine(lower(m, level != 0));
+            CHECK(machine.execute());
+            auto values = machine.memory();
+            CHECK(values[1] == id && values[2] == Word(-3) && values[3] == 0xfffffffdu);
+            CHECK(values[4] == 4 && values[5] == 4);
+            CHECK(values[6] == ((id + 0xfffffffdu) & 0xffffffffu) && values[7] == (id == 4));
+            CHECK(values[8] == (id == 4 ? ~Word{0} : 0) && values[9] == (id == 4 ? 21u : 13u));
+        }
+    }
+}
+
+void packedCall() {
+    // A raw CALLR checks the entire supplied value. A high half may be
+    // dropped only by an explicit projection in the script.
+    Module m;
+    auto& f = m.functions.emplace_back("bad");
+    auto target = f.emit(0, {Kind::function, Type::pointer, 1});
+    auto packed = f.compute(0, Op::ADD, Type::pointer, {target, f.constant(0, Word{1} << 32)});
+    f.emit(0, {Kind::callIndirect, Type::unit, 0, {packed}});
+    f.ret(0);
+    m.functions.emplace_back("target").ret(0);
+    for (unsigned level : {0u, 1u, 2u}) {
+        auto trial = m;
+        optimize(trial, level);
+        vm::Machine machine(lower(trial, level != 0));
+        CHECK(machine.execute().fault == vm::Fault::functionPointer);
+    }
+}
 } // namespace
 
 int main() {
@@ -222,5 +296,7 @@ int main() {
     linkedMembers();
     boundaries();
     retainedBody();
+    addressBits();
+    packedCall();
     std::cout << "Closed dispatch checks passed\n";
 }

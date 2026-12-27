@@ -232,6 +232,27 @@ bool commutative(Op op) {
     }
 }
 
+struct CodeAddress {
+    Id symbol = none;
+    Word adjustment = 0;
+};
+
+// A converted member pointer adds a signed receiver adjustment in the
+// high half. Its low half stays a non-null symbolic code address across
+// linking and pruning. Bound work on long chains of casts.
+CodeAddress codeAddress(const Function& f, Id id) {
+    Word high = 0;
+    for (unsigned remaining = 4;; --remaining) {
+        const auto& n = f.nodes[id];
+        if (n.kind == Kind::function) return {id, high};
+        if (!remaining || n.kind != Kind::compute || n.op != Op::ADD || n.type != Type::pointer) return {};
+        const auto& delta = f.nodes[n.inputs[1]];
+        if (delta.kind != Kind::constant || Index(delta.data) != 0) return {};
+        high += delta.data;
+        id = n.inputs[0];
+    }
+}
+
 // Return the equivalent value, if any. Results such as comparison masks
 // must retain their exact IR type. No real-number identities on FP operands:
 // even x + 0.0 can alter signed zero or the payload of a NaN.
@@ -255,6 +276,7 @@ Id algebra(const Module& m, Function& f, Id id) {
         return use(f.nodes[x].inputs[0]);
     if (n.op == SEL) {
         if (constant(x)) return use(args[f.nodes[x].data ? 1 : 2]);
+        if (codeAddress(f, x).symbol != none) return use(args[1]);
         if (args[1] == args[2]) return use(args[1]);
         // Comparisons on integers can only tie on identical bits. Keep
         // floating selections bit-exact for signed zeros and NaNs.
@@ -298,11 +320,11 @@ Id algebra(const Module& m, Function& f, Id id) {
     }
     if (!constant(y)) return id;
     const Word rhs = f.nodes[y].data;
-    // A symbolic code address is one-based and fits in the low 32 bits.
-    // Preserve the symbol until link-time renumbering is complete.
-    if (f.nodes[x].kind == Kind::function) {
-        if (n.op == AND && rhs == none) return use(x);
-        if ((n.op == SHR || n.op == SAR) && (rhs & 63) >= 32) return literal(0);
+    if (const auto p = codeAddress(f, x); p.symbol != none) {
+        if (n.op == AND && rhs == none) return use(p.symbol);
+        if ((n.op == SHR || n.op == SAR) && (rhs & 63) >= 32)
+            return literal(*adventure::vm::evaluate(n.op, p.adjustment, rhs));
+        if ((n.op == EQ || n.op == NE) && !rhs) return literal(n.op == NE ? all : 0);
     }
     // A fixed field address can use a direct global operand. Preserve
     // the load itself and never infer a value from initial memory.
