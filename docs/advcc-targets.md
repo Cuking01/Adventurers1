@@ -45,3 +45,14 @@ python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --
 每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
 
 这里的映像一致性检查只覆盖这三组回归用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
+
+## 比较两份本地编译器
+
+还可以对全部差分程序逐档检查两个宿主构建的 ADVM。给两份编译器指定同一份脚本头，排除安装目录内容不同带来的影响。
+
+```sh
+python3 compiler/tests/differential.py --suite all --check-headers \
+    --advcc build/advcc/advcc --compare-advcc build/adv-clang/advcc --cxx g++
+```
+
+这个检查曾定位到结构体复制时 GCC 和 Clang 对宿主 C++ 函数实参采用不同求值顺序。生成 IR 的调用会改变指令序列，需要显式规定先后。跨编译器比较是回归手段，回放契约仍以同一份 ADVM 为准。

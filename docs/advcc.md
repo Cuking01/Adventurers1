@@ -78,3 +78,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 识别唯一且签名匹配的函数指针，将已知的间接调用转为直接调用，并消除部分自尾递归。两轮内联共用增长预算。40 轮回调评分从 527 降至 327 预算，示例尾递归最低能在 8 个单元中运行。独立 23 项 CTest、318 个三档程序通过，细节见 docs/advcc-inline.md。
 - 2026-12-28，内存模块链接、独立翻译单元和 .advlink 组合入口。C++ API 见 compiler/include/advcc/link.hpp，运行示例见 docs/advcc-modules.md，布局、重定位及依赖排序见 docs/advcc-link.md。128 次连续决策的模块版本、直写团队版本、映像重载和宿主参考逐档相符。独立 GCC 和 Clang ASan/UBSan 各 25 项 CTest、318 个差分程序通过。Windows x64 Wine、Android arm64 真机通过 19 个工具链单测、宿主与基准检查。三组各三档映像均可与 Linux 交换且字节一致。曾发现 GCC 和 Clang 在生成成员复制 IR 时选择不同实参求值顺序，固定后 310 个文件与团队示例共 933 份映像全部一致，核对方法见 docs/advcc-targets.md。
 - 2026-12-28，支持递归 operator->、通过模板形参或类型别名显式析构，以及标量伪析构。新增 __adv_trap(code) 作为库报告不可恢复错误的内置调用，code 是整数，结果经 VM 的 trapCode 交给宿主。独立 25 项 CTest、320 个三档程序通过。
+- 2026-12-28，差分工具增加第二份 advcc 的同档映像比较，新增 16 种带持久状态的策略生成器和原生 UBSan 探测。GCC、Clang 两份工具链在链接阶段的 374 个程序上三档相符。另以 2560 个生成策略比对 393216 个决策位置均通过。当前快照的 26 项 CTest、320 个三档程序通过，用法见 docs/advcc-differential.md。

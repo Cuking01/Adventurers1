@@ -133,6 +133,18 @@ if(BUILD_TESTING)
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"
                     --suite all --check-headers)
+                include(CMakePushCheckState)
+                include(CheckCXXSourceCompiles)
+                cmake_push_check_state(RESET)
+                set(CMAKE_REQUIRED_FLAGS "-fsanitize=undefined")
+                set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=undefined")
+                check_cxx_source_compiles("int main() { return 0; }" ADVCC_HAS_UBSAN)
+                cmake_pop_check_state()
+                if(ADVCC_HAS_UBSAN)
+                    add_test(NAME advcc_strategy_differential COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/strategy_differential.py"
+                        --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
+                endif()
             endif()
         endif()
     endif()

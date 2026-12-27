@@ -1,0 +1,52 @@
+# 策略程序差分测试
+
+compiler/tests/strategy_differential.py 生成小型 C++17 策略，在同一实例上连续决策，用 GCC 或 Clang 的 UBSan 构建作为参照。每次决策都单独比较原生结果与 advcc 的 O0、O1、O2 输出。原有 compiler/tests/differential.py 继续负责固定语料和较短的算术表达式。
+
+## 运行
+
+在仓库根目录执行，按实际构建位置调整 advcc 路径。需要 Python 3.9 以上版本和至少一个可链接 UBSan 运行库的原生 C++ 编译器。原生参照程序在宿主机直接执行，脚本只编译自己生成的代码。
+
+```sh
+python3 -B compiler/tests/strategy_differential.py --advcc build/advcc/advcc --cxx g++
+```
+
+默认从种子 0xad00 开始，依次生成 16 个程序，每个连续运行 32 次。重复传入 `--cxx` 可以同时对照多套编译器。以下命令扩大覆盖范围并保留出错样本。
+
+```sh
+python3 -B compiler/tests/strategy_differential.py \
+    --advcc build/advcc/advcc --cxx g++ --cxx clang++ \
+    --seed 0 --generated 2048 --inputs 128 --batch-size 32 \
+    --keep-going --save-failures build/strategy-failures
+```
+
+每个原生编译器把同批程序放在独立命名空间里，一次编译、链接及运行。每个程序拥有自己的类型和全局状态。advcc 对每个程序的每档优化只编译一次，随后用 `--repeat` 连续调用。改变 `--batch-size` 不会改变单个种子对应的源码或输入序列。
+
+## 覆盖范围
+
+种子决定程序结构、队伍容量、评分表达式、初始状态和输入序列。结构按种子除以 16 的余数轮换，其余部分用独立的 Python 随机数实例生成。
+
+| 余数 | 结构 | 重点 |
+| --- | --- | --- |
+| 0–3 | known、table、closure、object | 确定的回调目标、动态回调表、可变捕获、类的调用运算符 |
+| 4–7 | sort、switch、recursion、cooldown | 活跃位置插入排序、循环中切换回调、参数交换与尾递归、持久冷却数组 |
+| 8–11 | dispatch、scope、snapshot、window | 多继承虚调、循环中途退出时的析构、对象数组按值捕获、模板视图和成员模板 |
+| 12–15 | adjacent、rules、alias、nested | 相邻位置及空位、无捕获闭包转函数指针、动态下标可能别名、返回带引用捕获的闭包 |
+
+开头三次输入分别使用全零、全一和仅最高位为一的值，后续按轮次生成新值。上次决策的结果参与下次输入。每轮用异或、乘奇数和加轮次更新一个 64 位状态，完整输出该状态。在先前状态和本轮输入相同时，不同的策略结果会得到不同的输出。
+
+参与回绕的计算使用 `unsigned long long`，原生驱动在编译期验证它恰有 64 个值位。普通除数和移位量分别保证非零和小于 64。另有专门的短路条件，只有前置检查通过才会执行可能越界的移位、除法或取余。队伍容量在 3 到 7 之间，实际人数在 1 到容量之间，数组初始化后才使用。引用捕获只在被引用对象存活期间调用。
+
+## 定位差异
+
+失败日志给出程序的种子和从零开始的首个差异轮次。例如第 11 轮出现差异时，从相同初始状态执行 12 次即可复现。下列命令以种子 42 为例。
+
+```sh
+python3 -B compiler/tests/strategy_differential.py --seed 42 --emit > build/strategy-42.cpp
+python3 -B compiler/tests/strategy_differential.py --seed 42 --generated 1 --inputs 12 \
+    --advcc build/advcc/advcc --cxx g++ --cxx clang++
+build/advcc/advcc -O2 --run --repeat 12 build/strategy-42.cpp
+```
+
+`--native-only` 可以单独检查生成程序和原生参照。原生批次用 `#line` 将诊断映射到各个种子的文件名。若原生构建或 UBSan 运行失败，当前批次没有可靠的参照，脚本停止并按 `--save-failures` 保存原生驱动。若 advcc 报错或结果不同，保存对应的单个程序，可用 `--keep-going` 继续检查后续种子。
+
+在 203dd12 加回调和自尾递归优化的独立 Release 构建上，用 Python 3.12、GCC 13.3 和 Clang 18.1 验证两批程序。种子 0 到 2047 每个运行 128 次，种子 0xad00 起的 512 个程序每个运行 256 次。共 393216 个决策位置，三档输出均与两套原生参照一致。UBSan 只能检查实际运行路径上的部分未定义行为，生成规则仍需独立审查。

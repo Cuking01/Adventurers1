@@ -144,7 +144,19 @@ def run(args: argparse.Namespace, temp: Path) -> int:
             if not args.native_only:
                 for level in (0, 1, 2):
                     opt = f"-O{level}"
-                    outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", str(path)], args.timeout)
+                    extra = []
+                    if args.compare_advcc:
+                        extra = ["-nostdinc++", "-I", str(library), "-o", str(temp / "primary.advm")]
+                    outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", *extra, str(path)], args.timeout)
+                    if args.compare_advcc:
+                        other = temp / "other.advm"
+                        execute([args.compare_advcc, opt, "-nostdinc++", "-I", str(library),
+                                 "-o", str(other), str(path)], args.timeout)
+                        a, b = (temp / "primary.advm").read_bytes(), other.read_bytes()
+                        if a != b:
+                            first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y),
+                                         min(len(a), len(b)))
+                            raise RuntimeError(f"{opt} ADVM differs at byte {first} ({len(a)}/{len(b)} bytes)")
                 if len(set(outputs.values())) != 1:
                     raise RuntimeError("advcc result mismatch")
             if args.verbose:
@@ -169,6 +181,8 @@ def main() -> int:
     parser.add_argument("--cxx", action="append", help="native C++ compiler (repeatable, default g++)")
     parser.add_argument("--suite", action="append", choices=[*SUITES, "all"], help="repeatable, default basic")
     parser.add_argument("--native-only", action="store_true", help="validate only the native oracles")
+    parser.add_argument("--compare-advcc", metavar="EXE",
+                        help="also compare each ADVM image against a second build of the compiler")
     parser.add_argument("--check-headers", action="store_true",
                         help="also test script library headers under each native compiler")
     parser.add_argument("--ubsan", action="store_true", help="instrument the native fixtures for UB")
@@ -181,7 +195,12 @@ def main() -> int:
     if args.timeout <= 0 or args.generated < 0:
         parser.error("timeout must be positive and generated count must be nonnegative")
     args.cxx = list(dict.fromkeys(args.cxx or ["g++"]))
-    for command in args.cxx + ([] if args.native_only else [args.advcc]):
+    if args.compare_advcc and args.native_only:
+        parser.error("--compare-advcc requires advcc execution")
+    tools = [] if args.native_only else [args.advcc]
+    if args.compare_advcc:
+        tools.append(args.compare_advcc)
+    for command in args.cxx + tools:
         if not shutil.which(command):
             parser.error(f"compiler unavailable: {command}")
     args.suite = list(dict.fromkeys(args.suite or ["basic"]))
