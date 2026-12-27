@@ -349,6 +349,21 @@ void constantConversions() {
 }
 
 void constantInheritance() {
+    reject(R"cpp(
+        struct A { static constexpr int n = 5; };
+        struct B { static constexpr int n(int x){return x+1;} };
+        struct C : A, B {};
+        constexpr auto ambiguous = C{}.n;
+        int main(){}
+    )cpp",
+           "ambiguous base class");
+    reject(R"cpp(
+        struct A { int n; };
+        struct B { static int n(int x){return x+1;} };
+        struct C : A, B {};
+        int main(){return C{}.n(3);}
+    )cpp",
+           "ambiguous base class");
     // GCC accepts an overload selected by the target pointer through
     // an object expression. Clang 18 rejects that spelling.
     check(R"cpp(

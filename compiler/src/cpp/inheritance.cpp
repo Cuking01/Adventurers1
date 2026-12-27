@@ -276,38 +276,54 @@ bool Unit::staticMember(Ty owner, std::string_view name, bool method) const {
     return found;
 }
 
-std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {
-    const auto& rec = unit.record(type);
-    tx.synchronize();
-    if (auto split = name.rfind("::"); split != std::string::npos) {
-        auto it = unit.aliases.find(name.substr(0, split));
-        if (it == unit.aliases.end()) return {};
-        auto parent = unit.base(type, it->second);
-        if (!parent) return {};
-        auto found = memberOwner(parent->type, name.substr(split + 2), method);
-        if (!found || parent->offset == none) return found ? parent : std::nullopt;
-        return combine(*parent, *found);
+// Resolve a name before deciding whether it denotes a data member or a
+// callable. Any declaration hides both kinds in its own bases, and sibling
+// paths cannot combine a field and a function into an overload set.
+std::optional<Base> Unit::memberPath(Ty type, std::string_view name, bool method, const Function* active,
+                                     Ty context, const std::function<void()>& charge) {
+    if (!type || type->tag != Tag::Record) return {};
+    Base root{record(type).type, 0, Access::public_};
+    if (auto split = name.rfind("::"); split != std::string_view::npos) {
+        auto it = aliases.find(std::string(name.substr(0, split)));
+        if (it == aliases.end()) return {};
+        auto parent = base(type, it->second);
+        if (!parent || parent->offset == none) return parent;
+        root = *parent;
+        name.remove_prefix(split + 2);
     }
-    const auto full = type->name + "::" + name;
-    if (method ? (rec.usingMethods.contains(name) || tx.functions.contains(full) ||
-                  unit.functionTemplates.contains(full))
-               : (unit.staticMembers.contains(full) || tx.globals.contains(full) ||
-                  std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })))
-        return Base{rec.type, 0, Access::public_};
-    std::optional<Base> result;
-    for (auto b : rec.bases) {
-        auto part = memberOwner(b.type, name, method);
-        if (!part) continue;
-        if (result) {
-            if (result->offset == none || part->offset == none || result->type != part->type ||
-                !unit.staticMember(part->type, name, method))
-                return Base{part->type, none, Access::private_};
-            // Keep any accessible path to the same static declaration.
-            if (unit.accessibleBase(type, *result, active, inDefaultMember ? self.type : staticContext))
-                continue;
+    const std::string key(name);
+    std::optional<Base> found;
+    bool isMethod = false;
+    auto visit = [&](auto&& walk, Base path) -> bool {
+        const auto& rec = record(path.type);
+        auto full = path.type->name + "::" + key;
+        bool callable = (rec.lambda && key == "operator()") || rec.usingMethods.contains(key) ||
+                        functionTemplates.contains(full) ||
+                        std::ranges::any_of(rec.methods, [&](auto fn) { return fn->name.text == full; });
+        if (callable || staticMembers.contains(full) ||
+            std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })) {
+            if (found) {
+                if (found->type != path.type || !staticMember(path.type, name, callable)) return false;
+                // Keep any accessible path to the same static declaration.
+                if (accessibleBase(type, *found, active, context)) return true;
+            }
+            found = path;
+            isMethod = callable;
+            return true;
         }
-        result = combine(b, *part);
-    }
+        for (auto edge : rec.bases) {
+            if (charge) charge();
+            if (!walk(walk, combine(path, edge))) return false;
+        }
+        return true;
+    };
+    if (!visit(visit, root)) return Base{found->type, none, Access::private_};
+    return isMethod == method ? found : std::nullopt;
+}
+
+std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {
+    auto result = unit.memberPath(type, name, method, active, inDefaultMember ? self.type : staticContext);
+    tx.synchronize();
     return result;
 }
 

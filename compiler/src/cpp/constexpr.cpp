@@ -2410,53 +2410,11 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
 Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& frame, const Token& at,
                              bool method) {
     if (!object.type || object.type->tag != Tag::Record) return {};
-    Base initial{unit.record(object.type).type, 0, Access::public_};
-    if (auto pos = name.rfind("::"); pos != std::string_view::npos) {
-        auto alias = unit.aliases.find(std::string(name.substr(0, pos)));
-        if (alias == unit.aliases.end()) return {};
-        auto base = unit.base(object.type, alias->second);
-        if (!base) return {};
-        if (base->offset == none) mismatch(at, "ambiguous base class");
-        initial = *base;
-        name.remove_prefix(pos + 2);
-    }
-    auto matches = [&](const Record& record) {
-        if (!method) {
-            if (record.lambda) return false;
-            if (unit.staticMembers.contains(record.type->name + "::" + std::string(name))) return true;
-            return std::ranges::any_of(record.fields,
-                                       [&](const Field& f) { return f.var.name.text == name; });
-        }
-        if (record.lambda && name == "operator()") return true;
-        auto key = std::string(name);
-        if (record.usingMethods.contains(key)) return true;
-        auto qualified = record.type->name + "::" + key;
-        return unit.functionTemplates.contains(qualified) ||
-               std::ranges::any_of(record.methods, [&](auto fn) { return fn->name.text == qualified; });
-    };
-    std::optional<Base> found;
-    std::vector<Base> pending{initial};
-    while (!pending.empty()) {
-        auto path = pending.back();
-        pending.pop_back();
-        auto& record = unit.record(path.type);
-        if (matches(record)) {
-            if (found) {
-                if (found->type != path.type || !unit.staticMember(path.type, name, method))
-                    mismatch(at, "ambiguous base class");
-                if (unit.accessibleBase(object.type, *found, frame.active, frame.context())) continue;
-            }
-            found = path;
-            continue;
-        }
-        for (auto base : record.bases) {
-            charge(at);
-            base.offset += path.offset;
-            base.access = std::max(base.access, path.access);
-            pending.push_back(base);
-        }
-    }
+    if (!method && unit.record(object.type).lambda) return {};
+    auto found =
+        unit.memberPath(object.type, name, method, frame.active, frame.context(), [&] { charge(at); });
     if (!found) return {};
+    if (found->offset == none) mismatch(at, "ambiguous base class");
     if (!unit.accessibleBase(object.type, *found, frame.active, frame.context()))
         mismatch(at, "inaccessible base class");
     if (found->type == t.plain(object.type)) return object;

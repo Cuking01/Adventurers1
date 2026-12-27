@@ -4,6 +4,7 @@
 
 #include <compare>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -582,6 +583,8 @@ struct Unit {
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;
     bool staticMember(Ty owner, std::string_view name, bool method) const;
+    std::optional<Base> memberPath(Ty type, std::string_view name, bool method, const Function* active,
+                                   Ty context, const std::function<void()>& charge = {});
     bool staticUse(Ty owner, const std::string& name) const;
 };
 
