@@ -101,6 +101,16 @@ void Parser::templateDeclaration() {
     } else {
         if (special) fail(start, "expected an explicit class specialization");
         while (!at("(")) {
+            if (eat("decltype")) {
+                expect("(");
+                unsigned nesting = 1;
+                while (nesting) {
+                    auto tok = take();
+                    if (tok.text == "(") ++nesting;
+                    if (tok.text == ")") --nesting;
+                }
+                continue;
+            }
             if (at(";") || at("{")) fail(start, "expected function template");
             take();
         }

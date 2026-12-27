@@ -27,6 +27,7 @@ enum class Tag {
     Double,
     Null,
     Auto,
+    Query,
     Pointer,
     Reference,
     RReference,
@@ -46,6 +47,14 @@ struct Type {
     std::vector<Ty> parameters{};
     auto operator<=>(const Type&) const = default;
 
+    bool needsLookup() const {
+        for (auto part = this; part; part = part->sub) {
+            if (part->tag == Tag::Query) return true;
+            for (auto param : part->parameters)
+                if (param->needsLookup()) return true;
+        }
+        return false;
+    }
     bool undeduced() const {
         for (auto part = this; part; part = part->sub)
             if (part->tag == Tag::Auto) return true;
@@ -74,6 +83,7 @@ class Types {
     Ty real = get({Tag::Double});
     Ty null = get({Tag::Null});
     Ty deduced = get({Tag::Auto});
+    Ty exact = get({Tag::Auto, nullptr, false, 0, "decltype(auto)"});
     Ty pointer(Ty to) { return get({Tag::Pointer, to}); }
     Ty reference(Ty to, bool rv = false);
     Ty qualified(Ty type, bool readOnly = true);
@@ -124,6 +134,7 @@ struct Expr {
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     bool copyList = false;
+    bool parenthesized = false;
 };
 
 enum class Access { public_, protected_, private_ };
@@ -285,6 +296,7 @@ struct Pattern {
 struct Unit {
     Types types;
     std::deque<Expr> expressions;
+    std::vector<E> queries;
     std::deque<Statement> statements;
     std::deque<Function> functions;
     std::deque<Lambda> lambdas;

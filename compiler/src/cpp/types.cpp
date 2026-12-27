@@ -49,6 +49,7 @@ ir::Type wordType(Ty type) {
     case Tag::Array:
     case Tag::Record:
         return ir::Type::pointer;
+    case Tag::Query:
     case Tag::Auto:
         break;
     }
@@ -78,8 +79,10 @@ std::string describe(Ty type) {
         return "double";
     case Null:
         return "nullptr";
+    case Query:
+        return "decltype(...)";
     case Auto:
-        return "auto";
+        return type->name.empty() ? "auto" : type->name;
     case Pointer:
         return describe(type->sub) + "*";
     case Reference:
@@ -104,7 +107,8 @@ std::string describe(Ty type) {
 }
 
 Index Unit::cells(Ty type, const Location& where) const {
-    if (type->tag == Tag::Void || type->tag == Tag::Auto || type->tag == Tag::Function)
+    if (type->tag == Tag::Void || type->tag == Tag::Auto || type->tag == Tag::Query ||
+        type->tag == Tag::Function)
         throw Error(where, "incomplete object type '" + describe(type) + "'");
     if (type->tag == Tag::Record) {
         auto n = record(type).size;

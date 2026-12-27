@@ -66,7 +66,8 @@ Token Parser::qualifiedName() {
 
 bool Parser::startsType(std::size_t offset, bool expression) const {
     auto& s = peek(offset).text;
-    if (builtin(s) || oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
+    if (s == "decltype" || builtin(s) ||
+        oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
     if (s == "::") ++offset;
     if (peek(offset).kind != TokenKind::identifier) return false;
@@ -100,7 +101,17 @@ bool Parser::startsDeclaration() const {
 Ty Parser::specifier() {
     bool isConst = eat("const");
     Ty type = nullptr;
-    if (eat("auto"))
+    if (eat("decltype")) {
+        expect("(");
+        if (at("auto") && peek(1).text == ")") {
+            take();
+            type = types.exact;
+        } else {
+            unit.queries.push_back(expr());
+            type = types.get({Tag::Query, nullptr, false, Index(unit.queries.size() - 1)});
+        }
+        expect(")");
+    } else if (eat("auto"))
         type = types.deduced;
     else if (eat("void"))
         type = types.unit;
@@ -251,7 +262,8 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract) {
     d.name.location = peek().location;
     auto parts = layers(d.name, allowUnnamed, abstract);
     for (auto i = parts.rbegin(); i != parts.rend(); ++i) {
-        if (base->reference() && i->tag != Tag::Function)
+        if (base->reference() && i->tag != Tag::Function && i->tag != Tag::Reference &&
+            i->tag != Tag::RReference)
             fail(i->token, "invalid declarator applied to reference");
         switch (i->tag) {
         case Tag::Pointer:
@@ -342,7 +354,7 @@ S Parser::declarations(bool globalScope, bool range) {
         } else {
             if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
             if (d.type->undeduced() && d.type->tag != Tag::Auto &&
-                (globalScope || !d.type->reference() || d.type->sub->tag != Tag::Auto || spec.internal))
+                (globalScope || (!d.type->reference() && !d.type->pointer()) || spec.internal))
                 fail(d.name, "unsupported auto declarator");
             if (spec.immediate) fail(d.name, "consteval requires a function");
             if (spec.staticInit && (spec.constant || (!globalScope && !spec.internal)))

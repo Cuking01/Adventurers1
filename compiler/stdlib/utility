@@ -1,12 +1,32 @@
 #pragma once
 
 namespace std {
-// Script values are copied. Move-only types require move support.
+#ifdef __ADVCC__
+// The intrinsic preserves the referred-to object and only changes its category.
+template<class T>
+constexpr decltype(auto) move(T&& value) {
+    return __adv_move(value);
+}
+#else
+template<class T> struct remove_reference { using type = T; };
+template<class T> struct remove_reference<T&> { using type = T; };
+template<class T> struct remove_reference<T&&> { using type = T; };
+template<class T>
+constexpr typename remove_reference<T>::type&& move(T&& value) {
+    return static_cast<typename remove_reference<T>::type&&>(value);
+}
+#endif
+
+template<class T, class U>
+constexpr T&& forward(U&& value) {
+    return static_cast<T&&>(value);
+}
+
 template<class T>
 void swap(T& a, T& b) {
-    T saved = a;
-    a = b;
-    b = saved;
+    T saved = std::move(a);
+    a = std::move(b);
+    b = std::move(saved);
 }
 
 template<class T, class U>
@@ -17,6 +37,6 @@ struct pair {
 
 template<class T, class U>
 constexpr pair<T, U> make_pair(T first, U second) {
-    return pair<T, U>{first, second};
+    return pair<T, U>{std::move(first), std::move(second)};
 }
 }

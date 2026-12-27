@@ -1,0 +1,86 @@
+#include "generator.hpp"
+
+namespace advcc::cpp {
+namespace {
+
+Ty expressionType(Types& t, E e, Value v) {
+    // The parenthesized case follows the expression category. The bare
+    // declaration keeps e.g. a named reference, or a member's declared cv.
+    if (!e->parenthesized && (e->form == Form::name || e->form == Form::member))
+        return v.declared ? v.declared : v.type;
+    if (v.place || v.type->tag == Tag::Function) return t.reference(v.type, v.expiring);
+    return v.type;
+}
+
+Ty pointerMatch(Types& types, Ty pattern, Ty actual, const Token& at) {
+    if (pattern->tag == Tag::Auto) return types.qualified(actual, pattern->readOnly || actual->readOnly);
+    if (!pattern->pointer() || !actual->pointer()) fail(at, "auto pointer requires a pointer initializer");
+    auto matched = pointerMatch(types, pattern->sub, actual->sub, at);
+    return types.qualified(types.pointer(matched), pattern->readOnly || actual->readOnly);
+}
+} // namespace
+
+Ty Generator::deduce(Ty pattern, E e, Value v, const Token& at) {
+    if (pattern == t.exact) return expressionType(t, e, v);
+    if (pattern->reference()) {
+        if (v.type->tag == Tag::Void) fail(at, "cannot bind a reference to void");
+        auto target = pointerMatch(t, pattern->sub, v.type, at);
+        bool forward = pattern->tag == Tag::RReference && pattern->sub == t.deduced;
+        bool rv = pattern->tag == Tag::RReference && !(forward && v.lvalue());
+        return t.reference(target, rv);
+    }
+    auto source = t.plain(v.type);
+    if (v.type->tag == Tag::Array) source = t.pointer(v.type->sub);
+    if (v.type->tag == Tag::Function) source = t.pointer(v.type);
+    return pointerMatch(t, pattern, source, at);
+}
+
+Ty Generator::resolveType(Ty type, const Token& at) {
+    if (!type->needsLookup()) return type;
+    if (type->tag == Tag::Query) {
+        auto expression = unit.queries.at(type->count);
+        auto target = expressionType(t, expression, inspect(expression));
+        return type->readOnly ? t.qualified(target) : target;
+    }
+    auto sub = resolveType(type->sub, at);
+    if (type->reference()) {
+        if (sub == t.unit) fail(at, "reference to void");
+        return t.reference(sub, type->tag == Tag::RReference);
+    }
+    if (type->pointer()) {
+        if (sub->reference()) fail(at, "pointer to reference");
+        return t.qualified(t.pointer(sub), type->readOnly);
+    }
+    if (type->tag == Tag::Array) return t.array(sub, type->count);
+    if (type->tag == Tag::Function) {
+        std::vector<Ty> params;
+        for (auto param : type->parameters)
+            params.push_back(resolveType(param, at));
+        return t.function(sub, params);
+    }
+    fail(at, "unsupported decltype context");
+}
+
+// Parameter names are in scope for trailing return types. These dummy
+// addresses and speculative evaluations never enter the emitted module.
+void Generator::resolveSignature(Function& syntax) {
+    active = &syntax;
+    std::vector<Ty> params;
+    for (auto& p : syntax.parameters) {
+        p.type = resolveType(p.type, p.name);
+        if (p.type->tag == Tag::Array) p.type = t.pointer(p.type->sub);
+        if (p.type->tag == Tag::Function) p.type = t.pointer(p.type);
+        if (p.type->tag == Tag::Void) fail(p.name, "parameter has void type");
+        params.push_back(p.type);
+        auto slot = constant(0, t.pointer(t.unit));
+        if (p.name.text == "this")
+            self = {p.type->sub, slot, true};
+        else
+            define(p.name, {p.type->reference() ? p.type->sub : p.type, slot, true, false, p.type});
+    }
+    auto target = resolveType(syntax.type->sub, syntax.name);
+    if (target->tag == Tag::Array || target->tag == Tag::Function)
+        fail(syntax.name, "invalid function return type");
+    syntax.type = t.function(target, std::move(params));
+}
+} // namespace advcc::cpp

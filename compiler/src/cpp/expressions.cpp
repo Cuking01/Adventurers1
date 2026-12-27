@@ -98,6 +98,7 @@ E Parser::primary() {
         auto value = expr();
         angle = previous;
         expect(")");
+        value->parenthesized = true;
         return value;
     }
     auto token = peek();

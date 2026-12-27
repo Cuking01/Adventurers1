@@ -87,7 +87,7 @@ Value Generator::conditional(E e) {
         block = join;
         return {t.unit, none};
     }
-    bool place = a.place && b.place && t.plain(a.type) == t.plain(b.type);
+    bool place = a.place && b.place && a.expiring == b.expiring && t.plain(a.type) == t.plain(b.type);
     Ty type = a.type;
     if (place) {
         if (b.type->readOnly) type = t.qualified(type);
@@ -111,7 +111,7 @@ Value Generator::conditional(E e) {
     f.jump(left, join, {a.id});
     f.jump(right, join, {b.id});
     block = join;
-    return {type, f.parameter(block, place ? ir::Type::pointer : wordType(type)), place};
+    return {type, f.parameter(block, place ? ir::Type::pointer : wordType(type)), place, place && a.expiring};
 }
 
 Value Generator::unary(E e) {
@@ -123,7 +123,7 @@ Value Generator::unary(E e) {
         if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;
     }
     if (at.text == "&") {
-        if (!v.place && v.type->tag != Tag::Function) fail(at, "address of a temporary");
+        if (!v.lvalue() && v.type->tag != Tag::Function) fail(at, "address of a temporary");
         return {t.pointer(v.type), v.id};
     }
     if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
@@ -144,6 +144,10 @@ Value Generator::unary(E e) {
 // Evaluate in a detached block to use the exact same overload and conversion
 // rules. Discard the speculative instructions, including any scratch objects.
 Ty Generator::typeOf(E e) {
+    return inspect(e).type;
+}
+
+Value Generator::inspect(E e) {
     auto old = block;
     auto nodes = f.nodes.size(), slots = f.scalars.size();
     auto locals = f.locals;
@@ -151,7 +155,8 @@ Ty Generator::typeOf(E e) {
     auto saved = std::exchange(unevaluated, true);
     auto first = f.addBlock();
     block = first;
-    auto type = eval(e).type;
+    auto type = eval(e);
+    type.id = none;
     f.nodes.resize(nodes);
     listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
     f.scalars.resize(slots);
@@ -166,7 +171,13 @@ Ty Generator::typeOf(E e) {
 
 Value Generator::eval(E e) {
     if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
-    auto value = evaluate(e);
+    Value value;
+    if (e->type && e->type->needsLookup()) {
+        Expr substitution = *e;
+        substitution.type = resolveType(e->type, e->token);
+        value = evaluate(&substitution);
+    } else
+        value = evaluate(e);
     --depth;
     return value;
 }

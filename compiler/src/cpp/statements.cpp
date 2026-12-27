@@ -4,9 +4,6 @@
 namespace advcc::cpp {
 
 void Generator::deduceResult(Ty type, const Token& at) {
-    if (type->tag == Tag::Array) type = t.pointer(type->sub);
-    if (type->tag == Tag::Function) type = t.pointer(type);
-    type = t.plain(type);
     if (!result->undeduced()) {
         if (type != result) fail(at, "inconsistent deduced return types");
         return;
@@ -25,7 +22,7 @@ void Generator::deduceResult(Ty type, const Token& at) {
 }
 
 void Generator::exit(E expr, const Token& at) {
-    if (deducing) deduceResult(expr ? typeOf(expr) : t.unit, at);
+    if (deducing) deduceResult(expr ? deduce(deductionPattern, expr, inspect(expr), at) : t.unit, at);
     if (result == t.unit) {
         if (expr && eval(expr).type != t.unit) fail(at, "void function cannot return a value");
         epilogue();

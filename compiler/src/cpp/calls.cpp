@@ -22,6 +22,10 @@ bool matches(const ir::System& host, Ty fn) {
 } // namespace
 
 void Translation::declare(Function& f) {
+    if (f.type->needsLookup()) {
+        Generator probe(*this, "$signature", unit.types.unit);
+        probe.resolveSignature(f);
+    }
     auto& m = result.module;
     auto& group = functions[f.name.text];
     Callable* symbol = nullptr;
@@ -83,11 +87,13 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args,
             auto from = args[i].type;
             auto to = params[i].type;
             if (to->reference()) {
-                if (to->tag == Tag::RReference && args[i].place) ok = false;
+                if (to->tag == Tag::RReference && args[i].lvalue()) ok = false;
+                if (to->tag == Tag::RReference && from->readOnly && !to->sub->readOnly) ok = false;
+                if (to->tag == Tag::Reference && !args[i].lvalue()) ++cost;
                 if (to->tag == Tag::Reference && !to->sub->readOnly && t.plain(from) != t.plain(to->sub) &&
                     !unit.base(from, to->sub))
                     ok = false;
-                if (to->tag == Tag::Reference && !to->sub->readOnly && (!args[i].place || from->readOnly))
+                if (to->tag == Tag::Reference && !to->sub->readOnly && (!args[i].lvalue() || from->readOnly))
                     ok = false;
                 to = to->sub;
                 if (to->readOnly && !from->readOnly) ++cost;
@@ -135,7 +141,7 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args,
     if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
     if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
         fail(name, "inaccessible function '" + name.text + "'");
-    if (best->id == none && !best->syntax->flags.pure)
+    if (best->id == none && !best->syntax->flags.pure && !unevaluated)
         fail(name, "no definition for function '" + name.text + "'");
     return *best;
 }
@@ -176,7 +182,7 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
         if (object != destination.id) schedule(value, at);
         return value;
     }
-    if (type->reference()) return {type->sub, result, true};
+    if (type->reference()) return {type->sub, result, true, type->tag == Tag::RReference};
     return {t.plain(type), type == t.unit ? none : result};
 }
 
@@ -220,7 +226,7 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
         args[0].id = op(Op::ADD, ir::Type::pointer, {args.front().id, delta});
         return invoke(name, fun.type, ir::Kind::callIndirect, function, args, destination);
     }
-    if (target.id == none) fail(name, "pure virtual function has no direct definition");
+    if (target.id == none && !unevaluated) fail(name, "pure virtual function has no direct definition");
     return invoke(name, fun.type, target.system ? ir::Kind::system : ir::Kind::call, target.id, args,
                   destination);
 }
@@ -276,7 +282,7 @@ Value Generator::call(E e, Value destination) {
             auto v =
                 element->form == Form::list ? materialize(deduceList(element), element, name) : eval(element);
             args.push_back(v);
-            types.emplace_back(v.type, v.place);
+            types.emplace_back(v.type, v.lvalue());
         }
         auto instances = Parser::specialize(unit, name, callee->arguments, types);
         tx.synchronize();
@@ -287,6 +293,13 @@ Value Generator::call(E e, Value destination) {
             candidates.push_back(tx.functions.at(fn->name.text).front());
         auto target = select(name, args, candidates);
         return invokeSelected(target, name, std::move(args), destination, false);
+    }
+    if (named && name.text == "__adv_move") {
+        if (e->args.size() != 2) fail(name, "expected a single move operand");
+        auto value = eval(e->args[1]);
+        if (!value.place) fail(name, "expected an object to move");
+        value.expiring = true;
+        return value;
     }
     if (named && name.text.starts_with("__adv_")) {
         if (auto lit = intrinsicConstant(t, name.text)) {
@@ -380,7 +393,10 @@ Value Generator::call(E e, Value destination) {
 }
 
 ir::Function Generator::body(Function& fun) {
-    if (result->undeduced()) deducing = &fun;
+    if (result->undeduced()) {
+        deducing = &fun;
+        deductionPattern = result;
+    }
     active = &fun;
     addParameters(f, fun.type);
     const auto params = f.blocks[0].parameters;
@@ -394,7 +410,7 @@ ir::Function Generator::body(Function& fun) {
             define(var.name, {var.type, arg, true});
             remember({var.type, arg}, var.name);
         } else if (var.type->reference())
-            define(var.name, {var.type->sub, arg, true});
+            define(var.name, {var.type->sub, arg, true, false, var.type});
         else {
             Id slot = temporary(var.type, var.name);
             store(slot, arg);

@@ -43,6 +43,9 @@ struct Value {
     Ty type{};
     Id id = none;
     bool place = false;
+    bool expiring = false;
+    Ty declared{};
+    bool lvalue() const { return place && !expiring; }
 };
 
 class Generator {
@@ -57,6 +60,11 @@ class Generator {
     std::vector<std::unordered_map<std::string, Value>> scopes{1};
     const Function* active{};
     Function* deducing{};
+    Ty deductionPattern{};
+    Ty deduce(Ty pattern, E expr, Value value, const Token& at);
+    Ty resolveType(Ty type, const Token& at);
+    void resolveSignature(Function& syntax);
+    Value inspect(E expr);
     void deduceResult(Ty type, const Token& at);
     Value self{};
     bool inDefaultMember = false;

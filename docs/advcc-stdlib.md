@@ -11,7 +11,7 @@
 | array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
 | iterator | begin、end、size | 支持内建数组、std::array 和 std::initializer_list。自定义容器可直接调用成员函数 |
-| utility | pair、make_pair、swap | 复制值，暂不支持仅可移动类型和完美转发 |
+| utility | pair、make_pair、swap、move、forward | 支持按类型转发、仅可移动对象的交换。make_pair 按值接参，不处理引用包装器 |
 | algorithm | min、max、clamp、min_element、max_element、find、find_if、count、count_if | 最值及截断操作可接收比较器。不提供 initializer_list 重载 |
 | numeric | iota、accumulate、inner_product | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
 | limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |

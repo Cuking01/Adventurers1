@@ -59,7 +59,11 @@ Value Generator::asBool(Value value, const Token& at, bool flip) {
 }
 
 Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast) {
-    if (to->reference()) return {to->sub, bind(value, to, at), true};
+    if (to->reference()) {
+        bool expiring = to->tag == Tag::RReference;
+        if (explicitCast && value.place && expiring) value.expiring = true;
+        return {to->sub, bind(value, to, at), true, expiring};
+    }
     to = t.plain(to);
     if (to == t.unit && explicitCast) return {t.unit, none};
     Value x = read(value, at);
@@ -111,7 +115,9 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
     if (value.place && t.plain(value.type) == t.plain(target)) {
         if (value.type->readOnly && !target->readOnly) fail(at, "reference discards const");
-        if (ref->tag == Tag::RReference) fail(at, "cannot bind rvalue reference to lvalue");
+        if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
+        if (ref->tag == Tag::Reference && value.expiring && !target->readOnly)
+            fail(at, "cannot bind non-const lvalue reference to xvalue");
         return value.id;
     }
     if (!target->readOnly && ref->tag != Tag::RReference)
@@ -151,7 +157,7 @@ Value Generator::lookup(const Token& token) {
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         const auto& g = it->second;
         Id a = address(g.address, true);
-        if (g.type->reference()) return {g.type->sub, load(a, g.type), true};
+        if (g.type->reference()) return {g.type->sub, load(a, g.type), true, false, g.type};
         return {g.type, a, true};
     }
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
@@ -175,7 +181,7 @@ void Generator::define(const Token& name, Value value) {
 }
 
 void Generator::assign(Value lhs, Value rhs, const Token& at) {
-    if (!lhs.place || lhs.type->readOnly || lhs.type->tag == Tag::Array)
+    if (!lhs.lvalue() || lhs.type->readOnly || lhs.type->tag == Tag::Array)
         fail(at, "expected a modifiable lvalue");
     if (lhs.type->tag == Tag::Record) return copy(lhs.id, lhs.type, rhs, at, true);
     store(lhs.id, convert(rhs, lhs.type, at).id);
@@ -275,29 +281,27 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     store(guard, constant(2, t.integer));
     go(ready);
     block = ready;
-    if (type->reference()) define(var.name, {type->sub, load(target, type), true});
+    if (type->reference()) define(var.name, {type->sub, load(target, type), true, false, type});
 }
 
 void Generator::local(const Variable& var) {
     if (!var.bindings.empty()) return decompose(var);
     if (var.flags.external) fail(var.name, "unsupported local storage class");
-    Ty type = arrayBound(t, var);
+    Ty type = resolveType(arrayBound(t, var), var.name);
+    if (type->tag == Tag::Void || type->tag == Tag::Function) fail(var.name, "invalid object type");
     if (type->tag == Tag::Auto && var.init && var.init->copyList)
         type = t.qualified(deduceList(var.init), type->readOnly);
     if (var.flags.internal) return staticLocal(var, type);
-    if (type->tag == Tag::Auto || (type->reference() && type->sub->tag == Tag::Auto)) {
+    if (type->undeduced()) {
         if (!var.init) fail(var.name, "auto requires an initializer");
         auto value = eval(var.init);
+        type = deduce(type, var.init, value, var.name);
         if (type->reference()) {
-            Ty ref = t.reference(type->sub->readOnly ? t.qualified(value.type) : value.type,
-                                 type->tag == Tag::RReference && !value.place);
-            define(var.name, {ref->sub, bind(value, ref, var.name), true});
+            define(var.name, {type->sub, bind(value, type, var.name), true, false, type});
             extend(value, var.name);
             return;
         }
-        value = read(value, var.name);
-        type = t.qualified(value.type, type->readOnly);
-        if (type->object() && !value.place) {
+        if (type->tag == Tag::Record && !value.place) {
             define(var.name, {type, value.id, true});
             extend(value, var.name);
             return;
@@ -307,14 +311,14 @@ void Generator::local(const Variable& var) {
         if (type->object())
             copy(slot, type, value, var.name);
         else
-            store(slot, value.id);
+            store(slot, convert(value, type, var.name).id);
         remember({type, slot}, var.name);
         return;
     }
     if (type->reference()) {
         if (!var.init) fail(var.name, "reference requires an initializer");
         auto value = argument(var.init, type);
-        define(var.name, {type->sub, bind(value, type, var.name), true});
+        define(var.name, {type->sub, bind(value, type, var.name), true, false, type});
         extend(value, var.name);
         return;
     }

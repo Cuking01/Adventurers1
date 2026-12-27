@@ -41,3 +41,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-27，预处理器增加 __VA_OPT__、__has_include 和 #line。逻辑位置影响内建位置及诊断，真实文件身份仍决定包含查找与一次包含。强化跨平台样例，在同一程序内组合模板、范围循环、Lambda 和第二基类上的虚分派。Windows x64 在 Wine 下与 Linux 三档映像逐字节相同，14 个单测通过。Android arm64 此轮只复核了交叉编译。
 - 2026-12-27，初步支持标量 consteval、constinit、局部 constexpr、if consteval 和默认成员比较。默认化比较逐项比较基类、数组及非静态字段，在首个不等项处返回。对照 GCC 与 Clang 的 100 个程序各在三档通过。带副作用的完整对象常量求值仍未接入。
 - 2026-12-27，initializer_list 和 iterator。列表是指向只读元素序列的视图，命名列表延长底层数组寿命，视图复制不复制元素。列表构造优先于同参数个数的普通构造。补充空表、范围遍历、中断、复制、构造和逆序析构等样例，累计 108 个程序三档核对通过。多种列表重载的精细排序仍待补充。
+- 2026-12-28，decltype、decltype(auto)、右值引用与转发。未求值操作数在独立的 IR 块中解析，按变量声明或表达式值类别推导，支持尾置返回类型。补充引用折叠、移动构造与赋值、utility 中的 move、forward，以及仅可移动类型的 swap 和 make_pair。GCC 与 Clang ASan/UBSan 两份构建各通过 19 项 CTest，125 个程序在三档优化下分别对照通过。下一步检查嵌套成员的默认化操作与隐式移动。

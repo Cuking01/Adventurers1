@@ -32,9 +32,9 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
         if (var.name.text != at.text) continue;
         if (!accessible(base.type, var.flags.access)) fail(at, "inaccessible member '" + at.text + "'");
         Id addr = offset(base.id, position);
-        if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true};
+        if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true, false, var.type};
         Ty type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
-        return Value{type, addr, true};
+        return Value{type, addr, true, !base.lvalue(), var.type};
     }
     auto qualified = at;
     qualified.text = owner.type->name + "::" + at.text;
@@ -54,8 +54,8 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
     if (type->tag == Tag::Array) {
         auto stride = unit.cells(type->sub, at.location);
         for (Index i = 0; i < type->count; ++i) {
-            copy(offset(dest, i * stride), type->sub, {from.type->sub, offset(from.id, i * stride), true}, at,
-                 assignment);
+            copy(offset(dest, i * stride), type->sub,
+                 {from.type->sub, offset(from.id, i * stride), true, !from.lvalue()}, at, assignment);
         }
         return;
     }
@@ -77,12 +77,14 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
     }
     for (auto b : rec.bases) {
         auto src = t.qualified(b.type, from.type->readOnly);
-        copy(offset(dest, b.offset), b.type, {src, offset(from.id, b.offset), true}, at, assignment);
+        copy(offset(dest, b.offset), b.type, {src, offset(from.id, b.offset), true, !from.lvalue()}, at,
+             assignment);
     }
     if (!assignment) installTables({rec.type, dest});
     for (auto& [var, position] : rec.fields) {
         auto src = from.type->readOnly ? t.qualified(var.type) : var.type;
-        copy(offset(dest, position), var.type, {src, offset(from.id, position), true}, at, assignment);
+        copy(offset(dest, position), var.type, {src, offset(from.id, position), true, !from.lvalue()}, at,
+             assignment);
     }
 }
 
