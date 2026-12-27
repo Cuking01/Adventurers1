@@ -123,17 +123,45 @@ int main() { return best(4); }
 
 已对照 C++20 测试 std::array 的 data、begin、end 和 fill，以及 find、count、copy、transform、max_element、iota、accumulate 和 inner_product 等算法。需要比较器时可以传入 constexpr 函数对象。例如二分查找可以显式传入比较器，避开当前脚本库默认重载内部使用的 Lambda。
 
-## 参数与复制
+## 参数、复制与移动
 
 advcc 从左到右计算实参。假设 `box.n` 起初是 3，`bump(box)` 会将它增加到 4。在 `score(box, bump(box))` 中，第一个形参若为 `Box`，看到的是 3。若为 `const Box&`，进入函数时看到的是 4。为兼容原生 C++ 编译器，建议先完成修改，再单独调用评分函数。
 
 求值器在重载选择前保留实参的地址。若后续实参可能改变记录，还会保存当前内容。确定形参类型后，按值传递取保存的值，按引用传递取原地址。若某个实参可能需要用户定义的转换，求值器会先查询后续实参的类型，以便在求值下一个实参前执行本次转换。同类型的完整临时对象可以直接作为结果或参数，因此 `return Token{n}` 和 `read(makeToken())` 可以用于禁止复制和移动的 Token。
 
-必须实际复制时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制与公开、以 const 引用接参的常规 `= default` 复制。对自定义或删除的复制、移动操作、可能竞争复制的成员模板，求值器会保守报错。若嵌套字段有此类限制，外层对象的复制同样受限。
+支持 `static_cast<T&&>`、`std::move`、`std::forward<T>`、引用折叠，以及简单转发函数的 `auto&&` 和 `decltype(auto)` 返回值。具名右值引用作为表达式仍是左值。下面的两次调用选择不同的重载。
+
+~~~cpp
+#include <utility>
+
+struct Order { int count; };
+constexpr int send(Order& order) { return order.count; }
+constexpr int send(Order&& order) { return order.count + 10; }
+
+template<class T>
+constexpr int dispatch(T&& order) {
+    return send(std::forward<T>(order));
+}
+
+constexpr int run() {
+    Order draft{2};
+    Order&& alias = std::move(draft);
+    ++alias.count;
+    return dispatch(alias) + dispatch(std::move(alias));
+}
+static_assert(run() == 16);
+int main() { return run(); }
+~~~
+
+std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会写回原对象。临时值直接绑定到局部右值引用时可以延长生命周期。通过函数返回的引用不会延长临时实参的生命周期，例如把 `std::move(Order{2})` 的结果保存为局部引用会被拒绝。
+
+必须实际传递记录时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制或移动，也支持公开的常规 `= default` 操作。允许删除复制并保留默认移动，按值返回具名局部记录时可隐式移动。只有复制函数时，右值也可使用匹配的 const 引用复制。若选中自定义、删除或不可访问的操作，或存在可能竞争的成员模板，求值器会保守报错。嵌套字段同样适用。
+
+编译期排序可以显式提供带 constexpr 调用运算符的比较器，写成 `std::sort(items.begin(), items.end(), Better{})`。只支持移动的记录示例见 compiler/tests/corpus/modern/constexpr_move_noncopyable_sort.cpp。
 
 ## 边界与诊断
 
-常量求值暂不支持动态分配、执行闭包、返回右值引用，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配、执行闭包，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。只查询表达式类型时，返回类型尚未确定的转发函数需使用单条 return 语句。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 

@@ -94,3 +94,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，类模板实参推导 CTAD，覆盖常用构造函数、简单聚合、用户推导指引、局部和全局对象、临时对象、constexpr 以及脚本库的 array、pair、span、optional、unexpected。独立 26 项 CTest、423 个三档程序通过。新测试包含禁用复制和移动的对象，验证推导阶段不会重复执行有副作用的实参。见 docs/advcc-templates.md。
 - 2026-12-28，修正预处理重扫描、空参数和 __VA_OPT__ 拼接、头名与数字分隔符，加入 #elifdef 和 #elifndef。独立 26 项 CTest、425 个三档程序通过。另生成 11,065 组预处理输入与 GCC 和 Clang 对照，两者输出一致的 10,386 组全部匹配，其余 679 组仅空白有差异，advcc 各匹配其中一个。见 docs/advcc-preprocessor.md。
 - 2026-12-28，支配树改为非递归 Lengauer–Tarjan 算法。8,190 次提前退出的 O2 CLI 编译中位数从 2,163 毫秒缩短至 89 毫秒。反向分支的 IR 样本增加约 1.7 毫秒，160 份小策略的 O2 总耗时增加约 0.64%，三个优化档映像逐字节不变。完成 65,536 张随机图对照和 16,384 条静态指令边界检查，独立 26 项 CTest、425 个三档程序通过。见 docs/advcc-pressure.md。
+- 2026-12-28，常量求值支持 move、forward、右值引用、简单 decltype(auto)、默认移动与复制回退。编译期排序可接收显式比较器。新增 15 个正例和 9 个负例，独立 26 项 CTest、440 个三档程序通过。自定义移动尚未开放，边界见 docs/advcc-constexpr.md。

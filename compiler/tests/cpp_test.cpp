@@ -472,6 +472,101 @@ void constantPointers() {
            "past-the-end");
 }
 
+void constantMove() {
+    reject(R"cpp(
+        constexpr int&& leak() { int value = 3; return static_cast<int&&>(value); }
+        constexpr int result = leak();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        constexpr int&& leak(int value) { return static_cast<int&&>(value); }
+        constexpr int result = leak(3);
+        int main(){}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        constexpr int&& pass(int&& value) { return static_cast<int&&>(value); }
+        constexpr int run(){ int&& alias = pass(3); return alias; }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "dangling constexpr reference to a temporary");
+    reject(R"cpp(
+        constexpr int run() { int x = 3; int&& alias = x; return alias; }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "cannot bind rvalue reference to lvalue");
+    reject(R"cpp(
+        constexpr int run() { const int value = 3; return static_cast<int&&>(value); }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr reference cast");
+    reject(R"cpp(
+        struct Item {
+            int n;
+            constexpr Item(int n):n(n){}
+            constexpr Item(Item&& other):n(other.n + 1){}
+        };
+        struct Pair { Item first, second; };
+        constexpr int run() {
+            Pair source{Item{3}, Item{5}};
+            Pair target = static_cast<Pair&&>(source);
+            return target.first.n;
+        }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr move operation");
+    reject(R"cpp(
+        struct Item {
+            int n;
+            constexpr Item(int n):n(n){}
+            Item(const Item&) = default;
+            Item(Item&&) = delete;
+        };
+        constexpr int run() {
+            Item original{3};
+            Item copy = static_cast<Item&&>(original);
+            return copy.n;
+        }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr move operation");
+    reject(R"cpp(
+        struct Item {
+            int n;
+            constexpr Item(int n):n(n){}
+            Item(Item&&) = default;
+        };
+        constexpr int run() {
+            const Item original{3};
+            Item copy = static_cast<const Item&&>(original);
+            return copy.n;
+        }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy of a move-only object");
+    reject(R"cpp(
+        struct Item {
+            int n;
+            constexpr Item& operator=(Item&& other) { n = other.n + 1; return *this; }
+        };
+        constexpr int run() {
+            Item source{3}, target{4};
+            target = static_cast<Item&&>(source);
+            return target.n;
+        }
+        constexpr int result = run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr move operation");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -535,6 +630,7 @@ int main() {
     constantConversions();
     constantOperators();
     constantPointers();
+    constantMove();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);
