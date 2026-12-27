@@ -172,6 +172,22 @@ void captures() {
 }
 
 void constantValues() {
+    // GCC 13 rejects arithmetic on a reconstructed pointer in constexpr.
+    // Check both the VM and evaluator retain the enclosing array bounds.
+    check(R"cpp(
+        struct X { int x; };
+        struct Y { int y; };
+        struct Z : X, Y { int k; };
+        constexpr int sum() {
+            Z a[] = {{{1},{2},5}, {{3},{4},7}, {{5},{6},11}};
+            const Y* y = a+1;
+            auto p = static_cast<const Z*>(y);
+            return p[-1].k + p[1].k + int(p - a);
+        }
+        static_assert(sum() == 17);
+        int main() { return sum(); }
+    )cpp",
+          17);
     // Both evaluators take a by-value snapshot before the next argument.
     // A reference keeps the alias and observes the later mutation instead.
     check(R"cpp(

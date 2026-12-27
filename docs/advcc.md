@@ -158,3 +158,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，新增 bind_front、bind_back、invoke_r、identity 和常用类型特征，含不定长数组、维度和元素类型查询。合并后 29 项 CTest 与 903 个三档程序通过。175 个专项程序双编译器对照，系统库无 bind_back 时以相同实参顺序的直接调用作参考。见 docs/advcc-stdlib.md 与 docs/advcc-functional.md。
 - 2026-12-28，统一多级指针限定转换和重载匹配，区别 const_cast、reinterpret_cast 与 static_cast。补充运行时多继承引用向下转换和常量求值的只读对象检查。新增 22 个诊断用例，29 项 CTest、909 个三档程序及 87 个 GCC、Clang UBSan 专项对照通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，支持模板模板形参、模板名实参、嵌套形参和相应的推导、展开及模块签名检查。新增 18 个对照程序与 18 个诊断用例，合并后 29 项 CTest 与 927 个三档程序通过。透明转发别名的身份在不同宿主编译器间仍有差异，见 docs/advcc-template-template.md。
+- 2026-12-28，冻结 8e6d0ce 的 GCC 13 Release、Clang 18 ASan/UBSan 各 29 项 CTest 通过。两种构建在 1133 个三档程序上逐字节对比，并以 GCC、Clang 运行结果对照，其中 317 个也使用脚本头文件。Clang 环境缺系统 std::expected，该组仅使用脚本头。Windows x64 的 Wine 运行和 Android arm64 平板实测均通过，5 组共 15 份 ADVM 与 Linux 一致。
+- 2026-12-28，常量求值支持非虚多重继承的指针和引用向下转换、成员指针逆向调整。拒绝切片或错误分支的接收对象。29 项 CTest、932 个三档程序与 111 个双编译器专项程序通过。GCC 13 对转回原数组的指针算术无法常量求值，因此额外用 advcc 的编译期与运行时结果相互对照。见 docs/advcc-constexpr.md。

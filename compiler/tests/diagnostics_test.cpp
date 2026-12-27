@@ -41,6 +41,22 @@ constexpr Invalid cases[] = {
      "inaccessible base class"},
     {"struct X{};struct Y:X{};Y& bad(const X& x){return static_cast<Y&>(x);}int main(){}",
      "reference discards const"},
+    {"struct A{int n;};struct D:A{int extra;};constexpr int f(){A a{1};return static_cast<D&>(a).extra;}"
+     "static_assert(f());int main(){}",
+     "invalid base subobject"},
+    {"struct A{int n;};struct D:A{int extra;};constexpr int f(){A a[2]{{1},{2}};"
+     "return static_cast<D*>(a+0)->extra;}static_assert(f());int main(){}",
+     "invalid base subobject"},
+    {"struct A{int n;};struct D:A{int extra;};constexpr int f(){D d{{1},2};A a=d;"
+     "return static_cast<D&>(a).extra;}static_assert(f());int main(){}",
+     "invalid base subobject"},
+    {"struct A{int n;};struct X:A{};struct Y:A{};struct D:X,Y{};"
+     "constexpr int f(){D d{};X& x=d;A& a=x;return static_cast<Y&>(a).n;}static_assert(f());int main(){}",
+     "invalid base subobject"},
+    {"struct A{int n;};struct D:A{constexpr int get()const{return n;}};"
+     "using F=int(A::*)()const;constexpr F f=static_cast<F>(&D::get);constexpr A a{3};"
+     "static_assert((a.*f)());int main(){}",
+     "invalid base subobject"},
     {"int main(){return const_cast<int>(2);}", "const_cast requires"},
     {"int main(){auto p=const_cast<int*>(nullptr);}", "const_cast requires"},
     {"int main(){int n=3;auto p=const_cast<double*>(&n);}", "const_cast requires"},

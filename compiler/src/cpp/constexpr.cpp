@@ -29,6 +29,10 @@ struct Place {
     // Aliasing through const T& changes the view, not the original object.
     // Conversely const_cast cannot make genuinely const storage writable.
     bool constObject{};
+    // A base view loses the array bounds of the complete object. Remember
+    // its cursor so a checked downcast can restore the original position.
+    Index complete{};
+    Index baseOffset{};
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -235,12 +239,18 @@ class Evaluator {
     Place string(E e);
     Ty bound(const Variable& var, Ty type = nullptr);
     Place part(Place base, Ty type, Index offset, const Token& at);
+    Place completeObject(Place object, const Token& at);
+    Place baseView(Place object, Ty type, Signed adjustment, const Token& at);
     Place element(Place base, Word index, const Token& at, bool addressable = false);
     Index remember(Cursor cursor, const Token& at);
     Index reference(Place object, const Token& at) {
         return object.address ? object.address : remember({object}, at);
     }
-    const Cursor& cursor(Literal ptr, const Token& at) const;
+    const Cursor& cursor(Word handle, const Token& at) const;
+    const Cursor& cursor(Literal ptr, const Token& at) const {
+        if (!ptr.type->dataPointer()) fail(at, "expected a pointer in constant expression");
+        return cursor(ptr.bits, at);
+    }
     Literal pointer(Place object, const Token& at, bool execute, bool elements = false);
     Place dereference(Literal ptr, const Token& at, bool execute);
     Literal pointerArithmetic(const Token& at, Literal a, Literal b, bool execute);
@@ -399,6 +409,51 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     return result;
 }
 
+Place Evaluator::completeObject(Place object, const Token& at) {
+    if (!object.complete) return object;
+    auto origin = cursor(object.complete, at);
+    auto root = origin.elements ? element(origin.owner, origin.index, at) : origin.owner;
+    root.address = object.complete;
+    root.category = object.category;
+    root.viaReference = object.viaReference;
+    root.temporaryReference = object.temporaryReference;
+    return root;
+}
+
+Place Evaluator::baseView(Place object, Ty type, Signed adjustment, const Token& at) {
+    if (object.type->name == type->name && !adjustment) {
+        object.type = type;
+        return object;
+    }
+    if (object.first == none && object.frozen.empty()) {
+        Place view{type};
+        view.category = object.category;
+        return view; // type probe
+    }
+    auto root = completeObject(object, at);
+    auto offset = Signed(object.baseOffset) + adjustment;
+    // The bytes of an unrelated object or a sibling base cannot serve as
+    // a derived object just because they contain enough cells.
+    auto contains = [&](auto&& visit, Ty current, Index pos) -> bool {
+        charge(at);
+        if (current->name == type->name) return !pos;
+        for (auto& b : unit.record(current).bases) {
+            if (b.offset <= pos && visit(visit, b.type, pos - b.offset)) return true;
+        }
+        return false;
+    };
+    if (offset < 0 || offset >= none || !contains(contains, root.type, Index(offset)))
+        fail(at, "invalid base subobject in constant expression");
+    if (root.type->name == type->name) {
+        root.type = type;
+        return root;
+    }
+    auto view = part(root, type, Index(offset), at);
+    view.complete = reference(root, at);
+    view.baseOffset = Index(offset);
+    return view;
+}
+
 Place Evaluator::element(Place base, Word index, const Token& at, bool addressable) {
     if (base.type->tag != Tag::Array) fail(at, "constant subscript requires an array");
     if (index >= base.type->count) fail(at, "array subscript out of bounds in constant expression");
@@ -422,10 +477,9 @@ Index Evaluator::remember(Cursor value, const Token& at) {
     return Index(pointers.size());
 }
 
-const Cursor& Evaluator::cursor(Literal ptr, const Token& at) const {
-    if (!ptr.type->dataPointer() || !ptr.bits || ptr.bits > pointers.size())
-        fail(at, "invalid or null pointer in constant expression");
-    auto& value = pointers[ptr.bits - 1];
+const Cursor& Evaluator::cursor(Word handle, const Token& at) const {
+    if (!handle || handle > pointers.size()) fail(at, "invalid or null pointer in constant expression");
+    auto& value = pointers[handle - 1];
     auto lifetime = value.owner.lifetime;
     if (lifetime != none && !lives[lifetime].alive) fail(at, "dangling pointer in constant expression");
     return value;
@@ -473,16 +527,19 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
         if (!cv.safe) fail(at, "invalid constexpr pointer conversion");
         if (cv.similar) return {t.plain(type), value.bits};
         auto base = unit.base(from, to);
+        bool reverse = !base && (at.text == "static_cast" || at.text == "(");
+        if (reverse) base = unit.base(to, from);
         if (!base) fail(at, "invalid constexpr pointer conversion");
         if (base->offset == none) fail(at, "ambiguous base class");
-        if (!unit.accessibleBase(from, *base, frame ? frame->active : nullptr,
+        if (!unit.accessibleBase(reverse ? to : from, *base, frame ? frame->active : nullptr,
                                  frame ? frame->context() : nullptr))
             fail(at, "inaccessible base class");
         if (!value.bits) return {t.plain(type), 0};
         // A base subobject is its own one-element range, even when the
         // derived object was an element of a larger array.
         auto object = dereference(value, at, true);
-        return pointer(part(object, to, base->offset, at), at, true);
+        Signed delta = base->offset;
+        return pointer(baseView(object, to, reverse ? -delta : delta, at), at, true);
     }
     return castConstant(t, at, value, type);
 }
@@ -865,7 +922,8 @@ Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const 
             fail(at, "unsupported constexpr slice with assignment overloads");
     }
     auto type = t.qualified(base->type, readOnly(value.type()));
-    value.place = part(value.place, type, base->offset, at);
+    value.place = mode == Slice::reference ? baseView(value.place, type, base->offset, at)
+                                           : part(value.place, type, base->offset, at);
     if (value.snapshot != none) value.snapshot += base->offset;
     return value;
 }
@@ -892,7 +950,7 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
         fail(at, "unsupported constexpr conversion receiver");
     if (!execute) return invoke({fn}, frame, at, {}, false);
     if (!value.place.type) fail(at, "expected a constexpr conversion receiver");
-    auto receiver = part(value.place, base->type, base->offset, at);
+    auto receiver = baseView(value.place, base->type, base->offset, at);
     return invoke({fn, receiver}, frame, at, {}, execute);
 }
 
@@ -1383,6 +1441,15 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
             converted(argument(e->args.front(), frame, execute), frame, e->token, execute, e->type, true);
         auto target = e->type->sub;
         bool rvalue = e->type->tag == Tag::RReference;
+        if (value.place.type && target->tag == Tag::Record && value.type()->tag == Tag::Record &&
+            t.plain(target) != t.plain(value.type()) && (!readOnly(value.type()) || readOnly(target))) {
+            if (auto base = unit.base(target, value.type())) {
+                if (base->offset == none) fail(e->token, "ambiguous base class");
+                if (!unit.accessibleBase(target, *base, frame.active, frame.context()))
+                    fail(e->token, "inaccessible base class");
+                value.place = baseView(value.place, target, -Signed(base->offset), e->token);
+            }
+        }
         if (!value.place.type && (rvalue || readOnly(target)) && target->numeric()) {
             Place slot{target};
             if (execute) {
@@ -1746,8 +1813,7 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
         if (fn.virtualSlot != none) fail(at, "virtual member pointer call in constant expression");
         auto adjustment = static_cast<Signed>(member.bits) >> 32;
         Signed offset = Signed(path.offset) + adjustment;
-        if (offset < 0 || offset >= none) fail(at, "invalid member function receiver offset");
-        auto self = part(object, t.qualified(fn.owner, type->constMethod), Index(offset), at);
+        auto self = baseView(object, t.qualified(fn.owner, type->constMethod), offset, at);
         // Access was checked at address formation, not at the call site.
         *target = Target{&fn, self, true};
         return {{type, member.bits}};
@@ -1759,9 +1825,9 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
         return {{}, result};
     }
     if (!member.bits) fail(at, "null data member pointer in constant expression");
-    Word offset = member.bits - memberBias + path.offset;
+    Word offset = member.bits - memberBias + path.offset + object.baseOffset;
     if (offset >= none) fail(at, "invalid data member offset");
-    return capture(part(object, type, Index(offset), at), at, true);
+    return capture(part(completeObject(object, at), type, Index(offset), at), at, true);
 }
 
 Argument Evaluator::operation(E e, Frame& frame, bool execute) {
@@ -1914,7 +1980,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
         if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
             fail(name, "inaccessible member function");
         if (base.type != record.type)
-            self = part(self, t.qualified(base.type, readOnly(self.type)), base.offset, name);
+            self = baseView(self, t.qualified(base.type, readOnly(self.type)), base.offset, name);
         return {fn, self, true};
     }
     if (record.lambda && name.text == "operator()") {
@@ -2020,7 +2086,7 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
     if (!unit.accessibleBase(object.type, *found, frame.active, frame.context()))
         fail(at, "inaccessible base class");
     if (found->type == t.plain(object.type)) return object;
-    return part(object, t.qualified(found->type, readOnly(object.type)), found->offset, at);
+    return baseView(object, t.qualified(found->type, readOnly(object.type)), found->offset, at);
 }
 
 std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
