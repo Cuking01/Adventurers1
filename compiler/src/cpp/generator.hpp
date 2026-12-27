@@ -203,6 +203,7 @@ class Generator {
     Value scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit = false);
     Value asBool(Value value, const Token& at, bool flip = false);
     Value comparison(Id mask, bool invert = false);
+    Value retype(Value value, Ty to, const Token& at);
     Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
     Id bind(Value value, Ty ref, const Token& at);
     Value lookup(const Token& token);

@@ -7,12 +7,6 @@
 namespace advcc::cpp {
 namespace {
 
-bool readOnly(Ty type) {
-    while (type->tag == Tag::Array)
-        type = type->sub;
-    return type->readOnly;
-}
-
 enum class Grade { exact, promotion, conversion, pointerBool, user };
 struct Rank {
     Grade grade = Grade::exact;
@@ -79,12 +73,15 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
         result.grade = Grade::user;
         return result;
     }
-    if (!from->pointer() || (readOnly(from->sub) && !readOnly(to->sub))) return {};
+    if (!from->pointer()) return {};
+    auto cv = qualification(t, from->sub, to->sub);
+    if (!cv.safe) return {};
     result.addsConst |= readOnly(to->sub) && !readOnly(from->sub);
-    if (t.plain(from->sub) == t.plain(to->sub))
+    if (cv.similar) {
+        result.addsConst |= from != to;
         result.grade = Grade::exact;
-    else if (!unit.base(from->sub, to->sub) &&
-             (t.plain(to->sub) != t.unit || from->sub->tag == Tag::Function))
+    } else if (!unit.base(from->sub, to->sub) &&
+               (t.plain(to->sub) != t.unit || from->sub->tag == Tag::Function))
         return {};
     return result;
 }

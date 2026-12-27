@@ -29,6 +29,66 @@ Ty Types::function(Ty result, std::vector<Ty> parameters, bool constMethod, RefQ
     return get(std::move(f));
 }
 
+bool readOnly(Ty type) {
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    return type->readOnly;
+}
+
+namespace {
+bool sameLayer(Ty a, Ty b) {
+    return a->tag == b->tag && (a->pointer() || (a->memberPointer() && a->name == b->name));
+}
+} // namespace
+
+Qualification qualification(Types& types, Ty from, Ty to) {
+    // At every changed level all intervening pointers must themselves
+    // be const. In particular int** cannot initialize const int**, but
+    // it can initialize const int* const*.
+    bool safe = true, outerConst = true;
+    for (;;) {
+        if (from == to) return {true, safe};
+        if (from->tag == Tag::Array && to->tag == Tag::Array && from->count == to->count) {
+            from = from->sub;
+            to = to->sub;
+            continue;
+        }
+        if (readOnly(from) != readOnly(to) && (!readOnly(to) || !outerConst)) safe = false;
+        if (!sameLayer(from, to)) return {types.plain(from) == types.plain(to), safe};
+        outerConst &= to->readOnly;
+        from = from->sub;
+        to = to->sub;
+    }
+}
+
+Ty compositeQualification(Types& types, Ty a, Ty b) {
+    if (a == b) return a;
+    if (a->tag == Tag::Array && b->tag == Tag::Array && a->count == b->count) {
+        auto element = compositeQualification(types, a->sub, b->sub);
+        return element ? types.array(element, a->count) : nullptr;
+    }
+    if (sameLayer(a, b)) {
+        auto sub = compositeQualification(types, a->sub, b->sub);
+        if (!sub) return nullptr;
+        auto layer = *a;
+        layer.sub = sub;
+        layer.readOnly = a->readOnly || b->readOnly || a->sub != b->sub;
+        return types.get(std::move(layer));
+    }
+    if (types.plain(a) != types.plain(b)) return nullptr;
+    return types.qualified(a, readOnly(a) || readOnly(b));
+}
+
+void checkConstCast(Types& types, const Token& at, Ty from, Ty to) {
+    bool ref = to->reference();
+    auto target = ref ? to->sub : to;
+    if (target->memberPointer() && from->memberPointer() && target->name != from->name)
+        fail(at, "const_cast cannot change member pointer class");
+    if ((!ref && !target->pointer() && !target->memberPointer()) || (!ref && target->codePointer()) ||
+        target->tag == Tag::Function || !qualification(types, from, target).similar)
+        fail(at, "const_cast requires similar object pointers, data member pointers or references");
+}
+
 ir::Type wordType(Ty type) {
     switch (type->tag) {
     case Tag::Void:

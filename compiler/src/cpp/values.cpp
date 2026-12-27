@@ -76,7 +76,64 @@ Value Generator::asBool(Value value, const Token& at, bool flip) {
     return comparison(op(flip ? Op::EQ : Op::NE, ir::Type::mask, {x.id, constant(0, t.integer)}));
 }
 
+// These casts change a type without invoking a conversion operator, a
+// constructor or a base adjustment. Reference casts keep the original slot.
+Value Generator::retype(Value value, Ty to, const Token& at) {
+    const bool cv = at.text == "const_cast";
+    if (to->reference()) {
+        if (!value.place || (to->tag == Tag::Reference && !value.lvalue()))
+            fail(at, "reference cast requires a glvalue of the proper category");
+        if (cv)
+            checkConstCast(t, at, value.type, to);
+        else if (!qualification(t, value.type, to->sub).safe ||
+                 (value.type->tag == Tag::Function) != (to->sub->tag == Tag::Function))
+            fail(at, "invalid reinterpret_cast of reference");
+        return {to->sub, value.id, true, to->tag == Tag::RReference && to->sub->tag != Tag::Function};
+    }
+    to = t.plain(to);
+    auto x = read(value, at);
+    if (cv) {
+        checkConstCast(t, at, x.type, to);
+        return {to, x.id};
+    }
+    if (to->pointer() && x.type->pointer()) {
+        if (!qualification(t, x.type->sub, to->sub).safe) fail(at, "reinterpret_cast discards const");
+        return {to, x.id};
+    }
+    if (to->memberPointer() && x.type->memberPointer() && to->memberFunction() == x.type->memberFunction() &&
+        qualification(t, x.type->sub, to->sub).safe)
+        return {to, x.id};
+    if (x.type == to && (to->integral() || to->tag == Tag::Enum)) return x;
+    // The script's signed and unsigned integers can both hold a VM address.
+    if ((to->pointer() && (x.type->integral() || x.type->tag == Tag::Enum)) ||
+        ((to == t.integer || to == t.natural) && (x.type->pointer() || x.type == t.null)))
+        return {to, op(Op::MOV, to, {x.id})};
+    fail(at, "invalid reinterpret_cast from '" + describe(x.type) + "' to '" + describe(to) + "'");
+}
+
 Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast) {
+    if (explicitCast && (at.text == "const_cast" || at.text == "reinterpret_cast"))
+        return retype(value, to, at);
+    const bool named = explicitCast && at.text == "static_cast";
+    const bool permissive = explicitCast && !named && at.text != "{";
+    if (to->reference() && explicitCast && value.place && value.type->tag == Tag::Record &&
+        to->sub->tag == Tag::Record && t.plain(value.type) != t.plain(to->sub)) {
+        if (auto base = unit.base(to->sub, value.type)) {
+            if (base->offset == none) fail(at, "ambiguous base class");
+            if (named &&
+                !unit.accessibleBase(to->sub, *base, active, inDefaultMember ? self.type : staticContext))
+                fail(at, "inaccessible base class");
+            if (!permissive && readOnly(value.type) && !readOnly(to->sub))
+                fail(at, "reference discards const");
+            if (to->tag == Tag::Reference && !value.lvalue())
+                fail(at, "base to derived lvalue reference cast requires an lvalue");
+            auto ptr = base->offset
+                           ? op(Op::SUB, ir::Type::pointer, {value.id, constant(base->offset, t.natural)})
+                           : value.id;
+            subobject(value, ptr);
+            return {to->sub, ptr, true, to->tag == Tag::RReference};
+        }
+    }
     if (to->reference()) {
         if (value.type->tag == Tag::Record && !to->sub->object())
             value = scalarConversion(value, to, at, explicitCast);
@@ -113,32 +170,33 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     if (to->pointer()) {
         if (x.type == t.null) return {to, x.id};
         if (x.type->pointer()) {
-            bool related = t.plain(x.type->sub) == t.plain(to->sub) || t.plain(to->sub) == t.unit;
-            bool strips = x.type->sub->readOnly && !to->sub->readOnly;
-            if (!related && (!strips || explicitCast) && at.text != "reinterpret_cast") {
-                if (auto b = unit.base(x.type->sub, to->sub)) {
+            auto cv = qualification(t, x.type->sub, to->sub);
+            if (!permissive && !cv.safe)
+                fail(at, "cannot convert pointer with incompatible const qualification");
+            if (cv.similar || (x.type->dataPointer() && t.plain(to->sub) == t.unit) ||
+                (explicitCast && t.plain(x.type->sub) == t.unit && to->dataPointer()))
+                return {to, x.id};
+            if (auto b = unit.base(x.type->sub, to->sub)) {
+                if (b->offset == none) fail(at, "ambiguous base class");
+                if (!unit.accessibleBase(x.type->sub, *b, active,
+                                         inDefaultMember ? self.type : staticContext))
+                    fail(at, "inaccessible base class");
+                return {to, adjustPointer(x.id, b->offset)};
+            }
+            if (explicitCast) {
+                if (auto b = unit.base(to->sub, x.type->sub)) {
                     if (b->offset == none) fail(at, "ambiguous base class");
-                    if (!unit.accessibleBase(x.type->sub, *b, active,
-                                             inDefaultMember ? self.type : staticContext))
+                    if (named && !unit.accessibleBase(to->sub, *b, active,
+                                                      inDefaultMember ? self.type : staticContext))
                         fail(at, "inaccessible base class");
-                    return {to, adjustPointer(x.id, b->offset)};
-                }
-                if (explicitCast) {
-                    if (auto b = unit.base(to->sub, x.type->sub)) {
-                        if (b->offset == none) fail(at, "ambiguous base class");
-                        if (at.text == "static_cast" &&
-                            !unit.accessibleBase(to->sub, *b, active,
-                                                 inDefaultMember ? self.type : staticContext))
-                            fail(at, "inaccessible base class");
-                        return {to, adjustPointer(x.id, Word(0) - b->offset)};
-                    }
+                    return {to, adjustPointer(x.id, Word(0) - b->offset)};
                 }
             }
-            if (explicitCast || (related && !strips)) return {to, x.id};
+            if (permissive) return {to, x.id};
         }
-        if (x.type->integral() && (explicitCast || x.nullConstant)) return {to, op(Op::MOV, to, {x.id})};
+        if (x.type->integral() && (permissive || x.nullConstant)) return {to, op(Op::MOV, to, {x.id})};
     }
-    if (explicitCast && x.type->pointer() && to->integral()) return {to, op(Op::MOV, to, {x.id})};
+    if (permissive && x.type->pointer() && to->integral()) return {to, op(Op::MOV, to, {x.id})};
     fail(at, "cannot convert '" + describe(x.type) + "' to '" + describe(to) + "'");
 }
 
@@ -151,7 +209,7 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     if (value.type->tag == Tag::Record && !target->object()) value = scalarConversion(value, ref, at);
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
     if (value.place && t.plain(value.type) == t.plain(target)) {
-        if (value.type->readOnly && !target->readOnly) fail(at, "reference discards const");
+        if (readOnly(value.type) && !readOnly(target)) fail(at, "reference discards const");
         if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
         if (ref->tag == Tag::Reference && value.expiring && !target->readOnly)
             fail(at, "cannot bind non-const lvalue reference to xvalue");

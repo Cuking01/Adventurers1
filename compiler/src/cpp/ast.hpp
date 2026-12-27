@@ -111,6 +111,16 @@ class Types {
                 RefQualifier ref = RefQualifier::none);
 };
 
+bool readOnly(Ty type);
+// Compare the pointees (or referred-to types), including every pointer
+// layer. A reinterpretation can preserve qualifiers without being similar.
+struct Qualification {
+    bool similar;
+    bool safe;
+};
+Qualification qualification(Types& types, Ty from, Ty to);
+Ty compositeQualification(Types& types, Ty a, Ty b);
+void checkConstCast(Types& types, const Token& at, Ty from, Ty to);
 ir::Type wordType(Ty type);
 std::string describe(Ty type);
 

@@ -30,6 +30,37 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"double* bad(int* p){return static_cast<double*>(p);}int main(){}", "cannot convert"},
+    {"int* bad(const int* p){return static_cast<int*>(p);}int main(){}", "incompatible const qualification"},
+    {"int* bad(const void* p){return static_cast<int*>(p);}int main(){}", "incompatible const qualification"},
+    {"int* bad(int n){return static_cast<int*>(n);}int main(){}", "cannot convert"},
+    {"int bad(int* p){return static_cast<int>(p);}int main(){}", "cannot convert"},
+    {"struct X{};struct Y:X{};Y* bad(const X*p){return static_cast<Y*>(p);}int main(){}",
+     "incompatible const qualification"},
+    {"struct X{};struct Y:private X{};Y& bad(X& x){return static_cast<Y&>(x);}int main(){}",
+     "inaccessible base class"},
+    {"struct X{};struct Y:X{};Y& bad(const X& x){return static_cast<Y&>(x);}int main(){}",
+     "reference discards const"},
+    {"int main(){return const_cast<int>(2);}", "const_cast requires"},
+    {"int main(){auto p=const_cast<int*>(nullptr);}", "const_cast requires"},
+    {"int main(){int n=3;auto p=const_cast<double*>(&n);}", "const_cast requires"},
+    {"int main(){auto& p=const_cast<int&>(3);}", "requires a glvalue"},
+    {"using F=int(*)();F bad(F p){return const_cast<F>(p);}int main(){}", "const_cast requires"},
+    {"const int** bad(int** p){return p;}int main(){}", "incompatible const qualification"},
+    {"void* bad(int(*f)()){return f;}int main(){}", "cannot convert"},
+    {"double bad(int x){return reinterpret_cast<double>(x);}int main(){}", "invalid reinterpret_cast"},
+    {"int* bad(const double* p){return reinterpret_cast<int*>(p);}int main(){}",
+     "reinterpret_cast discards const"},
+    {"int main(){auto p=reinterpret_cast<int*>(nullptr);}", "invalid reinterpret_cast"},
+    {"constexpr int f(){const int x=1;const_cast<int&>(x)=3;return x;}static_assert(f()==3);int main(){}",
+     "modification of const variable"},
+    {"constexpr int f(){const int x=1;*const_cast<int*>(&x)=3;return x;}static_assert(f()==3);int main(){}",
+     "modification of const variable"},
+    {"struct A{const int n;};constexpr int f(){A a{1};const_cast<int&>(a.n)++;return a.n;}"
+     "static_assert(f()==2);int main(){}",
+     "modification of const variable"},
+    {"constexpr int n=reinterpret_cast<int>(3);int main(){}", "reinterpret_cast in constant expression"},
+
     {"template<class T,unsigned I>struct K{};template<class T,unsigned N>struct K<T[N],0>{};"
      "template<unsigned N,unsigned I>struct K<int[N],I>{};K<int[2],0> x;int main(){}",
      "ambiguous partial specialization"},

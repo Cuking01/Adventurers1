@@ -26,6 +26,9 @@ struct Place {
     Index address = 0;   // address of an element, preserving its array bounds
     Ty declared{};       // unparenthesized decltype of a name or member
     bool viaReference{}; // reached through a pointer, closure or tuple-like object
+    // Aliasing through const T& changes the view, not the original object.
+    // Conversely const_cast cannot make genuinely const storage writable.
+    bool constObject{};
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -99,12 +102,6 @@ struct Frame {
 };
 
 enum class Flow { normal, stop, next, ret };
-
-bool readOnly(Ty type) {
-    while (type->tag == Tag::Array)
-        type = type->sub;
-    return type->readOnly;
-}
 
 bool dereferencesThis(E e) {
     return e->form == Form::unary && e->token.text == "*" && e->args.front()->form == Form::name &&
@@ -358,6 +355,7 @@ Place Evaluator::storage(Ty type, const Token& at) {
     auto start = Index(cells.size());
     cells.resize(cells.size() + n);
     Place result{type, start};
+    result.constObject = readOnly(type);
     result.lifetime = Index(lives.size());
     temporaries.push_back(result.lifetime);
     lives.emplace_back();
@@ -396,6 +394,7 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     if (base.category != Category::lvalue) result.category = Category::xvalue;
     result.temporaryReference = base.temporaryReference;
     result.viaReference = base.viaReference;
+    result.constObject = base.constObject;
     result.lifetime = base.lifetime;
     return result;
 }
@@ -470,8 +469,9 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
     }
     if (type->pointer() && value.type->pointer()) {
         auto from = value.type->sub, to = type->sub;
-        if (readOnly(from) && !readOnly(to)) fail(at, "invalid constexpr pointer conversion");
-        if (t.plain(from) == t.plain(to)) return {t.plain(type), value.bits};
+        auto cv = qualification(t, from, to);
+        if (!cv.safe) fail(at, "invalid constexpr pointer conversion");
+        if (cv.similar) return {t.plain(type), value.bits};
         auto base = unit.base(from, to);
         if (!base) fail(at, "invalid constexpr pointer conversion");
         if (base->offset == none) fail(at, "ambiguous base class");
@@ -596,6 +596,7 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         if (var.flags.mutable_ || var.type->reference()) fail(at, "unsupported constexpr member");
         auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
         auto result = part(base, type, member.offset, at);
+        result.constObject |= readOnly(var.type);
         result.declared = var.type;
         return result;
     }
@@ -1119,6 +1120,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     Frame::Scope call{child, lives, true};
     child.self = defaults.self = dest;
     child.self.type = defaults.self.type = record.type;
+    child.self.constObject = defaults.self.constObject = false; // construction is still in progress
     const Function* ctor = nullptr;
     auto body = [&] {
         auto flow = statement(ctor->body, child);
@@ -1356,6 +1358,25 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
     if (e->form == Form::call) return call(e, frame, execute);
     if (e->form == Form::index) return subscript(e, frame, execute);
     if (e->form == Form::conditional) return conditional(e, frame, execute);
+    if (e->form == Form::convert && e->token.text == "reinterpret_cast" && execute)
+        fail(e->token, "reinterpret_cast in constant expression");
+    if (e->form == Form::convert && e->token.text == "const_cast") {
+        Step step(*this, e->token);
+        auto value = argument(e->args.front(), frame, execute);
+        if (e->type->reference()) {
+            checkConstCast(t, e->token, value.type(), e->type);
+            bool rvalue = e->type->tag == Tag::RReference;
+            if (!value.place.type || (!rvalue && !value.lvalue()))
+                fail(e->token, "const_cast requires a glvalue of the proper category");
+            value.place.type = e->type->sub;
+            value.place.category = rvalue ? Category::xvalue : Category::lvalue;
+            return capture(value.place, e->token, execute);
+        }
+        if (value.type()->tag == Tag::Array) value = {pointer(value.place, e->token, execute, true)};
+        checkConstCast(t, e->token, value.type(), e->type);
+        auto raw = scalar(value, e->token, execute);
+        return {{t.plain(e->type), raw.bits}};
+    }
     if (e->form == Form::convert && e->type->reference() && e->args.size() == 1) {
         Step step(*this, e->token);
         auto value =
@@ -1630,7 +1651,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     if (!slot.type || slot.first == none)
         fail(lhs->token, "constant expression may only modify local variables");
     if (!left.lvalue()) fail(lhs->token, "expected a modifiable lvalue in constant expression");
-    if (slot.type->readOnly) fail(lhs->token, "modification of const variable");
+    if (readOnly(slot.type) || slot.constObject) fail(lhs->token, "modification of const variable");
     if (slot.type->tag == Tag::Record && at.text == "=") {
         transfer(slot, value, at, true);
         return {{t.unit, 0}}; // only discarded record assignments are supported

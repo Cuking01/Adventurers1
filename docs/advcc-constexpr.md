@@ -264,3 +264,20 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
 compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance、compiler/tests/corpus/constant_captures 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
+
+## 常量求值中的限定符转换
+
+`const_cast` 可以去掉对象视图上的 const。例如将普通局部变量绑定到只读引用后，可以恢复可写引用。对原本声明为 const 的局部对象或字段写入，常量求值会报错。运行时修改真正的只读对象属于源码层未定义行为。`reinterpret_cast` 不能出现在常量求值实际执行的路径上。
+
+```cpp
+constexpr int score(int n) {
+    const int& view = n;
+    const_cast<int&>(view) += 3;
+    return n;
+}
+static_assert(score(4) == 7);
+```
+
+隐式指针转换、静态转换和重载选择检查多级限定。可以把 `int**` 转成 `const int* const*`。转成 `const int**` 会留下一个可写的中间指针，允许它指向原本只读的对象，因此拒绝该转换。运行时，静态转换可以从公开且无歧义的非虚基类引用回到派生类引用，调用方须保证对象确实包含该派生类子对象。脚本整数为单个 64 位单元，宿主 C++ 中对照地址和整数往返时需选择足够宽的整数类型。
+
+验证程序位于 compiler/tests/corpus/casts。

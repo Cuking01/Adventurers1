@@ -81,11 +81,10 @@ Ty commonPointer(Unit& unit, Ty a, Ty b, const Token& at) {
     auto& t = unit.types;
     if (!a->pointer()) return b->pointer() ? t.plain(b) : t.null;
     if (!b->pointer() || a == b) return t.plain(a);
+    if (auto target = compositeQualification(t, a->sub, b->sub)) return t.pointer(target);
     auto x = t.plain(a->sub), y = t.plain(b->sub);
     Ty target{};
-    if (x == y)
-        target = x;
-    else if ((x == t.unit || y == t.unit) && x->tag != Tag::Function && y->tag != Tag::Function)
+    if ((x == t.unit || y == t.unit) && x->tag != Tag::Function && y->tag != Tag::Function)
         target = t.unit;
     else if (unit.base(x, y))
         target = y;
@@ -93,7 +92,7 @@ Ty commonPointer(Unit& unit, Ty a, Ty b, const Token& at) {
         target = x;
     else
         fail(at, "incompatible pointer types '" + describe(a) + "' and '" + describe(b) + "'");
-    return t.pointer(t.qualified(target, a->sub->readOnly || b->sub->readOnly));
+    return t.pointer(t.qualified(target, readOnly(a->sub) || readOnly(b->sub)));
 }
 
 Arithmetic arithmetic(Types& t, const Token& token, Ty a, Ty b) {

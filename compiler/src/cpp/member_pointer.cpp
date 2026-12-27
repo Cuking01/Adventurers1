@@ -3,14 +3,6 @@
 #include "parser.hpp"
 
 namespace advcc::cpp {
-namespace {
-bool constMember(Ty type) {
-    while (type->tag == Tag::Array)
-        type = type->sub;
-    return type->readOnly;
-}
-} // namespace
-
 // Look for the nested-name-specifier that ends in ::*. A qualified
 // declarator such as int C::f() still belongs to the ordinary name parser.
 bool Parser::memberPointerStart(std::size_t i) const {
@@ -90,13 +82,13 @@ Ty Unit::commonMember(Ty a, Ty b, const Token& at) {
     if (types.plain(a->sub) != types.plain(b->sub) || (!base(x, y) && !base(y, x)))
         fail(at, "incompatible data member pointers");
     auto result = base(x, y) ? x : y;
-    return types.memberPointer(result, types.qualified(a->sub, constMember(a->sub) || constMember(b->sub)));
+    return types.memberPointer(result, types.qualified(a->sub, readOnly(a->sub) || readOnly(b->sub)));
 }
 
 Word Unit::memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, const Function* active,
                             Ty context) {
     if (!from->memberPointer() || types.plain(from->sub) != types.plain(to->sub) ||
-        (constMember(from->sub) && !constMember(to->sub) && (!explicitCast || at.text == "static_cast")))
+        (readOnly(from->sub) && !readOnly(to->sub) && (!explicitCast || at.text == "static_cast")))
         fail(at, "invalid data member pointer conversion");
     auto x = memberClass(from), y = memberClass(to);
     if (x == y) return 0;
