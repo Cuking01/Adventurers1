@@ -36,7 +36,10 @@ void relocations() {
     Object driver, math, table;
     // Local slot 1 contains a function pointer. 2..3 are imported, 4 points
     // at the second imported cell and 9 points back to a private integer.
-    driver.module.globals = {2, 0, 0, 3, 3, 0, 2, 0, 5};
+    // Slot 10 points just past the import. The numeric value 4 is also
+    // the address of a private slot that will not move with the import.
+    driver.module.globals = {2, 0, 0, 3, 3, 0, 2, 0, 5, 4};
+    driver.pastEndCells = {9};
     driver.functionCells = {5, 0, 0};
     driver.globalCells = {3, 7, 8, 8};
     driver.module.functions.emplace_back("dead").ret(0);
@@ -76,7 +79,7 @@ void relocations() {
         CHECK(m.functions[m.entry].name == "team::run");
         CHECK(compiled.functionCells == (std::vector<Index>{0, 3})); // removed imports, retained null
         CHECK(m.functions.at(m.globals[0] - 1).name == "library::scale");
-        CHECK(m.globals == (std::vector<Word>{m.globals[0], 10, 3, 0, 2, 0, 3, 99, 5, 7}));
+        CHECK(m.globals == (std::vector<Word>{m.globals[0], 11, 3, 0, 2, 0, 3, 12, 99, 5, 7}));
         if (level < 2)
             CHECK(m.functions.size() == 4 && m.entry == 1 && m.globals[0] == 4);
         else
@@ -335,6 +338,15 @@ void invalidObjects() {
            [](Object& obj) { obj.symbols.push_back({"alias", SymbolKind::data, 3, 1, "int", true}); });
     broken("relocation", [](Object& obj) { obj.functionCells.push_back(1); });
     broken("relocation", [](Object& obj) { obj.globalCells.push_back(3); });
+    broken("relocation", [](Object& obj) { obj.pastEndCells.push_back(1); });
+    broken("invalid pointer", [](Object& obj) {
+        obj.pastEndCells = {2};
+        obj.module.globals[2] = 1;
+    });
+    broken("invalid pointer", [](Object& obj) {
+        obj.pastEndCells = {2};
+        obj.module.globals[2] = 5;
+    });
     broken("relocation", [](Object& obj) {
         obj.symbols[1].imported = true;
         obj.globalCells.push_back(2);

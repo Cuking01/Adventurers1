@@ -8,7 +8,7 @@ namespace advcc::cpp {
 
 namespace {
 void staticConstant(Unit& unit, Ty owner, Variable& v) {
-    if (v.type->object() || v.type->tag == Tag::Auto) {
+    if (v.type->object() || v.type->dataPointer() || v.type->tag == Tag::Auto) {
         prepareConstantObject(unit, v);
         unit.staticMembers.at(v.name.text).type = v.type;
     } else if (v.init) {

@@ -312,6 +312,40 @@ void staticBindings() {
     rejects([&] { advcc::link(cyclic, {"team", "decide"}); });
 }
 
+void constantPointers() {
+    std::string api = R"(
+        struct View { const int* first; const int* last; const char* name; int (*bonus)(int); };
+    )";
+    auto policy = object(api + R"(
+        constexpr int table[] = {1,3,4,7};
+        constexpr int plusOne(int n) { return n+1; }
+        constexpr View view{table+1,table+4,"active",plusOne};
+    )",
+                         {"view"});
+    CHECK(policy.initializer == ir::none);
+    CHECK(policy.globalCells.size() == 2);
+    CHECK(policy.pastEndCells.size() == 1);
+    CHECK(policy.functionCells.size() == 1);
+    auto team = object(api + R"(
+        extern const View left;
+        extern const View right;
+        int total(const View& v) {
+            return *v.first+v.last[-1]+v.name[0]+v.bonus(int(v.last-v.first));
+        }
+        int decide() {
+            if (left.first==right.first || left.name==right.name || left.bonus==right.bonus) return -1;
+            return total(left)+total(right);
+        }
+    )",
+                       {"decide"});
+    const std::array plan{LinkInstance{"team", &team, {{"left", {"a", "view"}}, {"right", {"b", "view"}}}},
+                          LinkInstance{"a", &policy}, LinkInstance{"b", &policy}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 222);
+    }
+}
+
 void memberPointers() {
     auto provider = object(contract + R"(
         int Bid::*key = &Bid::score;
@@ -517,8 +551,9 @@ void initializationPhases() {
         int decide(){return (end-copy)*100+zMarker+*changed;}
     )",
                          {"decide"});
-    // The one-past value, a load and a side effect all stay dynamic.
-    CHECK(reader.globalCells.size() == 1 && reader.initializer != ir::none);
+    // Only the load and the side effect stay dynamic.
+    CHECK(reader.globalCells.size() == 1 && reader.pastEndCells.size() == 1);
+    CHECK(reader.initializer != ir::none);
     // A later call or foreign write prevents even an earlier, individually
     // static element from being moved ahead of the rest of its array.
     auto mixed = object(R"(
@@ -553,6 +588,7 @@ int main() {
     headerDeclarations();
     staticBindings();
     initializationPhases();
+    constantPointers();
     memberPointers();
     methodPointers();
     adjustedMethods();

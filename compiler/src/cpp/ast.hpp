@@ -450,9 +450,27 @@ struct Pattern {
     Access access = Access::public_;
 };
 
+// A constant data address is relative to immutable storage in this unit.
+// It retains its arithmetic range across evaluations. Only the back end
+// turns it into a VM cell address.
+struct ConstantRange {
+    Ty type{};
+    Index offset{};
+    Index index{};
+    bool elements{};
+};
+struct ConstantPointer {
+    Index slot{};
+    const std::string* name{}; // stable key in Unit::constants or constantObjects
+    E literal{};
+    ConstantRange range{};
+    ConstantRange complete{}; // before conversion to a base subobject
+};
+
 struct ConstantObject {
     Ty type;
     std::vector<Word> cells;
+    std::vector<ConstantPointer> pointers{}; // sorted by slot
 };
 
 struct Unit {

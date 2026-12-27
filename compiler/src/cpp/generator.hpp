@@ -38,6 +38,14 @@ struct Translation {
     Callable callableFor(Function& fn);
     Word functionCode(Word value, const Token& at);
     void materializeFunctions(Index slot, Ty type, const Token& at);
+    void materializePointers(Index first, const ConstantObject& image, const Token& at);
+    struct StoredLiteral {
+        Index address, length;
+    };
+    StoredLiteral literalAddress(E expression);
+    std::map<E, StoredLiteral> literalAddresses;
+    std::vector<std::pair<Index, const ConstantObject*>> constantWork;
+    std::vector<Index> dataCells, pastEndCells;
     void dispatchTables();
     void synchronize();
     std::map<Id, unsigned> generation;
@@ -304,7 +312,7 @@ class Generator {
           result(result) {}
     ir::Function body(Function& syntax);
     void initializeGlobal(const Variable& var);
-    void staticAddresses(const Variable& var, Object* object, std::size_t first);
+    void staticAddresses(const Variable& var, std::size_t first);
     void finishInitializer();
 };
 

@@ -172,3 +172,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，8066bb3 的 1208 个三档程序通过 GCC、Clang UBSan 运行对照及两种 advcc 构建的同档映像核对，其中 336 个也对照脚本头文件。Clang 环境中 std::expected 仍仅测脚本头。
 - 2026-12-28，加入常用 decltype 表达式 SFINAE 和 std::declval 探测，补充私有名字、重载、ADL、间接回调与不完整类型用例。原 960 份冻结语料的三档 ADVM 保持不变。合并后 30 项 CTest、1002 个三档程序通过。见 docs/advcc-sfinae.md。
 - 2026-12-28，O2 在固定实参传播后，按剩余引用和代码增长预算内联新确定的短回调。4544 份策略各 128 次决策通过专项对照，其中固定实参样例总预算从 25,861,989 降至 23,267,429。主树合并后 30 项 CTest、1006 个三档程序通过。见 docs/advcc-callback-inline.md。
+- 2026-12-28，允许在 constexpr 表中保存指向全局常量、静态常量成员和字符串字面量的数据指针，保留原数组范围、基类路径和子对象偏移。链接器新增尾后地址重定位，覆盖跨模块导入、重复实例、混合数据和函数指针表。30 项 CTest、1015 个三档程序和 91 个双编译器专项程序通过。见 docs/advcc-constexpr.md 和 docs/advcc-link.md。

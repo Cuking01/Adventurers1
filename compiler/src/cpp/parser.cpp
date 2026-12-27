@@ -560,7 +560,7 @@ bool needsTypeContext(const Unit& unit, const Variable& var) {
 } // namespace
 
 void prepareConstantDeclaration(Unit& unit, Variable& v, Ty context) {
-    if (v.type->object() || v.type->tag == Tag::Auto) {
+    if (v.type->object() || v.type->dataPointer() || v.type->tag == Tag::Auto) {
         prepareConstantObject(unit, v);
     } else if (v.init) {
         auto x = evaluateConstant(unit, v.init, context, nullptr, v.type);

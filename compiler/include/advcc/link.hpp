@@ -27,6 +27,9 @@ struct Object {
     // Function relocation preserves the upper half (see functionNumber).
     std::vector<ir::Index> functionCells;
     std::vector<ir::Index> globalCells;
+    // Rebase the preceding word, then add one. The numeric end address
+    // itself may name a different object or be outside this module.
+    std::vector<ir::Index> pastEndCells{};
 };
 
 struct LinkTarget {

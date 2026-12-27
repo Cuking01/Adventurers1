@@ -121,7 +121,7 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
             const auto start = setup.block;
             const auto first = setup.f.blocks[start].code.size();
             setup.initializeGlobal(var);
-            if (setup.block == start) setup.staticAddresses(var, object, first);
+            if (setup.block == start) setup.staticAddresses(var, first);
             setup.staticContext = nullptr;
         } else
             break;

@@ -32,7 +32,8 @@ void reject(std::string source, std::string_view expected) {
     } catch (const Error& e) {
         CHECK(e.location.file == "bad.cpp");
         if (std::string_view(e.what()).find(expected) == std::string_view::npos)
-            throw std::runtime_error("unexpected diagnostic: " + std::string(e.what()));
+            throw std::runtime_error("expected diagnostic containing '" + std::string(expected) + "', got '" +
+                                     e.what() + "'");
         return;
     }
     throw std::runtime_error("expected a diagnostic: " + std::string(expected));
@@ -260,7 +261,7 @@ void constantValues() {
         constexpr int bad=run();
         int main(){}
     )cpp",
-           "modify");
+           "modification of const variable");
     reject(R"cpp(
         struct A { int x; };
         A seed{3};
@@ -570,8 +571,9 @@ void constantPointers() {
     invalid("int* slots[1]{}; {int b=7; *slots=&b;} return *slots[0];", "dangling pointer");
     invalid("int* const slots[] = {a}; *slots=a+1; return 0;", "modification of const variable");
     invalid("int* p=a;const int** q=&p;return **q;", "invalid constexpr pointer conversion");
-    reject("constexpr int a=5;constexpr const int* table[]={&a};int main(){}",
-           "pointer cannot escape constant evaluation");
+    check("constexpr int a=5;constexpr const int* table[]={&a};static_assert(*table[0]==5);"
+          "int main(){return *table[0];}",
+          5);
     invalid("return *(a + 2);", "past-the-end");
     invalid("return *(a + 3);", "pointer arithmetic out of bounds");
     invalid("return *(a - 1);", "pointer arithmetic out of bounds");
@@ -582,9 +584,11 @@ void constantPointers() {
     invalid("const int* p = a; *p = 7; return *p;", "modification of const variable");
     invalid("return int(a + 1);", "invalid constant conversion");
     invalid("return *static_cast<int*>(123);", "invalid constant conversion");
-    reject("constexpr int data[] = {1,2}; constexpr const int* p = data; int main(){}",
-           "pointer cannot escape constant evaluation");
-    reject("constexpr int data[] = {1,2}; constexpr auto p = &data[0]; int main(){}",
+    reject("constexpr int data[]={1,2};constexpr const int* p=data;static_assert(p[2]);int main(){}",
+           "past-the-end");
+    reject("constexpr int data[]={1,2};constexpr auto p=&data[0];constexpr auto q=p-1;int main(){}",
+           "pointer arithmetic out of bounds");
+    reject("int main(){constexpr int n=3;constexpr auto p=&n;return *p;}",
            "pointer cannot escape constant evaluation");
     reject(R"cpp(
         struct Pair { int a, b; };
@@ -815,8 +819,7 @@ void constantCaptures() {
            "competing member template");
     reject(R"cpp(
         struct Gauge { int n; constexpr auto reader() const{return [this]{return n;};} };
-        constexpr Gauge gauge{2};
-        constexpr auto bad=gauge.reader();
+        constexpr auto bad=Gauge{2}.reader();
         int main(){}
     )cpp",
            "pointer cannot escape constant evaluation");
@@ -844,10 +847,12 @@ void constantCaptures() {
     reject(R"cpp(
         struct View { const int* p; };
         constexpr int values[]{1,2};
-        constexpr View bad{values};
+        constexpr View v{values};
+        constexpr int run(){auto copy=v;*const_cast<int*>(copy.p)=3;return *copy.p;}
+        static_assert(run()==3);
         int main(){}
     )cpp",
-           "pointer cannot escape constant evaluation");
+           "modification of const variable");
     reject(R"cpp(
         struct View { int* p; };
         struct Record { View view; };

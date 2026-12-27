@@ -281,17 +281,11 @@ Value Generator::evaluate(E e) {
         return lookup(at);
     case Form::literal: {
         if (at.kind == TokenKind::string) {
-            auto chars = decodeLiteral(at);
             if (unevaluated)
-                return {t.array(t.qualified(t.character), Index(chars.size() + 1)),
+                return {t.array(t.qualified(t.character), Index(decodeLiteral(at).size() + 1)),
                         constant(0, t.pointer(t.character)), true};
-            auto& data = module().globals;
-            auto start = data.size() + 1;
-            if (start + chars.size() >= none) fail(at, "string literal does not fit");
-            data.insert(data.end(), chars.begin(), chars.end());
-            data.push_back(0);
-            return {t.array(t.qualified(t.character), Index(chars.size() + 1)), address(Index(start), true),
-                    true};
+            auto literal = tx.literalAddress(e);
+            return {t.array(t.qualified(t.character), literal.length), address(literal.address, true), true};
         }
         auto [type, bits] = literal(t, at);
         return {type,    constant(bits, type),

@@ -495,6 +495,52 @@ void Translation::allocate(Variable& v) {
     pending.erase(&v);
 }
 
+Translation::StoredLiteral Translation::literalAddress(E expression) {
+    if (auto found = literalAddresses.find(expression); found != literalAddresses.end()) return found->second;
+    auto text = decodeLiteral(expression->token);
+    auto& data = result.module.globals;
+    if (data.size() + text.size() + 1 > 1'000'000) fail(expression->token, "excessive static storage");
+    auto start = Index(data.size() + 1);
+    data.insert(data.end(), text.begin(), text.end());
+    data.push_back(0);
+    StoredLiteral literal{start, Index(text.size() + 1)};
+    globalRanges.emplace_back(start, literal.length);
+    literalAddresses.emplace(expression, literal);
+    return literal;
+}
+
+void Translation::materializePointers(Index first, const ConstantObject& image, const Token& at) {
+    if (image.pointers.empty()) return;
+    // Materialize a chain of tables iteratively. A target allocated by
+    // storage() below may itself enqueue another image.
+    constantWork.emplace_back(first, &image);
+    if (constantWork.size() != 1) return;
+    for (std::size_t i = 0; i < constantWork.size(); ++i) {
+        auto [start, table] = constantWork[i];
+        for (auto& ptr : table->pointers) {
+            Index base;
+            if (ptr.literal) {
+                base = literalAddress(ptr.literal).address;
+            } else {
+                auto it = globals.find(*ptr.name);
+                if (it == globals.end()) fail(at, "missing constexpr pointer target '" + *ptr.name + "'");
+                base = storage(it->second);
+            }
+            auto& r = ptr.range;
+            auto stride = unit.cells(r.elements ? r.type->sub : r.type, at.location);
+            auto slot = start + ptr.slot;
+            // Materializing a target can grow globals. Never hold a reference
+            // into the image across the recursive storage() call.
+            result.module.globals[slot] = Word(base) + r.offset + Word(stride) * r.index;
+            if (objectMode) {
+                bool end = r.index == (r.elements ? r.type->count : 1);
+                (end ? pastEndCells : dataCells).push_back(slot);
+            }
+        }
+    }
+    constantWork.clear();
+}
+
 // Compile-time constants have a type and identity from their declaration,
 // but consume VM cells only on the first runtime use. This also works for
 // specializations instantiated after global initialization has been emitted.
@@ -512,6 +558,7 @@ Index Translation::storage(Global& global) {
         const auto& cells = entry->second.cells;
         if (cells.size() != n) fail(v.name, "inconsistent constant object size");
         data.insert(data.end(), cells.begin(), cells.end());
+        materializePointers(global.address - 1, entry->second, v.name);
     } else if (auto value = unit.constants.find(v.name.text); value != unit.constants.end()) {
         data.push_back(castConstant(unit.types, v.name, value->second, v.type).bits);
     } else

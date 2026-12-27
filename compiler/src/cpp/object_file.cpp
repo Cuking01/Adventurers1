@@ -117,7 +117,7 @@ Symbol functionSymbol(Unit& unit, const Callable& fn, bool imported) {
 // Work on exactly one already type-checked, straight-line initializer.
 // A call, a read of other storage or a write outside the declaration must
 // keep the whole initializer dynamic, including its final address stores.
-void Generator::staticAddresses(const Variable& var, Object* object, std::size_t first) {
+void Generator::staticAddresses(const Variable& var, std::size_t first) {
     auto& code = f.blocks[block].code;
     if (first >= code.size()) return;
     auto type = var.type;
@@ -137,6 +137,7 @@ void Generator::staticAddresses(const Variable& var, Object* object, std::size_t
         Kind kind;
         Word bits;
         Index remaining = 0; // cells remaining in the original named object
+        bool pastEnd{};
     };
     const auto dest = tx.globals.at(var.name.text).address;
     const auto width = unit.cells(var.type, var.name.location);
@@ -175,10 +176,10 @@ void Generator::staticAddresses(const Variable& var, Object* object, std::size_t
                 // Receiver adjustments do not change the function number.
                 value = {Kind::function, a.bits + b.bits};
             } else if (node.op == Op::ADD && a.kind == Kind::global && b.kind == Kind::constant &&
-                       b.bits < a.remaining) {
-                // One-past pointers are legal, but their numeric cell may
-                // belong to a different object after import relocation.
-                value = {Kind::global, a.bits + b.bits, a.remaining - Index(b.bits)};
+                       a.remaining && b.bits <= a.remaining) {
+                // The one-past value relocates via the last cell of its
+                // original object, even if another import follows it.
+                value = {Kind::global, a.bits + b.bits, a.remaining - Index(b.bits), b.bits == a.remaining};
             } else {
                 return;
             }
@@ -193,7 +194,8 @@ void Generator::staticAddresses(const Variable& var, Object* object, std::size_t
         const auto& value = writes[i];
         module().globals[slot] = value.bits;
         if (value.kind == Kind::function) tx.functionCells.push_back(slot);
-        if (object && value.kind == Kind::global) object->globalCells.push_back(slot);
+        if (tx.objectMode && value.kind == Kind::global)
+            (value.pastEnd ? tx.pastEndCells : tx.dataCells).push_back(slot);
     }
     code.resize(first);
 }
@@ -250,5 +252,7 @@ void Translation::finishObject(Object& object, std::span<const std::string> expo
     object.module = std::move(module);
     object.initializer = result.initializer;
     object.functionCells = std::move(functionCells);
+    object.globalCells = std::move(dataCells);
+    object.pastEndCells = std::move(pastEndCells);
 }
 } // namespace advcc::cpp

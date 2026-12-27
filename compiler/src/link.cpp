@@ -49,7 +49,7 @@ bool sameSignature(const Function& a, const Function& b) {
            std::ranges::equal(x, y, [&](Id i, Id j) { return a.nodes[i].type == b.nodes[j].type; });
 }
 
-enum class Cell { raw, function, global };
+enum class Cell { raw, function, global, pastEnd };
 
 // Index maps have the same coordinate systems as IR references. During
 // layout, 'none' marks storage that belongs to a provider, not this instance.
@@ -126,6 +126,7 @@ struct Layout {
         }
         registerCells(obj.functionCells, Cell::function);
         registerCells(obj.globalCells, Cell::global);
+        registerCells(obj.pastEndCells, Cell::pastEnd);
 
         first = checked(out.functions.size());
         for (Id i = 0; i < functions.size(); ++i) {
@@ -173,10 +174,11 @@ struct Layout {
             if (function) functionCells.push_back(slot);
             if (!value) continue;
             const auto& map = function ? functions : globals;
-            const auto number = function ? functionNumber(value) : value;
+            const bool end = cells[i] == Cell::pastEnd;
+            const auto number = function ? functionNumber(value) : value - end;
             if (!number || number > map.size()) fail("invalid pointer at cell " + std::to_string(i));
             const auto target = map[number - 1];
-            value = function ? withFunctionNumber(value, target + 1) : Word(target);
+            value = function ? withFunctionNumber(value, target + 1) : Word(target) + end;
         }
         for (Id i = first; i < last; ++i) {
             auto& f = out.functions[i];
