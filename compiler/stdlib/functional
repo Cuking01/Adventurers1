@@ -1,89 +1,74 @@
 #pragma once
-#include <memory>
-#include <utility>
+#include <__adv_invoke>
+#include <tuple>
 
 namespace std {
-template<class F, class T>
-constexpr decltype(auto) __adv_project(F member, T&& target) {
-    if constexpr (is_pointer_v<remove_cvref_t<T>>) return (target->*member);
-    else return (std::__adv_unwrap(std::forward<T>(target)).*member);
+struct identity {
+    using is_transparent = void;
+    template<class T>
+    constexpr T&& operator()(T&& value) const { return std::forward<T>(value); }
+};
+
+template<class R, class F, class... Args>
+constexpr R invoke_r(F&& fn, Args&&... args) {
+    if constexpr (is_void_v<R>) {
+        std::invoke(std::forward<F>(fn), std::forward<Args>(args)...);
+    } else {
+        return std::invoke(std::forward<F>(fn), std::forward<Args>(args)...);
+    }
 }
 
-template<class F, class T, class... Args>
-constexpr decltype(auto) __adv_call_member(F member, T&& target, Args&&... args) {
-    if constexpr (is_pointer_v<remove_cvref_t<T>>)
-        return (target->*member)(std::forward<Args>(args)...);
-    else return (std::__adv_unwrap(std::forward<T>(target)).*member)(std::forward<Args>(args)...);
+// Store decayed arguments by value, including reference_wrapper itself.
+// Calling an rvalue binder forwards the stored callable and arguments as
+// rvalues. Newly supplied arguments always keep their own categories.
+template<bool Back, class F, class Bound, class Indices>
+struct __adv_bound;
+
+template<bool Back, class F, class Bound, size_t... I>
+struct __adv_bound<Back, F, Bound, integer_sequence<size_t, I...>> {
+    F fn;
+    Bound bound;
+
+    template<class Self, class... Args>
+    static constexpr decltype(auto) call(Self&& self, Args&&... args) {
+        if constexpr (Back) {
+            return std::invoke(std::forward<Self>(self).fn, std::forward<Args>(args)...,
+                               std::get<I>(std::forward<Self>(self).bound)...);
+        } else {
+            return std::invoke(std::forward<Self>(self).fn,
+                               std::get<I>(std::forward<Self>(self).bound)...,
+                               std::forward<Args>(args)...);
+        }
+    }
+
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) & {
+        return call(*this, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const& {
+        return call(*this, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) && {
+        return call(std::move(*this), std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const&& {
+        return call(std::move(*this), std::forward<Args>(args)...);
+    }
+};
+
+template<class F, class... Args>
+constexpr auto bind_front(F&& fn, Args&&... args) {
+    return __adv_bound<false, decay_t<F>, tuple<decay_t<Args>...>, index_sequence_for<Args...>>{
+        std::forward<F>(fn), tuple<decay_t<Args>...>(std::forward<Args>(args)...)};
 }
 
 template<class F, class... Args>
-constexpr decltype(auto) invoke(F&& fn, Args&&... args) {
-    if constexpr (is_member_object_pointer_v<remove_cvref_t<F>>)
-        return std::__adv_project(fn, std::forward<Args>(args)...);
-    else if constexpr (is_member_function_pointer_v<remove_cvref_t<F>>)
-        return std::__adv_call_member(fn, std::forward<Args>(args)...);
-    else return std::forward<F>(fn)(std::forward<Args>(args)...);
-}
-
-template<class M>
-struct __adv_member_fn {
-    M member;
-    template<class... Args>
-    constexpr decltype(auto) operator()(Args&&... args) const {
-        return std::invoke(member, std::forward<Args>(args)...);
-    }
-};
-template<class T, class C>
-constexpr auto mem_fn(T C::*member) {
-    return __adv_member_fn<T C::*>{member};
-}
-
-template<class T>
-class reference_wrapper {
-    T* ptr;
-
-  public:
-    using type = T;
-
-    // Rebinding copies a pointer. Reject temporary objects even for const T.
-    constexpr reference_wrapper(T& value) : ptr(std::addressof(value)) {}
-    reference_wrapper(T&&) = delete;
-    template<class U>
-    constexpr reference_wrapper(const reference_wrapper<U>& source)
-        : ptr(std::addressof(source.get())) {}
-
-    constexpr operator T&() const { return *ptr; }
-    constexpr T& get() const { return *ptr; }
-    template<class... Args>
-    constexpr decltype(auto) operator()(Args&&... args) const {
-        return std::invoke(*ptr, std::forward<Args>(args)...);
-    }
-};
-template<class T>
-reference_wrapper(T&) -> reference_wrapper<T>;
-template<class T> struct __adv_ref_info<reference_wrapper<T>> {
-    static constexpr bool wrapped = true;
-    using type = T&;
-};
-
-template<class T>
-constexpr reference_wrapper<T> ref(T& value) {
-    return reference_wrapper<T>(value);
-}
-template<class T> void ref(const T&&) = delete;
-template<class T>
-constexpr reference_wrapper<T> ref(reference_wrapper<T> value) {
-    return value;
-}
-
-template<class T>
-constexpr reference_wrapper<const T> cref(const T& value) {
-    return reference_wrapper<const T>(value);
-}
-template<class T> void cref(const T&&) = delete;
-template<class T>
-constexpr reference_wrapper<const T> cref(reference_wrapper<T> value) {
-    return reference_wrapper<const T>(value.get());
+constexpr auto bind_back(F&& fn, Args&&... args) {
+    return __adv_bound<true, decay_t<F>, tuple<decay_t<Args>...>, index_sequence_for<Args...>>{
+        std::forward<F>(fn), tuple<decay_t<Args>...>(std::forward<Args>(args)...)};
 }
 
 template<class F>
@@ -91,12 +76,20 @@ struct __adv_negated {
     F fn;
 
     template<class... Args>
-    constexpr decltype(auto) operator()(Args&&... args) {
+    constexpr decltype(auto) operator()(Args&&... args) & {
         return !std::invoke(fn, std::forward<Args>(args)...);
     }
     template<class... Args>
-    constexpr decltype(auto) operator()(Args&&... args) const {
+    constexpr decltype(auto) operator()(Args&&... args) const& {
         return !std::invoke(fn, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) && {
+        return !std::invoke(std::move(fn), std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const&& {
+        return !std::invoke(std::move(fn), std::forward<Args>(args)...);
     }
 };
 

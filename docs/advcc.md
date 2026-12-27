@@ -155,3 +155,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，模板中的 if constexpr 能在解析时确定条件时，未选分支保留语法检查并跳过依赖类型和数值的实例化。新增 10 个正例和 5 个拒绝用例，29 项 CTest、880 个三档程序和 46 个 GCC、Clang UBSan 专项对照通过。见 docs/advcc-templates.md。
 - 2026-12-28，模板推导与偏序按声明符层次区分数组、数组引用、指针数组、数组指针和多维数组，支持重复维度与固定维度的偏特化。29 项 CTest、884 个三档程序及 58 个 GCC、Clang UBSan 专项对照通过。
 - 2026-12-28，O2 在内联、控制流简化和闭合程序传播后重试尾递归消除，后端可合并特定循环入口的跳转。合并后 29 项 CTest 与 890 个三档程序通过。768 组递归程序各 128 次决策的预算从 9,362,977 降至 6,948,262，其中 6 组浅递归略升。见 docs/advcc-tail-opt.md。
+- 2026-12-28，新增 bind_front、bind_back、invoke_r、identity 和常用类型特征，含不定长数组、维度和元素类型查询。合并后 29 项 CTest 与 903 个三档程序通过。175 个专项程序双编译器对照，系统库无 bind_back 时以相同实参顺序的直接调用作参考。见 docs/advcc-stdlib.md 与 docs/advcc-functional.md。

@@ -1,0 +1,90 @@
+#pragma once
+
+// Keep invocation and reference wrappers independent of tuple storage.
+#include <memory>
+#include <utility>
+
+namespace std {
+template<class F, class T>
+constexpr decltype(auto) __adv_project(F member, T&& target) {
+    if constexpr (is_pointer_v<remove_cvref_t<T>>) return (target->*member);
+    else return (std::__adv_unwrap(std::forward<T>(target)).*member);
+}
+
+template<class F, class T, class... Args>
+constexpr decltype(auto) __adv_call_member(F member, T&& target, Args&&... args) {
+    if constexpr (is_pointer_v<remove_cvref_t<T>>)
+        return (target->*member)(std::forward<Args>(args)...);
+    else return (std::__adv_unwrap(std::forward<T>(target)).*member)(std::forward<Args>(args)...);
+}
+
+template<class F, class... Args>
+constexpr decltype(auto) invoke(F&& fn, Args&&... args) {
+    if constexpr (is_member_object_pointer_v<remove_cvref_t<F>>)
+        return std::__adv_project(fn, std::forward<Args>(args)...);
+    else if constexpr (is_member_function_pointer_v<remove_cvref_t<F>>)
+        return std::__adv_call_member(fn, std::forward<Args>(args)...);
+    else return std::forward<F>(fn)(std::forward<Args>(args)...);
+}
+
+template<class M>
+struct __adv_member_fn {
+    M member;
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const {
+        return std::invoke(member, std::forward<Args>(args)...);
+    }
+};
+template<class T, class C>
+constexpr auto mem_fn(T C::*member) {
+    return __adv_member_fn<T C::*>{member};
+}
+
+template<class T>
+class reference_wrapper {
+    T* ptr;
+
+  public:
+    using type = T;
+
+    // Rebinding copies a pointer. Reject temporary objects even for const T.
+    constexpr reference_wrapper(T& value) : ptr(std::addressof(value)) {}
+    reference_wrapper(T&&) = delete;
+    template<class U>
+    constexpr reference_wrapper(const reference_wrapper<U>& source)
+        : ptr(std::addressof(source.get())) {}
+
+    constexpr operator T&() const { return *ptr; }
+    constexpr T& get() const { return *ptr; }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const {
+        return std::invoke(*ptr, std::forward<Args>(args)...);
+    }
+};
+template<class T>
+reference_wrapper(T&) -> reference_wrapper<T>;
+template<class T> struct __adv_ref_info<reference_wrapper<T>> {
+    static constexpr bool wrapped = true;
+    using type = T&;
+};
+
+template<class T>
+constexpr reference_wrapper<T> ref(T& value) {
+    return reference_wrapper<T>(value);
+}
+template<class T> void ref(const T&&) = delete;
+template<class T>
+constexpr reference_wrapper<T> ref(reference_wrapper<T> value) {
+    return value;
+}
+
+template<class T>
+constexpr reference_wrapper<const T> cref(const T& value) {
+    return reference_wrapper<const T>(value);
+}
+template<class T> void cref(const T&&) = delete;
+template<class T>
+constexpr reference_wrapper<const T> cref(reference_wrapper<T> value) {
+    return reference_wrapper<const T>(value.get());
+}
+}

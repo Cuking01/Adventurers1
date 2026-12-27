@@ -37,7 +37,9 @@ int main() {
 
 ## 调用和运算
 
-`std::invoke(f, args...)` 转发参数并保留返回引用。`std::not_fn(f)` 保存 f 的值并对调用结果取反。若 f 来自 `std::ref`，它保存引用包装器。
+`std::invoke(f, args...)` 转发参数并保留返回引用。`std::invoke_r<R>(f, args...)` 让返回值按 R 进行隐式转换。传入 void 时，仍然完整执行调用，再丢弃返回值。指定引用返回类型前要确认引用指向的对象在使用期间仍然存活。
+
+`std::identity{}(x)` 原样转发 x，保留值类别和数组类型，适合给投影参数提供默认实现。`std::not_fn(f)` 保存 f 的值并对调用结果取反。若 f 来自 `std::ref`，它保存引用包装器。
 
 下列运算对象都支持指定类型或使用透明特化。例如 `std::plus<int>{}(2, 3.5)` 先把参数转换为 int，得到 5。`std::plus<>{}(2, 3.5)` 使用原始类型计算，得到 5.5。
 
@@ -49,6 +51,32 @@ int main() {
 | 位运算 | `bit_and`、`bit_or`、`bit_xor`、`bit_not` |
 
 逻辑仿函数的实参在进入调用前已经求值。有短路需求时直接写 `&&` 或 `||`。比较不同对象地址时，排序结果不适合作为跨平台的决策依据。
+
+## 预先绑定参数
+
+`std::bind_front(f, a, b)` 返回一个可调用对象。再传入 x 时，它调用 `f(a, b, x)`。`std::bind_back(f, a, b)` 则调用 `f(x, a, b)`。前者对应 C++20，后者和 `invoke_r` 对应 C++23。
+
+```cpp
+#include <functional>
+
+struct Resource {
+    int mp;
+    bool enough(int cost) const { return mp >= cost; }
+};
+
+int main() {
+    Resource current{8};
+    auto ready = std::bind_front(&Resource::enough, std::cref(current));
+    auto can_cast = std::bind_back(&Resource::enough, 7);
+    int first = ready(5);
+    current.mp = 6;
+    return 100 * first + 10 * ready(7) + can_cast(current);
+}
+```
+
+上例返回 100。绑定时按 `decay_t` 保存可调用对象和各实参，普通对象按值复制或移动，数组和函数转为指针。`std::cref(current)` 让后续调用看到同一对象的新状态。原对象销毁后，不得继续使用持有其引用或指针的绑定器。
+
+绑定器和 `not_fn` 按调用时的 const 属性和左右值类别转发内部对象。绑定了仅可移动的值并希望按值传入函数时，可以调用 `std::move(bound)(args...)`。新传入的参数独立转发。绑定器保留 `reference_wrapper` 本身，普通按引用接参的函数会通过隐式转换取得被引用的对象。
 
 ## 用数据成员选择字段
 
@@ -134,11 +162,11 @@ static_assert(estimate<&Unit::after>(Unit{55}) == 45);
 
 ## 范围与验证
 
-这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function` 和 `std::bind`。未实现完整的约束及条件异常规范。`not_fn` 将内部对象按左值调用，支持可写和只读两种调用方式。
+这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function` 和 `std::bind`。未实现完整的约束及条件异常规范。
 
-`compiler/tests/corpus/functional` 包含 C++17 正例和由 `compiler/tests/cli.py` 启用的负例，覆盖临时对象、只读写入、重载取址和引用重绑。
+`compiler/tests/corpus/functional` 包含 C++17 正例和由 `compiler/tests/cli.py` 启用的负例，覆盖临时对象、只读写入、重载取址和引用重绑。C++20 与 C++23 的绑定用例位于 compiler/tests/corpus/modern 和 compiler/tests/corpus/cpp23。原生库未提供 `bind_back` 时，对照程序以显式 Lambda 保存同样的值和引用，脚本头仍直接测试该接口。
 
 ```sh
-python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite tuple --suite member_pointers --suite method_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
+python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite type_traits --suite modern --suite cpp23 --suite tuple --suite member_pointers --suite method_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
 python3 compiler/tests/cli.py --advcc build/advcc/advcc
 ```

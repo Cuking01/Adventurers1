@@ -1,6 +1,7 @@
 #pragma once
 
 namespace std {
+using nullptr_t = decltype(nullptr);
 #ifdef __ADVCC__
 using size_t = unsigned;
 using ptrdiff_t = int;
