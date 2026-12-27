@@ -241,6 +241,9 @@ struct Lambda {
     bool mutable_ = false;
     Pattern* generic{}; // delayed generic call operator
     std::size_t bodyStart{};
+    // One closure type per defining specialization, shared by constant
+    // evaluation and IR generation.
+    std::map<const Function*, Ty> types{};
 };
 
 struct Field {
@@ -252,6 +255,11 @@ struct Base {
     Ty type;
     Index offset;
     Access access;
+};
+
+struct LexicalType {
+    Ty type;     // expression type, possibly const for a copy capture default
+    Ty declared; // original declaration, including references
 };
 
 struct Record {
@@ -274,6 +282,8 @@ struct Record {
     std::vector<Function*> callOperators{};
     Ty enclosing{};
     const Function* lexicalFunction{}; // the context defining a closure
+    // A type query inside a closure can still see an enclosing local.
+    std::map<std::string, LexicalType> uncaptured{};
     std::vector<Ty> friendTypes{};
     std::vector<const Function*> friendFunctions{};
 };
@@ -412,6 +422,9 @@ struct Unit {
 }
 
 Literal literal(Types& types, const Token& token);
+std::vector<std::pair<Token, bool>> lambdaUses(Unit& unit, const Lambda& lambda);
+Ty registerClosure(Unit& unit, E expr, const Function* context, std::vector<Field> fields);
+Function& ordinaryClosureCall(Unit& unit, Record& closure, const Token& at);
 Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr,
                          Ty target = nullptr, bool allowExplicit = false);
 void prepareConstantObject(Unit& unit, Variable& variable);

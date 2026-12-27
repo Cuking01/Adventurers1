@@ -365,6 +365,52 @@ struct Uses {
 
 } // namespace
 
+std::vector<std::pair<Token, bool>> lambdaUses(Unit& unit, const Lambda& lambda) {
+    Uses uses(unit);
+    uses.body(lambda, true);
+    std::vector<std::pair<Token, bool>> result;
+    result.reserve(uses.other.size());
+    for (auto token : uses.evaluated)
+        result.emplace_back(*token, true);
+    for (auto& [name, token] : uses.other)
+        if (token) result.emplace_back(*token, false);
+    return result;
+}
+
+Ty registerClosure(Unit& unit, E expr, const Function* context, std::vector<Field> fields) {
+    auto& lambda = *expr->lambda;
+    // A local constexpr declaration may have been evaluated by the parser,
+    // before the enclosing function was available. Keep that exact type.
+    if (context && !lambda.types.contains(context))
+        if (auto parsed = lambda.types.find(nullptr); parsed != lambda.types.end())
+            lambda.types.emplace(context, parsed->second);
+    if (auto it = lambda.types.find(context); it != lambda.types.end()) {
+        const auto& previous = unit.record(it->second).fields;
+        auto same = [](const Field& a, const Field& b) {
+            return a.var.type == b.var.type && a.var.name.text == b.var.name.text;
+        };
+        if (!std::ranges::equal(previous, fields, same)) fail(expr->token, "inconsistent lambda captures");
+        return it->second;
+    }
+    Token className = expr->token;
+    className.text = "$lambda" + std::to_string(unit.records.size());
+    auto type = unit.types.get({Tag::Record, nullptr, false, 0, className.text});
+    auto& rec = unit.records.try_emplace(type->name, className, type).first->second;
+    rec.lambda = &lambda;
+    rec.lexicalFunction = context;
+    rec.fields = std::move(fields);
+    unit.layout(rec);
+    if (lambda.generic) {
+        // Each concrete closure has its own receiver layout and instance cache.
+        auto name = type->name + "::operator()";
+        auto& call = unit.functionTemplates[name].emplace_back(*lambda.generic);
+        call.name.text = name;
+        call.owner = type;
+    }
+    lambda.types.emplace(context, type);
+    return type;
+}
+
 Value Generator::captureThis(const Token& at) {
     if (!self.type || !unit.record(self.type).lambda) return self;
     auto name = at;
@@ -406,12 +452,10 @@ Ty Generator::closureType(E e) {
         return {};
     };
 
-    Uses uses(unit);
-    uses.body(lambda, true);
     std::map<std::string, Translation::LexicalBinding> bindings;
     auto observe = [&](const Token& token, bool needed) {
         auto& name = token.text;
-        if (!needed && unit.constants.contains(name)) return;
+        if (!needed && name.starts_with("$constant") && unit.constants.contains(name)) return;
         if (auto v = local(token)) {
             if (needed && v->staticStorage == none)
                 captured.push_back({token, nullptr, lambda.captureDefault == '&'});
@@ -440,17 +484,10 @@ Ty Generator::closureType(E e) {
             }
         }
     };
-    for (auto token : uses.evaluated)
-        observe(*token, true);
-    for (auto& [name, token] : uses.other)
-        if (token) observe(*token, false);
+    for (auto& [token, needed] : lambdaUses(unit, lambda))
+        observe(token, needed);
 
-    Token className = e->token;
-    className.text = "$lambda" + std::to_string(unit.records.size());
-    auto type = t.get({Tag::Record, nullptr, false, 0, className.text});
-    auto& rec = unit.records.try_emplace(type->name, className, type).first->second;
-    rec.lambda = &lambda;
-    rec.lexicalFunction = active;
+    std::vector<Field> fields;
     for (auto& item : captured) {
         auto name = item.name;
         Ty fieldType;
@@ -473,16 +510,12 @@ Ty Generator::closureType(E e) {
                 fail(name, "expected an automatic variable for lambda capture");
             fieldType = item.byRef ? t.reference(value->type) : value->type;
         }
-        rec.fields.push_back({{name, fieldType, item.init}, 0});
+        fields.push_back({{name, fieldType, item.init}, 0});
     }
-    unit.layout(rec);
-    if (lambda.generic) {
-        // Each concrete closure has its own receiver layout and instance cache.
-        auto name = type->name + "::operator()";
-        auto& call = unit.functionTemplates[name].emplace_back(*lambda.generic);
-        call.name.text = name;
-        call.owner = type;
-    }
+    auto type = registerClosure(unit, e, active, std::move(fields));
+    for (auto& [name, binding] : bindings)
+        if (binding.staticStorage == none)
+            unit.record(type).uncaptured.emplace(name, LexicalType{binding.type, binding.declared});
     if (!bindings.empty()) tx.closureBindings.emplace(type, std::move(bindings));
     cache.emplace(e, type);
     return type;
@@ -516,6 +549,13 @@ Value Generator::lambda(E e, Value destination) {
 Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args, const Token& at,
                                     const std::vector<TemplateArgument>& explicitArgs) {
     auto& lambda = *rec.lambda;
+    // A global constexpr closure can reach code generation without the
+    // defining function ever being emitted.
+    if (!rec.uncaptured.empty() && !tx.closureBindings.contains(rec.type)) {
+        auto& bindings = tx.closureBindings[rec.type];
+        for (auto& [name, binding] : rec.uncaptured)
+            bindings.emplace(name, Translation::LexicalBinding{binding.type, binding.declared, none});
+    }
     if (lambda.generic) {
         auto key = at;
         key.text = rec.type->name + "::operator()";
@@ -526,6 +566,15 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
     }
     if (!explicitArgs.empty()) fail(at, "expected a template lambda");
     if (args.size() != lambda.parameters.size()) fail(at, "wrong number of lambda arguments");
+    auto& fn = ordinaryClosureCall(unit, rec, at);
+    tx.synchronize();
+    return tx.require(tx.functions.at(fn.name.text).front());
+}
+
+Function& ordinaryClosureCall(Unit& unit, Record& rec, const Token& at) {
+    if (!rec.callOperators.empty()) return *rec.callOperators.front();
+    auto& t = unit.types;
+    auto& lambda = *rec.lambda;
     std::vector<Variable> params;
     std::vector<Ty> signature;
     if (!rec.fields.empty()) {
@@ -535,22 +584,20 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
         params.push_back({name, receiver});
         signature.push_back(receiver);
     }
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        auto param = lambda.parameters[i];
+    for (auto& param : lambda.parameters) {
         signature.push_back(t.plain(param.type));
         params.push_back(param);
     }
-    for (auto fn : rec.callOperators)
-        if (fn->type->parameters == signature) return tx.functions.at(fn->name.text).front();
     auto token = at;
     token.text = rec.type->name + "::operator()$" + std::to_string(rec.callOperators.size());
     Flags flags;
     flags.internal = rec.fields.empty();
     auto& fn = unit.functions.emplace_back(token, t.function(lambda.result, signature), std::move(params),
                                            lambda.body, flags, rec.type);
+    // As for generic lambdas, a constexpr-only invocation must not emit a VM function.
+    fn.templateInstance = true;
     rec.callOperators.push_back(&fn);
-    tx.synchronize();
-    return tx.functions.at(token.text).front();
+    return fn;
 }
 
 Value Generator::callClosure(Value closure, E call, Value destination) {

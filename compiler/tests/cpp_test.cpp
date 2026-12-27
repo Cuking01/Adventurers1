@@ -567,6 +567,94 @@ void constantMove() {
            "unsupported constexpr move operation");
 }
 
+void constantLambdas() {
+    reject(R"cpp(
+        constexpr int run() {
+            auto get = [](bool yes) { if (yes) return 2; };
+            get(false);
+            return 0;
+        }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "missing return value in constexpr call");
+    // The dialect initializes captures in source order. Native C++ does
+    // not specify their relative order, so test this contract separately.
+    check(R"cpp(
+        constexpr int run() {
+            int i = 1;
+            auto score = [first = ++i, second = ++i] { return first * 10 + second; };
+            return score();
+        }
+        static_assert(run() == 23);
+        int main() { return run(); }
+    )cpp",
+          23);
+    reject(R"cpp(
+        constexpr int seed = 5;
+        constexpr int run(int seed) { return [] { return seed; }(); }
+        constexpr int result = run(3);
+        int main() {}
+    )cpp",
+           "was not captured");
+    reject(R"cpp(
+        int host(int x) { return x; }
+        constexpr int result = [](int x) { return host(x); }(4);
+        int main() {}
+    )cpp",
+           "requires a constexpr definition");
+    reject(R"cpp(
+        constexpr auto next = [n = 1]() mutable { return ++n; };
+        constexpr int result = next();
+        int main() {}
+    )cpp",
+           "mutable lambda requires a non-const closure");
+    reject(R"cpp(
+        constexpr auto get = [&value = 1] { return value; };
+        int main() {}
+    )cpp",
+           "reference capture requires an lvalue");
+    reject(R"cpp(
+        constexpr auto get = [value = 3] { return value; };
+        constexpr int result = get.value;
+        int main() {}
+    )cpp",
+           "cannot access a lambda capture as a member");
+    reject(R"cpp(
+        constexpr auto make(int n) { return [&n] { return n; }; }
+        constexpr int result = make(8)();
+        int main() {}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        constexpr auto make(int n) {
+            auto inner = [&] { return n; };
+            return [inner] { return inner(); };
+        }
+        constexpr auto saved = make(5);
+        int main() {}
+    )cpp",
+           "reference capture cannot escape");
+    reject(R"cpp(
+        constexpr int run() {
+            const int& alias = [n = 5]() -> const int& { return n; }();
+            return alias;
+        }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "dangling constexpr reference to a temporary");
+    reject(R"cpp(
+        constexpr int run() {
+            int x = 2;
+            return [p = &x] { return *p; }();
+        }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "unsupported constexpr capture type");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -631,6 +719,7 @@ int main() {
     constantOperators();
     constantPointers();
     constantMove();
+    constantLambdas();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

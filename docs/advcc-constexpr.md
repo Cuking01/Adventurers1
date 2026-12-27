@@ -121,7 +121,32 @@ int main() { return best(4); }
 
 函数可以通过指针修改调用方的存储，也可返回指向调用方对象或只读表的指针。指针编号只在本次求值内有效。跨求值保存非空指针、把地址转换成整数、在记录或数组里保存指针以及对指针变量再取地址都不支持。若要把查找结果留给运行期，可以像上例一样保存下标。
 
-已对照 C++20 测试 std::array 的 data、begin、end 和 fill，以及 find、count、copy、transform、max_element、iota、accumulate 和 inner_product 等算法。需要比较器时可以传入 constexpr 函数对象。例如二分查找可以显式传入比较器，避开当前脚本库默认重载内部使用的 Lambda。
+已对照 C++20 测试 std::array 的 data、begin、end 和 fill，以及 find、count、copy、transform、max_element、iota、accumulate 和 inner_product 等算法。排序和二分查找可以直接使用脚本库默认比较器，也可以传入函数对象或 Lambda。
+
+## Lambda 与算法
+
+普通 Lambda 和泛型 Lambda 都能用于常量求值。调用运算符可以省略 constexpr，实际执行的路径仍须满足上面的限制。下面的例子先按速度降序排列，再统计达到门槛的角色数。
+
+~~~cpp
+#include <algorithm>
+#include <array>
+
+constexpr int ready(int minimum) {
+    std::array<int, 5> speed{7, 3, 1, 6, 9};
+    std::sort(speed.begin(), speed.end(), [](int a, int b) { return a > b; });
+    return std::count_if(speed.begin(), speed.end(),
+                         [minimum](auto value) { return value >= minimum; });
+}
+
+static_assert(ready(6) == 3);
+int main() { return ready(7); }
+~~~
+
+支持显式捕获、默认值捕获和默认引用捕获，包括嵌套闭包及初始化捕获。按值捕获保留创建时的内容，带 mutable 的闭包可独立修改自己的副本。引用捕获保留原对象的身份，副本也会引用同一对象。advcc 按捕获列表的书写顺序完成初始化。为了让原生 C++ 编译器也得到一致结果，建议先把有先后依赖的表达式分开求值。
+
+可以按值返回闭包，保存在全局 constexpr 变量中，也可以在同一次求值里返回引用调用方存储的闭包。引用捕获只在当前求值中有效，即使包在另一层闭包里也不能写入全局常量。求值器会拒绝通过引用读取已离开作用域的变量。暂不支持捕获 this、捕获指针、将 Lambda 转成函数指针后间接调用。
+
+泛型 Lambda 可以推导实参类型，也可以显式调用 `f.operator()<int>(x)`。模板实参、局部类型和尾置返回类型中的 decltype 查询使用当前作用域的类型，不会执行被查询的表达式。只在 sizeof 或 decltype 中出现的外部变量可以保留类型信息，无须复制其值。
 
 ## 参数、复制与移动
 
@@ -161,8 +186,8 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 ## 边界与诊断
 
-常量求值暂不支持动态分配、执行闭包，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的记录。只查询表达式类型时，返回类型尚未确定的转发函数需使用单条 return 语句。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的用户记录。只查询表达式类型时，返回类型尚未确定的转发函数需使用单条 return 语句。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
