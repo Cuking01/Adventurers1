@@ -360,6 +360,9 @@ S Parser::declarations(bool globalScope, bool range) {
                 fail(d.name, "constinit requires static storage and cannot be constexpr");
             if (spec.constant) d.type = types.qualified(d.type);
             Variable v{d.name, d.type, initializer(), spec};
+            if (spec.constant && v.type->tag == Tag::Auto && v.init && v.init->form == Form::construct &&
+                v.init->type->tag == Tag::Record)
+                v.type = types.qualified(v.init->type);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
             if (spec.staticInit && v.init) {

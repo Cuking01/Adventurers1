@@ -66,6 +66,14 @@ std::vector<E> Parser::arguments(std::string_view close) {
 
 E Parser::prefix() {
     Depth guard(*this);
+    if (at("::") && (peek(1).text == "new" || peek(1).text == "delete")) take();
+    if (at("new")) return allocation();
+    if (at("delete")) {
+        auto op = take();
+        bool array = eat("[");
+        if (array) expect("]");
+        return unit.make(array ? Form::deleteArray : Form::deleteObject, op, {prefix()});
+    }
     if (at("!") || at("~") || at("-") || at("+") || at("++") || at("--") || at("*") || at("&")) {
         auto op = take();
         return unit.make(Form::unary, op, {prefix()});
@@ -157,7 +165,10 @@ E Parser::postfix(E value) {
         } else if (at(".") || at("->")) {
             auto op = take();
             value = unit.make(Form::member, op, {value});
-            value->member = qualifiedName().text;
+            if (eat("~"))
+                value->member = "~" + identifier().text;
+            else
+                value->member = qualifiedName().text;
         } else if (at("++") || at("--")) {
             value = unit.make(Form::postfix, take(), {value});
         } else

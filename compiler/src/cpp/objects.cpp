@@ -72,7 +72,7 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         return;
     }
     auto& rec = unit.record(type);
-    bool suppressMove = rec.destructor;
+    bool suppressMove = rec.destructor && !rec.implicitDestructor;
     bool declaredMove = false;
     for (auto fn : rec.methods) {
         if (fn->parameters.size() < 2) continue;

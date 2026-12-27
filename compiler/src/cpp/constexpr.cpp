@@ -29,6 +29,7 @@ struct Local {
 
 struct Frame {
     std::vector<Local> locals;
+    Place self;
     std::optional<Literal> result;
 
     Place lookup(std::string_view name) const {
@@ -47,7 +48,8 @@ struct Frame {
 enum class Flow { normal, stop, next, ret };
 
 bool readOnly(Ty type) {
-    while (type->tag == Tag::Array) type = type->sub;
+    while (type->tag == Tag::Array)
+        type = type->sub;
     return type->readOnly;
 }
 
@@ -85,10 +87,14 @@ class Evaluator {
     Ty bound(const Variable& var);
     Place part(Place base, Ty type, Index offset, const Token& at);
     Place element(Place base, Word index, const Token& at);
+    Place receiver(E member, Frame& frame, bool execute);
+    Place field(Place base, std::string_view name, const Frame& frame, const Token& at);
+    void construct(Place dest, E init, Frame& frame, const Token& at, bool zero);
     Place address(E e, Frame& frame, bool execute);
     Literal read(Place src, const Token& at, bool execute) const;
-    void initialize(Place dest, E init, Frame& frame, const Token& at);
+    void initialize(Place dest, E init, Frame& frame, const Token& at, bool zero = true);
     void declare(const Variable& var, Frame& frame);
+    Argument capture(Place place, const Token& at, bool execute) const;
     Argument argument(E e, Frame& frame, bool execute);
     void bind(Frame& frame, const Variable& param, Argument arg);
 
@@ -96,7 +102,11 @@ class Evaluator {
     Literal modify(E e, Frame& frame);
     Literal call(E e, Frame& frame, bool execute);
     E defaultArg(const Function& fn, std::size_t i) const;
-    const Function& select(E callee, const std::vector<Argument>& args);
+    const Function& select(E callee, const std::vector<Argument>& args, Place self);
+    const Function& choose(const Token& at, const std::vector<Function*>& candidates,
+                           const std::vector<Argument>& args, Place self);
+    void enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
+               const std::vector<Argument>& args);
 
     // Unevaluated operands need a type without reads, writes or a function call.
     Literal expr(E e, Frame& frame, bool execute = true);
@@ -135,8 +145,7 @@ Ty Evaluator::bound(const Variable& var) {
     auto type = var.type;
     if (type->tag != Tag::Array || type->count) return type;
     if (!var.init) fail(var.name, "missing array bound");
-    if (var.init->token.kind == TokenKind::string)
-        return t.array(type->sub, string(var.init).type->count);
+    if (var.init->token.kind == TokenKind::string) return t.array(type->sub, string(var.init).type->count);
     if (var.init->form != Form::list || var.init->args.empty() || var.init->args.size() >= none)
         fail(var.name, "invalid array initializer");
     return t.array(type->sub, Index(var.init->args.size()));
@@ -158,10 +167,49 @@ Place Evaluator::element(Place base, Word index, const Token& at) {
     return part(base, base.type->sub, Index(index * stride), at);
 }
 
+// A method has an implicit object, not a VM pointer. Explicit this->member
+// refers to the same object. Other pointer expressions need a lifetime model.
+Place Evaluator::receiver(E member, Frame& frame, bool execute) {
+    auto operand = member->args[0];
+    if (member->token.text == "->") {
+        if (!frame.self.type || operand->form != Form::name || operand->token.text != "this")
+            fail(member->token, "unsupported pointer in constant expression");
+        return frame.self;
+    }
+    auto base = address(operand, frame, execute);
+    if (base.type->tag != Tag::Record) fail(member->token, "expected an object for member access");
+    return base;
+}
+
+Place Evaluator::field(Place base, std::string_view name, const Frame& frame, const Token& at) {
+    for (const auto& member : unit.record(base.type).fields) {
+        const auto& var = member.var;
+        if (var.name.text != name) continue;
+        if (var.flags.access != Access::public_ &&
+            (!frame.self.type || t.plain(frame.self.type) != t.plain(base.type)))
+            fail(at, "inaccessible data member");
+        if (var.flags.mutable_ || var.type->reference()) fail(at, "unsupported constexpr member");
+        auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
+        return part(base, type, member.offset, at);
+    }
+    return {};
+}
+
 Place Evaluator::address(E e, Frame& frame, bool execute) {
     const auto& at = e->token;
     Step step(*this, at);
     if (at.kind == TokenKind::string) return string(e);
+    if (e->form == Form::construct && e->type->tag == Tag::Record) {
+        if (!execute) return {e->type};
+        auto temp = storage(e->type, at);
+        initialize(temp, e, frame, at);
+        return temp;
+    }
+    if (e->form == Form::member) {
+        auto base = receiver(e, frame, execute);
+        if (auto result = field(base, e->member, frame, at); result.type) return result;
+        fail(at, "unknown member '" + e->member + "'");
+    }
     if (e->form == Form::index) {
         auto base = address(e->args[0], frame, execute);
         auto subscript = expr(e->args[1], frame, execute);
@@ -172,6 +220,8 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
     if (e->form == Form::name) {
         auto& name = at.text;
         if (auto local = frame.lookup(name); local.type) return local;
+        if (frame.self.type)
+            if (auto result = field(frame.self, name, frame, at); result.type) return result;
         if (auto it = unit.constants.find(name); it != unit.constants.end())
             return {t.qualified(it->second.type), none, {&it->second.bits, 1}};
         if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())
@@ -201,7 +251,94 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) const {
     return {t.plain(src.type), cell.bits};
 }
 
-void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at) {
+void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, bool zero) {
+    const auto& record = unit.record(dest.type);
+    if (!record.bases.empty() || !record.virtuals.empty() || record.destructor || record.lambda)
+        fail(at, "unsupported constexpr class");
+    if (init && init->form != Form::list &&
+        (init->form != Form::construct || t.plain(init->type) != record.type))
+        fail(at, "expected a list or direct constructor in constant expression");
+
+    // Constructors see a non-const this, even when the destination is const.
+    // In-class defaults see this but never the caller's locals or the constructor's parameters.
+    Frame child, defaults;
+    child.self = defaults.self = Place{record.type, dest.first};
+    const Function* ctor = nullptr;
+    auto count = init ? init->args.size() : 0;
+    if (record.constructors) {
+        std::vector<Argument> args;
+        if (init)
+            for (auto arg : init->args)
+                args.push_back(argument(arg, frame, true));
+        std::vector<Function*> candidates;
+        for (auto fn : record.methods)
+            if (fn->special == Special::constructor && fn->method()) candidates.push_back(fn);
+        ctor = &choose(at, candidates, args, child.self);
+        if (ctor->flags.explicit_ && init && init->copyList)
+            fail(at, "explicit constructor in copy-list initialization");
+        enter(child, frame, at, *ctor, args);
+    }
+
+    // The VM reserves one cell even for an empty class.
+    if (record.fields.empty()) cells[dest.first] = {0, true};
+    std::unordered_map<std::string_view, E> initializers;
+    if (ctor)
+        for (const auto& [name, value] : ctor->members)
+            initializers.emplace(name.text, value);
+    std::size_t next = 0;
+    bool designated = count && init->args.front()->form == Form::list && !init->args.front()->member.empty();
+    for (std::size_t i = 0; i < record.fields.size(); ++i) {
+        const auto& member = record.fields[i];
+        const auto& var = member.var;
+        if (var.flags.mutable_ || var.type->reference() || var.type->pointer())
+            fail(var.name, "unsupported constexpr member");
+        if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
+        auto place = part(dest, var.type, member.offset, var.name);
+        if (ctor) {
+            if (auto item = initializers.find(var.name.text); item != initializers.end()) {
+                initialize(place, item->second, child, var.name);
+                initializers.erase(item);
+                continue;
+            }
+        } else if (next < count) {
+            auto value = init->args[next];
+            if (designated != (value->form == Form::list && !value->member.empty()))
+                fail(value->token, "cannot mix designated and positional initializers");
+            if (designated) {
+                if (value->member == var.name.text) {
+                    ++next;
+                    initialize(place, value->args.front(), frame, var.name);
+                    continue;
+                }
+            } else if (var.type->tag == Tag::Array && value->form != Form::list &&
+                       value->token.kind != TokenKind::string) {
+                // Match the generator's brace elision for one array field.
+                auto n = std::min<std::size_t>(count - next, var.type->count);
+                auto begin = init->args.begin() + next;
+                Expr list{Form::list, value->token, {begin, begin + n}};
+                next += n;
+                initialize(place, &list, frame, var.name);
+                continue;
+            } else {
+                ++next;
+                initialize(place, value, frame, var.name);
+                continue;
+            }
+        }
+        bool valueInit = (zero || init) && (!ctor || ctor->flags.defaulted);
+        initialize(place, var.init, defaults, var.name, valueInit);
+    }
+    if (ctor) {
+        if (!initializers.empty()) fail(at, "unsupported constructor initializer");
+        auto flow = statement(ctor->body, child);
+        if (flow == Flow::stop || flow == Flow::next || child.result)
+            fail(at, "invalid control flow in constexpr constructor");
+    } else if (next != count) {
+        fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");
+    }
+}
+
+void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bool zero) {
     Step step(*this, at);
     auto type = dest.type;
     if (type->tag == Tag::Array) {
@@ -216,10 +353,15 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at) {
             fail(at, "invalid array initializer");
         for (Index i = 0; i < type->count; ++i) {
             auto item = init && i < init->args.size() ? init->args[i] : nullptr;
-            initialize(element(dest, i, at), item, frame, at);
+            initialize(element(dest, i, at), item, frame, at, zero || init);
         }
         return;
     }
+    if (type->tag == Tag::Record) {
+        construct(dest, init, frame, at, zero);
+        return;
+    }
+    if (!init && !zero) return; // default-initialized scalar, unreadable until assigned
     if (!type->numeric() && type->tag != Tag::Enum) fail(at, "unsupported constexpr object type");
     auto value = init ? castConstant(t, at, expr(init, frame), type) : Literal{type, 0};
     cells[dest.first] = {value.bits, true};
@@ -228,9 +370,9 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at) {
 ConstantObject Evaluator::object(Variable& var) {
     Frame frame;
     var.type = bound(var);
-    if (!var.init) fail(var.name, "constexpr object requires an initializer");
+    if (!var.init && var.type->tag != Tag::Record) fail(var.name, "constexpr object requires an initializer");
     auto dest = storage(var.type, var.name);
-    initialize(dest, var.init, frame, var.name);
+    initialize(dest, var.init, frame, var.name, false);
     ConstantObject result{var.type, {}};
     auto count = unit.cells(var.type, var.name.location);
     result.cells.reserve(count);
@@ -255,20 +397,28 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         bind(frame, var, argument(var.init, frame, true));
         return;
     }
-    if (!type->numeric() && type->tag != Tag::Array && type->tag != Tag::Enum)
+    if (!type->numeric() && !type->object() && type->tag != Tag::Enum)
         fail(var.name, "unsupported local type in constant expression");
     auto place = storage(type, var.name);
     frame.locals.push_back({var.name.text, place});
-    if (var.init)
-        initialize(place, var.init, frame, var.name);
+    if (var.init || type->object())
+        initialize(place, var.init, frame, var.name, false);
     else if (readOnly(type))
         fail(var.name, "missing initializer");
 }
 
+// A reference may initialize an as-yet unwritten cell. Keep the alias, and
+// take a scalar snapshot now if a by-value conversion would be legal.
+Argument Evaluator::capture(Place place, const Token& at, bool execute) const {
+    bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
+    if (!execute || place.type->object() || !available) return {{}, place};
+    return {read(place, at, true), place};
+}
+
 Argument Evaluator::argument(E e, Frame& frame, bool execute) {
-    if (e->form == Form::name || e->form == Form::index || e->token.kind == TokenKind::string) {
-        auto place = address(e, frame, execute);
-        return {read(place, e->token, execute && !place.type->object()), place};
+    if (e->form == Form::name || e->form == Form::index || e->form == Form::member ||
+        e->token.kind == TokenKind::string || (e->form == Form::construct && e->type->tag == Tag::Record)) {
+        return capture(address(e, frame, execute), e->token, execute);
     }
     return {expr(e, frame, execute)};
 }
@@ -286,6 +436,7 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg) {
     }
     if (ref && !readOnly(type)) fail(param.name, "expected a local variable for reference");
     if (!type->numeric() && type->tag != Tag::Enum) fail(param.name, "unsupported constexpr parameter type");
+    if (!arg.value.type) fail(param.name, "expected an initialized constant scalar argument");
     auto x = castConstant(t, param.name, arg.value, type);
     auto slot = storage(type, param.name);
     cells[slot.first] = {x.bits, true};
@@ -338,9 +489,20 @@ E Evaluator::defaultArg(const Function& fn, std::size_t i) const {
 
 // Resolve the same overloads as the generator, then check whether the selected
 // definition is constexpr. Template arguments and deduction share Parser's cache.
-const Function& Evaluator::select(E callee, const std::vector<Argument>& args) {
+const Function& Evaluator::select(E callee, const std::vector<Argument>& args, Place self) {
     const auto& name = callee->token;
     std::vector<Function*> candidates;
+    if (self.type) {
+        auto method = callee->form == Form::member ? callee->member : name.text;
+        auto qualified = self.type->name + "::" + method;
+        for (auto fn : unit.record(self.type).methods)
+            if (fn->special == Special::ordinary && fn->name.text == qualified) candidates.push_back(fn);
+        if (!candidates.empty() || callee->form == Form::member) {
+            auto at = name;
+            at.text = method;
+            return choose(at, candidates, args, self);
+        }
+    }
     if (callee->arguments.empty()) {
         for (auto& fn : unit.functions)
             if (fn.name.text == name.text && !fn.method()) candidates.push_back(&fn);
@@ -353,26 +515,38 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args) {
         candidates.insert(candidates.end(), instances.begin(), instances.end());
     }
 
+    return choose(name, candidates, args, {});
+}
+
+const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,
+                                  const std::vector<Argument>& args, Place self) {
     const Function* best = nullptr;
     unsigned bestCost = 0;
     bool ambiguous = false;
     for (auto ptr : candidates) {
         auto& fn = *ptr;
-        if (fn.parameters.size() < args.size()) continue;
+        const auto skip = std::size_t(fn.method());
+        if (fn.parameters.size() < args.size() + skip) continue;
         unsigned cost = 0;
+        if (fn.method()) {
+            if (!self.type) continue;
+            bool isConst = fn.parameters.front().type->sub->readOnly;
+            if (self.type->readOnly && !isConst) continue;
+            if (!self.type->readOnly && isConst) ++cost;
+        }
         bool ok = true;
-        for (std::size_t i = 0; ok && i < fn.parameters.size(); ++i) {
-            const auto& param = fn.parameters[i];
+        for (std::size_t i = 0; ok && i + skip < fn.parameters.size(); ++i) {
+            const auto& param = fn.parameters[i + skip];
             if (i >= args.size()) {
-                ok = defaultArg(fn, i) != nullptr;
+                ok = defaultArg(fn, i + skip) != nullptr;
                 continue;
             }
             auto from = args[i].type();
             auto to = param.type;
             if (to->reference()) {
                 if (to->tag == Tag::RReference && args[i].place.type) ok = false;
-                if (!readOnly(to->sub) && (readOnly(from) || !args[i].place.type ||
-                                           t.plain(from) != t.plain(to->sub)))
+                if (!readOnly(to->sub) &&
+                    (readOnly(from) || !args[i].place.type || t.plain(from) != t.plain(to->sub)))
                     ok = false;
                 if (!args[i].place.type) ++cost;
                 to = to->sub;
@@ -401,30 +575,47 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args) {
     return *best;
 }
 
+void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
+                      const std::vector<Argument>& args) {
+    if (fn.flags.access != Access::public_ && (!caller.self.type || t.plain(caller.self.type) != fn.owner))
+        fail(at, "inaccessible member function");
+    bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
+    if ((!fn.flags.constant && !defaultCtor) || !fn.body || fn.flags.deleted ||
+        (fn.flags.defaulted && !defaultCtor))
+        fail(at, "call to '" + fn.name.text + "' requires a constexpr definition");
+    auto skip = std::size_t(fn.method());
+    if (fn.method()) child.self.type = fn.parameters.front().type->sub;
+    for (std::size_t i = 0; i + skip < fn.parameters.size(); ++i) {
+        auto& p = fn.parameters[i + skip];
+        auto arg = i < args.size() ? args[i] : Argument{run(defaultArg(fn, i + skip))};
+        bind(child, p, arg);
+    }
+}
+
 Literal Evaluator::call(E e, Frame& frame, bool execute) {
     auto callee = e->args[0];
     const auto& name = callee->token;
-    if (callee->form != Form::name || frame.lookup(name.text).type)
+    Place self;
+    if (callee->form == Form::member)
+        self = receiver(callee, frame, execute);
+    else if (callee->form == Form::name && !frame.lookup(name.text).type)
+        self = frame.self;
+    else
         fail(name, "expected a direct function call in constant expression");
     std::vector<Argument> args;
     for (std::size_t i = 1; i < e->args.size(); ++i)
         args.push_back(argument(e->args[i], frame, execute));
     if (args.empty())
         if (auto result = intrinsicConstant(t, name.text)) return *result;
-    auto& fn = select(callee, args);
+    auto& fn = select(callee, args, self);
     Ty result = t.plain(fn.type->sub);
     if (!execute) return {result, 0};
-    if (!fn.flags.constant || !fn.body || fn.flags.deleted)
-        fail(name, "call to '" + name.text + "' requires a constexpr definition");
     if (!result->numeric() && result->tag != Tag::Enum && result != t.unit && result != t.deduced)
         fail(name, "unsupported constexpr return type");
 
     Frame child;
-    for (std::size_t i = 0; i < fn.parameters.size(); ++i) {
-        auto& p = fn.parameters[i];
-        auto arg = i < args.size() ? args[i] : Argument{run(defaultArg(fn, i))};
-        bind(child, p, arg);
-    }
+    if (fn.method()) child.self = self;
+    enter(child, frame, name, fn, args);
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
     if (result == t.unit && !child.result) return {t.unit, 0};
@@ -439,12 +630,17 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     auto arg = [&](int i) { return expr(e->args[i], frame, execute); };
     const auto& op = at.text;
     switch (e->form) {
+    case Form::allocation:
+    case Form::deleteObject:
+    case Form::deleteArray:
+        fail(at, "new and delete are not supported in constant expressions");
     case Form::lambda:
         fail(at, "lambda in scalar constant expression");
     case Form::literal:
         if (at.kind != TokenKind::string) return literal(t, at);
         [[fallthrough]];
     case Form::name:
+    case Form::member:
     case Form::index:
         return read(address(e, frame, execute), at, execute);
     case Form::list:
@@ -453,6 +649,7 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         break;
     case Form::construct:
     case Form::convert:
+        if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
         if (e->args.size() <= 1 && (e->type->numeric() || e->type->tag == Tag::Enum)) {
             if (!execute) return {t.plain(e->type), 0};
             return castConstant(t, at, e->args.empty() ? Literal{t.integer, 0} : arg(0), e->type);
@@ -567,7 +764,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
         for (Index i = 0; i < source.type->count; ++i) {
             Frame::Scope scope{frame};
             auto item = element(source, i, s->token);
-            bind(frame, var, {read(item, s->token, !item.type->object()), item});
+            bind(frame, var, capture(item, s->token, true));
             auto flow = statement(s->body.front(), frame);
             if (flow == Flow::ret) return flow;
             if (flow == Flow::stop) break;

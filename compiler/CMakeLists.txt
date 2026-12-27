@@ -60,6 +60,7 @@ add_library(advcc_cpp STATIC
     src/cpp/parser.cpp
     src/cpp/range.cpp
     src/cpp/statements.cpp
+    src/cpp/storage.cpp
     src/cpp/templates.cpp
     src/cpp/types.cpp
     src/cpp/values.cpp
@@ -129,7 +130,7 @@ if(BUILD_TESTING)
                     --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
                     --suite decltype --suite move --suite forwarding
                     --suite elision --suite special_members --suite sequencing --suite algorithms --suite globals
-                    --suite constexpr_tables --suite arrays)
+                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator)
             endif()
         endif()
     endif()

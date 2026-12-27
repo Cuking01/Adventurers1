@@ -1,0 +1,89 @@
+#pragma once
+
+#ifndef ADVCC_HEAP_CELLS
+#define ADVCC_HEAP_CELLS 512
+#endif
+
+namespace __adv_heap {
+#if ADVCC_HEAP_CELLS >= 3
+// Offsets count unsigned cells. pool[0] heads the address-ordered free list.
+// Each block at b stores its exclusive end in pool[b]. Free blocks reuse
+// their first payload cell for the next free block. The array size ends the list.
+inline unsigned pool[ADVCC_HEAP_CELLS] = {1, ADVCC_HEAP_CELLS, ADVCC_HEAP_CELLS};
+
+inline void* allocate(unsigned cells) {
+    if (cells == 0) cells = 1;
+    if (cells >= (ADVCC_HEAP_CELLS) - 1) return nullptr;
+    unsigned link = 0;
+    unsigned first = pool[link];
+    while (first < (ADVCC_HEAP_CELLS)) {
+        unsigned end = pool[first];
+        if (cells < end - first) {
+            unsigned split = first + 1 + cells;
+            // Two blocks and the list head need at least five cells.
+            if ((ADVCC_HEAP_CELLS) >= 5 && end - split >= 2) {
+                // Publish the remainder only after both of its cells are ready.
+                pool[split] = end;
+                pool[split + 1] = pool[first + 1];
+                pool[link] = split;
+                pool[first] = split;
+            } else {
+                // A single spare cell cannot hold a free block.
+                pool[link] = pool[first + 1];
+            }
+            return pool + first + 1;
+        }
+        link = first + 1;
+        first = pool[link];
+    }
+    return nullptr;
+}
+
+inline void deallocate(void* storage) {
+    if (storage == nullptr) return;
+    unsigned first = static_cast<unsigned>(static_cast<unsigned*>(storage) - pool) - 1;
+    unsigned link = 0;
+    unsigned next = pool[link];
+    while (next < first) {
+        link = next + 1;
+        next = pool[link];
+    }
+    unsigned end = pool[first];
+    if (next < (ADVCC_HEAP_CELLS) && end == next) {
+        end = pool[next];
+        next = pool[next + 1];
+    }
+    // Except for the head, link is the first payload cell of the predecessor.
+    if (link != 0 && pool[link - 1] == first) {
+        pool[link] = next;
+        pool[link - 1] = end;
+    } else {
+        pool[first] = end;
+        pool[first + 1] = next;
+        pool[link] = first;
+    }
+}
+
+inline unsigned available() {
+    unsigned total = 0;
+    for (unsigned b = pool[0]; b < (ADVCC_HEAP_CELLS); b = pool[b + 1])
+        total += pool[b] - b - 1;
+    return total;
+}
+
+inline unsigned largest_available() {
+    unsigned largest = 0;
+    for (unsigned b = pool[0]; b < (ADVCC_HEAP_CELLS); b = pool[b + 1]) {
+        unsigned cells = pool[b] - b - 1;
+        if (cells > largest) largest = cells;
+    }
+    return largest;
+}
+#else
+// Fewer than three cells cannot hold the head, a header and one payload cell.
+inline void* allocate(unsigned) { return nullptr; }
+inline void deallocate(void*) {}
+inline unsigned available() { return 0; }
+inline unsigned largest_available() { return 0; }
+#endif
+}

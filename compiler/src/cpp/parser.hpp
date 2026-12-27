@@ -85,6 +85,7 @@ class Parser {
 
     E expr(int minPrecedence = 1);
     E prefix();
+    E allocation();
     E primary();
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);

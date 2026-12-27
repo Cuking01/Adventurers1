@@ -37,10 +37,27 @@ double identity(double x) { return x; }
 unsigned add(unsigned a, unsigned b) { return a+b; }
 int main() { return -17; }
 """)
+    heap = root / "heap.cpp"
+    heap.write_text("""#define ADVCC_HEAP_CELLS 10
+#include <new>
+int total = 0;
+int* saved = new int(10);
+int decide(int n) {
+    auto a = new int[n]{3, 4};
+    total += ++*saved + a[0] + a[1];
+    delete[] a;
+    return total;
+}
+""")
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
         output("100\n97\n94\n", "-Iheaders", opt, "--run", "--repeat", 3, "--arg", -3, "-o", file, source)
         output("105\n", "--run", "--arg", 2, file)
+        # The first object is persistent. Five elements, the count cell and
+        # block header exactly consume the remainder. Every decision frees it.
+        output("18\n37\n57\n", opt, "--run", "--repeat", 3, "--arg", 5, heap)
+        for count in (1, 6, -1, 1 << 62):
+            run(opt, "--run", "--arg", count, heap, fails=True, contains="(trap) code 2")
         output("-17\n", "-I", inc, "--run", "--entry", "main", source)
         output("1.375\n", "-I", inc, "--run", "--entry", "identity", "--arg", 1.375, source)
         output("0\n", "-I", inc, "--run", "--entry", "add", "--arg", "0xffffffffffffffff",

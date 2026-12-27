@@ -108,6 +108,9 @@ enum class Form {
     postfix,
     binary,
     conditional,
+    allocation,
+    deleteObject,
+    deleteArray,
     call,
     index,
     member,
@@ -243,6 +246,7 @@ struct Record {
     bool final_ = false;
     bool constructors = false;
     bool destructor = false;
+    bool implicitDestructor = false;
     bool abstract = false;
     std::vector<Function*> virtuals{};
     Index depth = 1;

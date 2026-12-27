@@ -41,6 +41,27 @@ std::optional<Base> Unit::base(Ty derived, Ty target) const {
 }
 
 void Unit::layout(Record& owner) {
+    // A derived class inherits a virtual destructor even without spelling
+    // one. It needs its own override to destroy members and adjust 'this'
+    // from a secondary base back to the complete allocation.
+    if (!owner.destructor) {
+        for (auto b : owner.bases) {
+            if (std::ranges::none_of(record(b.type).virtuals,
+                                     [](auto f) { return f->special == Special::destructor; }))
+                continue;
+            auto name = owner.name;
+            name.text = owner.type->name + "::~" + owner.name.text;
+            auto self = owner.name;
+            self.text = "this";
+            auto p = types.pointer(owner.type);
+            auto& fn = functions.emplace_back(name, types.function(types.unit, {p}),
+                                              std::vector<Variable>{{self, p}}, make(Stmt::block, name),
+                                              Flags{}, owner.type, Special::destructor);
+            owner.methods.push_back(&fn);
+            owner.destructor = owner.implicitDestructor = true;
+            break;
+        }
+    }
     // Each declaring class owns its own virtual slots. An overriding function
     // also replaces the appropriate entries in all affected base subobjects.
     for (auto fn : owner.methods) {

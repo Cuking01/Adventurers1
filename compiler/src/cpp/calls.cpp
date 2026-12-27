@@ -279,11 +279,7 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
         active = caller;
     }
     if (dispatch && fun.virtualSlot != none) {
-        auto table = load(args.front().id, t.pointer(t.unit));
-        auto entry = offset(table, 2 * fun.virtualSlot);
-        auto function = load(entry, t.pointer(fun.type));
-        auto delta = load(offset(entry, 1), t.integer);
-        args[0].id = op(Op::ADD, ir::Type::pointer, {args.front().id, delta});
+        auto function = dynamicTarget(fun, args.front());
         return invoke(name, fun.type, ir::Kind::callIndirect, function, args, destination);
     }
     if (target.id == none && !unevaluated) fail(name, "pure virtual function has no direct definition");
@@ -362,7 +358,7 @@ Value Generator::call(E e, Value destination) {
         value.expiring = true;
         return value;
     }
-    if (named && name.text.starts_with("__adv_")) {
+    if (named && name.text.starts_with("__adv_") && !name.text.contains("::")) {
         if (auto lit = intrinsicConstant(t, name.text)) {
             if (e->args.size() != 1) fail(name, "intrinsic expects no arguments");
             return {lit->type, constant(lit->bits, lit->type)};
@@ -382,6 +378,12 @@ Value Generator::call(E e, Value destination) {
     if (callee->form == Form::member) {
         base = object(callee);
         name.text = callee->member;
+        if (name.text.starts_with("~")) {
+            if (name.text != "~" + unit.record(base.type).name.text || e->args.size() != 1)
+                fail(name, "invalid explicit destructor call");
+            destroyDynamic(base, name);
+            return {t.unit, none};
+        }
         named = true;
     } else if (named && self.type && hasMethod(self.type, name.text)) {
         base = self;

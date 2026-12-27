@@ -6,6 +6,7 @@
 
 | 头 | 接口 | 边界 |
 |---|---|---|
+| new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
 | cstddef | size_t、ptrdiff_t | 计量脚本单元数和元素距离 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
 | array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |

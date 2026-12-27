@@ -228,6 +228,11 @@ Value Generator::evaluate(E e) {
     switch (e->form) {
     case Form::lambda:
         return lambda(e);
+    case Form::allocation:
+        return allocate(e);
+    case Form::deleteObject:
+    case Form::deleteArray:
+        return release(e);
     case Form::name:
         return lookup(at);
     case Form::literal: {

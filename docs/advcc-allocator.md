@@ -1,0 +1,75 @@
+# advcc 脚本堆
+
+compiler/stdlib/new 在每个脚本实例中预留一块全局数组，为编译器处理 new 和 delete 提供底层存储。分配、释放和查询均在 VM 中执行，按普通脚本指令计费。实例初始化后，多次决策共享同一个堆。
+
+## 使用方式
+
+普通 new / delete 和 new[] / delete[] 要显式包含 `<new>`。未包含时，脚本无需为堆保留空间。分配器依靠普通脚本函数和全局单元工作，VM 实例的内存容量固定。请求超出索引范围、元素数少于初值个数、剩余容量不足或分配器返回空指针时，普通 new 触发 trap 2，本次执行中止。delete 可以接收值为空的对象指针。数组形式会逆序析构。通过次要基类指针 delete 需要虚析构函数，释放前调整回完整对象的起始地址。
+
+```cpp
+#include <new>
+struct Slot {
+    int score = 2;
+};
+
+int decide(int count) {
+    auto p = new Slot[count];
+    int total = 0;
+    for (int i = 0; i < count; ++i)
+        total += p[i].score;
+    delete[] p;
+    return total;
+}
+```
+
+在自有存储上使用 `new (p) T(args...)` 只调用构造过程，无需包含脚本堆头文件。调用方保证区域可写、大小合适，并负责显式析构与管理存储。placement new[] 也不附加长度字段。当前方言不支持自定义 operator new 重载、nothrow 形参或异常。
+
+## 接口
+
+| 入口 | 约定 |
+|---|---|
+| `__adv_heap::allocate(unsigned cells)` | 返回至少能容纳 cells 个单元的区域起点。零按一个单元处理。没有合适的连续空间时返回 nullptr |
+| `__adv_heap::deallocate(void* storage)` | 释放由 allocate 返回且尚未释放的区域。传入 nullptr 时无操作 |
+| `__adv_heap::available()` | 当前所有空闲块的可分配载荷之和 |
+| `__adv_heap::largest_available()` | 当前单次分配能申请的最大载荷。无可用空间时返回零 |
+
+底层接口只管理存储。编译器负责处理普通 new 分配失败时的 VM 故障，以及对象的构造、析构和数组长度。释放时须传入原始起点，不能传入数组内部地址或重复释放。分配器不检查无效释放，不会清零复用区域。写入前不要读取载荷。
+
+## 容量
+
+在首次包含头文件前定义 ADVCC_HEAP_CELLS 即可修改容量。取值为非负整数，低于 3 时禁用堆且不预留数组。修改容量需要重新编译脚本。
+
+```cpp
+#define ADVCC_HEAP_CELLS 32
+#include <new>
+
+int main() {
+    auto data = static_cast<unsigned*>(__adv_heap::allocate(3));
+    if (!data) return -1;
+    data[0] = 5;
+    int score = data[0] + 2;
+    __adv_heap::deallocate(data);
+    return score;
+}
+```
+
+每个 VM 单元为 64 位。默认的 512 格预留区占 4 KiB，约为 VM 默认 8192 格内存的 6.25%。再扣除保留地址零，其余 7679 格由其他全局变量、参数、局部对象、调用帧等共享。增大堆会相应压缩栈空间。装入映像时已写入初始元数据，堆本身不需要运行初始化循环。
+
+- 第 0 格保存空闲链表的头偏移。每个块的第一格保存块末端偏移，指向该块之后的位置。空闲块借用第一格载荷存后继偏移。数组长度表示链尾。
+- 初始单块载荷为总格数减 2，默认为 510 格。单格申请最多同时保留 255 个。编译器为 new[] 另在载荷起始处保存一格数组长度，默认空堆最多容纳 509 格元素数据。动态长度计算还需由编译器检查乘加是否溢出。
+- 每次申请从低地址开始，遇到足够大的空闲块就从前端分配。剩余空间至少有两格才拆成新的空闲块，单独余下的一格会随原块一起释放。
+- 释放时按地址插回链表，同时合并两侧相邻的空闲块。合并会回收多余的块头。若两个各有三格载荷的空闲块被已用块隔开，available 返回 6，largest_available 只返回 3。
+
+有 F 个空闲块时，分配、释放和两项查询的最坏时间均为 O(F)，辅助空间为 O(1)。预算中断仍遵守 docs/strategy-vm.md 中已写入数据保留的规则。分配及后续对象构造没有事务回滚，执行中断可能留下未释放的区域。
+
+## 回归
+
+compiler/tests/corpus/allocator 中的用例让 GCC、Clang 和 advcc 使用同一个分配器。原生测试按 unsigned 数组元素计数，指针差也以元素为单位，不要求宿主 unsigned 与脚本单元等宽。
+
+```sh
+python3 compiler/tests/differential.py --suite allocator --advcc build/advcc/advcc --cxx g++ --cxx clang++ --ubsan
+build/advcc/advcc -O2 --run --stats compiler/tests/corpus/allocator/mixed.cpp
+build/advcc/advcc -O2 --run --repeat 3 compiler/tests/corpus/allocator/global.cpp
+```
+
+混合用例在 41 格内存中执行 96 次操作，校验仍在使用的载荷并在最终释放后检查可用空间。全局初始化用例同一实例连续三次输出 10、13、16，可检查缓存是否跨决策保留。

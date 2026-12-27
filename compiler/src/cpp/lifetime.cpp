@@ -3,23 +3,21 @@
 #include <algorithm>
 
 namespace advcc::cpp {
-namespace {
-bool nontrivial(const Unit& unit, Ty type) {
-    if (type->tag == Tag::Array) return nontrivial(unit, type->sub);
+bool Generator::needsDestruction(Ty type) const {
+    if (type->tag == Tag::Array) return needsDestruction(type->sub);
     if (type->tag != Tag::Record) return false;
     auto& rec = unit.record(type);
     return rec.destructor ||
-           std::ranges::any_of(rec.bases, [&](auto& base) { return nontrivial(unit, base.type); }) ||
-           std::ranges::any_of(rec.fields, [&](auto& field) { return nontrivial(unit, field.var.type); });
+           std::ranges::any_of(rec.bases, [&](auto& base) { return needsDestruction(base.type); }) ||
+           std::ranges::any_of(rec.fields, [&](auto& field) { return needsDestruction(field.var.type); });
 }
-} // namespace
 
 void Generator::remember(Value object, const Token& at) {
-    if (nontrivial(unit, object.type)) automatic.push_back({object, at, scopes.size()});
+    if (needsDestruction(object.type)) automatic.push_back({object, at, scopes.size()});
 }
 
 void Generator::schedule(Value object, const Token& at) {
-    if (!nontrivial(unit, object.type)) return;
+    if (!needsDestruction(object.type)) return;
     auto& temp = temporaries.emplace_back(object, at, scopes.size());
     if (conditionalDepth) {
         // A temporary in a short-circuited arm might never exist. Save its
@@ -86,7 +84,7 @@ void Generator::extend(Value object, const Token& at) {
 }
 
 void Generator::destroy(Value object, const Token& at) {
-    if (!nontrivial(unit, object.type)) return;
+    if (!needsDestruction(object.type)) return;
     if (object.type->tag == Tag::Array) {
         auto stride = unit.cells(object.type->sub, at.location);
         if (largeArray(object.type->count, stride)) {
@@ -104,9 +102,9 @@ void Generator::destroy(Value object, const Token& at) {
         direct(name, {{t.pointer(rec.type), object.id}});
     } else {
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
-            if (nontrivial(unit, it->var.type)) destroy({it->var.type, offset(object.id, it->offset)}, at);
+            if (needsDestruction(it->var.type)) destroy({it->var.type, offset(object.id, it->offset)}, at);
         for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)
-            if (nontrivial(unit, it->type)) destroy({it->type, offset(object.id, it->offset)}, at);
+            if (needsDestruction(it->type)) destroy({it->type, offset(object.id, it->offset)}, at);
     }
 }
 
@@ -166,10 +164,10 @@ void Generator::epilogue() {
     if (active && active->special == Special::destructor) {
         auto& rec = unit.record(active->owner);
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
-            if (nontrivial(unit, it->var.type))
+            if (needsDestruction(it->var.type))
                 destroy({it->var.type, offset(self.id, it->offset)}, it->var.name);
         for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)
-            if (nontrivial(unit, it->type)) destroy({it->type, offset(self.id, it->offset)}, active->name);
+            if (needsDestruction(it->type)) destroy({it->type, offset(self.id, it->offset)}, active->name);
     }
 }
 } // namespace advcc::cpp

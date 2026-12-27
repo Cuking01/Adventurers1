@@ -99,7 +99,14 @@ class Generator {
     void remember(Value object, const Token& at);
     void schedule(Value object, const Token& at);
     void extend(Value object, const Token& at);
+    bool needsDestruction(Ty type) const;
     void destroy(Value object, const Token& at);
+    Id dynamicTarget(const Function& fun, Value& receiver);
+    Id destroyDynamic(Value object, const Token& at);
+    Value heapCall(const Token& at, const char* function, Value argument);
+    void requireStorage(Id condition);
+    Value allocate(E e);
+    Value release(E e);
     void endExpression(std::size_t mark = 0);
     void unwind(std::size_t remaining);
     void endScope();
