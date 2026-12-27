@@ -640,6 +640,27 @@ void constantPointers() {
            "past-the-end");
 }
 
+void covariantDiagnostics() {
+    auto invalid = [](std::string slot, std::string result, std::string extra = {},
+                      std::string_view message = "incompatible override return type") {
+        reject("struct B{};struct D:B{};" + extra + "struct V{virtual " + slot + " f()=0;};" +
+                   "struct Impl:V{" + result + " f() override=0;};int main(){}",
+               message);
+    };
+    invalid("int", "double");
+    invalid("int*", "unsigned*");
+    invalid("B*", "Other*", "struct Other{};");
+    invalid("B**", "D**");
+    invalid("B*", "const D*");
+    invalid("B*", "D&");
+    invalid("B&", "D&&");
+    invalid("B&&", "D&");
+    invalid("B*", "Incomplete*", "struct Incomplete;");
+    invalid("B*", "Hidden*", "struct Hidden:private B{};", "inaccessible base in covariant return type");
+    invalid("B*", "Shared*", "struct L:B{};struct R:B{};struct Shared:L,R{};",
+            "ambiguous base in covariant return type");
+}
+
 void staticInitialization() {
     reject("int main(){constinit int i=3;}", "requires static storage");
     reject("struct S{constinit int i;};int main(){}", "requires static storage");
@@ -1113,6 +1134,7 @@ int main() {
     constantOperators();
     constantInheritance();
     constantPointers();
+    covariantDiagnostics();
     staticInitialization();
     constantMove();
     constantLambdas();

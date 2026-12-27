@@ -36,6 +36,8 @@ struct Translation {
     std::map<std::string, std::vector<Vptr>> tables;
     std::map<const Function*, Id> virtualAddresses;
     Id virtualAddress(const Function& fn);
+    std::map<std::pair<Id, Index>, Id> returnAdapters;
+    Id covariantAdapter(Id id, const Function& fn, Index offset);
     Callable callableFor(Function& fn);
     Word functionCode(Word value, const Token& at);
     void materializeFunctions(Index slot, Ty type, const Token& at);

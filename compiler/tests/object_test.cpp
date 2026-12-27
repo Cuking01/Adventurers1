@@ -398,6 +398,43 @@ void constantInitialization() {
     }
 }
 
+void covariantResults() {
+    auto policy = object(R"(
+        struct Quota { int n=4; };
+        struct Target { int hp=10; virtual Target* choose(bool ok)=0; };
+        struct Unit : Quota, Target {
+            Unit* choose(bool ok) override { return ok ? this : nullptr; }
+        };
+        struct Boss : Unit {};
+        Boss boss;
+        int score(int cost) {
+            Target* receiver=&boss;
+            Target* (Target::*select)(bool)=&Target::choose;
+            if ((receiver->*select)(false)) return -1;
+            Target* target=(receiver->*select)(true);
+            if (target!=receiver) return -2;
+            target->hp-=cost;
+            return boss.hp + boss.n;
+        }
+    )",
+                         {"score"});
+    // Unit and Boss need the same result projection and share one adapter.
+    int adapters = 0;
+    for (const auto& fn : policy.module.functions)
+        if (fn.name.starts_with("$covariant.")) ++adapters;
+    CHECK(adapters == 1);
+    auto team = object("extern int left(int);extern int right(int);"
+                       "int decide(){return left(1)*100+right(3);}",
+                       {"decide"});
+    const std::array plan{LinkInstance{"team", &team, {{"left", {"a", "score"}}, {"right", {"b", "score"}}}},
+                          LinkInstance{"a", &policy}, LinkInstance{"b", &policy}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 1311);
+        CHECK(vm.run({}) && vm.result() == 1208);
+    }
+}
+
 void memberPointers() {
     auto provider = object(contract + R"(
         int Bid::*key = &Bid::score;
@@ -643,6 +680,7 @@ int main() {
     constantPointers();
     mutablePointers();
     constantInitialization();
+    covariantResults();
     memberPointers();
     methodPointers();
     adjustedMethods();

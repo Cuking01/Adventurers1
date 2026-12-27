@@ -20,6 +20,23 @@ bool overrides(const Function& candidate, const Function& slot) {
            std::equal(a.begin() + 1, a.end(), b.begin() + 1, b.end());
 }
 
+// Validate every overridden declaration while building the class, even
+// for abstract classes that will never be instantiated. A result conversion
+// has a path of its own, independent of the adjustment to the receiver.
+Base covariantResult(Unit& unit, const Function& fn, const Function& slot) {
+    auto from = fn.type->sub, to = slot.type->sub;
+    if ((!from->pointer() && !from->reference()) || from->tag != to->tag || from->readOnly != to->readOnly ||
+        from->sub->tag != Tag::Record || to->sub->tag != Tag::Record ||
+        (from->sub->readOnly && !to->sub->readOnly))
+        fail(fn.name, "incompatible override return type");
+    auto path = unit.base(from->sub, to->sub);
+    if (!path) fail(fn.name, "incompatible override return type");
+    if (path->offset == none) fail(fn.name, "ambiguous base in covariant return type");
+    if (!unit.accessibleBase(from->sub, *path, &fn))
+        fail(fn.name, "inaccessible base in covariant return type");
+    return *path;
+}
+
 Base combine(Base enclosing, Base part) {
     if (part.offset != none) part.offset += enclosing.offset;
     part.access = std::max(part.access, enclosing.access);
@@ -97,7 +114,7 @@ void Unit::layout(Record& owner) {
             for (auto slot : part.virtuals) {
                 if (!overrides(*fn, *slot)) continue;
                 if (slot->flags.final_) fail(fn->name, "overrides a final member");
-                if (slot->type->sub != fn->type->sub) fail(fn->name, "incompatible override return type");
+                if (slot->type->sub != fn->type->sub) (void)covariantResult(*this, *fn, *slot);
                 inherited = true;
             }
             for (auto b : part.bases)
@@ -135,6 +152,26 @@ void Unit::layout(Record& owner) {
     ++layoutCount;
 }
 
+// Keep the two-word vtable entry and the ordinary indirect-call ABI. Only
+// slots needing a nonzero result offset get a forwarding function. A null
+// pointer stays null. References always denote a live subobject.
+Id Translation::covariantAdapter(Id id, const Function& fn, Index offset) {
+    if (!offset) return id;
+    auto [entry, fresh] = returnAdapters.try_emplace({id, offset}, Id(result.module.functions.size()));
+    if (!fresh) return entry->second;
+    auto type = fn.type->sub;
+    Generator adapter(*this, "$covariant." + fn.name.text, type);
+    auto& body = adapter.f;
+    std::vector<Id> inputs;
+    for (auto param : fn.type->parameters)
+        inputs.push_back(body.parameter(0, wordType(param)));
+    auto raw = body.emit(0, {ir::Kind::call, body.result, id, std::move(inputs)});
+    auto resultId = type->pointer() ? adapter.adjustPointer(raw, offset) : adapter.offset(raw, offset);
+    body.ret(0, resultId);
+    result.module.functions.push_back(std::move(body));
+    return entry->second;
+}
+
 // Every table entry is a pair (one-based function pointer, signed this delta).
 // Looking up the final overrider along this specific path matters for repeated
 // non-virtual bases: two copies of a common base can dispatch differently.
@@ -167,6 +204,12 @@ void Translation::dispatchTables() {
                         if (choice.syntax == target) id = choice.id;
                     }
                     if (id == none) fail(target->name, "missing virtual function definition");
+                    // Offsets are final now, including when the result is
+                    // the class whose layout was still being computed.
+                    if (target->type->sub != slot->type->sub) {
+                        auto path = covariantResult(unit, *target, *slot);
+                        id = covariantAdapter(id, *target, path.offset);
+                    }
                 }
                 if (data.size() + 2 > 1'000'000) fail(part.name, "excessive dispatch table storage");
                 functionCells.push_back(Index(data.size()));
