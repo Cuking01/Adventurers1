@@ -232,9 +232,13 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
 
 void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
     auto& rec = unit.record(type);
-    if (init && init->form == Form::construct && init->type->deducedClass()) {
+    // A dependent class-id may become the destination type. Resolve it
+    // before testing for direct construction so an immovable prvalue never
+    // takes the temporary-and-copy path.
+    if (init && init->form == Form::construct && (init->type->deducedClass() || init->type->needsLookup())) {
         Expr substitution = *init;
-        substitution.type = deducedClass(init);
+        substitution.type =
+            init->type->deducedClass() ? deducedClass(init) : resolveType(init->type, init->token);
         return construct(dest, type, &substitution, at, subobject);
     }
     if (!subobject && rec.abstract) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
