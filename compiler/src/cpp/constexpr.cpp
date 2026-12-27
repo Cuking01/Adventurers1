@@ -487,7 +487,7 @@ const Cursor& Evaluator::cursor(Word handle, const Token& at) const {
 
 Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool elements) {
     auto type = elements ? object.type->sub : object.type;
-    if (type->dataPointer() || type->tag == Tag::Function || type->tag == Tag::Void)
+    if (type->tag == Tag::Function || type->tag == Tag::Void)
         fail(at, "unsupported constexpr pointer target");
     auto result = t.pointer(type);
     if (!execute) return {result, 0};
@@ -1299,8 +1299,6 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
         return;
     }
     if (type->tag == Tag::Array) {
-        if (type->sub->dataPointer())
-            fail(at, "arrays of pointers in constant expressions are not supported");
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
             auto source = string(init).frozen;
             if (source.size() > type->count) fail(at, "string does not fit including its terminator");

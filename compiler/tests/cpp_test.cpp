@@ -550,6 +550,15 @@ void constantPointers() {
                message);
     };
     invalid("int* p = nullptr; return *p;", "null pointer");
+    invalid("int* slots[2]{}; return *slots[1];", "null pointer");
+    invalid("int* p = a; int** pp = &p; return **(pp + 1);", "past-the-end");
+    invalid("int* p = a; int** pp = &p; {int b=7; *pp=&b;} return **pp;", "dangling pointer");
+    invalid("int** pp{}; {int* q=a; pp=&q;} return **pp;", "dangling pointer");
+    invalid("int* slots[1]{}; {int b=7; *slots=&b;} return *slots[0];", "dangling pointer");
+    invalid("int* const slots[] = {a}; *slots=a+1; return 0;", "modification of const variable");
+    invalid("int* p=a;const int** q=&p;return **q;", "invalid constexpr pointer conversion");
+    reject("constexpr int a=5;constexpr const int* table[]={&a};int main(){}",
+           "pointer cannot escape constant evaluation");
     invalid("return *(a + 2);", "past-the-end");
     invalid("return *(a + 3);", "pointer arithmetic out of bounds");
     invalid("return *(a - 1);", "pointer arithmetic out of bounds");
