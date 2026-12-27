@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <random>
@@ -19,12 +20,24 @@ using Clock = std::chrono::steady_clock;
 struct Workload {
     const char* name;
     const char* script;
-    Word (*reference)(Word, Word);
+    std::function<Word(Word, Word)> reference;
 };
+
+// Minimize HP after placing marked, available targets in the first tier.
+// The two target-selection scripts instead maximize a score.
+Word preferredTarget(Word hp, Word flags) {
+    std::pair<Word, Word> best{512, 5};
+    for (Word slot = 0; slot < 5; ++slot, hp >>= 8, flags >>= 1) {
+        if (hp % 256 == 0 || (flags & 1)) continue;
+        const Word tier = flags & 256 ? 0 : 256;
+        best = std::min(best, std::pair{tier + hp % 256, slot});
+    }
+    return best.second;
+}
 
 // The host computes expected values independently, outside the timed loop.
 // Script U and host Word are both unsigned 64-bit integers.
-constexpr Workload workloads[]{
+const Workload workloads[]{
     {"select", R"cpp(
         U decide(U x, U y) {
             U mask = (x ^ y) * 17;
@@ -168,6 +181,138 @@ constexpr Workload workloads[]{
          }
          return a;
      }},
+    {"guards", R"cpp(
+        U restore(U hp, U mp, U flags) {
+            if (hp == 0 || hp > 160 || mp < 30 || (flags & 1)) return 0;
+            if (mp >= 80 && hp <= 80) return 2;
+            return 1;
+        }
+        U decide(U x, U y) {
+            U hp = x & 255, mp = y & 127, flags = y >> 7;
+            if (hp == 0 || (flags & 1)) return 0;
+            if (hp <= 48 && mp >= 80) return restore(hp, mp, flags);
+            if (flags & 2) return 3;
+            if (hp <= 144 && mp >= 40) return restore(hp, mp, flags);
+            return 0;
+        }
+    )cpp",
+     [](Word x, Word y) -> Word {
+         const Word hp = x % 256, mp = y % 128;
+         if (!hp || (y & 128)) return 0;
+         if ((y & 256) && !(hp <= 48 && mp >= 80)) return 3;
+         if (hp > 144 || mp < 40) return 0;
+         return hp <= 80 && mp >= 80 ? 2 : 1;
+     }},
+    {"cooldown", R"cpp(
+        U tick = 0;
+        U ready = 0;
+        U decide(U x, U y) {
+            U now = tick;
+            tick = (tick + 1) & 15;
+            if (now == 0) ready = 0;
+            if (now < ready) return 0;
+            U hp = x & 255, mp = y & 127;
+            if (hp == 0 || hp > 144 || mp < 40) return 0;
+            if (hp <= 80 && mp >= 80) {
+                ready = now + 4;
+                return 2;
+            }
+            ready = now + 2;
+            return 1;
+        }
+    )cpp",
+     [turn = 0, skip = 0](Word x, Word y) mutable -> Word {
+         // Each 16-turn encounter starts with the shared cooldown cleared.
+         if (turn++ % 16 == 0) skip = 0;
+         if (skip > 0) {
+             --skip;
+             return 0;
+         }
+         const Word hp = x % 256, mp = y % 128;
+         if (!hp || hp > 144 || mp < 40) return 0;
+         const bool strong = mp >= 80 && hp <= 80;
+         skip = strong ? 3 : 1;
+         return strong ? 2 : 1;
+     }},
+    {"target", R"cpp(
+        U decide(U x, U y) {
+            U best = 0, target = 5;
+            for (U i = 0; i < 5; ++i) {
+                U hp = (x >> (i * 8)) & 255;
+                U flags = y >> i;
+                U score = 0;
+                if (hp && !(flags & 1)) score = 256 - hp + (flags & 256);
+                if (score > best) {
+                    best = score;
+                    target = i;
+                }
+            }
+            return target;
+        }
+    )cpp",
+     preferredTarget},
+    {"closure", R"cpp(
+        template<class Score>
+        U bestOfFive(Score score) {
+            U best = 0, target = 5;
+            for (U i = 0; i < 5; ++i) {
+                U value = score(i);
+                if (value > best) {
+                    best = value;
+                    target = i;
+                }
+            }
+            return target;
+        }
+        U decide(U x, U y) {
+            return bestOfFive([x, y](U i) -> U {
+                U hp = (x >> (i * 8)) & 255;
+                U flags = y >> i;
+                if (!hp || (flags & 1)) return 0;
+                return 256 - hp + (flags & 256);
+            });
+        }
+    )cpp",
+     preferredTarget},
+    {"sort5", R"cpp(
+        U decide(U x, U y) {
+            U keys[5];
+            U live = 0;
+            for (U i = 0; i < 5; ++i) {
+                U hp = (x >> (i * 8)) & 255;
+                if (!hp) continue;
+                U armor = (y >> (i * 8)) & 255;
+                U key = hp * (256 + armor) * 8 + i;
+                U j = live++;
+                while (j && keys[j - 1] > key) {
+                    keys[j] = keys[j - 1];
+                    --j;
+                }
+                keys[j] = key;
+            }
+            U order = 0;
+            for (U i = 0; i < live && i < 3; ++i)
+                order = order * 8 + (keys[i] & 7) + 1;
+            return order;
+        }
+    )cpp",
+     [](Word hp, Word armor) {
+         constexpr Word excluded = ~Word(0);
+         std::array<Word, 5> costs;
+         for (Word& cost : costs) {
+             cost = hp % 256 ? (hp % 256) * (256 + armor % 256) : excluded;
+             hp >>= 8;
+             armor >>= 8;
+         }
+         Word answer = 0;
+         for (int i = 0; i < 3; ++i) {
+             auto first = std::min_element(costs.begin(), costs.end());
+             if (*first == excluded) break;
+             answer = (answer << 3) | Word(first - costs.begin() + 1);
+             *first = excluded;
+         }
+         return answer;
+     }},
 };
 
 struct Sample {
@@ -180,7 +325,8 @@ Batch examples(const Workload& work) {
     constexpr Word all = ~Word(0), high = Word(1) << 63;
     Batch samples{};
     std::size_t pos = 0;
-    auto add = [&](Word x, Word y) { samples[pos++] = {{x, y}, work.reference(x, y)}; };
+    auto reference = work.reference; // fresh state for each batch of expected values
+    auto add = [&](Word x, Word y) { samples[pos++] = {{x, y}, reference(x, y)}; };
     add(0, 0);
     add(all, 0);
     add(0, all);
@@ -224,7 +370,7 @@ void measure(const Workload& work, const Batch& samples, unsigned level, bool ch
     if (!instance.initialize()) throw std::runtime_error("initializer failed");
 
     auto run = [&] {
-        Word cost = 0;
+        Word cost = 0, peak = 0;
         for (const auto& input : samples) {
             const auto result = instance.run(input.args);
             if (!result || instance.result() != input.expected) {
@@ -236,18 +382,20 @@ void measure(const Workload& work, const Batch& samples, unsigned level, bool ch
                 throw std::runtime_error(detail + " expected " + std::to_string(input.expected) + ", got " +
                                          std::to_string(instance.result().value()));
             }
-            cost += limits.budget - result.remaining;
+            const Word steps = limits.budget - result.remaining;
+            cost += steps;
+            peak = std::max(peak, steps);
         }
-        return cost;
+        return std::pair{cost, peak};
     };
-    const Word cost = run(); // warm the VM and verify every result
+    const auto [cost, peak] = run(); // warm the VM and verify every result
     if (!cost) throw std::runtime_error("zero budget consumption");
     auto repeat = [&] {
-        if (run() != cost) throw std::runtime_error("inconsistent budget consumption");
+        if (run() != std::pair{cost, peak}) throw std::runtime_error("inconsistent budget consumption");
     };
     repeat();
     std::cout << work.name << "\tO" << level << '\t' << instructions << '\t' << cost << '\t'
-              << double(cost) / samples.size();
+              << double(cost) / samples.size() << '\t' << peak;
     if (!checkOnly) {
         const auto compileNs = medianNs(3, [&] {
             if (build().program.code.size() != instructions)
@@ -269,7 +417,8 @@ int main(int argc, char** argv) {
         std::cerr << "Usage  advcc_bench [--check]\n";
         return 2;
     }
-    std::cout << std::fixed << std::setprecision(2) << "script\tlevel\tstatic_vm\tbatch_cost\tcost/decision";
+    std::cout << std::fixed << std::setprecision(2)
+              << "script\tlevel\tstatic_vm\tbatch_cost\tcost/decision\tmax_cost";
     if (!checkOnly) std::cout << "\tcompile_us\tns/decision";
     std::cout << '\n';
     for (const Workload& work : workloads) {
