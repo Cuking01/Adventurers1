@@ -21,7 +21,7 @@ constexpr T&& forward(U&& value) {
 }
 
 template<class T>
-void swap(T& a, T& b) {
+constexpr void swap(T& a, T& b) {
     T saved = std::move(a);
     a = std::move(b);
     b = std::move(saved);

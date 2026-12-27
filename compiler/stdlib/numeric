@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 
 namespace std {
 template<class It, class T>
@@ -79,5 +80,65 @@ constexpr Output adjacent_difference(It first, It last, Output out, Binary diffe
 template<class It, class Output>
 constexpr Output adjacent_difference(It first, It last, Output out) {
     return std::adjacent_difference(first, last, out, [](const auto& a, const auto& b) { return a - b; });
+}
+
+template<class It, class Output, class T, class Binary, class Unary>
+constexpr Output transform_exclusive_scan(It first, It last, Output out, T init, Binary combine, Unary map) {
+    for (; first != last; ++first) {
+        // Consume the input before overwriting it in an in-place scan.
+        T next = combine(init, map(*first));
+        *out = init;
+        ++out;
+        init = std::move(next);
+    }
+    return out;
+}
+
+template<class It, class Output, class T, class Binary>
+constexpr Output exclusive_scan(It first, It last, Output out, T init, Binary combine) {
+    return std::transform_exclusive_scan(first, last, out, std::move(init), combine,
+                                         [](const auto& x) -> decltype(x) { return x; });
+}
+
+template<class It, class Output, class T>
+constexpr Output exclusive_scan(It first, It last, Output out, T init) {
+    return std::exclusive_scan(first, last, out, std::move(init),
+                               [](const auto& a, const auto& b) { return a + b; });
+}
+
+template<class It, class Output, class Binary, class Unary, class T>
+constexpr Output transform_inclusive_scan(It first, It last, Output out, Binary combine, Unary map, T init) {
+    for (; first != last; ++first) {
+        init = combine(init, map(*first));
+        *out = init;
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class Output, class Binary, class Unary>
+constexpr Output transform_inclusive_scan(It first, It last, Output out, Binary combine, Unary map) {
+    if (first == last) return out;
+    auto init = map(*first);
+    *out = init;
+    ++first;
+    ++out;
+    return std::transform_inclusive_scan(first, last, out, combine, map, std::move(init));
+}
+
+template<class It, class Output, class Binary, class T>
+constexpr Output inclusive_scan(It first, It last, Output out, Binary combine, T init) {
+    return std::transform_inclusive_scan(first, last, out, combine,
+                                         [](const auto& x) -> decltype(x) { return x; }, std::move(init));
+}
+
+template<class It, class Output, class Binary>
+constexpr Output inclusive_scan(It first, It last, Output out, Binary combine) {
+    return std::partial_sum(first, last, out, combine);
+}
+
+template<class It, class Output>
+constexpr Output inclusive_scan(It first, It last, Output out) {
+    return std::partial_sum(first, last, out);
 }
 }

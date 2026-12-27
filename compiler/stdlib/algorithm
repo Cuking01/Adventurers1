@@ -117,6 +117,36 @@ constexpr It max_element(It first, It last, Less less) {
     return best;
 }
 
+// Compare in pairs. Equal elements select the first minimum and last maximum.
+template<class It, class Less>
+constexpr pair<It, It> minmax_element(It first, It last, Less less) {
+    if (first == last) return {last, last};
+    It lo = first;
+    It hi = first;
+    if (++first == last) return {lo, hi};
+    if (less(*first, *lo)) lo = first;
+    else hi = first;
+    while (++first != last) {
+        It a = first;
+        if (++first == last) {
+            if (less(*a, *lo)) lo = a;
+            else if (!less(*a, *hi)) hi = a;
+            break;
+        }
+        bool reversed = less(*first, *a);
+        It small = reversed ? first : a;
+        It large = reversed ? a : first;
+        if (less(*small, *lo)) lo = small;
+        if (!less(*large, *hi)) hi = large;
+    }
+    return {lo, hi};
+}
+
+template<class It>
+constexpr pair<It, It> minmax_element(It first, It last) {
+    return std::minmax_element(first, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
 template<class It, class Predicate>
 constexpr bool any_of(It first, It last, Predicate matches) {
     for (; first != last; ++first)
@@ -203,6 +233,39 @@ constexpr Output copy_if(It first, It last, Output out, Predicate matches) {
     return out;
 }
 
+template<class It, class Predicate>
+constexpr It remove_if(It first, It last, Predicate matches) {
+    It out = first;
+    for (; first != last; ++first) {
+        if (matches(*first)) continue;
+        if (out != first) *out = std::move(*first);
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class T>
+constexpr It remove(It first, It last, const T& value) {
+    return std::remove_if(first, last, [&value](const auto& x) { return x == value; });
+}
+
+template<class It, class Same>
+constexpr It unique(It first, It last, Same same) {
+    if (first == last) return last;
+    It out = first;
+    while (++first != last) {
+        if (same(*out, *first)) continue;
+        ++out;
+        if (out != first) *out = std::move(*first);
+    }
+    return ++out;
+}
+
+template<class It>
+constexpr It unique(It first, It last) {
+    return std::unique(first, last, [](const auto& a, const auto& b) { return a == b; });
+}
+
 template<class It, class T>
 constexpr void fill(It first, It last, const T& value) {
     for (; first != last; ++first)
@@ -248,6 +311,128 @@ constexpr void reverse(It first, It last) {
     }
 }
 
+template<class It>
+constexpr It rotate(It first, It middle, It last) {
+    if (first == middle) return last;
+    if (middle == last) return first;
+    ptrdiff_t shift = middle - first;
+    ptrdiff_t cut = last - middle;
+    // The permutation consists of gcd(length, shift) independent cycles.
+    ptrdiff_t cycles = last - first;
+    ptrdiff_t rest = shift;
+    while (rest != 0) {
+        ptrdiff_t next = cycles % rest;
+        cycles = rest;
+        rest = next;
+    }
+    for (ptrdiff_t start = 0; start < cycles; ++start) {
+        auto saved = std::move(first[start]);
+        ptrdiff_t hole = start;
+        for (;;) {
+            ptrdiff_t next = hole < cut ? hole + shift : hole - cut;
+            if (next == start) break;
+            first[hole] = std::move(first[next]);
+            hole = next;
+        }
+        first[hole] = std::move(saved);
+    }
+    return first + cut;
+}
+
+template<class It, class Predicate>
+constexpr bool is_partitioned(It first, It last, Predicate matches) {
+    while (first != last && matches(*first)) ++first;
+    if (first != last) ++first;
+    while (first != last) {
+        if (matches(*first)) return false;
+        ++first;
+    }
+    return true;
+}
+
+template<class It, class Predicate>
+constexpr It partition_point(It first, It last, Predicate matches) {
+    while (first != last) {
+        It mid = first + (last - first) / 2;
+        if (matches(*mid)) first = mid + 1;
+        else last = mid;
+    }
+    return first;
+}
+
+template<class It, class Predicate>
+constexpr It partition(It first, It last, Predicate matches) {
+    while (first != last) {
+        if (matches(*first)) {
+            ++first;
+            continue;
+        }
+        do {
+            --last;
+            if (first == last) return first;
+        } while (!matches(*last));
+        std::swap(*first, *last);
+        ++first;
+    }
+    return first;
+}
+
+template<class It, class Predicate>
+constexpr It __adv_stable_partition(It first, It last, Predicate& matches) {
+    if (first == last) return first;
+    if (last - first == 1) return matches(*first) ? last : first;
+    It mid = first + (last - first) / 2;
+    It left = std::__adv_stable_partition(first, mid, matches);
+    It right = std::__adv_stable_partition(mid, last, matches);
+    // Swap only the unmatched left suffix and matched right prefix.
+    return std::rotate(left, mid, right);
+}
+
+template<class It, class Predicate>
+constexpr It stable_partition(It first, It last, Predicate matches) {
+    return std::__adv_stable_partition(first, last, matches);
+}
+
+template<class It, class Left, class Right, class Predicate>
+constexpr pair<Left, Right> partition_copy(It first, It last, Left yes, Right no, Predicate matches) {
+    for (; first != last; ++first) {
+        if (matches(*first)) {
+            *yes = *first;
+            ++yes;
+        } else {
+            *no = *first;
+            ++no;
+        }
+    }
+    return {yes, no};
+}
+
+template<class It, class Less>
+constexpr It is_sorted_until(It first, It last, Less less) {
+    if (first == last) return last;
+    It previous = first;
+    while (++first != last) {
+        if (less(*first, *previous)) return first;
+        previous = first;
+    }
+    return last;
+}
+
+template<class It>
+constexpr It is_sorted_until(It first, It last) {
+    return std::is_sorted_until(first, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class Less>
+constexpr bool is_sorted(It first, It last, Less less) {
+    return std::is_sorted_until(first, last, less) == last;
+}
+
+template<class It>
+constexpr bool is_sorted(It first, It last) {
+    return std::is_sorted_until(first, last) == last;
+}
+
 // Both entry points use stable insertion sort for short script arrays.
 // The sorted prefix [first, current) only shifts on a strict comparison.
 template<class It, class Less>
@@ -278,6 +463,84 @@ constexpr void sort(It first, It last, Less less) {
 template<class It>
 constexpr void sort(It first, It last) {
     std::stable_sort(first, last);
+}
+
+template<class It, class Less>
+constexpr void __adv_sift_down(It first, ptrdiff_t root, ptrdiff_t n, Less& less) {
+    while (root < n / 2) {
+        ptrdiff_t child = root * 2 + 1;
+        if (child + 1 < n && less(first[child], first[child + 1])) ++child;
+        if (!less(first[root], first[child])) break;
+        std::swap(first[root], first[child]);
+        root = child;
+    }
+}
+
+template<class It, class Less>
+constexpr void partial_sort(It first, It middle, It last, Less less) {
+    if (first == middle) return;
+    // Hold the best k items in a heap, with the worst of them at the root.
+    ptrdiff_t k = middle - first;
+    for (ptrdiff_t i = k / 2; i > 0; --i)
+        std::__adv_sift_down(first, i - 1, k, less);
+    for (It current = middle; current != last; ++current) {
+        if (!less(*current, *first)) continue;
+        std::swap(*first, *current);
+        std::__adv_sift_down(first, 0, k, less);
+    }
+    while (k > 1) {
+        --k;
+        std::swap(*first, first[k]);
+        std::__adv_sift_down(first, 0, k, less);
+    }
+}
+
+template<class It>
+constexpr void partial_sort(It first, It middle, It last) {
+    std::partial_sort(first, middle, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class Less>
+constexpr void nth_element(It first, It nth, It last, Less less) {
+    if (nth == last) return;
+    ptrdiff_t limit = last - first;
+    while (last - first > 8) {
+        // Bound unbalanced partitions by floor(log2(original length)).
+        limit /= 2;
+        if (limit == 0) {
+            std::partial_sort(first, nth + 1, last, less);
+            return;
+        }
+        // Keep the pivot in the array, outside the three moving regions.
+        It pivot = last - 1;
+        std::swap(*(first + (last - first) / 2), *pivot);
+        It low = first;
+        It current = first;
+        It high = pivot;
+        while (current != high) {
+            if (less(*current, *pivot)) {
+                if (current != low) std::swap(*current, *low);
+                ++low;
+                ++current;
+            } else if (less(*pivot, *current)) {
+                --high;
+                if (current != high) std::swap(*current, *high);
+            } else {
+                ++current;
+            }
+        }
+        if (high != pivot) std::swap(*high, *pivot);
+        // Equivalent keys now occupy the inclusive interval [low, high].
+        if (nth < low) last = low;
+        else if (nth > high) first = high + 1;
+        else return;
+    }
+    std::stable_sort(first, last, less);
+}
+
+template<class It>
+constexpr void nth_element(It first, It nth, It last) {
+    std::nth_element(first, nth, last, [](const auto& a, const auto& b) { return a < b; });
 }
 
 template<class It, class T, class Less>

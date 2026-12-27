@@ -28,15 +28,27 @@ int main() {
 | 接口 | 行为 | 时间 |
 |---|---|---|
 | sort、stable_sort | 原地排序，默认按小于关系，也可传比较器 | 已有序 O(n)，逆序 O(n²) |
+| is_sorted、is_sorted_until | 检查是否有序，后者返回第一个比前项更靠前的位置或 last | 最多 n−1 次比较，空区间零次 |
+| minmax_element | 一次找出第一个最小项和最后一个最大项，空区间返回两个 last | 成对比较，非空时最多 ⌊3(n−1)/2⌋ 次 |
+| partial_sort | 选出前 k 项并按顺序放在开头，尾部顺序未指定 | k > 0 时 O(n log(k+1))，k = 0 时 O(1) |
+| nth_element | 将指定位置放上完整排序时的等价项，两侧组内顺序未指定 | 平均 O(n)，最坏 O(n log n) |
 | lower_bound、upper_bound | 分别返回第一个不排在键之前的位置、第一个排在键之后的位置 | O(log n) |
 | binary_search | 检查是否存在与键等价的元素 | O(log n) |
 | any_of、all_of、none_of | 依次测试谓词，得到答案即停止。空区间依次返回 false、true、true | 最多 n 次调用 |
 | copy、copy_if | 依原顺序输出全部或满足条件的元素，返回输出尾迭代器 | O(n) |
+| remove、remove_if | 保序移除等于给定值或符合谓词的项，返回新的逻辑终点 | n 次比较或谓词调用 |
+| unique | 每段连续等价项保留第一项，返回新的逻辑终点 | 非空时 n−1 次比较 |
+| partition、stable_partition | 符合谓词的项移到前面，返回分界位置。后者保持两组各自的相对顺序 | 均调用谓词 n 次，前者 O(n)，后者最坏 O(n log n) |
+| partition_copy | 将两组保序写入两个输出区间，返回两个输出终点 | O(n) |
+| is_partitioned、partition_point | 检查区间是否已分组、在已分组区间中二分查找分界 | 分别为 O(n)、O(log n) |
 | fill、fill_n | 用给定值填充区间或指定数量的元素。fill_n 返回填充后的尾迭代器，数量非正时直接返回起点 | O(n) |
 | transform | 支持一元映射和两个区间的逐项组合，返回输出尾迭代器 | O(n) |
 | reverse | 原地反转，奇数长度的中间元素保持原位 | 向下取整的 n/2 次交换 |
+| rotate | 将 middle 及之后的部分移到开头，返回原前段在新排列中的起点 | O(n) |
 | partial_sum | 依次输出前缀累积值，默认相加。累积量使用输入元素类型 | O(n) |
 | adjacent_difference | 先复制首项，之后输出当前项减前项。自定义运算按当前项、前项传参 | O(n) |
+| inclusive_scan、exclusive_scan | 输出包含当前项、排除当前项的前缀累积值，后者必须提供初值 | O(n) |
+| transform_inclusive_scan、transform_exclusive_scan | 先逐项映射，再按上述规则累积，省去中间数组 | O(n) |
 
 数值头文件还提供 iota、accumulate 和 inner_product，已有接口与其他脚本库边界见 docs/advcc-stdlib.md。
 
@@ -48,18 +60,50 @@ int main() {
 
 比较器 `less(a, b)` 表示 a 严格排在 b 之前。两个方向都为假时视为等价。比较器要满足严格弱序，同一轮计算中排序依据应保持不变。分数可能为 NaN 时先规定这类分数排在何处。二分查找须使用与排序一致的顺序。异构键查找时，lower_bound 调用 `less(元素, 键)`，upper_bound 调用 `less(键, 元素)`，binary_search 需要两种调用均可用。
 
+## 从候选集合中选前几项
+
+需要排好序的前 k 项时，调用 `partial_sort(first, first + k, last)`。它将前 k 个位置作为堆，每发现更优项就替换堆顶，最后对堆排序。只关心第 k 项或分界时，可用 `nth_element(first, first + k - 1, last)`，这里 k 从 1 开始。它将元素分成严格更优、等价和严格更差三组，只处理仍含目标位置的一组。连续分割超过对数层数时改用堆选，长度不超过 8 时直接插入排序。
+
+两种选择都不保证同分项的相对顺序。若必须选定同一个角色，在比较器中用站位或唯一编号打破平局。调用 nth_element 后，左侧每项都不劣于目标项，右侧每项都不优于目标项。传入 last 作为目标位置时无需选取任何项。
+
+下面的脚本在 16 个值里找第三小的值。保留其他代码，将中间一行替换为表中调用，三种方式均得到 2。
+
+```cpp
+#include <algorithm>
+int main() {
+    int values[] = {9, 3, 6, 4, 9, 2, 8, 5, 3, 8, 7, 0, 3, 2, 4, 1};
+    std::nth_element(values, values + 2, values + 16);
+    return values[2];
+}
+```
+
+| 调用 | -O0 | -O1 | -O2 |
+|---|---:|---:|---:|
+| std::sort(values, values + 16) | 3,192 | 2,245 | 1,015 |
+| std::partial_sort(values, values + 3, values + 16) | 1,358 | 928 | 419 |
+| std::nth_element(values, values + 2, values + 16) | 1,237 | 931 | 360 |
+
+表中为引入这些接口时用 `advcc --run --stats` 得到的完整入口执行费用。数据顺序、回调、元素布局和编译器版本都会影响结果。队伍较小时，已排序的输入可能更适合插入排序。
+
+## 过滤、分组与累积
+
+remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不变。后续操作应使用返回的终点。尾部对象可能被移走，不要读取其值。按值移除时，如果值来自待处理数组，先复制到独立变量，避免重排期间比较基准被覆盖。unique 只比较相邻的等价项，需要全局去重时可先按同一规则排序。
+
+原地分组使用 partition，若组内还要沿用原站位顺序则用 stable_partition。后者递归处理左右半段，通过 rotate 将左侧未命中后缀与右侧命中前缀交换。递归占用 O(log n) 层 VM 栈。旋转按置换环移动，只临时保存一个元素。上述筛选和排序算法本身不申请动态内存，原地重排支持只有移动操作的元素。
+
+例如消耗依次为 2、3、4，已有消耗为 5。以 5 为初值、加法为运算，exclusive_scan 生成每次行动之前的值 5、7、10，inclusive_scan 则生成行动之后的值 7、10、14。脚本库按从左到右的顺序累积，原生标准库允许其他分组方式。需要在两者间逐值比较时，选择能结合且不会溢出的运算，浮点加法的舍入可能随分组方式不同。
+
 ## 方言边界
 
-- 排序和二分查找使用随机访问。排序要求能移动构造和移动赋值元素。reverse 用 std::swap 交换元素。
+- 排序、旋转、稳定分组和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
 - 调用者保证输出缓冲区足够长，二元 transform 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
-- transform、partial_sum 和 adjacent_difference 支持从输入起点原地写回。后两者也可传自定义二元运算，空区间直接返回输出起点。
+- partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略或 ranges 接口。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
 ## 验证
 
-在仓库根目录运行。第一条命令用系统标准库建立 GCC 和 Clang 基线，再与 advcc 的三档优化对照。第二条命令让原生编译器只使用脚本头文件检查这些用例。
+在仓库根目录运行。命令用系统标准库建立 GCC 和 Clang 基线，再以脚本头文件重新编译，和 advcc 的三档优化对照。对于未指定组内顺序的接口，测试核对分界、选中值和元素集合。
 
 ```sh
-python3 compiler/tests/differential.py --suite algorithms --advcc build/advcc/advcc --cxx g++ --cxx clang++ --ubsan
-g++ -std=c++17 -nostdinc++ -Icompiler/stdlib -fsyntax-only compiler/tests/corpus/algorithms/*.cpp
+python3 compiler/tests/differential.py --suite algorithms --advcc build/advcc/advcc --cxx g++ --cxx clang++ --ubsan --check-headers
 ```
