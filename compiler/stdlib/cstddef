@@ -1,0 +1,12 @@
+#pragma once
+
+namespace std {
+#ifdef __ADVCC__
+using size_t = unsigned;
+using ptrdiff_t = int;
+#else
+// Private native checks with GCC or Clang and -nostdinc++.
+using size_t = __SIZE_TYPE__;
+using ptrdiff_t = __PTRDIFF_TYPE__;
+#endif
+}

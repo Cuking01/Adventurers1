@@ -1,0 +1,15 @@
+#pragma once
+
+namespace std {
+#ifdef __ADVCC__
+using int64_t = int;
+using uint64_t = unsigned;
+using intptr_t = int;
+using uintptr_t = unsigned;
+#else
+using int64_t = __INT64_TYPE__;
+using uint64_t = __UINT64_TYPE__;
+using intptr_t = __INTPTR_TYPE__;
+using uintptr_t = __UINTPTR_TYPE__;
+#endif
+}

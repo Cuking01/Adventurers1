@@ -1,0 +1,110 @@
+#pragma once
+#include <cstddef>
+
+namespace std {
+// Select the first argument on ties. As in C++, these return references
+// to their arguments and do not extend the lifetime of temporaries.
+template<class T>
+constexpr const T& min(const T& a, const T& b) {
+    if (b < a) return b;
+    return a;
+}
+
+template<class T, class Less>
+constexpr const T& min(const T& a, const T& b, Less less) {
+    if (less(b, a)) return b;
+    return a;
+}
+
+template<class T>
+constexpr const T& max(const T& a, const T& b) {
+    if (a < b) return b;
+    return a;
+}
+
+template<class T, class Less>
+constexpr const T& max(const T& a, const T& b, Less less) {
+    if (less(a, b)) return b;
+    return a;
+}
+
+template<class T>
+constexpr const T& clamp(const T& value, const T& low, const T& high) {
+    if (value < low) return low;
+    if (high < value) return high;
+    return value;
+}
+
+template<class T, class Less>
+constexpr const T& clamp(const T& value, const T& low, const T& high, Less less) {
+    if (less(value, low)) return low;
+    if (less(high, value)) return high;
+    return value;
+}
+
+template<class It, class T>
+constexpr It find(It first, It last, const T& value) {
+    for (; first != last; ++first)
+        if (*first == value) return first;
+    return last;
+}
+
+template<class It, class Predicate>
+constexpr It find_if(It first, It last, Predicate matches) {
+    for (; first != last; ++first)
+        if (matches(*first)) return first;
+    return last;
+}
+
+template<class It, class T>
+constexpr ptrdiff_t count(It first, It last, const T& value) {
+    ptrdiff_t n = 0;
+    for (; first != last; ++first)
+        if (*first == value) ++n;
+    return n;
+}
+
+template<class It, class Predicate>
+constexpr ptrdiff_t count_if(It first, It last, Predicate matches) {
+    ptrdiff_t n = 0;
+    for (; first != last; ++first)
+        if (matches(*first)) ++n;
+    return n;
+}
+
+template<class It>
+constexpr It min_element(It first, It last) {
+    if (first == last) return last;
+    It best = first;
+    while (++first != last)
+        if (*first < *best) best = first;
+    return best;
+}
+
+template<class It, class Less>
+constexpr It min_element(It first, It last, Less less) {
+    if (first == last) return last;
+    It best = first;
+    while (++first != last)
+        if (less(*first, *best)) best = first;
+    return best;
+}
+
+template<class It>
+constexpr It max_element(It first, It last) {
+    if (first == last) return last;
+    It best = first;
+    while (++first != last)
+        if (*best < *first) best = first;
+    return best;
+}
+
+template<class It, class Less>
+constexpr It max_element(It first, It last, Less less) {
+    if (first == last) return last;
+    It best = first;
+    while (++first != last)
+        if (less(*best, *first)) best = first;
+    return best;
+}
+}

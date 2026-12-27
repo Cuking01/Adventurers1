@@ -1,5 +1,5 @@
-#include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "advcc/analysis.hpp"
 
 #include <stdexcept>
 
@@ -10,13 +10,22 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
     verify(m);
     std::vector<PassReport> reports;
     if (!level) return reports;
-    for (auto& f : m.functions) {
-        const auto before = size(f);
-        if (promote(f)) reports.push_back({f.name, "promote", before, size(f)});
+    auto cleanup = [&] {
+        for (auto& f : m.functions) {
+            const auto before = size(f);
+            if (promote(f)) reports.push_back({f.name, "promote", before, size(f)});
+        }
+        verify(m);
+        simplify(m, reports);
+        verify(m);
+    };
+    cleanup();
+    if (level > 1) {
+        const auto count = reports.size();
+        inlineCalls(m, reports);
+        verify(m);
+        if (reports.size() != count) cleanup();
     }
-    verify(m);
-    simplify(m, reports);
-    verify(m);
     return reports;
 }
 } // namespace advcc::ir

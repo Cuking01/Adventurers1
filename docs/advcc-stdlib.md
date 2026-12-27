@@ -1,0 +1,36 @@
+# advcc 脚本库
+
+头文件位于 compiler/stdlib。它们面向以 64 位单元寻址的脚本，独立于游戏 SDK。文件中只有源码，功能可用性取决于当前前端和宿主。下表记录实现范围，不能直接当作特性通过清单。包含解析器需要将此目录加入尖括号头文件的搜索范围。
+
+## 头文件
+
+| 头 | 接口 | 边界 |
+|---|---|---|
+| cstddef | size_t、ptrdiff_t | 计量脚本单元数和元素距离 |
+| cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
+| array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |
+| utility | pair、make_pair、swap | 复制值，暂不支持仅可移动类型和完美转发 |
+| algorithm | min、max、clamp、min_element、max_element、find、find_if、count、count_if | 最值及截断操作可接收比较器。不提供 initializer_list 重载 |
+| cmath | sqrt、fabs、isnan、isinf、isfinite | binary64。要求编译器提供同名的 `__adv_` 内建函数 |
+| bit | has_single_bit、popcount、bit_width、countl_zero、countr_zero、rotl、rotr | C++20 选取项，固定以 64 位无符号字为输入。循环按普通脚本指令计费 |
+
+算法使用左闭右开区间。空区间或未找到元素时返回尾迭代器。多个元素并列最优时保留最先出现者，适合用站位顺序裁定平分。min、max 和 clamp 返回输入引用，参数含临时值时应立即复制结果。传给 clamp 的上下界必须按比较器顺序排列。
+
+```cpp
+#include <algorithm>
+#include <array>
+
+int main() {
+    std::array<int, 4> hp{71, 14, 14, 65};
+    auto target = std::min_element(hp.begin(), hp.end());
+    return static_cast<int>(target - hp.begin());
+}
+```
+
+这里返回 1，两个血量相同的目标选中前一个。
+
+## 验证与移植
+
+compiler/tests/corpus/stdlib 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
+
+原生对照时，cstddef 和 cstdint 使用编译器给出的本机类型，cmath 使用本机内建操作。脚本端预定义 `__ADVCC__`，切换到单元模型和 VM 内建操作。测试不依赖主机 int 与 VM int 等宽。位操作的原生对照显式传入 std::uint64_t，避免标准库按较窄整数的位数计算。最终仍需用 advcc 实际编译执行，核对每个优化级别的结果。

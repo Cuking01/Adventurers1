@@ -16,7 +16,7 @@ function(advcc_target target)
 endfunction()
 
 add_library(advcc_ir STATIC src/ir.cpp src/dump.cpp src/backend.cpp src/promote.cpp
-    src/optimize.cpp src/simplify.cpp src/image.cpp)
+    src/optimize.cpp src/simplify.cpp src/inline.cpp src/image.cpp)
 target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
@@ -30,6 +30,17 @@ add_library(advcc_cpp STATIC
     src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
 target_link_libraries(advcc_cpp PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_cpp)
+
+add_library(advcc_runtime STATIC src/runtime.cpp)
+target_link_libraries(advcc_runtime PUBLIC advcc_ir)
+advcc_target(advcc_runtime)
+
+add_executable(advcc src/main.cpp)
+target_link_libraries(advcc PRIVATE advcc_cpp advcc_runtime)
+target_compile_definitions(advcc PRIVATE ADVCC_STDLIB="${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
+advcc_target(advcc)
+install(TARGETS advcc RUNTIME DESTINATION bin)
+install(DIRECTORY stdlib/ DESTINATION share/advcc/include)
 
 if(BUILD_TESTING)
     function(advcc_test name library)
@@ -47,4 +58,19 @@ if(BUILD_TESTING)
     advcc_test(image advcc_ir)
     advcc_test(backend advcc_ir)
     advcc_test(promote advcc_ir)
+    advcc_test(inline advcc_ir)
+    advcc_test(runtime advcc_runtime)
+    if(NOT CMAKE_CROSSCOMPILING)
+        find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+                add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
+                    --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"
+                    --suite basic --suite numeric --suite chibicc --suite data --suite preprocessor)
+            endif()
+        endif()
+    endif()
 endif()

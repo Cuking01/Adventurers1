@@ -1,0 +1,19 @@
+#pragma once
+
+namespace std {
+// The script branch uses VM operations only. Keep host builtins behind
+// the alternate branch so the same headers can be exercised natively.
+#ifdef __ADVCC__
+inline double sqrt(double x) { return __adv_sqrt(x); }
+inline double fabs(double x) { return __adv_fabs(x); }
+inline bool isnan(double x) { return __adv_isnan(x); }
+inline bool isinf(double x) { return __adv_isinf(x); }
+inline bool isfinite(double x) { return __adv_isfinite(x); }
+#else
+inline double sqrt(double x) { return __builtin_sqrt(x); }
+inline double fabs(double x) { return __builtin_fabs(x); }
+inline bool isnan(double x) { return __builtin_isnan(x); }
+inline bool isinf(double x) { return __builtin_isinf(x); }
+inline bool isfinite(double x) { return __builtin_isfinite(x); }
+#endif
+}
