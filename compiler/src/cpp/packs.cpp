@@ -33,7 +33,13 @@ bool Parser::hasPacks() const {
 
 bool Parser::templateOpen(Tokens sequence, std::size_t i) const {
     if (!i || sequence[i - 1].kind != TokenKind::identifier) return false;
-    auto name = templateName(sequence[i - 1].text);
+    // A template pack has no single primary until expansion chooses an
+    // element. Its inner commas still belong to the template-id.
+    auto& head = sequence[i - 1].text;
+    if (pack(head) &&
+        std::ranges::any_of(names, [&](const auto& s) { return s.templateHeads.contains(head); }))
+        return true;
+    auto name = templateName(head);
     return unit.classTemplates.contains(name) || unit.functionTemplates.contains(name) ||
            unit.variableTemplates.contains(name) ||
            (i >= 2 && (sequence[i - 2].text == "::" || sequence[i - 2].text == "template"));

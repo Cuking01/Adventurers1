@@ -24,7 +24,11 @@ class InterfaceType {
         if (!first) return; // e.g. a pointer to the enclosing record
         key += "{" + (r.primary.empty() ? type->name : r.primary) + "<";
         for (const auto& arg : r.arguments) {
-            append(arg.type);
+            if (arg.primary) {
+                if (arg.primary->owner) fail(site, "module interface cannot name a nested template argument");
+                key += "template(" + arg.primary->name.text + ")";
+            } else
+                append(arg.type);
             if (arg.value) key += "=" + std::to_string(*arg.value);
             key += ",";
         }

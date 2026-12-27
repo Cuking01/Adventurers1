@@ -76,6 +76,17 @@ void interfaces() {
     mismatch("int f(int& p){return p;}", "extern int g(int*);");
     mismatch("struct Bid{int score,slot;}; Bid f;", "struct Bid{int slot,score;}; extern Bid g;");
     mismatch("int f[2][3];", "extern int g[3][2];");
+    // Neither the template argument nor its instance ordering is a VM
+    // value. Preserve the qualified template identity in the module key.
+    const std::string header = R"(
+        template<class> struct A;
+        template<class> struct B;
+        template<template<class> class C> struct State { int score; };
+    )";
+    mismatch(header + "State<A> f;", header + "extern State<B> g;");
+    auto a = object(header + "State<B> before; State<A> score;", {"score"});
+    auto b = object(header + "State<A> score;", {"score"});
+    CHECK(a.symbols.front().type == b.symbols.front().type);
     mismatch("struct Bid{int score,slot;}; int Bid::*f;", "struct Bid{int slot,score;}; extern int Bid::*g;");
     mismatch("struct Bid{int score;}; int Bid::*f;", "struct Bid{int score;}; extern const int Bid::*g;");
 }

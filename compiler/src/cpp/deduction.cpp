@@ -35,16 +35,16 @@ struct Deduction {
             auto index = slot(i);
             if (index >= bindings.size()) return false;
             if (index < explicitCount) return true; // allow ordinary conversions after explicit substitution
-            if (bool(param.valueType) != value.value.has_value()) return false;
+            if (!param.accepts(value)) return false;
             if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
-            if (bindings[index].type) return bindings[index] == value;
+            if (bindings[index].bound()) return bindings[index] == value;
             bindings[index] = value;
             return true;
         }
         return true; // a concrete type is checked later by normal overload resolution
     }
 
-    // Deduce through a direct alias of a class specialization. Replace
+    // Deduce through a direct alias or a class specialization. Replace
     // the alias formals by the patterns from the caller, not by concrete
     // types, so reordered arguments and trailing packs keep their identity.
     bool throughAlias(const std::string& name, const std::vector<Tokens>& nested, Ty actual) {
@@ -58,16 +58,35 @@ struct Deduction {
         // formals have supplied the bindings.
         if (tokens.front().text == "typename" || (tokens.size() == 2 && tokens.front().text == "void"))
             return true;
-        if (actual->tag != Tag::Record) return false;
-        if (tokens.size() < 4 || tokens[1].text != "<" || nested.size() < alias.fixed() ||
-            (!alias.variadic() && nested.size() != alias.fixed()))
+        if (nested.size() < alias.fixed() || (!alias.variadic() && nested.size() != alias.fixed()))
             return false;
+        // A supplied alias can erase the class-id entirely (Identity<T>
+        // and Pointer<T>). Keep deduction for the ordinary pointer form.
+        if (alias.fixed() == 1 && !alias.variadic() && !nested.front().empty()) {
+            const auto& source = alias.parameters.front().name.text;
+            std::size_t id = tokens.front().text == "const";
+            if (id + 1 < tokens.size() && tokens[id].text == source &&
+                std::all_of(tokens.begin() + id + 1, tokens.end() - 1,
+                            [](const auto& t) { return t.text == "*" || t.text == "const"; })) {
+                std::vector<Token> expanded(tokens.begin(), tokens.begin() + id);
+                expanded.insert(expanded.end(), nested.front().begin(), nested.front().end());
+                expanded.insert(expanded.end(), tokens.begin() + id + 1, tokens.end() - 1);
+                return match(expanded, actual, false, false);
+            }
+        }
+        if (actual->tag != Tag::Record) return false;
         auto primary = tokens.front();
+        std::size_t start = 1;
+        while (start + 1 < tokens.size() && tokens[start].text == "::") {
+            primary.text += "::" + tokens[start + 1].text;
+            start += 2;
+        }
+        if (start + 2 >= tokens.size() || tokens[start].text != "<") return false;
         if (unit.classTemplates.contains(alias.space + primary.text))
             primary.text = alias.space + primary.text;
         if (primary.text != unit.declaration(actual).primary) return false;
         std::vector<Token> pattern{primary};
-        for (std::size_t i = 1; i + 1 < tokens.size(); ++i) {
+        for (std::size_t i = start; i + 1 < tokens.size(); ++i) {
             const auto& token = tokens[i];
             auto param = std::ranges::find_if(alias.parameters,
                                               [&](const auto& p) { return p.name.text == token.text; });
@@ -208,10 +227,35 @@ struct Deduction {
             if (forwarding && place && !cv && !pointer && !decl.implicitGuide) actual = t.reference(actual);
             return bind(head, {actual});
         }
+        // In C<T>, C can be a parameter of this function or one already
+        // bound by an enclosing class. Deduce the primary independently
+        // from the arguments, preserving the identity of explicitly
+        // supplied alias templates.
+        auto param = std::ranges::find_if(decl.parameters,
+                                          [&](const auto& p) { return p.head && p.name.text == head; });
+        if (param != decl.parameters.end()) {
+            auto index = slot(std::size_t(param - decl.parameters.begin()));
+            if (index < explicitCount && bindings[index].primary)
+                head = bindings[index].primary->name.text;
+            else {
+                if (actual->tag != Tag::Record) return false;
+                auto source = unit.classTemplates.find(unit.declaration(actual).primary);
+                if (source == unit.classTemplates.end() || !bind(head, {nullptr, {}, &source->second}))
+                    return false;
+                head = source->first;
+            }
+        } else {
+            for (auto scope = decl.context.rbegin(); scope != decl.context.rend(); ++scope)
+                if (scope->templateHeads.contains(head)) {
+                    head = scope->imports.at(head);
+                    break;
+                }
+        }
         if (actual->tag != Tag::Record) return throughAlias(head, nested, actual);
         auto& rec = unit.declaration(actual);
         if (rec.primary != head && rec.primary != decl.space + head)
             return throughAlias(head, nested, actual);
+        if (nested.size() == 1 && nested.front().empty()) return true;
         bool tail = !nested.back().empty() && nested.back().back().text == "...";
         auto fixed = nested.size() - tail;
         if (fixed > rec.arguments.size()) return false;
@@ -224,7 +268,7 @@ struct Deduction {
                 args = args.first(args.size() - 1);
             }
             if (args.empty()) return false;
-            if (rec.arguments[i].value) {
+            if (rec.arguments[i].value || rec.arguments[i].primary) {
                 if (!bind(args[0].text, rec.arguments[i])) return false;
             } else if (!match(args, rec.arguments[i].type, false, false))
                 return false;
@@ -249,12 +293,13 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
         if (i >= fixed) deduce.packIndex = i - fixed;
         auto& arg = args.arguments[i];
         auto& formal = pattern.formals[std::min(i, fixed)];
-        if (arg.value) {
+        if (arg.value || arg.primary) {
             if (formal.size() == 1 && !deduce.bind(formal[0].text, arg)) return std::nullopt;
         } else if (!deduce.match(formal, arg.type, false, false))
             return std::nullopt;
     }
-    if (std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.type; })) return std::nullopt;
+    if (std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.bound(); }))
+        return std::nullopt;
     Instance bindings{std::move(deduce.bindings), args.name + "$partial"};
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
         auto tokens = pattern.formals[std::min(i, fixed)];
@@ -302,13 +347,13 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
         return std::nullopt;
     bool ok = true;
     for (std::size_t i = 0; i < arguments.size(); ++i)
-        ok &= bool(pattern.parameter(i).valueType) == arguments[i].value.has_value();
+        ok &= pattern.parameter(i).accepts(arguments[i]);
     for (std::size_t i = 0; ok && i < actual.size(); ++i) {
         if (i >= fixed) deduce.packIndex = i - fixed;
         ok = deduce.match(pattern.formals[std::min(i, fixed)], actual[i].first, actual[i].second);
     }
     for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
-        ok = deduce.bindings[i].type || !pattern.parameter(i).fallback.empty();
+        ok = deduce.bindings[i].bound() || !pattern.parameter(i).fallback.empty();
     if (!ok) return std::nullopt;
     return std::move(deduce.bindings);
 }

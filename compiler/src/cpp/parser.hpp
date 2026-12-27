@@ -77,8 +77,10 @@ class Parser {
                              bool abbreviated = false);
     bool memberArguments();
     void closeAngle();
-    std::vector<TemplateArgument> templateArguments();
-    TemplateArgument templateArgument();
+    std::vector<TemplateArgument> templateArguments(const Pattern* expected = nullptr);
+    TemplateArgument templateArgument(bool expectsTemplate = false);
+    const Pattern* templateReference(bool expectsTemplate);
+    std::vector<TemplateArgument> boundArguments(const Token& name, std::vector<TemplateArgument> args);
     void bindParameters(const Pattern& decl, const Instance& args);
     Packs pendingPacks; // named parameters become visible in the function scope
     enum class PackUse { argument, templateArgument, parameter, capture, base };

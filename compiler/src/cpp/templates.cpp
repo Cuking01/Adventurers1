@@ -26,7 +26,9 @@ void appendPattern(std::vector<Token>& pattern, Token token) {
 TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param,
                                     std::span<const TemplateArgument> previous, TemplateArgument arg) {
     auto type = param.valueType;
-    if (bool(type) != arg.value.has_value()) fail(param.name, "wrong template argument kind");
+    if (!param.accepts(arg))
+        fail(param.name,
+             param.head ? "incompatible template template argument" : "wrong template argument kind");
     if (!type) return arg;
     if (param.typeParameter) {
         type = previous[*param.typeParameter].type;
@@ -49,7 +51,8 @@ void Parser::closeAngle() {
         expect(">");
 }
 
-TemplateArgument Parser::templateArgument() {
+TemplateArgument Parser::templateArgument(bool expectsTemplate) {
+    if (auto decl = templateReference(expectsTemplate)) return {nullptr, {}, decl};
     if (startsType()) return {typeId()};
     auto save = std::exchange(angle, true);
     auto operand = expr(2);
@@ -62,14 +65,18 @@ TemplateArgument Parser::templateArgument() {
     return {value.type, value.bits};
 }
 
-std::vector<TemplateArgument> Parser::templateArguments() {
+std::vector<TemplateArgument> Parser::templateArguments(const Pattern* expected) {
+    Depth guard(*this);
     expect("<");
     std::vector<TemplateArgument> args;
     if (!at(">") && !at(">>")) {
+        auto append = [&](Parser& item) {
+            bool wantsTemplate = expected && (args.size() < expected->fixed() || expected->variadic()) &&
+                                 expected->parameter(args.size()).head;
+            args.push_back(item.templateArgument(wantsTemplate));
+        };
         do {
-            if (!expand(PackUse::templateArgument,
-                        [&](Parser& item) { args.push_back(item.templateArgument()); }))
-                args.push_back(templateArgument());
+            if (!expand(PackUse::templateArgument, append)) append(*this);
         } while (eat(","));
     }
     closeAngle();
@@ -162,73 +169,6 @@ bool Parser::abbreviatedTemplate() const {
     return false;
 }
 
-void Parser::templateHead(Pattern& decl) {
-    auto start = peek();
-    do {
-        Ty type = nullptr;
-        std::optional<std::size_t> dependent;
-        auto deferred = dependentValueType(decl);
-        if (!deferred.empty())
-            type = types.deduced;
-        else if (!eat("class") && !eat("typename")) {
-            for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
-                const auto& prior = decl.parameters[i];
-                if (!prior.valueType && at(prior.name.text)) {
-                    dependent = i;
-                    take();
-                    break;
-                }
-            }
-            type = dependent ? types.deduced : specifier();
-            if (memberPointerStart()) {
-                auto owner = specifier();
-                if (owner->tag != Tag::Record || type == types.unit)
-                    fail(start, "invalid member pointer type");
-                expect("::");
-                expect("*");
-                type = types.memberPointer(owner, type);
-            }
-            if (!type->integral() && !type->memberPointer() && !type->functionPointer() &&
-                type->tag != Tag::Auto && type->tag != Tag::Enum)
-                fail(start, "expected an integral, function pointer or member pointer template parameter");
-        }
-        if (decl.variadic()) fail(peek(), "template parameter pack must be last");
-        bool pack = eat("...");
-        auto param = peek();
-        if (at(",") || at(">") || at(">>") || at("=")) {
-            param.kind = TokenKind::identifier;
-            param.text = "$unnamed" + std::to_string(unit.uniqueName++);
-        } else
-            param = identifier();
-        if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
-            fail(param, "duplicate template parameter");
-        auto& slot = decl.parameters.emplace_back(param, type);
-        slot.pack = pack;
-        slot.typeParameter = dependent;
-        slot.dependentType = std::move(deferred);
-        if (eat("=")) {
-            if (pack) fail(param, "a parameter pack cannot have a default");
-            int nesting = 0;
-            while (nesting || (!at(",") && !at(">") && !at(">>"))) {
-                if (at(">>") && nesting == 1) {
-                    auto token = peek();
-                    token.text = ">";
-                    slot.fallback.push_back(token);
-                    closeAngle();
-                    --nesting;
-                    break;
-                }
-                if (at("<") || at("(")) ++nesting;
-                if (at(">") || at(")")) --nesting;
-                if (at(">>")) nesting -= 2;
-                if (nesting < 0) fail(peek(), "unbalanced template default");
-                slot.fallback.push_back(take());
-            }
-            slot.fallback.push_back(eof(param));
-        }
-    } while (eat(","));
-}
-
 void Parser::templateFormals(Pattern& decl) {
     expect("(");
     if (!eat(")")) {
@@ -270,151 +210,6 @@ void Parser::templateFormals(Pattern& decl) {
         } while (eat(","));
         expect(")");
     }
-}
-
-namespace {
-// Parameters in a redeclaration need not have the same spelling. Map
-// references by slot before comparing partial patterns or inheriting defaults.
-std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const Pattern& to) {
-    bool qualified = false;
-    for (auto& token : tokens) {
-        if (!qualified && token.kind == TokenKind::identifier) {
-            for (std::size_t i = 0; i < from.parameters.size(); ++i) {
-                if (token.text != from.parameters[i].name.text) continue;
-                token.text = to.parameters[i].name.text;
-                break;
-            }
-        }
-        qualified = token.text == "::";
-    }
-    return tokens;
-}
-
-bool sameHead(const Pattern& a, const Pattern& b) {
-    if (a.parameters.size() != b.parameters.size() || a.parameterPack != b.parameterPack ||
-        a.formals.size() != b.formals.size())
-        return false;
-    auto equal = [&](const auto& x, const auto& y) {
-        return std::ranges::equal(rename(x, a, b), y, {}, &Token::text, &Token::text);
-    };
-    for (std::size_t i = 0; i < a.parameters.size(); ++i) {
-        auto& x = a.parameters[i];
-        auto& y = b.parameters[i];
-        if (x.valueType != y.valueType || x.typeParameter != y.typeParameter || x.pack != y.pack ||
-            !equal(x.dependentType, y.dependentType))
-            return false;
-    }
-    for (std::size_t i = 0; i < a.formals.size(); ++i)
-        if (!equal(a.formals[i], b.formals[i])) return false;
-    return true;
-}
-
-void mergeDefaults(Pattern& to, const Pattern* from) {
-    bool hasDefault = false;
-    for (std::size_t i = 0; i < to.parameters.size(); ++i) {
-        auto& param = to.parameters[i];
-        if (from && !from->parameters[i].fallback.empty()) {
-            if (!param.fallback.empty()) fail(param.name, "duplicate template parameter default");
-            param.fallback = rename(from->parameters[i].fallback, *from, to);
-        }
-        if (!param.fallback.empty())
-            hasDefault = true;
-        else if (hasDefault && !param.pack)
-            fail(param.name, "missing template parameter default");
-    }
-}
-} // namespace
-
-void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
-                           std::vector<TemplateArgument> arguments) {
-    auto key = decl.name.text;
-    auto found = unit.classTemplates.find(key);
-    if (!explicitSpecialization && decl.formals.empty()) {
-        if (found == unit.classTemplates.end()) {
-            if (unit.aliases.contains(key)) fail(start, "conflicting class template declaration");
-            mergeDefaults(decl, nullptr);
-            unit.classTemplates.emplace(key, std::move(decl));
-            return;
-        }
-        auto& primary = found->second;
-        if (!primary.record || !sameHead(primary, decl))
-            fail(start, "conflicting class template declaration");
-        if (primary.access != decl.access) fail(start, "class template redeclared with different access");
-        if (decl.tokens.empty()) {
-            mergeDefaults(primary, &decl);
-            return;
-        }
-        if (!primary.tokens.empty()) fail(start, "redefinition of class template");
-        mergeDefaults(decl, &primary);
-        // Keep the original map node, cached type identities and specializations.
-        primary.context = std::move(decl.context);
-        primary.parameters = std::move(decl.parameters);
-        primary.tokens = std::move(decl.tokens);
-        return;
-    }
-    if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
-    auto& primary = found->second;
-    if (primary.alias) fail(start, "cannot specialize an alias template");
-    if (primary.owner != decl.owner)
-        fail(start, "specialization of a nested class template is not supported");
-    decl.space = primary.space;
-    if (!explicitSpecialization) {
-        if (decl.formals.size() < primary.fixed() ||
-            (!primary.variadic() && (decl.parameterPack || decl.formals.size() != primary.fixed())))
-            fail(start, "wrong number of partial specialization arguments");
-        bool primaryPattern = decl.parameters.size() == primary.parameters.size() &&
-                              decl.formals.size() == primary.parameters.size() &&
-                              decl.parameterPack == primary.variadic();
-        for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
-            const auto& param = decl.parameters[i];
-            if (!param.fallback.empty()) fail(param.name, "default argument in partial specialization");
-            if (std::ranges::none_of(decl.formals, [&](const auto& arg) {
-                    return std::ranges::find(arg, param.name.text, &Token::text) != arg.end();
-                }))
-                fail(param.name, "unused partial specialization parameter");
-            primaryPattern = primaryPattern && decl.formals[i].size() == 1 &&
-                             decl.formals[i].front().text == param.name.text &&
-                             param.valueType == primary.parameters[i].valueType;
-        }
-        if (primaryPattern) fail(start, "partial specialization matches the primary template");
-        for (auto& prior : primary.partials) {
-            if (!sameHead(prior, decl)) continue;
-            if (decl.tokens.empty()) return;
-            if (!prior.tokens.empty()) fail(start, "duplicate partial specialization");
-            prior = std::move(decl);
-            return;
-        }
-        for (auto& prior : primary.instances) {
-            if (unit.declaration(prior.type).pending) continue;
-            if (std::ranges::any_of(primary.specializations,
-                                    [&](const auto& s) { return s.arguments == prior.arguments; }))
-                continue;
-            if (partialMatch(unit, decl, prior)) fail(start, "specialization after instantiation");
-        }
-        primary.partials.push_back(std::move(decl));
-        return;
-    }
-    if ((!primary.variadic() && arguments.size() > primary.fixed()) ||
-        (primary.variadic() && arguments.size() > primary.fixed() + 256))
-        fail(start, "wrong number of specialization arguments");
-    auto keyArguments = bindings(unit, primary, arguments).arguments;
-    for (auto& prior : primary.specializations) {
-        if (prior.arguments != keyArguments) continue;
-        if (decl.tokens.empty()) return;
-        if (!prior.definition.empty()) fail(start, "duplicate explicit specialization");
-        prior.definition = std::move(decl.tokens);
-        prior.context = std::move(decl.context);
-        instantiate(unit, primary, std::move(keyArguments));
-        return;
-    }
-    for (auto& prior : primary.instances)
-        if (prior.arguments == keyArguments && !unit.declaration(prior.type).pending)
-            fail(start, "specialization after instantiation");
-    // A full specialization is a concrete class definition. Validate its
-    // body here even when the class is never used.
-    const bool defined = !decl.tokens.empty();
-    primary.specializations.push_back({keyArguments, std::move(decl.tokens), std::move(decl.context)});
-    if (defined) instantiate(unit, primary, std::move(keyArguments));
 }
 
 // Store the definition, including the lexical context, and parse a typed body
@@ -702,6 +497,7 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
         auto& last = decl.parameters.back();
         scope.packs.try_emplace(last.name.text);
         if (!last.valueType) scope.typePack = last.name.text;
+        if (last.head) scope.templateHeads[last.name.text] = last.head;
     }
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
         const auto& param = decl.parameter(i);
@@ -711,7 +507,10 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
             name = "$pack" + std::to_string(unit.uniqueName++);
             scope.packs.at(param.name.text).push_back(name);
         }
-        if (arg.value) {
+        if (arg.primary) {
+            scope.imports[name] = arg.primary->name.text;
+            scope.templateHeads[name] = param.head;
+        } else if (arg.value) {
             auto key = args.name + "::" + name;
             unit.constants[key] = {arg.type, *arg.value};
             scope.imports[name] = key;
@@ -727,14 +526,14 @@ Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<Tem
     for (std::size_t i = 0; i < slots; ++i) {
         auto& param = decl.parameter(i);
         TemplateArgument arg;
-        if (i < arguments.size() && arguments[i].type) {
+        if (i < arguments.size() && arguments[i].bound()) {
             arg = arguments[i];
         } else {
             if (param.fallback.empty()) fail(param.name, "missing template argument");
             Parser defaults(unit, param.fallback);
             defaults.substituting = substituting;
             defaults.bindParameters(decl, item);
-            arg = defaults.templateArgument();
+            arg = defaults.templateArgument(bool(param.head));
             if (!defaults.end()) fail(defaults.peek(), "unexpected template default suffix");
         }
         if (param.dependentType.empty()) {
@@ -938,8 +737,9 @@ Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(templateName(name.text));
     if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
         fail(name, "inaccessible member type template");
-    auto args = templateArguments();
+    auto args = templateArguments(&decl);
     if (discarded) return types.integer;
+    args = boundArguments(name, std::move(args));
     if (pendingTypes(args)) {
         auto id = unit.make(Form::name, decl.name);
         id->pendingTemplate = &decl;

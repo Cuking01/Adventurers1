@@ -5,6 +5,7 @@
 #include <compare>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -160,6 +161,8 @@ enum class Form {
 struct TemplateArgument {
     Ty type = nullptr;
     std::optional<Word> value{};
+    const Pattern* primary{}; // a class or alias template, not a specialization
+    bool bound() const { return type || primary; }
     bool operator==(const TemplateArgument&) const = default;
 };
 
@@ -368,6 +371,8 @@ struct Literal {
 // Bound packs name the individual, ordinary declarations created for one
 // specialization. An empty vector still denotes a valid pack.
 using Packs = std::map<std::string, std::vector<std::string>, std::less<>>;
+struct TemplateParameter;
+using TemplateHead = std::shared_ptr<const std::vector<TemplateParameter>>;
 struct Names {
     Ty owner{};
     std::unordered_map<std::string, Ty> aliases;
@@ -379,15 +384,20 @@ struct Names {
     bool closureBoundary = false;
     Packs packs;
     std::string typePack;
+    // A template-template argument exposes the formal's defaults and arity.
+    std::unordered_map<std::string, TemplateHead> templateHeads{};
 };
 
 struct TemplateParameter {
     Token name;
-    Ty valueType{}; // null for a type parameter
+    Ty valueType{}; // only non-type parameters have a value type
     std::vector<Token> fallback{};
     bool pack = false;
     std::optional<std::size_t> typeParameter{}; // T in template<class T, T N>
     std::vector<Token> dependentType{};         // e.g. enable_if_t<test<T>, int>
+    TemplateHead head{};                        // non-null for a template-template parameter
+    bool accepts(const TemplateArgument& arg) const;
+    bool sameKind(const TemplateParameter& other) const;
 };
 struct Instance {
     std::vector<TemplateArgument> arguments;

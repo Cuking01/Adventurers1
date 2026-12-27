@@ -71,6 +71,7 @@ add_library(advcc_cpp STATIC
     src/cpp/range.cpp
     src/cpp/statements.cpp
     src/cpp/storage.cpp
+    src/cpp/template_head.cpp
     src/cpp/template_order.cpp
     src/cpp/templates.cpp
     src/cpp/types.cpp

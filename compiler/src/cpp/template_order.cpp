@@ -53,7 +53,12 @@ class Reader {
             break;
         }
         if (eat("<")) {
-            if (result.parameter) return {};
+            // C<T> is more specialized than a plain type parameter, while
+            // Box<T> fixes the template name and is more specialized still.
+            // Match the template and its arguments as distinct children.
+            Shape application{"<>"};
+            application.children.push_back(std::move(result));
+            result = std::move(application);
             if (!eat(">")) {
                 do {
                     auto nested = shape(depth + 1);
@@ -197,9 +202,7 @@ bool sameTemplateParameters(const Pattern& a, const Pattern& b) {
     for (std::size_t i = 0; i < a.parameters.size(); ++i) {
         auto& x = a.parameters[i];
         auto& y = b.parameters[i];
-        if (x.valueType != y.valueType || x.typeParameter != y.typeParameter || x.pack != y.pack ||
-            !x.dependentType.empty() || !y.dependentType.empty())
-            return false;
+        if (!x.sameKind(y) || !x.dependentType.empty() || !y.dependentType.empty()) return false;
     }
     for (std::size_t i = 0; i < a.formals.size(); ++i) {
         auto x = Reader(a, 0, true).formal(a.formals[i], true);

@@ -371,6 +371,47 @@ constexpr Invalid cases[] = {
     {"int main(){switch(1){case 0: int x=1;\ndefault: break;}}", "crosses", 2},
     {"int main(){switch(1){case 1: break; case 1: break;}}", "duplicate case"},
     {"struct A; struct B : A {}; int main(){}", "incomplete base"},
+    {"template<template<class>class C>struct W{}; W<int> w; int main(){}",
+     "incompatible template template argument"},
+    {"template<class T,class U>struct P{}; template<template<class>class C>struct W{}; W<P> x; int main(){}",
+     "incompatible template template argument"},
+    {"template<int>struct Id; template<template<class>class C>struct W{}; W<Id> x; int main(){}",
+     "incompatible template template argument"},
+    {"template<class>struct Id; template<template<int>class C>struct W{}; W<Id> x; int main(){}",
+     "incompatible template template argument"},
+    {"template<class>struct Id; template<class T>struct W{}; W<Id> x; int main(){}",
+     "wrong template argument kind"},
+    {"template<template<>class C>struct W{}; int main(){}", "empty template parameter list"},
+    {"template<template<class> C>struct W{}; int main(){}", "expected class or typename"},
+    {"template<template<class>class C>struct W; template<class U>struct W{}; int main(){}",
+     "conflicting class template declaration"},
+    {"template<template<class>class C>struct W; template<template<int>class D>struct W{}; int main(){}",
+     "conflicting class template declaration"},
+    {"template<class T>struct Id{}; template<template<class>class C>struct W{C<> item;}; W<Id> x; int "
+     "main(){}",
+     "invalid arguments to template parameter"},
+    {"template<class T>struct Id{}; template<template<class>class C>struct W{C<int,int> item;}; W<Id> x; int "
+     "main(){}",
+     "invalid arguments to template parameter"},
+    {"template<class T>struct Id{}; template<template<class>class C>struct W{C<4> item;}; W<Id> x; int "
+     "main(){}",
+     "invalid arguments to template parameter"},
+    {"template<class T>struct A{}; template<class T>struct B{}; template<template<class>class C,class T>int "
+     "f(C<T>,C<T>){return 1;} int g(){return f(A<int>{}, B<int>{});} int main(){}",
+     "no matching function"},
+    {"template<class T>struct A{}; template<int N>struct B{}; template<template<class>class... Cs>struct "
+     "W{}; W<A,B> x; int main(){}",
+     "incompatible template template argument"},
+    {"template<class T>struct A{}; template<template<template<class>class>class C>struct W{}; W<A> x; int "
+     "main(){}",
+     "incompatible template template argument"},
+    {"struct A{private:template<class T>using Slot=T;}; template<template<class>class C>struct W{}; "
+     "W<A::Slot> x; int main(){}",
+     "inaccessible member type template"},
+    {"template<template<class,class...>class... Cs, class T>struct Bad{}; int main(){}",
+     "template parameter pack must be last"},
+    {"template<template<class=int,class>class C>struct Bad{}; int main(){}",
+     "missing template parameter default"},
     {"template<class T> struct S; int read(S<int>* p){return p->n;} "
      "template<class T> struct S{T n;}; int main(){}",
      "incomplete class template"},

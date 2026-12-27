@@ -24,8 +24,8 @@ Ty Generator::deduceList(E expr) {
 }
 
 void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
-    if (rec.arguments.size() != 1 || rec.arguments[0].value || rec.fields.size() != 2 ||
-        rec.fields[0].var.type != t.pointer(t.qualified(rec.arguments[0].type)) ||
+    if (rec.arguments.size() != 1 || !rec.arguments[0].type || rec.arguments[0].value ||
+        rec.fields.size() != 2 || rec.fields[0].var.type != t.pointer(t.qualified(rec.arguments[0].type)) ||
         rec.fields[1].var.type != t.natural || rec.size != 2)
         fail(at, "unexpected initializer_list representation");
     auto size = init ? init->args.size() : 0;

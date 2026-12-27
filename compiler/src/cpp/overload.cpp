@@ -399,8 +399,7 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
                     if (!pattern.variadic() && explicitArgs.size() > pattern.fixed()) continue;
                     bool available = true;
                     for (std::size_t i = 0; i < explicitArgs.size(); ++i)
-                        available &=
-                            bool(pattern.parameter(i).valueType) == explicitArgs[i].value.has_value();
+                        available &= pattern.parameter(i).accepts(explicitArgs[i]);
                     for (std::size_t i = explicitArgs.size(); i < pattern.fixed(); ++i)
                         available &= !pattern.parameters[i].fallback.empty();
                     if (!available) continue;

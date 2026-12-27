@@ -10,6 +10,12 @@ namespace advcc::cpp {
 std::set<std::string> Unit::associated(const std::string& name, std::vector<Ty> types) const {
     std::set<std::string> matches;
     std::set<Ty> visited;
+    auto addNamespace = [&](const std::string& type) {
+        if (auto pos = type.rfind("::"); pos != std::string::npos) {
+            auto full = type.substr(0, pos + 2) + name;
+            if (names.contains(full)) matches.insert(std::move(full));
+        }
+    };
     while (!types.empty()) {
         auto type = types.back();
         types.pop_back();
@@ -28,18 +34,22 @@ std::set<std::string> Unit::associated(const std::string& name, std::vector<Ty> 
             const auto& cls = record(type);
             for (auto b : cls.bases)
                 types.push_back(b.type);
-            for (auto arg : cls.arguments)
-                if (!arg.value) types.push_back(arg.type);
+            for (auto arg : cls.arguments) {
+                if (arg.primary) {
+                    if (arg.primary->owner)
+                        types.push_back(arg.primary->owner);
+                    else
+                        addNamespace(arg.primary->name.text);
+                } else if (!arg.value)
+                    types.push_back(arg.type);
+            }
             if (cls.enclosing) {
                 types.push_back(cls.enclosing);
                 continue;
             }
         } else if (type->tag != Tag::Enum)
             continue;
-        if (auto pos = type->name.rfind("::"); pos != std::string::npos) {
-            auto full = type->name.substr(0, pos + 2) + name;
-            if (names.contains(full)) matches.insert(std::move(full));
-        }
+        addNamespace(type->name);
     }
     return matches;
 }
