@@ -194,6 +194,8 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     auto arg = [&](int i) { return expr(e->args[i], frame, execute); };
     const auto& op = at.text;
     switch (e->form) {
+    case Form::lambda:
+        fail(at, "lambda in scalar constant expression");
     case Form::literal:
         return literal(t, at);
     case Form::name:

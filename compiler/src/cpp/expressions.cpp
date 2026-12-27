@@ -92,6 +92,7 @@ E Parser::prefix() {
 }
 
 E Parser::primary() {
+    if (at("[")) return lambda();
     if (eat("(")) {
         bool previous = std::exchange(angle, false);
         auto value = expr();

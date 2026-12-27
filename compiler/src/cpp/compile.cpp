@@ -51,6 +51,20 @@ void Translation::synchronize() {
     if (layoutDone.size() != unit.records.size()) dispatchTables();
 }
 
+void Translation::define(Callable target) {
+    auto& state = generation[target.id];
+    if (state == 2) return;
+    auto& syntax = *target.syntax;
+    if (state == 1) fail(syntax.name, "recursive use before deduction of return type");
+    if (++generationDepth > 64) fail(syntax.name, "excessive return type deduction depth");
+    state = 1;
+    Generator emitter(*this, syntax.name.text, syntax.type->sub);
+    auto body = emitter.body(syntax);
+    result.module.functions[target.id] = std::move(body);
+    state = 2;
+    --generationDepth;
+}
+
 void Translation::build() {
     auto& m = result.module;
     m.systems = options.systems;
@@ -70,13 +84,8 @@ void Translation::build() {
     setup.initializeGlobals();
     // Parsing a specialization may introduce new functions. IDs remain stable,
     // but references into the module and the work list do not survive growth.
-    for (std::size_t i = 0; i < work.size(); ++i) {
-        auto target = work[i];
-        auto& syntax = *target.syntax;
-        Generator emitter(*this, syntax.name.text, syntax.type->sub);
-        auto body = emitter.body(syntax);
-        m.functions[target.id] = std::move(body);
-    }
+    for (std::size_t i = 0; i < work.size(); ++i)
+        define(work[i]);
     result.passes = ir::optimize(m, options.optimization);
 }
 } // namespace advcc::cpp

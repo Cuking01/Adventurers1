@@ -43,7 +43,8 @@ void Translation::declare(Function& f) {
         break;
     }
     if (!symbol) symbol = &group.emplace_back(&f);
-    if (f.type->sub->tag == Tag::Auto) fail(f.name, "a deduced return type requires a trailing type");
+    if (f.type->sub->undeduced() && (!f.body || f.flags.virtual_))
+        fail(f.name, "return type deduction requires a nonvirtual definition");
     symbol->syntax = &f;
     for (Id i = 0; i < m.systems.size(); ++i) {
         if (m.systems[i].name != f.name.text) continue;
@@ -54,8 +55,9 @@ void Translation::declare(Function& f) {
     }
     if (!f.body) return;
     symbol->id = Id(m.functions.size());
-    auto& fn =
-        m.functions.emplace_back(f.name.text, f.type->sub->object() ? ir::Type::unit : wordType(f.type->sub));
+    auto& fn = m.functions.emplace_back(f.name.text, f.type->sub->object() || f.type->sub->undeduced()
+                                                         ? ir::Type::unit
+                                                         : wordType(f.type->sub));
     addParameters(fn, f.type);
     work.push_back(*symbol);
 }
@@ -93,6 +95,9 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args,
                 cost += 3;
             else if (from->numeric() && to->numeric())
                 cost += (from == t.boolean || from == t.character) && to == t.integer ? 2 : 3;
+            else if (to->pointer() && to->sub->tag == Tag::Function && from->tag == Tag::Record &&
+                     unit.record(from).lambda && unit.record(from).fields.empty())
+                cost += 2;
             else if (to->pointer() && from->pointer()) {
                 if (from->sub->readOnly && !to->sub->readOnly) ok = false;
                 if (t.plain(from->sub) == t.plain(to->sub))
@@ -188,6 +193,7 @@ Value Generator::direct(Token name, std::vector<Value> args, Value destination, 
 
 Value Generator::invokeSelected(Callable target, const Token& name, std::vector<Value> args,
                                 Value destination, bool dispatch) {
+    if (target.syntax->type->sub->undeduced()) tx.define(target);
     const auto& fun = *target.syntax;
     if (args.size() < fun.parameters.size()) {
         // Default arguments are evaluated at the call but looked up in the
@@ -284,6 +290,9 @@ Value Generator::call(E e, Value destination) {
         named = true;
     } else if (named && self.type && hasMethod(self.type, name.text)) {
         base = self;
+    } else if (named && self.type && unit.record(self.type).lambda) {
+        auto outer = captureThis(name);
+        if (outer.type && hasMethod(outer.type, name.text)) base = outer;
     } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
         name.text = active->owner->name + "::" + name.text;
     }
@@ -298,6 +307,8 @@ Value Generator::call(E e, Value destination) {
             base = {};
         } else
             fn = rvalue(callee);
+        if (fn.type->tag == Tag::Record && unit.record(fn.type).lambda)
+            return callClosure(fn, e, destination);
         if (fn.type->tag == Tag::Record && hasMethod(fn.type, "operator()")) {
             base = fn;
             name.text = "operator()";
@@ -334,7 +345,8 @@ Value Generator::call(E e, Value destination) {
     return direct(name, std::move(args), destination);
 }
 
-ir::Function Generator::body(const Function& fun) {
+ir::Function Generator::body(Function& fun) {
+    if (result->undeduced()) deducing = &fun;
     active = &fun;
     addParameters(f, fun.type);
     const auto params = f.blocks[0].parameters;
@@ -359,6 +371,7 @@ ir::Function Generator::body(const Function& fun) {
     if (fun.special == Special::destructor) installTables(self);
     for (auto statement : fun.body->body)
         emit(statement);
+    if (result->undeduced()) deduceResult(t.unit, fun.name);
     if (open()) {
         epilogue();
         if (result == t.unit)

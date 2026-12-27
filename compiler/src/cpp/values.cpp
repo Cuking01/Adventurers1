@@ -77,6 +77,8 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         return {to, op(code, to, {x.id})};
     }
     if (to->pointer()) {
+        if (x.type->tag == Tag::Record && unit.record(x.type).lambda && to->sub->tag == Tag::Function)
+            return closurePointer(x, to, at);
         if (x.type == t.null) return {to, x.id};
         if (x.type->pointer()) {
             bool related = t.plain(x.type->sub) == t.plain(to->sub) || t.plain(to->sub) == t.unit;
@@ -123,7 +125,11 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
 
 Value Generator::lookup(const Token& token) {
     const auto& name = token.text;
-    if (name == "this" && self.type) return {t.pointer(self.type), self.id};
+    if (name == "this" && self.type) {
+        auto object = captureThis(token);
+        if (!object.type) fail(token, "this was not captured");
+        return {t.pointer(object.type), object.id};
+    }
     if (!inDefaultMember)
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             auto it = i->find(name);
@@ -131,6 +137,11 @@ Value Generator::lookup(const Token& token) {
         }
     if (self.type) {
         if (auto member = field(self, token)) return *member;
+        if (unit.record(self.type).lambda) {
+            auto parent = captureThis(token);
+            if (parent.type)
+                if (auto member = field(parent, token)) return *member;
+        }
     }
     if (active && active->owner && tx.globals.contains(active->owner->name + "::" + name)) {
         Token qualified = token;
@@ -152,6 +163,7 @@ Value Generator::lookup(const Token& token) {
         const auto& decl = it->second.front();
         if (decl.system || decl.id == none)
             fail(token, "cannot take address of external function '" + name + "'");
+        if (decl.syntax->type->sub->undeduced()) tx.define(decl);
         return {decl.syntax->type, f.emit(block, {ir::Kind::function, ir::Type::pointer, decl.id})};
     }
     fail(token, "undeclared identifier '" + name + "'");

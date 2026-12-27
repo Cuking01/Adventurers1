@@ -87,6 +87,7 @@ std::string describe(Ty type);
 
 struct Expr;
 struct Statement;
+struct Lambda;
 using E = Expr*;
 using S = Statement*;
 
@@ -103,6 +104,7 @@ enum class Form {
     convert,
     list,
     construct,
+    lambda,
     size,
     align
 };
@@ -120,6 +122,7 @@ struct Expr {
     Ty type{}; // explicit target type, when present
     std::string member{};
     std::vector<TemplateArgument> arguments{};
+    Lambda* lambda{};
 };
 
 enum class Access { public_, protected_, private_ };
@@ -188,6 +191,22 @@ struct Function {
     bool method() const { return owner && !flags.internal; }
 };
 
+struct Capture {
+    Token name;
+    E init{};
+    bool byRef{};
+    bool copySelf{};
+};
+
+struct Lambda {
+    Ty result{};
+    int captureDefault{}; // 0 absent, '=' value, '&' reference
+    std::vector<Capture> captures{};
+    std::vector<Variable> parameters{};
+    S body{};
+    bool mutable_ = false;
+};
+
 struct Field {
     Variable var;
     Index offset;
@@ -214,6 +233,8 @@ struct Record {
     Index depth = 1;
     std::string primary{};
     std::vector<TemplateArgument> arguments{};
+    Lambda* lambda{};
+    std::vector<Function*> callOperators{};
 };
 
 struct Literal {
@@ -256,6 +277,7 @@ struct Unit {
     std::deque<Expr> expressions;
     std::deque<Statement> statements;
     std::deque<Function> functions;
+    std::deque<Lambda> lambdas;
     std::deque<Variable> globals;
     std::vector<S> assertions;
     std::map<std::string, Record> records;

@@ -175,6 +175,8 @@ Value Generator::evaluate(E e) {
     const auto& s = at.text;
     const auto& args = e->args;
     switch (e->form) {
+    case Form::lambda:
+        return lambda(e);
     case Form::name:
         return lookup(at);
     case Form::literal: {

@@ -1,8 +1,31 @@
 #include "generator.hpp"
+#include <algorithm>
 
 namespace advcc::cpp {
 
+void Generator::deduceResult(Ty type, const Token& at) {
+    if (type->tag == Tag::Array) type = t.pointer(type->sub);
+    if (type->tag == Tag::Function) type = t.pointer(type);
+    type = t.plain(type);
+    if (!result->undeduced()) {
+        if (type != result) fail(at, "inconsistent deduced return types");
+        return;
+    }
+    result = type;
+    deducing->type = t.function(result, deducing->type->parameters);
+    if (result->object()) {
+        // The return slot precedes all explicit arguments, including this.
+        returnAddress = f.parameter(0, ir::Type::pointer);
+        auto& params = f.blocks.front().parameters;
+        std::rotate(params.begin(), params.end() - 1, params.end());
+        for (std::size_t i = 0; i < params.size(); ++i)
+            f.nodes[params[i]].data = i;
+    } else
+        f.result = wordType(result);
+}
+
 void Generator::exit(E expr, const Token& at) {
+    if (deducing) deduceResult(expr ? typeOf(expr) : t.unit, at);
     if (result == t.unit) {
         if (expr && eval(expr).type != t.unit) fail(at, "void function cannot return a value");
         epilogue();

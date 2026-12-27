@@ -27,7 +27,7 @@ advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
     src/cpp/types.cpp src/cpp/parser.cpp src/cpp/names.cpp src/cpp/templates.cpp src/cpp/deduction.cpp src/cpp/classes.cpp src/cpp/expressions.cpp src/cpp/numeric.cpp src/cpp/constexpr.cpp
-    src/cpp/inheritance.cpp src/cpp/objects.cpp src/cpp/lifetime.cpp src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/range.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
+    src/cpp/inheritance.cpp src/cpp/objects.cpp src/cpp/lifetime.cpp src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/lambda.cpp src/cpp/range.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
 target_link_libraries(advcc_cpp PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_cpp)
 
@@ -81,7 +81,8 @@ if(BUILD_TESTING)
                     --suite objects --suite aggregates --suite construction --suite methods
                     --suite operators --suite lifetime --suite destruction
                     --suite inheritance --suite dispatch --suite virtuals --suite constants --suite control
-                    --suite function_templates --suite class_templates --suite stdlib --suite range --suite library)
+                    --suite function_templates --suite class_templates --suite stdlib --suite range --suite library
+                    --suite advanced --suite lambda)
             endif()
         endif()
     endif()

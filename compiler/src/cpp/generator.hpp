@@ -24,6 +24,9 @@ struct Translation {
     std::map<std::string, std::vector<Vptr>> tables;
     void dispatchTables();
     void synchronize();
+    std::map<Id, unsigned> generation;
+    unsigned generationDepth{};
+    void define(Callable target);
     std::vector<Callable> work;
     std::size_t declared{}, allocated{};
     std::set<std::string> layoutDone;
@@ -53,6 +56,8 @@ class Generator {
     Id returnAddress = none;
     std::vector<std::unordered_map<std::string, Value>> scopes{1};
     const Function* active{};
+    Function* deducing{};
+    void deduceResult(Ty type, const Token& at);
     Value self{};
     bool inDefaultMember = false;
     struct Jump {
@@ -87,6 +92,12 @@ class Generator {
     std::vector<Switch> switches;
     std::size_t depth{};
     bool unevaluated = false;
+    std::map<E, Ty> closures;
+    Value lambda(E e);
+    Value captureThis(const Token& at);
+    Callable closureFunction(Record& record, const std::vector<Value>& args, const Token& at);
+    Value callClosure(Value closure, E call, Value destination);
+    Value closurePointer(Value closure, Ty target, const Token& at);
 
     ir::Module& module() { return tx.result.module; }
     Id constant(Word value, Ty type) { return f.constant(block, value, wordType(type)); }
@@ -162,8 +173,9 @@ class Generator {
   public:
     Generator(Translation& tx, std::string name, Ty result)
         : tx(tx), unit(tx.unit), t(unit.types),
-          f(std::move(name), result->object() ? ir::Type::unit : wordType(result)), result(result) {}
-    ir::Function body(const Function& syntax);
+          f(std::move(name), result->object() || result->undeduced() ? ir::Type::unit : wordType(result)),
+          result(result) {}
+    ir::Function body(Function& syntax);
     void initializeGlobals();
 };
 

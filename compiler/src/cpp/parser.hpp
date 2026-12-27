@@ -76,7 +76,8 @@ class Parser {
     Flags flags();
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
-    std::vector<Variable> parameters();
+    std::vector<Variable> parameters(bool generic = false);
+    E lambda();
     void alias(bool local = false);
     S declarations(bool global, bool range = false);
     void global();

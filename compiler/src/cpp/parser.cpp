@@ -161,7 +161,7 @@ Flags Parser::flags() {
     return f;
 }
 
-std::vector<Variable> Parser::parameters() {
+std::vector<Variable> Parser::parameters(bool generic) {
     std::vector<Variable> args;
     if (eat(")")) return args;
     if (at("void") && peek(1).text == ")") {
@@ -174,7 +174,7 @@ std::vector<Variable> Parser::parameters() {
         if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
         if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
         if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
-        if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
+        if (d.type->undeduced() && !generic) fail(d.name, "auto parameter requires a generic function");
         E init = eat("=") ? expr(2) : nullptr;
         args.push_back({std::move(d.name), d.type, init});
     } while (eat(","));
