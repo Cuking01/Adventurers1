@@ -207,6 +207,170 @@ void pressure() {
     vm.entryFrame()[1] = 17;
     CHECK(vm.execute() && vm.entryFrame()[0] == 17 * 3 * 128 * 257);
 }
+
+// The body has an optional single use of i in addition to ++i. Address
+// arithmetic is deliberately observed as raw words here, including wrap.
+struct Counted {
+    Module m;
+    Id head, body, exit, i, sum, test, next, derived = none;
+
+    Counted(Op op, Word count, Word factor, Op cmp = Op::ULT, bool guarded = false) {
+        auto& f = m.functions.emplace_back("counted", Type::u64);
+        head = f.addBlock();
+        body = f.addBlock();
+        exit = f.addBlock();
+        const auto type = cmp == Op::SLT ? Type::i64 : Type::u64;
+        Id seed = f.parameter(0, Type::u64), base = f.parameter(0, Type::pointer);
+        Id zero = f.constant(0, 0, type);
+        if (guarded) {
+            Id skip = f.addBlock(), flag = f.parameter(0, Type::u64);
+            f.branch(0, flag, {skip}, {head, {zero, seed}});
+            f.ret(skip, seed);
+        } else {
+            f.jump(0, head, {zero, seed});
+        }
+        i = f.parameter(head, type);
+        sum = f.parameter(head, Type::u64);
+        test = f.compute(head, cmp, Type::mask, {i, f.constant(head, count, type)});
+        f.branch(head, test, {body}, {exit});
+        Id k = f.constant(body, factor, type);
+        switch (op) {
+        case Op::MUL:
+            derived = f.compute(body, op, type, {k, i});
+            break;
+        case Op::SHL:
+            derived = f.compute(body, op, type, {i, k});
+            break;
+        case Op::ADD:
+            derived = f.compute(body, op, Type::pointer, {base, i});
+            break;
+        case Op::IMAD:
+            derived = f.compute(body, op, Type::pointer, {i, k, base});
+            break;
+        default:
+            break;
+        }
+        Id value = f.compute(body, Op::IMAD, Type::u64,
+                             {sum, f.constant(body, 31), derived == none ? seed : derived});
+        next = f.compute(body, Op::ADD, type, {f.constant(body, 1), i});
+        f.jump(body, head, {next, value});
+        f.ret(exit, sum);
+    }
+};
+
+void counters() {
+    using enum Op;
+    struct Case {
+        Op op;
+        Word n, factor;
+        bool guarded;
+    };
+    constexpr Case cases[]{{NOP, 1, 0, false}, {NOP, 33, 0, true},   {MUL, 6, ~Word{0} / 6, false},
+                           {MUL, 16, 3, true}, {SHL, 13, 67, false}, {ADD, 8, 1, false},
+                           {IMAD, 5, 3, false}};
+    std::mt19937_64 rng(430);
+    for (auto [op, n, factor, guarded] : cases) {
+        for (auto cmp : {ULT, SLT}) {
+            Counted c(op, n, factor, cmp, guarded);
+            const auto a = lower(c.m), b = optimized(c.m);
+            auto& f = c.m.functions[0];
+            CHECK(!hoistInvariants(f));
+            CHECK(b.code.size() <= a.code.size());
+            if (op == NOP)
+                CHECK(f.blocks[c.head].end.value == c.i && f.nodes[c.next].op == SUB);
+            else
+                CHECK(f.blocks[c.head].parameters[0] == c.derived && f.nodes[c.test].op == NE);
+            vm::Machine before(a), after(b);
+            for (unsigned t = 0; t < 32; ++t) {
+                Word seed = rng(), base = t ? rng() : ~Word{2};
+                const bool skip = guarded && (t & 1);
+                for (auto* machine : {&before, &after}) {
+                    machine->entryFrame()[1] = seed;
+                    machine->entryFrame()[2] = base;
+                    if (guarded) machine->entryFrame()[3] = skip;
+                }
+                auto x = before.execute(), y = after.execute();
+                CHECK(x && y);
+                if (!skip) CHECK(y.remaining > x.remaining);
+                Word expected = seed;
+                for (Word i = 0; !skip && i < n; ++i) {
+                    Word offset = op == SHL ? i << (factor & 63) : i * factor;
+                    Word val = op == NOP ? seed : (op == ADD || op == IMAD ? base + offset : offset);
+                    expected = expected * 31 + val;
+                }
+                CHECK(before.entryFrame()[0] == expected && after.entryFrame()[0] == expected);
+            }
+        }
+    }
+}
+
+void skippedCounters() {
+    auto skip = [](Counted c) { optimized(c.m, false); };
+    using enum Op;
+    skip(Counted(NOP, 0, 0));
+    skip(Counted(NOP, ~Word{0}, 0, SLT));
+    skip(Counted(MUL, 6, ~Word{0} / 6 + 1));
+    skip(Counted(SHL, 2, 63));
+    skip(Counted(IMAD, 8, 0));
+    skip(Counted(ADD, 2, 1));
+    skip(Counted(IMAD, 12, 3, ULT, true));
+    for (int variant = 0; variant < 5; ++variant) {
+        Counted c(NOP, 8, 0);
+        auto& f = c.m.functions[0];
+        auto& back = f.blocks[c.body].end.yes.arguments;
+        // Observe i after the loop, or expose one of the three control
+        // values through a second backedge argument.
+        if (variant == 0) f.blocks[c.exit].end.value = c.i;
+        if (variant == 1) back[1] = c.i;
+        if (variant == 2) back[1] = c.next;
+        if (variant == 3) {
+            f.nodes[c.test].type = Type::u64;
+            back[1] = c.test;
+        }
+        if (variant == 4) f.nodes[f.nodes[c.next].inputs[0]].data = 2;
+        optimized(c.m, false);
+    }
+}
+
+void counterFaults() {
+    Module m;
+    m.globals = {10, 20, 0, 40, 50};
+    m.systems.push_back({"tick", {}, Type::u64});
+    auto& f = m.functions.emplace_back("partial");
+    Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    Id base = f.parameter(0, Type::pointer);
+    f.jump(0, head, {f.constant(0, 0)});
+    Id i = f.parameter(head, Type::i64);
+    f.branch(head, f.compute(head, Op::SLT, Type::mask, {i, f.constant(head, 5)}), {body}, {done});
+    Id addr = f.compute(body, Op::ADD, Type::pointer, {base, i});
+    Id value = f.emit(body, {Kind::load, Type::u64, 0, {addr}});
+    Id tick = f.emit(body, {Kind::system, Type::u64});
+    Id ratio = f.compute(body, Op::UDIV, Type::u64, {f.constant(body, 100), value});
+    Id result = f.compute(body, Op::ADD, Type::u64, {ratio, tick});
+    f.emit(body, {Kind::store, Type::unit, 0, {addr, result}});
+    f.jump(body, head, {f.compute(body, Op::ADD, Type::i64, {i, f.constant(body, 1)})});
+    f.ret(done);
+
+    auto a = lower(m), b = optimized(m);
+    CHECK(f.blocks[head].parameters[0] == addr);
+    for (const auto* p : {&a, &b}) {
+        for (Word arg : {0, 1}) {
+            Word calls = 0;
+            vm::SystemCall binding{0, 1, 3, [&](auto, auto out) {
+                                       out[0] = ++calls;
+                                       return true;
+                                   }};
+            vm::Machine machine(*p, {}, {binding});
+            machine.entryFrame()[0] = arg;
+            CHECK(machine.execute().fault == (arg ? vm::Fault::divideByZero : vm::Fault::address));
+            CHECK(calls == (arg ? 3u : 0u));
+            auto memory = machine.memory();
+            CHECK(memory[1] == (arg ? 11u : 10u) && memory[2] == (arg ? 7u : 20u));
+            CHECK(memory[3] == 0 && memory[4] == 40 && memory[5] == 50);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -215,5 +379,8 @@ int main() {
     conditionalFaults();
     noncanonical();
     pressure();
+    counters();
+    skippedCounters();
+    counterFaults();
     std::cout << "Loop invariant code motion checks passed\n";
 }
