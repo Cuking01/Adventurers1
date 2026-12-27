@@ -142,3 +142,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，普通函数模板与普通成员函数模板先形成候选签名，保留词法绑定和函数体记号，在需要定义或推导返回值时解析函数体。避免落选候选的变量模板或别名触发无关错误。构造函数初始化列表和显式特化仍直接解析。29 项 CTest、781 个三档程序通过，30 个 GCC 与 Clang UBSan 专项对照。见 compiler/tests/corpus/deferred。
 - 2026-12-28，运行时成员函数指针支持签名选择、成员模板、引用限定符、using、虚调用、多继承及非多态记录的模块接口。29 项 CTest、792 个三档程序通过，43 个 GCC、Clang UBSan 专项对照，18 个共同拒绝的反例。见 docs/advcc-functional.md。
 - 2026-12-28，保留全局成员函数指针高半部的正负 this 调整，静态初始化先于动态初始化。29 项 CTest 与 793 个三档程序通过。成员函数指针 12 个程序与 GCC、Clang UBSan 对照，含 3 个脚本头样例。见 docs/advcc-modules.md。
+- 2026-12-28，脚本库新增 variant 的单对象访问、活跃候选生命周期管理和类型或索引访问，错误码 7。29 项 CTest 和 806 个三档程序通过，新增 13 个程序经 GCC、Clang 双头 UBSan 与双编译器映像对照。见 docs/advcc-variant.md。

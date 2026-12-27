@@ -164,8 +164,17 @@ int decide(int n) {
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
+    variant = Path(__file__).resolve().parent / "corpus" / "variant" / "bounds.cpp"
+    for case, message in enumerate((
+        "requires exactly one", "variant index out of range", "requires exactly one",
+        "inconsistent deduced return types", "variant does not accept references",
+    ), 1):
+        run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        run(opt, "--entry", "inspect", "-o", file, variant)
+        for mode in (1, 2):
+            run("--run", "--arg", mode, file, fails=True, contains="(trap) code 7")
         run(opt, "--entry", "inspect", "-o", file, bits)
         for mode in range(6):
             pos = (1 << 64) - 1 if mode == 4 else 65

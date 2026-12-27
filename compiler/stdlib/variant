@@ -1,0 +1,258 @@
+#pragma once
+#include <functional>
+#include <optional>
+#include <tuple>
+
+namespace std {
+struct monostate {};
+constexpr bool operator==(monostate, monostate) { return true; }
+constexpr bool operator!=(monostate, monostate) { return false; }
+
+template<size_t I>
+struct in_place_index_t { explicit constexpr in_place_index_t() = default; };
+template<class T>
+struct in_place_type_t { explicit constexpr in_place_type_t() = default; };
+template<size_t I> inline constexpr in_place_index_t<I> in_place_index = in_place_index_t<I>{};
+template<class T> inline constexpr in_place_type_t<T> in_place_type = in_place_type_t<T>{};
+inline constexpr size_t variant_npos = static_cast<size_t>(-1);
+
+template<class... Ts>
+constexpr size_t __adv_variant_extent() {
+    size_t sizes[] = {sizeof(Ts)..., 1};
+    size_t result = 1;
+    for (size_t n : sizes) {
+        if (n > result) result = n;
+    }
+    return result;
+}
+
+inline void __adv_bad_variant() {
+#ifdef __ADVCC__
+    __adv_trap(7);
+#else
+    __builtin_trap();
+#endif
+}
+
+template<size_t I, class... Ts>
+struct __adv_variant_choice {
+    static_assert(I < sizeof...(Ts), "variant index out of range");
+    using type = typename __adv_element<(I < sizeof...(Ts) ? I : 0), Ts..., void>::type;
+};
+
+template<class... Ts>
+class variant {
+    static_assert(sizeof...(Ts) > 0, "variant requires at least one alternative");
+    static_assert((!is_void_v<Ts> && ...), "variant does not accept void");
+    static_assert((!is_reference_v<Ts> && ...), "variant does not accept references");
+    static_assert((!is_const_v<Ts> && ...), "const variant alternatives are unsupported");
+    static_assert((!is_array_v<Ts> && ...), "variant does not accept arrays");
+
+    // One active object. Never construct, assign or destroy inactive alternatives.
+    enum Tag : size_t { empty_ = variant_npos };
+    size_t index_ = empty_;
+#ifdef __ADVCC__
+    unsigned storage_[__adv_variant_extent<Ts...>()];
+    void* slot() { return storage_; }
+    template<class T> T* ptr() { return static_cast<T*>(slot()); }
+    template<class T> const T* ptr() const {
+        return static_cast<const T*>(static_cast<const void*>(storage_));
+    }
+#else
+    alignas(Ts...) unsigned char storage_[__adv_variant_extent<Ts...>()];
+    __adv_optional_slot slot() { return {storage_}; }
+    template<class T> T* ptr() { return __builtin_launder(reinterpret_cast<T*>(storage_)); }
+    template<class T> const T* ptr() const {
+        return __builtin_launder(reinterpret_cast<const T*>(storage_));
+    }
+#endif
+
+    template<size_t I, class... Args>
+    auto& create(Args&&... args) {
+        using T = typename __adv_variant_choice<I, Ts...>::type;
+        T* value = new (slot()) T(std::forward<Args>(args)...);
+        index_ = I;
+        return *value;
+    }
+
+    template<size_t I>
+    void destroy() {
+        if (index_ == I) {
+            using T = typename __adv_variant_choice<I, Ts...>::type;
+            ptr<T>()->~T();
+            index_ = empty_;
+        } else if constexpr (I + 1 < sizeof...(Ts)) {
+            destroy<I + 1>();
+        }
+    }
+
+    // Construction must never require the alternative to be assignable.
+    // Assignment replaces the object only if the active index changes.
+    template<size_t I, bool Assign, class U>
+    void store(U&& value) {
+        if constexpr (Assign) {
+            if (index_ == I) {
+                using T = typename __adv_variant_choice<I, Ts...>::type;
+                *ptr<T>() = std::forward<U>(value);
+                return;
+            }
+            destroy<0>();
+        }
+        create<I>(std::forward<U>(value));
+    }
+
+    template<size_t I, bool Assign, class V>
+    void transfer(V&& other) {
+        if (other.index() == I) {
+            auto& value = *other.template __adv_at<I>();
+            if constexpr (is_lvalue_reference_v<V>) store<I, Assign>(value);
+            else store<I, Assign>(std::move(value));
+        } else if constexpr (I + 1 < sizeof...(Ts)) {
+            transfer<I + 1, Assign>(std::forward<V>(other));
+        } else if constexpr (Assign) {
+            destroy<0>();
+        }
+    }
+
+public:
+    variant() { create<0>(); }
+    template<size_t I, class... Args>
+    explicit variant(in_place_index_t<I>, Args&&... args) {
+        create<I>(std::forward<Args>(args)...);
+    }
+    template<class T, class... Args>
+    explicit variant(in_place_type_t<T>, Args&&... args) {
+        using Index = __adv_unique_index<T, Ts...>;
+        create<Index::find()>(std::forward<Args>(args)...);
+    }
+    // Exact decayed alternatives only. Leave copies, moves and in-place
+    // tags to their own overloads.
+    template<class U, class = enable_if_t<(is_same_v<decay_t<U>, Ts> || ...)>>
+    variant(U&& value) {
+        using Index = __adv_unique_index<decay_t<U>, Ts...>;
+        create<Index::find()>(std::forward<U>(value));
+    }
+    variant(const variant& other) { transfer<0, false>(other); }
+    variant(variant&& other) { transfer<0, false>(std::move(other)); }
+    ~variant() { destroy<0>(); }
+
+    template<class U, class = enable_if_t<(is_same_v<decay_t<U>, Ts> || ...)>>
+    variant& operator=(U&& value) {
+        using Index = __adv_unique_index<decay_t<U>, Ts...>;
+        store<Index::find(), true>(std::forward<U>(value));
+        return *this;
+    }
+    variant& operator=(const variant& other) {
+        transfer<0, true>(other);
+        return *this;
+    }
+    variant& operator=(variant&& other) {
+        transfer<0, true>(std::move(other));
+        return *this;
+    }
+
+    size_t index() const { return index_; }
+    bool valueless_by_exception() const { return index_ == empty_; }
+    template<size_t I, class... Args>
+    auto& emplace(Args&&... args) {
+        destroy<0>();
+        return create<I>(std::forward<Args>(args)...);
+    }
+    template<class T, class... Args>
+    T& emplace(Args&&... args) {
+        using Index = __adv_unique_index<T, Ts...>;
+        return emplace<Index::find()>(std::forward<Args>(args)...);
+    }
+
+    template<size_t I>
+    auto* __adv_at() {
+        using T = typename __adv_variant_choice<I, Ts...>::type;
+        return index_ == I ? ptr<T>() : nullptr;
+    }
+    template<size_t I>
+    const auto* __adv_at() const {
+        using T = typename __adv_variant_choice<I, Ts...>::type;
+        return index_ == I ? ptr<T>() : nullptr;
+    }
+};
+
+template<class V> struct variant_size {};
+template<class... Ts>
+struct variant_size<variant<Ts...>> : integral_constant<size_t, sizeof...(Ts)> {};
+template<class V> struct variant_size<const V> : variant_size<V> {};
+template<class V> inline constexpr size_t variant_size_v = variant_size<V>::value;
+
+template<size_t I, class V> struct variant_alternative {};
+template<size_t I, class... Ts>
+struct variant_alternative<I, variant<Ts...>> : __adv_variant_choice<I, Ts...> {};
+template<size_t I, class V> using variant_alternative_t = typename variant_alternative<I, V>::type;
+template<size_t I, class V>
+struct variant_alternative<I, const V> { using type = const variant_alternative_t<I, V>; };
+
+template<size_t I, class V>
+variant_alternative_t<I, V>* get_if(V* value) {
+    return value ? value->template __adv_at<I>() : nullptr;
+}
+template<class T, class... Ts>
+T* get_if(variant<Ts...>* value) {
+    using Index = __adv_unique_index<T, Ts...>;
+    return std::get_if<Index::find()>(value);
+}
+template<class T, class... Ts>
+const T* get_if(const variant<Ts...>* value) {
+    using Index = __adv_unique_index<T, Ts...>;
+    return std::get_if<Index::find()>(value);
+}
+
+template<class T, class... Ts>
+bool holds_alternative(const variant<Ts...>& value) {
+    using Index = __adv_unique_index<T, Ts...>;
+    constexpr size_t i = Index::find();
+    return value.index() == i;
+}
+
+template<size_t I, class... Ts>
+auto& get(variant<Ts...>& value) {
+    auto p = value.template __adv_at<I>();
+    if (!p) __adv_bad_variant();
+    return *p;
+}
+template<size_t I, class... Ts>
+const auto& get(const variant<Ts...>& value) {
+    auto p = value.template __adv_at<I>();
+    if (!p) __adv_bad_variant();
+    return *p;
+}
+template<size_t I, class... Ts>
+decltype(auto) get(variant<Ts...>&& value) { return std::move(std::get<I>(value)); }
+template<size_t I, class... Ts>
+decltype(auto) get(const variant<Ts...>&& value) { return std::move(std::get<I>(value)); }
+
+template<class T, class... Ts>
+T& get(variant<Ts...>& value) {
+    using Index = __adv_unique_index<T, Ts...>;
+    return std::get<Index::find()>(value);
+}
+template<class T, class... Ts>
+const T& get(const variant<Ts...>& value) {
+    using Index = __adv_unique_index<T, Ts...>;
+    return std::get<Index::find()>(value);
+}
+template<class T, class... Ts>
+T&& get(variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
+template<class T, class... Ts>
+const T&& get(const variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
+
+template<size_t I, class F, class V>
+decltype(auto) __adv_visit(F&& fn, V&& value) {
+    if constexpr (I + 1 < variant_size_v<remove_cvref_t<V>>) {
+        if (value.index() != I) return std::__adv_visit<I + 1>(std::forward<F>(fn), std::forward<V>(value));
+    }
+    return std::invoke(std::forward<F>(fn), std::get<I>(std::forward<V>(value)));
+}
+
+template<class F, class V>
+decltype(auto) visit(F&& fn, V&& value) {
+    return std::__adv_visit<0>(std::forward<F>(fn), std::forward<V>(value));
+}
+}
