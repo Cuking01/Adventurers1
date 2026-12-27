@@ -38,6 +38,9 @@ using ir::Word;
 constexpr auto usage = R"(Usage: advcc [options] input.cpp | team.advlink | input.advm
 
   -O0, -O1, -O2     optimization level, default -O1
+  -Wall              warn about unused variables, parameters and implicit fallthrough
+  -Werror            reject compilation on any enabled warning
+  -w                 suppress all warnings
   -I DIR             add a source include directory
   -DNAME[=VALUE]     define an object macro (default value 1)
   -UNAME             undefine a macro
@@ -75,6 +78,7 @@ struct Command {
     std::optional<Index> initBudget;
     Action action = Action::check;
     bool stats = false;
+    bool quiet = false, warningsAsErrors = false;
     bool noStdInc = false;
 };
 
@@ -152,6 +156,12 @@ Command parse(const std::vector<std::string>& argv) {
             std::exit(0);
         } else if (arg == "-O0" || arg == "-O1" || arg == "-O2")
             cmd.compile.optimization = arg.back() - '0';
+        else if (arg == "-Wall")
+            cmd.compile.extraWarnings = true;
+        else if (arg == "-Werror")
+            cmd.warningsAsErrors = true;
+        else if (arg == "-w")
+            cmd.quiet = true;
         else if (arg == "--entry")
             cmd.compile.entry = next();
         else if (arg == "--stats")
@@ -410,6 +420,15 @@ int mainImpl(const std::vector<std::string>& argv) {
         image = readImage(in, cmd.limits);
     } else {
         addLibrary(cmd, argv.front());
+        bool warningFailure = false;
+        if (!cmd.quiet)
+            cmd.compile.onWarning = [&](const Warning& warning) {
+                auto& at = warning.location;
+                warningFailure |= cmd.warningsAsErrors;
+                std::cerr << at.file << ':' << at.line << ':' << at.column
+                          << (cmd.warningsAsErrors ? ": error: " : ": warning: ") << warning.message << " [-W"
+                          << warning.category << "]\n";
+            };
         cmd.compile.include = [&](std::string_view name, std::string_view from,
                                   bool angled) -> std::optional<Source> {
             const auto relative = nativePath(name);
@@ -437,6 +456,7 @@ int mainImpl(const std::vector<std::string>& argv) {
                                                nativePath(source.name).parent_path() / nativePath(file), cmd);
                                        })
                 : compile(std::move(source), cmd.compile);
+        if (warningFailure) return 1;
         if (cmd.stats) {
             for (const auto& pass : compilation.passes)
                 std::cerr << pass.function << ' ' << pass.pass << " IR " << pass.before << " -> "

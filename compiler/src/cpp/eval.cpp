@@ -286,7 +286,7 @@ Value Generator::evaluate(E e) {
         return conditional(e);
     case Form::binary: {
         if (s == ",") {
-            eval(args[0]);
+            discard(args[0]);
             return eval(args[1]);
         }
         if (s == "&&" || s == "||") return logical(e);

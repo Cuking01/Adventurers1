@@ -67,6 +67,12 @@ struct Translation {
 
 // Scalar expressions hold a value or the address of a place. Records and
 // arrays are backed by storage even when they are temporaries.
+struct LocalUse {
+    Token name;
+    const Attributes* attrs;
+    bool parameter, used;
+};
+
 struct Value {
     Ty type{};
     Id id = none;
@@ -75,6 +81,8 @@ struct Value {
     Ty declared{};
     bool nullConstant = false;  // retained for overload resolution in unevaluated operands
     Index staticStorage = none; // address of the static declaration, including reference cells
+    const Attributes* warning{};
+    LocalUse* localUse{};
     bool lvalue() const { return place && !expiring; }
 };
 
@@ -88,6 +96,12 @@ class Generator {
     Id block = 0;
     Id returnAddress = none;
     std::vector<std::unordered_map<std::string, Value>> scopes{1};
+    std::deque<LocalUse> uses;
+    void track(const Variable& var, bool parameter = false);
+    void useLocal(const Value& value, const Token& at);
+    bool fallsThrough(Id label) const;
+    void finishWarnings();
+    void discard(E expression);
     const Function* active{};
     Function* deducing{};
     Ty deductionPattern{};
@@ -142,6 +156,8 @@ class Generator {
         std::size_t level;
         Id fallback = none;
         std::map<Word, Id> cases;
+        Id current = none;
+        bool annotated{};
     };
     std::vector<Switch> switches;
     std::size_t depth{};

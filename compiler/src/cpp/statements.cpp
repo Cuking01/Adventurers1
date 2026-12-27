@@ -41,6 +41,7 @@ void Generator::exit(E expr, const Token& at) {
                 auto source = local->second;
                 if (unit.base(source.type, result) && f.nodes[source.id].kind != ir::Kind::global &&
                     (!source.declared || source.declared->tag != Tag::Reference)) {
+                    useLocal(source, expr->token);
                     source.expiring = true;
                     copy(returnAddress, result, source, at);
                     transferred = true;
@@ -97,7 +98,7 @@ void Generator::loop(S s) {
     if (next != test) {
         block = next;
         if (s->update) {
-            eval(s->update);
+            discard(s->update);
             endExpression();
         }
         if (declared) unwind(scopes.size() - 1);
@@ -144,7 +145,8 @@ void Generator::switchStatement(S s) {
 }
 
 void Generator::emit(S s) {
-    if (!open()) block = f.addBlock(); // still type check unreachable statements
+    const bool wasOpen = open();
+    if (!wasOpen) block = f.addBlock(); // still type check unreachable statements
     switch (s->kind) {
     case Stmt::block:
         scopes.emplace_back();
@@ -155,6 +157,7 @@ void Generator::emit(S s) {
     case Stmt::declarations:
         for (const auto& var : s->variables) {
             local(var);
+            track(var);
             endExpression();
         }
         break;
@@ -162,7 +165,12 @@ void Generator::emit(S s) {
         // Inspect dependent aliases in their declaration scope, before
         // another block can shadow a name used in decltype.
         if (s->aliasType) (void)resolveType(s->aliasType, s->token);
-        if (s->expr) eval(s->expr);
+        if (s->fallthrough) {
+            if (switches.empty() || switches.back().current == none)
+                fail(s->token, "fallthrough outside switch case");
+            switches.back().annotated = true;
+        }
+        if (s->expr) discard(s->expr);
         endExpression();
         break;
     case Stmt::ret:
@@ -232,7 +240,12 @@ void Generator::emit(S s) {
         auto& labels = switches.back();
         for (auto i = labels.level; i < scopes.size(); ++i)
             if (!scopes[i].empty()) fail(s->token, "jump to case crosses a declaration");
+        if (unit.extraWarnings() && wasOpen && labels.current != none && !labels.annotated &&
+            fallsThrough(labels.current))
+            unit.warn(s->token, "implicit-fallthrough", "control falls through to the next switch label");
         auto target = f.addBlock();
+        labels.current = target;
+        labels.annotated = false;
         if (s->expr) {
             prepareConstant(s->expr);
             auto value = evaluateConstant(unit, s->expr, s->classContext, active);

@@ -123,6 +123,7 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
 namespace advcc {
 namespace {
 void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) {
+    unit.options = &options;
     auto tokens = preprocess(std::move(source), options.include, options.limits, options.preamble);
     concatenateStrings(tokens);
     cpp::parse(unit, std::move(tokens));

@@ -62,6 +62,7 @@ Value Generator::contextual(E expr, Ty expected) {
     for (auto candidate : viable)
         if (candidate != match && !better(match, candidate)) fail(at, "ambiguous function address");
     auto& fn = *match->syntax;
+    unit.deprecated(at, fn.flags.attributes);
     if (fn.flags.deleted) fail(at, "address of deleted function");
     if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");
     *match = tx.require(*match);

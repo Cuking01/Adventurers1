@@ -43,6 +43,7 @@ advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
     src/cpp/arrays.cpp
+    src/cpp/attributes.cpp
     src/cpp/callbacks.cpp
     src/cpp/calls.cpp
     src/cpp/classes.cpp

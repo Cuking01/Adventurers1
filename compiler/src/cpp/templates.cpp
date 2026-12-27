@@ -124,6 +124,13 @@ void Parser::valueTemplate(Pattern decl, std::size_t first) {
 // and the empty parentheses in the name of a call operator.
 bool Parser::abbreviatedTemplate() const {
     std::size_t i = 0;
+    while (peek(i).text == "[" && peek(i + 1).text == "[") {
+        i += 2;
+        while (peek(i).kind != TokenKind::end && !(peek(i).text == "]" && peek(i + 1).text == "]"))
+            ++i;
+        if (peek(i).kind == TokenKind::end) return false;
+        i += 2;
+    }
     while (peek(i).kind != TokenKind::end) {
         const auto& token = peek(i++).text;
         if (token == ";" || token == "{" || (token == "=" && (i < 2 || peek(i - 2).text != "operator")))
@@ -214,6 +221,9 @@ void Parser::templateFormals(Pattern& decl) {
     if (!eat(")")) {
         do {
             if (decl.parameterPack) fail(peek(), "function parameter pack must be last");
+            // Declarations keep their attributes in the replayed source,
+            // but attributes cannot participate in argument deduction.
+            attributes();
             int nesting = 0;
             bool defaulted = false, invented = false;
             auto& formal = decl.formals.emplace_back();
@@ -267,6 +277,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     if (!abbreviated) closeAngle();
     if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
+    // Keep the attributes in the replayed declaration while looking past
+    // any parenthesized messages when finding the function's parameter list.
+    if (attributeStart()) attributes();
     if (eat("using")) {
         if (special) fail(start, "cannot specialize an alias template");
         decl.alias = true;
@@ -276,12 +289,15 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     }
     std::vector<TemplateArgument> keyArguments;
     std::size_t body = 0;
+    std::size_t headEnd = 0;
     decl.record = at("struct") || at("class");
     if (decl.record) {
         if (owner && special)
             fail(start, "explicit specialization of a nested class template is not supported");
         take();
+        attributes();
         decl.name = identifier();
+        headEnd = pos;
         if (special) {
             keyArguments = templateArguments();
             body = pos;
@@ -376,7 +392,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (decl.record) expect(";");
     }
     if (body) {
-        decl.tokens.assign(tokens.begin() + first, tokens.begin() + first + 2);
+        decl.tokens.assign(tokens.begin() + first, tokens.begin() + headEnd);
         decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
     } else
         decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);

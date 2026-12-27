@@ -6,6 +6,7 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 
 namespace advcc::cpp {
@@ -153,6 +154,13 @@ struct Expr {
 
 enum class Access { public_, protected_, private_ };
 
+struct Attributes {
+    bool maybeUnused = false;
+    bool fallthrough = false;
+    std::optional<std::string> nodiscard;
+    std::optional<std::string> deprecated;
+};
+
 struct Flags {
     bool constant = false;
     bool immediate = false;
@@ -169,6 +177,7 @@ struct Flags {
     bool deleted = false;
     bool mutable_ = false;
     Access access = Access::public_;
+    const Attributes* attributes{};
 };
 
 struct Variable {
@@ -206,6 +215,7 @@ struct Statement {
     bool ifConsteval = false;
     Ty classContext{};
     Ty aliasType{};
+    bool fallthrough{};
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
@@ -317,6 +327,7 @@ struct Names {
     // A null type denotes a binding whose type is known only during
     // expression checking, such as a structured binding or capture.
     std::map<std::string, Ty> locals;
+    std::map<std::string, Location> declarations; // only collected for unused warnings
     bool closureBoundary = false;
     Packs packs;
     std::string typePack;
@@ -375,6 +386,16 @@ struct ConstantObject {
 
 struct Unit {
     Types types;
+    const CompileOptions* options{};
+    std::deque<Attributes> attributes;
+    std::map<Ty, const Attributes*> annotated;
+    std::set<std::tuple<std::string, unsigned, unsigned, std::string>> warned;
+    std::set<std::tuple<std::string, unsigned, unsigned>> typeUses;
+    bool extraWarnings() const { return options && options->onWarning && options->extraWarnings; }
+    void warn(const Token& at, std::string category, std::string message);
+    void deprecated(const Token& at, const Attributes* attrs);
+    const Attributes* typeAttributes(Ty type);
+    const Attributes* merge(const Attributes* prior, const Attributes* current);
     std::deque<Expr> expressions;
     std::vector<E> queries;
     std::deque<Statement> statements;

@@ -33,6 +33,33 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 | 资源 | `--budget N` 设每次决策的预算，`--init-budget N` 单独设置初始化预算，省略时沿用决策额度。`--words N` 设数据内存单元数，`--max-instructions N` 设程序静态指令上限 |
 | 统计 | `--stats` 报告各次优化前后的 IR 计数、映像大小、初始化及每次决策消耗的预算 |
 
+## 源码警告
+
+```sh
+build/advcc/advcc -Wall -Werror --check compiler/examples/team/team.advlink
+```
+
+默认报告显式声明的弃用接口、被丢弃的 `[[nodiscard]]` 结果和无法识别的属性。`-Wall` 另检查未使用的具名形参、普通局部变量和意外贯穿。`-Werror` 让启用的警告导致命令失败，跳过输出映像与执行。`-w` 关闭全部警告，语法和类型错误照常报告。警告仅在源码编译时产生，包含文件名、行、字节列、文字说明和类别。
+
+```cpp
+[[nodiscard("check the score")]] int score(int v) { return v * 2; }
+int decide([[maybe_unused]] int tick) {
+    int points = 3;
+    switch (points) {
+    case 3:
+        ++points;
+        [[fallthrough]];
+    default:
+        return score(points);
+    }
+}
+```
+
+- 函数声明前可写 `[[nodiscard]]` 或 `[[deprecated("reason")]]`，类与枚举放在 `struct`、`class`、`enum` 或 `enum class` 后。直接调用使用选中的重载信息，按值返回的类型也能要求调用者消费结果。用 `(void)score(points)` 明确丢弃。间接调用的函数指针签名不带原函数的属性。
+- `[[maybe_unused]]` 放在参数或变量声明前。检查基于当前实例化的主体，跳过未展开的模板、结构化绑定和可能有生命周期作用的类局部对象。它不分析写入的值最终有没有人读取。
+- `[[fallthrough]];` 写在同一分支末尾，后接 `case` 或 `default`。连续空标签和两臂均返回的分支不会触发贯穿警告。
+- 嵌入式调用可设置 `CompileOptions::onWarning` 接收 `Warning`，通过 `extraWarnings` 开启附加检查。没有回调时保持静默。每个翻译单元按位置和类别去重。宿主自行决定是否接受带警告的结果。常量求值内部、未实例化模板和构造函数属性尚未完全覆盖。
+
 ## 预处理
 
 宏选项按命令行顺序生效。`-DDEBUG` 等价于 `-DDEBUG=1`，`-DDEBUG=` 定义空替换列表。后面的 `-D` 可以覆盖前面的定义，`-U` 可以取消尚未定义的名字。也可写成 `-D DEBUG=1` 和 `-U DEBUG`。替换内容限单行，含空格时将整个参数加引号。函数宏仍写在源码或头文件中。

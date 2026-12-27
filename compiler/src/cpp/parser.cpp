@@ -199,7 +199,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
 }
 
 bool Parser::startsDeclaration(bool header) const {
-    return startsType(0, header ? TypeUse::controlHeader : TypeUse::ordinary) ||
+    return attributeStart() || startsType(0, header ? TypeUse::controlHeader : TypeUse::ordinary) ||
            oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
 }
 
@@ -289,6 +289,7 @@ Ty Parser::specifier(bool deduction) {
             pos += 2;
         }
     }
+    if (auto attrs = unit.typeAttributes(type)) unit.deprecated(tokens[pos - 1], attrs);
     if (eat("const")) {
         if (isConst) fail(peek(), "duplicate const qualifier");
         isConst = true;
@@ -305,6 +306,7 @@ Ty Parser::typeId() {
 
 Flags Parser::flags() {
     Flags f;
+    f.attributes = attributes();
     while (true) {
         if (eat("static"))
             f.internal = true;
@@ -334,6 +336,7 @@ Flags Parser::flags() {
 }
 
 Variable Parser::parameter() {
+    auto attrs = attributes();
     if (at("...")) fail(peek(), "C variadic functions are not supported");
     auto d = declarator(specifier(), true);
     if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
@@ -341,7 +344,10 @@ Variable Parser::parameter() {
     if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
     if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
     E init = eat("=") ? expr(2) : nullptr;
-    return {std::move(d.name), d.type, init};
+    Variable v{std::move(d.name), d.type, init};
+    if (attrs && attrs->nodiscard) unit.warn(v.name, "attributes", "nodiscard ignored on parameter");
+    v.flags.attributes = attrs;
+    return v;
 }
 
 std::vector<Variable> Parser::parameters() {
@@ -396,7 +402,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             }
             expect("]");
             result.push_back({Tag::Array, op, false, count});
-        } else if (at("(") && ((startsType(1) && peek(2).text != "{" &&
+        } else if (at("(") && ((peek(1).text == "[" && peek(2).text == "[") ||
+                               (startsType(1) && peek(2).text != "{" &&
                                 (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}))) ||
                                peek(1).text == ")" || peek(1).text == "..." ||
                                std::ranges::any_of(names, [&](auto& scope) {
@@ -526,7 +533,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             d.name.text = instance ? instance->name : space + d.name.text;
             if (!classScope) unit.names.insert(d.name.text);
         } else
-            names.back().locals.emplace(d.name.text, d.type);
+            declareLocal(d.name, d.type);
         if (base->deducedClass() && !d.type->deducedClass())
             fail(d.name, "invalid class deduction declarator");
         if (d.type->tag == Tag::Function) {
@@ -554,6 +561,8 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 if (member->second.defined) fail(d.name, "static data member redefinition");
                 member->second.defined = true;
             }
+            if (spec.attributes && spec.attributes->nodiscard)
+                unit.warn(d.name, "attributes", "nodiscard ignored on variable");
             Variable v{d.name, d.type, initializer(), spec};
             if (d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
@@ -585,11 +594,13 @@ S Parser::declarations(bool globalScope, bool terminate) {
 }
 
 bool Parser::recordStart() const {
-    return (at("struct") || at("class")) && oneOf(peek(2).text, {"{", ":", "final", ";"});
+    return (at("struct") || at("class")) &&
+           (peek(1).text == "[" || oneOf(peek(2).text, {"{", ":", "final", ";"}));
 }
 
 bool Parser::enumStart() const {
-    return at("enum") && (oneOf(peek(1).text, {"class", "struct", "{"}) || oneOf(peek(2).text, {"{", ":"}));
+    return at("enum") &&
+           (oneOf(peek(1).text, {"class", "struct", "{", "["}) || oneOf(peek(2).text, {"{", ":"}));
 }
 
 void Parser::global() {

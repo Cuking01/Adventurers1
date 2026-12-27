@@ -72,8 +72,8 @@ E Parser::lambda() {
         if (!names.back().packs.emplace(name, std::move(items)).second)
             fail(result->token, "lambda parameter pack conflicts with a capture");
     for (auto& param : lambda.parameters)
-        if (!param.name.text.empty() && (captured.contains(param.name.text) ||
-                                         !names.back().locals.emplace(param.name.text, param.type).second))
+        if (!param.name.text.empty() &&
+            (captured.contains(param.name.text) || !declareLocal(param.name, param.type)))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     lambdaQualifiers(lambda);
     lambda.result = eat("->") ? typeId() : types.deduced;
@@ -167,7 +167,7 @@ void Parser::instantiateLambda(Record& closure) {
     for (auto& param : params) {
         auto& name = param.name.text;
         if (name.empty()) continue;
-        if (!names.back().locals.emplace(name, param.type).second ||
+        if (!declareLocal(param.name, param.type) ||
             std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
@@ -477,6 +477,7 @@ Ty Generator::closureType(E e) {
         auto& name = token.text;
         if (!needed && name.starts_with("$constant") && unit.constants.contains(name)) return;
         if (auto v = local(token)) {
+            useLocal(*v, token);
             if (needed && v->staticStorage == none)
                 captured.push_back({token, nullptr, lambda.captureDefault == '&'});
             else {

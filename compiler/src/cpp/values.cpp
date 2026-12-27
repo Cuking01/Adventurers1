@@ -159,7 +159,10 @@ Value Generator::lookup(const Token& token) {
     if (!inDefaultMember)
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
             auto it = i->find(name);
-            if (it != i->end()) return it->second;
+            if (it != i->end()) {
+                useLocal(it->second, token);
+                return it->second;
+            }
         }
     if (auto binding = lexicalBinding(name)) {
         auto [type, declared, storage] = *binding;
@@ -203,6 +206,7 @@ Value Generator::lookup(const Token& token) {
     }
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         auto& g = it->second;
+        if (g.syntax) unit.deprecated(token, g.syntax->flags.attributes);
         Id a = address(unevaluated ? g.address : tx.storage(g), true);
         if (g.type->reference()) return {g.type->sub, load(a, g.type), true, false, g.type};
         return {g.type, a, true};
@@ -214,6 +218,7 @@ Value Generator::lookup(const Token& token) {
     if (auto it = tx.functions.find(name); it != tx.functions.end()) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
         auto decl = tx.require(it->second.front());
+        unit.deprecated(token, decl.syntax->flags.attributes);
         if (decl.syntax->owner && !accessible(decl.syntax->owner, decl.syntax->flags.access))
             fail(token, "inaccessible static function");
         if (decl.system || decl.id == none)

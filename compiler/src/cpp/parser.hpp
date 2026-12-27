@@ -43,6 +43,7 @@ class Parser {
     std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
+    bool declareLocal(const Token& name, Ty type);
     Ty declaredType(E expression);
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;
@@ -142,6 +143,8 @@ class Parser {
     bool startsDeclaration(bool header) const;
     Ty specifier(bool deduction = false);
     Ty typeId();
+    bool attributeStart() const { return at("[") && peek(1).text == "["; }
+    const Attributes* attributes(bool statement = false);
     Flags flags();
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false,
                     std::vector<TemplateArgument>* explicitArgs = nullptr);

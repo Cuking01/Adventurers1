@@ -61,6 +61,7 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
     auto& owner = unit.record(base.type);
     for (auto& [var, position] : owner.fields) {
         if (var.name.text != at.text) continue;
+        unit.deprecated(at, var.flags.attributes);
         if (!accessible(base.type, var.flags.access)) fail(at, "inaccessible member '" + at.text + "'");
         Id addr = offset(base.id, position);
         if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true, false, var.type};
@@ -75,6 +76,7 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
         fail(at, "inaccessible static data member '" + at.text + "'");
     if (auto i = tx.globals.find(qualified.text); i != tx.globals.end()) {
         auto& g = i->second;
+        if (g.syntax) unit.deprecated(at, g.syntax->flags.attributes);
         auto addr = address(unevaluated ? g.address : tx.storage(g), true);
         if (g.type->reference()) return Value{g.type->sub, load(addr, g.type), true};
         return Value{g.type, addr, true};

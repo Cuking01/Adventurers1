@@ -316,6 +316,13 @@ S Parser::statement() {
         return statement();
     };
     if (at("{")) return compound();
+    if (attributeStart() && peek(2).text == "fallthrough") {
+        auto s = unit.make(Stmt::expression, token);
+        s->fallthrough = attributes(true)->fallthrough;
+        expect(";");
+        if (!at("case") && !at("default")) fail(token, "fallthrough must precede a case or default label");
+        return s;
+    }
     if (at("static_assert")) return assertion();
     if (enumStart() || at("using") || at("typedef")) {
         auto statement = unit.make(Stmt::expression, token);

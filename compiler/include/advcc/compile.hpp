@@ -3,9 +3,16 @@
 #include "advcc/optimize.hpp"
 #include "advcc/source.hpp"
 
+#include <functional>
 #include <span>
 
 namespace advcc {
+
+struct Warning {
+    Location location;
+    std::string category;
+    std::string message;
+};
 
 struct CompileOptions {
     std::string entry;         // empty: prefer decide(), otherwise main()
@@ -13,7 +20,9 @@ struct CompileOptions {
     Include include;
     SourceLimits limits;
     std::vector<ir::System> systems; // visible only via matching prototypes in source
-    std::string preamble{};         // preprocessing directives before the main source
+    std::string preamble{};          // preprocessing directives before the main source
+    std::function<void(const Warning&)> onWarning{};
+    bool extraWarnings{}; // unused bindings and switch fallthrough
 };
 
 struct Compilation {

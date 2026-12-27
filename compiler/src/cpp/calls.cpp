@@ -34,6 +34,8 @@ void Translation::declare(Function& f) {
         if (c.syntax->type->parameters != f.type->parameters) continue;
         if (c.syntax->type != f.type) fail(f.name, "conflicting function return type");
         if (f.body && c.syntax->body) fail(f.name, "function redefinition");
+        f.flags.attributes = c.syntax->flags.attributes =
+            unit.merge(c.syntax->flags.attributes, f.flags.attributes);
         for (std::size_t i = 0; i < f.parameters.size(); ++i) {
             auto& existing = c.syntax->parameters[i];
             auto& fresh = f.parameters[i];
@@ -329,6 +331,7 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
                                 Value destination, bool dispatch) {
     if (target.syntax->type->sub->undeduced()) tx.define(target);
     const auto& fun = *target.syntax;
+    unit.deprecated(name, fun.flags.attributes);
     if (fun.special == Special::constructor && active && active->special == Special::constructor &&
         fun.owner == active->owner && args.front().id == self.id) {
         tx.delegates[active] = &fun;
@@ -351,13 +354,17 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
         self = saved;
         active = caller;
     }
+    auto callee = target.id;
+    auto kind = target.system ? ir::Kind::system : ir::Kind::call;
     if (dispatch && fun.virtualSlot != none) {
-        auto function = dynamicTarget(fun, args.front());
-        return invoke(name, fun.type, ir::Kind::callIndirect, function, args, destination);
-    }
-    if (target.id == none && !unevaluated) fail(name, "pure virtual function has no direct definition");
-    return invoke(name, fun.type, target.system ? ir::Kind::system : ir::Kind::call, target.id, args,
-                  destination);
+        callee = dynamicTarget(fun, args.front());
+        kind = ir::Kind::callIndirect;
+    } else if (callee == none && !unevaluated)
+        fail(name, "pure virtual function has no direct definition");
+    auto value = invoke(name, fun.type, kind, callee, args, destination);
+    auto attrs = fun.flags.attributes;
+    value.warning = attrs && attrs->nodiscard ? attrs : unit.typeAttributes(fun.type->sub);
+    return value;
 }
 
 bool Generator::hasMethod(Ty owner, const std::string& name) const {
@@ -592,6 +599,7 @@ ir::Function Generator::body(Function& fun) {
             store(slot, arg);
             define(var.name, {var.type, slot, true});
         }
+        if (!fun.flags.defaulted) track(var, true);
     }
     if (fun.flags.defaulted && (fun.special == Special::ordinary ||
                                 (fun.special == Special::constructor && fun.parameters.size() > 1))) {
@@ -613,6 +621,7 @@ ir::Function Generator::body(Function& fun) {
         else
             f.blocks[block].end = {ir::End::trap, constant(0, t.integer)};
     }
+    finishWarnings();
     prologue();
     return std::move(f);
 }

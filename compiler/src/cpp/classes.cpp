@@ -37,10 +37,12 @@ Access Parser::access(Access fallback) {
 void Parser::record(Ty enclosing) {
     Depth guard(*this);
     const auto initial = take().text == "class" ? Access::private_ : Access::public_;
+    auto attrs = attributes();
     auto name = identifier();
     auto type = types.get({Tag::Record, nullptr, false, 0, instance ? instance->name : space + name.text});
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
+    if (attrs) unit.annotated[type] = unit.merge(unit.typeAttributes(type), attrs);
     auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
     owner.enclosing = enclosing;
     if (instance) {
@@ -421,6 +423,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         }
         prior->parameters = std::move(d.parameters);
         prior->flags.inlined |= spec.inlined;
+        prior->flags.attributes = unit.merge(prior->flags.attributes, spec.attributes);
         if (at(";")) fail(d.name, "out-of-class declaration requires a definition");
     } else {
         std::vector<Ty> signature;
@@ -456,7 +459,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Scope parameters(*this);
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& p : fn.parameters)
-        names.back().locals.emplace(p.name.text, p.type);
+        declareLocal(p.name, p.type);
     if (special == Special::constructor && eat(":")) {
         auto addInitializer = [&](Parser& p) {
             auto member = p.peek();

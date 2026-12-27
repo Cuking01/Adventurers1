@@ -30,6 +30,12 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"[[nodiscard(1)]] int f(){return 1;} int main(){}", "attribute message string"},
+    {"[[nodiscard,nodiscard]] int f(){return 1;} int main(){}", "duplicate attribute"},
+    {"[[fallthrough]] int f(){return 1;} int main(){}", "fallthrough requires"},
+    {"int main(){[[fallthrough]];return 1;}", "fallthrough must precede"},
+    {"int main(){[[fallthrough]];case 0: return 1;}", "outside switch case"},
+    {"[[vendor::unknown((3)", "unterminated attribute argument"},
     {"int main(){int i; double d; return &i==&d;}", "incompatible pointer types"},
     {"struct A{};class B:A{};int main(){A a;B b;return &b==&a;}", "inaccessible base"},
     {"struct A{};struct B:A{};struct C:A{};struct D:B,C{};int main(){D d;A a;auto p=true?&d:&a;}",
@@ -306,6 +312,72 @@ constexpr Invalid cases[] = {
 };
 } // namespace
 
+void checkWarnings(CompileOptions options) {
+    std::vector<Warning> warnings;
+    options.onWarning = [&](const Warning& w) { warnings.push_back(w); };
+    const Source sample{"uses.cpp", R"cpp(
+        [[nodiscard("check cost")]] int cost();
+        int cost(){return 2;}
+        [[deprecated("use cost")]] int legacy(){return 1;}
+        struct [[nodiscard]] Result { int v; };
+        enum class [[nodiscard]] Flag { yes };
+        Result make(){return {3};}
+        Flag flag(){return Flag::yes;}
+        int sample([[maybe_unused]] int hidden, int unused){
+            [[maybe_unused]] int skip;
+            int unreferenced = 1;
+            (void)cost();
+            auto copied = cost();
+            switch (copied) {
+            case 0: case 1: ++copied; [[fallthrough]];
+            case 2: ++copied;
+            default: break;
+            }
+            return copied;
+        }
+        int main(){
+            make();
+            flag();
+            (cost(), sample(1, 2));
+            #line 500 "policy.cpp"
+            return legacy();
+        }
+    )cpp"};
+    (void)compile(sample, options);
+    if (warnings.size() != 4 || warnings[0].category != "unused-result" ||
+        warnings[1].category != "unused-result" || !warnings[2].message.contains("check cost") ||
+        warnings[3].category != "deprecated-declarations" || !warnings[3].message.contains("use cost") ||
+        warnings[3].location.file != "policy.cpp" || warnings[3].location.line != 500)
+        throw std::runtime_error("incorrect warning category, message or source location");
+    warnings.clear();
+    options.extraWarnings = true;
+    (void)compile(sample, options);
+    if (warnings.size() != 7 || warnings[0].category != "implicit-fallthrough" ||
+        warnings[1].category != "unused-parameter" || warnings[2].category != "unused-variable")
+        throw std::runtime_error("incorrect expanded warning set");
+    warnings.clear();
+    (void)compile({"silent.cpp", R"cpp(
+        struct Result{int v;};
+        Result copy(Result x){return x;}
+        int helper(int x){
+            decltype(x) result = 3;
+            static int n = 2;
+            auto read = [] {return n;};
+            switch(result){
+                case 2: if(result)return -1;else return -2;
+                case 3: case 4: return read();
+                default: return 3;
+            }
+        }
+        int main(){return copy(Result{helper(1)}).v;}
+    )cpp"},
+                  options);
+    if (!warnings.empty()) throw std::runtime_error("false positive in lexical or control-flow analysis");
+    (void)compile({"extension.cpp", "[[vendor::hint((1),2)]] int main(){return 0;}"}, options);
+    if (warnings.size() != 1 || warnings[0].category != "attributes")
+        throw std::runtime_error("unknown attribute not reported");
+}
+
 int main() {
     for (auto level : {0u, 1u, 2u}) {
         CompileOptions options;
@@ -316,6 +388,7 @@ int main() {
             if (name == "broken") return Source{"broken", "#pragma once\nstruct Broken {\n"};
             return std::nullopt;
         };
+        checkWarnings(options);
         for (const auto& test : cases)
             reject(options, test);
 

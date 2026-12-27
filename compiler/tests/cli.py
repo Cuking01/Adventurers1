@@ -59,6 +59,21 @@ def tests(exe: Path, root: Path) -> None:
         if actual != expected:
             raise RuntimeError(f"wrong stdout for {args}: wanted {expected!r}, got {actual!r}")
 
+    warnings = root / "warnings.cpp"
+    warnings.write_text("""[[nodiscard("check before spending")]] int cost(){return 7;}
+int main(){cost(); int reserve=10; return 5;}
+""")
+    run("--check", warnings, contains="check before spending")
+    run("-Wall", warnings, contains="[-Wunused-variable]")
+    rejected = root / "rejected.advm"
+    run("-Werror", "--run", warnings, "-o", rejected, fails=True, contains="error: ignoring")
+    if rejected.exists():
+        raise RuntimeError("-Werror wrote an image after a warning")
+    output("5\n", "-Wall", "-Werror", "-w", "--run", warnings)
+    warnings.write_text("int main(){int x;return 1;}")
+    run("-Werror", warnings)
+    run("-Wall", "-Werror", warnings, fails=True, contains="[-Wunused-variable]")
+
     inc = root / "headers"
     inc.mkdir()
     (inc / "setup.hpp").write_text('#include "local.hpp"\nint initial() { return SEED; }\n')
@@ -224,6 +239,11 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
     output("10802\n10904\n21106\n", "--run", "--arg", 5, "--repeat", 3, combined)
     run("-E", plan, fails=True, contains="single C++")
     run("--entry", "x", plan, fails=True, contains="single C++")
+    policy = team / "同一 策略.cpp"
+    code = policy.read_text(encoding="utf-8")
+    policy.write_text(code.replace("++turns;", "int unused; ++turns;"), encoding="utf-8")
+    run("-Wall", "-Werror", plan, fails=True, contains="[-Wunused-variable]")
+    policy.write_text(code, encoding="utf-8")
     prior = combined.read_bytes()
     for bad in (
         paths + "entry team.decide\n",

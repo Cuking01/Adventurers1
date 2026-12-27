@@ -105,8 +105,9 @@ void Parser::implicitGuides(Pattern& primary) {
         guides.push_back(std::move(guide));
     };
 
-    auto className = tokens[1].text;
-    pos = 2;
+    pos = 1; // class-key
+    attributes();
+    auto className = identifier().text;
     bool aggregate = guides.empty();
     while (!at("{")) {
         if (at(":")) aggregate = false;

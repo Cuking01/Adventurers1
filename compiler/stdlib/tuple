@@ -116,7 +116,7 @@ struct tuple<Head, Tail...> {
         }
     }
     template<class U, size_t... I>
-    static constexpr tuple<Tail...> other_part(U&& value, index_sequence<I...>) {
+    static constexpr tuple<Tail...> other_part([[maybe_unused]] U&& value, index_sequence<I...>) {
         return tuple<Tail...>(std::get<I + 1>(std::forward<U>(value))...);
     }
 
@@ -193,7 +193,7 @@ constexpr Result make_from_tuple(T&& entries) {
 }
 
 template<class F, class T, size_t... I>
-constexpr decltype(auto) __adv_apply(F&& f, T&& entries, index_sequence<I...>) {
+constexpr decltype(auto) __adv_apply(F&& f, [[maybe_unused]] T&& entries, index_sequence<I...>) {
     return std::forward<F>(f)(std::get<I>(std::forward<T>(entries))...);
 }
 template<class F, class T>

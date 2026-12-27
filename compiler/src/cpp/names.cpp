@@ -169,7 +169,17 @@ Ty Parser::declaredType(E e) {
         return e->parenthesized ? types.reference(type) : type;
     };
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
-        if (auto item = i->locals.find(name); item != i->locals.end()) return knownType(item->second);
+        if (auto item = i->locals.find(name); item != i->locals.end()) {
+            auto type = knownType(item->second);
+            // Eager decltype queries never reach Generator::lookup.
+            if (type && unit.extraWarnings()) {
+                if (auto it = i->declarations.find(name); it != i->declarations.end()) {
+                    const auto& loc = it->second;
+                    unit.typeUses.emplace(loc.file, loc.line, loc.column);
+                }
+            }
+            return type;
+        }
         // The closure may expose a different cv-qualification. Members
         // and implicit captures require the actual receiver.
         if (i->owner || i->closureBoundary) return nullptr;
@@ -294,6 +304,7 @@ Ty Parser::alias(bool local) {
 void Parser::enumeration(bool local) {
     auto name = expect("enum");
     bool scoped = eat("class") || eat("struct");
+    auto attrs = attributes();
     if (at("{") || at(":")) {
         if (scoped) fail(name, "scoped enumeration requires a name");
         name.text = "$enum" + std::to_string(unit.aliases.size());
@@ -306,6 +317,7 @@ void Parser::enumeration(bool local) {
     auto underlying = eat(":") ? specifier() : types.integer;
     if (underlying != types.integer && underlying != types.natural) fail(name, "invalid underlying type");
     auto type = types.get({Tag::Enum, underlying, false, Index(scoped), name.text});
+    if (attrs) unit.annotated[type] = attrs;
     if (!unit.aliases.emplace(name.text, type).second) fail(name, "redefinition of enumeration");
     if (local && !names.back().aliases.emplace(shortName, type).second)
         fail(name, "redefinition of enumeration");
