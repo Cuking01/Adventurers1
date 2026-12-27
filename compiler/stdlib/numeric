@@ -1,0 +1,43 @@
+#pragma once
+
+namespace std {
+template<class It, class T>
+constexpr void iota(It first, It last, T value) {
+    for (; first != last; ++first) {
+        *first = value;
+        ++value;
+    }
+}
+
+template<class It, class T>
+constexpr T accumulate(It first, It last, T init) {
+    for (; first != last; ++first)
+        init = init + *first;
+    return init;
+}
+
+template<class It, class T, class Binary>
+constexpr T accumulate(It first, It last, T init, Binary combine) {
+    for (; first != last; ++first)
+        init = combine(init, *first);
+    return init;
+}
+
+template<class It, class Other, class T>
+constexpr T inner_product(It first, It last, Other second, T init) {
+    for (; first != last; ++first) {
+        init = init + *first * *second;
+        ++second;
+    }
+    return init;
+}
+
+template<class It, class Other, class T, class Binary, class Product>
+constexpr T inner_product(It first, It last, Other second, T init, Binary combine, Product product) {
+    for (; first != last; ++first) {
+        init = combine(init, product(*first, *second));
+        ++second;
+    }
+    return init;
+}
+}

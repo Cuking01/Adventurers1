@@ -64,7 +64,7 @@ Token Parser::qualifiedName() {
     return name;
 }
 
-bool Parser::startsType(std::size_t offset) const {
+bool Parser::startsType(std::size_t offset, bool expression) const {
     auto& s = peek(offset).text;
     if (builtin(s) || oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
@@ -75,8 +75,21 @@ bool Parser::startsType(std::size_t offset) const {
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
-    return findType(name) != nullptr ||
-           (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name)));
+    if (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name))) {
+        if (expression) return true;
+        // A specialization can qualify a value rather than introduce a
+        // declaration. Leave the tokens untouched during this lookahead.
+        int depth = 1;
+        ++offset;
+        while (depth > 0 && peek(offset).kind != TokenKind::end) {
+            auto& op = peek(offset++).text;
+            if (op == "<") ++depth;
+            if (op == ">") --depth;
+            if (op == ">>") depth -= 2;
+        }
+        return peek(offset).text != "::" && peek(offset).text != "{";
+    }
+    return findType(name) != nullptr && (expression || peek(offset).text != "{");
 }
 
 bool Parser::startsDeclaration() const {

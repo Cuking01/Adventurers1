@@ -49,49 +49,57 @@ void Parser::templateDeclaration() {
     Pattern decl;
     decl.context = names;
     decl.space = space;
-    if (at(">")) fail(start, "explicit template specialization is not supported here");
-    do {
-        Ty type = nullptr;
-        if (!eat("class") && !eat("typename")) {
-            type = specifier();
-            if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
-                fail(start, "only integral template parameters are supported");
-        }
-        auto param = identifier();
-        if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
-            fail(param, "duplicate template parameter");
-        auto& slot = decl.parameters.emplace_back(param, type);
-        if (eat("=")) {
-            int nesting = 0;
-            while (nesting || (!at(",") && !at(">") && !at(">>"))) {
-                if (at(">>") && nesting == 1) {
-                    auto token = peek();
-                    token.text = ">";
-                    slot.fallback.push_back(token);
-                    closeAngle();
-                    --nesting;
-                    break;
-                }
-                if (at("<") || at("(")) ++nesting;
-                if (at(">") || at(")")) --nesting;
-                if (at(">>")) nesting -= 2;
-                if (nesting < 0) fail(peek(), "unbalanced template default");
-                slot.fallback.push_back(take());
+    bool special = at(">");
+    if (!special) do {
+            Ty type = nullptr;
+            if (!eat("class") && !eat("typename")) {
+                type = specifier();
+                if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
+                    fail(start, "only integral template parameters are supported");
             }
-            slot.fallback.push_back(eof(param));
-        }
-    } while (eat(","));
+            auto param = identifier();
+            if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
+                fail(param, "duplicate template parameter");
+            auto& slot = decl.parameters.emplace_back(param, type);
+            if (eat("=")) {
+                int nesting = 0;
+                while (nesting || (!at(",") && !at(">") && !at(">>"))) {
+                    if (at(">>") && nesting == 1) {
+                        auto token = peek();
+                        token.text = ">";
+                        slot.fallback.push_back(token);
+                        closeAngle();
+                        --nesting;
+                        break;
+                    }
+                    if (at("<") || at("(")) ++nesting;
+                    if (at(">") || at(")")) --nesting;
+                    if (at(">>")) nesting -= 2;
+                    if (nesting < 0) fail(peek(), "unbalanced template default");
+                    slot.fallback.push_back(take());
+                }
+                slot.fallback.push_back(eof(param));
+            }
+        } while (eat(","));
     closeAngle();
     auto first = pos;
+    std::vector<TemplateArgument> keyArguments;
+    std::size_t body = 0;
     decl.record = at("struct") || at("class");
     if (decl.record) {
         take();
         decl.name = identifier();
+        if (special) {
+            keyArguments = templateArguments();
+            body = pos;
+        } else if (at("<"))
+            fail(peek(), "partial class specialization is not supported");
         while (!at("{")) {
             if (at(";")) fail(start, "template definition required");
             take();
         }
     } else {
+        if (special) fail(start, "expected an explicit class specialization");
         while (!at("(")) {
             if (at(";") || at("{")) fail(start, "expected function template");
             take();
@@ -133,11 +141,32 @@ void Parser::templateDeclaration() {
         if (token.text == "}") --braces;
     }
     if (decl.record) expect(";");
-    decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
+    if (special) {
+        decl.tokens.assign(tokens.begin() + first, tokens.begin() + first + 2);
+        decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
+    } else
+        decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     decl.tokens.push_back(eof(start));
     auto key = decl.name.text = space + decl.name.text;
     unit.names.insert(key);
-    if (decl.record) {
+    if (special) {
+        auto found = unit.classTemplates.find(key);
+        if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
+        auto& primary = found->second;
+        if (keyArguments.size() != primary.parameters.size())
+            fail(start, "wrong number of specialization arguments");
+        for (std::size_t i = 0; i < keyArguments.size(); ++i) {
+            auto type = primary.parameters[i].valueType;
+            if (bool(type) != bool(keyArguments[i].value)) fail(start, "wrong specialization argument kind");
+            if (type && type->tag != Tag::Auto) keyArguments[i].type = type;
+        }
+        for (auto& prior : primary.specializations)
+            if (prior.arguments == keyArguments) fail(start, "duplicate explicit specialization");
+        for (auto& prior : primary.instances)
+            if (prior.arguments == keyArguments) fail(start, "specialization after instantiation");
+        primary.specializations.push_back(
+            {std::move(keyArguments), std::move(decl.tokens), std::move(decl.context)});
+    } else if (decl.record) {
         if (!unit.classTemplates.emplace(key, std::move(decl)).second)
             fail(start, "redefinition of class template");
     } else {
@@ -194,10 +223,19 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
     item.name = decl.name.text + "$" + std::to_string(unit.instanceCount++);
     auto& result = decl.instances.emplace_back(std::move(item));
-    Parser parser(unit, decl.tokens);
+    auto it =
+        std::ranges::find_if(decl.specializations, [&](auto& s) { return s.arguments == result.arguments; });
+    bool primary = it == decl.specializations.end();
+    Parser parser(unit, primary ? decl.tokens : it->definition);
     parser.pattern = &decl;
     parser.instance = &result;
-    parser.bindParameters(decl, result);
+    if (primary)
+        parser.bindParameters(decl, result);
+    else {
+        parser.space = decl.space;
+        parser.names = it->context;
+        parser.names.emplace_back();
+    }
     parser.global();
     if (!parser.end()) fail(parser.peek(), "unexpected tokens in template definition");
     return result;

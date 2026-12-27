@@ -11,10 +11,12 @@
 | array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |
 | utility | pair、make_pair、swap | 复制值，暂不支持仅可移动类型和完美转发 |
 | algorithm | min、max、clamp、min_element、max_element、find、find_if、count、count_if | 最值及截断操作可接收比较器。不提供 initializer_list 重载 |
+| numeric | iota、accumulate、inner_product | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
+| limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |
 | cmath | sqrt、fabs、isnan、isinf、isfinite | binary64。要求编译器提供同名的 `__adv_` 内建函数 |
 | bit | has_single_bit、popcount、bit_width、countl_zero、countr_zero、rotl、rotr | C++20 选取项，固定以 64 位无符号字为输入。循环按普通脚本指令计费 |
 
-算法使用左闭右开区间。空区间或未找到元素时返回尾迭代器。多个元素并列最优时保留最先出现者，适合用站位顺序裁定平分。min、max 和 clamp 返回输入引用，参数含临时值时应立即复制结果。传给 clamp 的上下界必须按比较器顺序排列。
+算法使用左闭右开区间。查找或选择最值时，空区间或未找到元素会返回尾迭代器。多个元素并列最优时保留最先出现者，适合用站位顺序裁定平分。min、max 和 clamp 返回输入引用，参数含临时值时应立即复制结果。传给 clamp 的上下界必须按比较器顺序排列。
 
 ```cpp
 #include <algorithm>
@@ -29,8 +31,12 @@ int main() {
 
 这里返回 1，两个血量相同的目标选中前一个。
 
+accumulate 和 inner_product 遇到空区间时返回初值。inner_product 的第二个区间要至少和第一个区间一样长。用浮点数打分时传入 `0.0` 作为初值，可以保留每一步的小数部分。
+
+对 double，`std::numeric_limits<double>::min()` 是最小正规正数，取最小有限值用 `lowest()`。epsilon 是 1 与比它大的下一个可表示数之差。infinity 和 quiet_NaN 分别使用 `__adv_inf()` 和 `__adv_nan()`。对整数和 bool，epsilon、infinity 和 quiet_NaN 都返回零值。
+
 ## 验证与移植
 
-compiler/tests/corpus/stdlib 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
+compiler/tests/corpus/stdlib、compiler/tests/corpus/numeric_library 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
 
-原生对照时，cstddef 和 cstdint 使用编译器给出的本机类型，cmath 使用本机内建操作。脚本端预定义 `__ADVCC__`，切换到单元模型和 VM 内建操作。测试不依赖主机 int 与 VM int 等宽。位操作的原生对照显式传入 std::uint64_t，避免标准库按较窄整数的位数计算。最终仍需用 advcc 实际编译执行，核对每个优化级别的结果。
+原生对照时，cstddef 和 cstdint 使用编译器给出的本机类型，cmath 和 limits 使用本机内建操作。脚本端预定义 `__ADVCC__`，切换到单元模型和 VM 内建操作。测试不依赖主机 int 与 VM int 等宽。整数上下限与位操作的原生对照使用 std::int64_t 或 std::uint64_t，避免标准库按较窄整数的位数计算。最终仍需用 advcc 实际编译执行，核对每个优化级别的结果。

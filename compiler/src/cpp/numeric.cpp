@@ -155,6 +155,12 @@ Arithmetic arithmetic(Types& t, const Token& token, Ty a, Ty b) {
     fail(token, "unsupported arithmetic operator '" + op + "'");
 }
 
+std::optional<Literal> intrinsicConstant(Types& t, std::string_view name) {
+    if (name == "__adv_inf") return Literal{t.real, 0x7ff0000000000000ULL};
+    if (name == "__adv_nan") return Literal{t.real, 0x7ff8000000000000ULL};
+    return {};
+}
+
 Op numericCast(Ty from, Ty to) {
     if (from->tag == Tag::Enum) from = from->sub;
     if (to->tag == Tag::Enum) to = to->sub;

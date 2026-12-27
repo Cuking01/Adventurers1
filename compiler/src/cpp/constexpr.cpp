@@ -164,6 +164,8 @@ Literal Evaluator::call(E e, Frame& frame, bool execute) {
     std::vector<Literal> args;
     for (std::size_t i = 1; i < e->args.size(); ++i)
         args.push_back(expr(e->args[i], frame, execute));
+    if (args.empty())
+        if (auto result = intrinsicConstant(t, name.text)) return *result;
     auto& fn = select(name, args);
     Ty result = t.plain(fn.type->sub);
     if (!execute) return {result, 0};

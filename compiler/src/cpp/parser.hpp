@@ -69,7 +69,7 @@ class Parser {
         std::vector<Variable> parameters{};
     };
 
-    bool startsType(std::size_t offset = 0) const;
+    bool startsType(std::size_t offset = 0, bool expression = false) const;
     bool startsDeclaration() const;
     Ty specifier();
     Ty typeId();

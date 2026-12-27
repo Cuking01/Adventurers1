@@ -17,5 +17,6 @@ struct Arithmetic {
 Ty common(Types& types, Ty a, Ty b);
 Arithmetic arithmetic(Types& types, const Token& token, Ty a, Ty b);
 Op numericCast(Ty from, Ty to);
+std::optional<Literal> intrinsicConstant(Types& types, std::string_view name);
 Literal castConstant(Types& types, const Token& token, Literal input, Ty to);
 } // namespace advcc::cpp

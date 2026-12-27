@@ -272,6 +272,10 @@ Value Generator::call(E e, Value destination) {
         return invokeSelected(target, name, std::move(args), destination, false);
     }
     if (named && name.text.starts_with("__adv_")) {
+        if (auto lit = intrinsicConstant(t, name.text)) {
+            if (e->args.size() != 1) fail(name, "intrinsic expects no arguments");
+            return {lit->type, constant(lit->bits, lit->type)};
+        }
         if (e->args.size() != 2) fail(name, "expected a single numeric operand");
         Id x = convert(eval(e->args[1]), t.real, name).id;
         if (name.text == "__adv_sqrt") return {t.real, op(Op::FSQRT, t.real, {x})};

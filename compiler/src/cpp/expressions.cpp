@@ -115,8 +115,13 @@ E Parser::primary() {
         take();
         return unit.make(Form::list, token, arguments("}"));
     }
-    if (startsType()) {
+    if (startsType(0, true)) {
         auto type = specifier();
+        if (type->tag == Tag::Record && eat("::")) {
+            auto member = qualifiedName();
+            member.text = type->name + "::" + member.text;
+            return unit.make(Form::name, member);
+        }
         if (type->undeduced() || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
         auto open = take();

@@ -83,7 +83,7 @@ if(BUILD_TESTING)
                     --suite operators --suite lifetime --suite destruction
                     --suite inheritance --suite dispatch --suite virtuals --suite constants --suite control
                     --suite function_templates --suite class_templates --suite stdlib --suite range --suite library
-                    --suite advanced --suite lambda)
+                    --suite advanced --suite lambda --suite numeric_library)
             endif()
         endif()
     endif()

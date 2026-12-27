@@ -260,6 +260,11 @@ struct Instance {
     Ty type{};
     Function* function{};
 };
+struct ClassSpecialization {
+    std::vector<TemplateArgument> arguments;
+    std::vector<Token> definition;
+    std::vector<Names> context;
+};
 struct Pattern {
     Token name; // qualified primary name
     std::string space;
@@ -268,6 +273,7 @@ struct Pattern {
     std::vector<Token> tokens;
     std::vector<std::vector<Token>> formals;
     std::deque<Instance> instances;
+    std::vector<ClassSpecialization> specializations;
     std::size_t required{};
     bool record = false;
 };
