@@ -21,10 +21,27 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
     };
     cleanup();
     if (level > 1) {
+        auto aggregates = [&] {
+            const auto count = reports.size();
+            for (auto& f : m.functions) {
+                auto n = size(f);
+                if (scalarize(f)) reports.push_back({f.name, "scalarize", n, size(f)});
+            }
+            if (reports.size() != count) cleanup();
+        };
+        aggregates();
         const auto count = reports.size();
         inlineCalls(m, reports);
         verify(m);
-        if (reports.size() != count) cleanup();
+        if (reports.size() != count) {
+            cleanup();
+            aggregates();
+        }
+        for (auto& f : m.functions) {
+            auto n = size(f);
+            if (simplifyCFG(f)) reports.push_back({f.name, "cfg", n, size(f)});
+        }
+        verify(m);
         combine(m, reports);
         verify(m);
     }
