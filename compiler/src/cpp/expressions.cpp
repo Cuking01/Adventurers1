@@ -160,7 +160,7 @@ E Parser::primary() {
         auto type = specifier();
         if (type->tag == Tag::Record && eat("::")) {
             auto member = qualifiedName();
-            member.text = type->name + "::" + member.text;
+            member.text = resolveName(type->name + "::" + member.text);
             return unit.make(Form::name, member);
         }
         if (type->undeduced() || type->tag == Tag::Function || type->reference())

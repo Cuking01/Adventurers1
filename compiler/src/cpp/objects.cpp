@@ -63,8 +63,8 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
         found != unit.staticMembers.end() && !accessible(found->second.owner, found->second.access))
         fail(at, "inaccessible static data member '" + at.text + "'");
     if (auto i = tx.globals.find(qualified.text); i != tx.globals.end()) {
-        const auto& g = i->second;
-        auto addr = address(g.address, true);
+        auto& g = i->second;
+        auto addr = address(unevaluated ? g.address : tx.storage(g), true);
         if (g.type->reference()) return Value{g.type->sub, load(addr, g.type), true};
         return Value{g.type, addr, true};
     }

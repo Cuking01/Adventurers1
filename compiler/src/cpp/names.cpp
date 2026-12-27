@@ -63,6 +63,25 @@ std::string Parser::resolveName(const std::string& name) const {
             if (auto it = unit.aliases.find(prefix); it != unit.aliases.end()) type = it->second;
         }
         if (!type || (type->tag != Tag::Record && type->tag != Tag::Enum)) continue;
+        if (type->tag == Tag::Record && !unit.record(type).bases.empty()) {
+            auto end = result.find("::", split + 2);
+            auto suffix = result.substr(split, end - split);
+            // Static constants and inherited aliases use the original
+            // declaring class. Instance fields and methods are resolved
+            // later, with a receiver, by the generator.
+            auto declaring = [&](auto&& visit, Ty current) -> Ty {
+                if (known(current->name + suffix)) return current;
+                Ty found = nullptr;
+                for (auto b : unit.record(current).bases) {
+                    if (auto parent = visit(visit, b.type)) {
+                        if (found && parent != found) return nullptr;
+                        found = parent;
+                    }
+                }
+                return found;
+            };
+            if (auto base = declaring(declaring, type)) type = base;
+        }
         result.replace(0, split, type->name);
         split = type->name.size();
     }

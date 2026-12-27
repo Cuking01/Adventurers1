@@ -42,6 +42,7 @@ struct Translation {
     Translation(Unit& unit, const CompileOptions& options) : unit(unit), options(options) {}
     void declare(Function& f);
     void allocate();
+    Index storage(Global& global);
     void build();
 };
 

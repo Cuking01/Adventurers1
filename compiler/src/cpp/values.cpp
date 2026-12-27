@@ -165,8 +165,8 @@ Value Generator::lookup(const Token& token) {
         }
     }
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
-        const auto& g = it->second;
-        Id a = address(g.address, true);
+        auto& g = it->second;
+        Id a = address(unevaluated ? g.address : tx.storage(g), true);
         if (g.type->reference()) return {g.type->sub, load(a, g.type), true, false, g.type};
         return {g.type, a, true};
     }
@@ -334,14 +334,33 @@ void Translation::allocate(Variable& v) {
     if (v.flags.external) fail(v.name, "no external storage binding");
     Generator probe(*this, "$global", unit.types.unit);
     v.type = probe.storageType(v, arrayBound(unit.types, v));
+    auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
+    if (!added || functions.contains(v.name.text)) fail(v.name, "redefinition of '" + v.name.text + "'");
+    if (!v.flags.constant || v.type->reference()) storage(it->second);
+    pending.erase(&v);
+}
+
+// Compile-time constants have a type and identity from their declaration,
+// but consume VM cells only on the first runtime use. This also works for
+// specializations instantiated after global initialization has been emitted.
+Index Translation::storage(Global& global) {
+    if (global.address != none) return global.address;
+    const auto& v = *global.syntax;
     Index n = unit.cells(v.type, v.name.location);
     auto& data = result.module.globals;
     if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
-    if (functions.contains(v.name.text) ||
-        !globals.emplace(v.name.text, Global{v.type, Index(data.size() + 1), &v}).second)
-        fail(v.name, "redefinition of '" + v.name.text + "'");
-    data.resize(data.size() + n);
-    pending.erase(&v);
+    global.address = Index(data.size() + 1);
+    if (!v.flags.constant || v.type->reference())
+        data.resize(data.size() + n);
+    else if (auto entry = unit.constantObjects.find(v.name.text); entry != unit.constantObjects.end()) {
+        const auto& cells = entry->second.cells;
+        if (cells.size() != n) fail(v.name, "inconsistent constant object size");
+        data.insert(data.end(), cells.begin(), cells.end());
+    } else if (auto value = unit.constants.find(v.name.text); value != unit.constants.end()) {
+        data.push_back(castConstant(unit.types, v.name, value->second, v.type).bits);
+    } else
+        fail(v.name, "missing constant initializer");
+    return global.address;
 }
 
 void Translation::allocate() {

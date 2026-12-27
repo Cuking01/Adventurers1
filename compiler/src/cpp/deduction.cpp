@@ -107,6 +107,7 @@ struct Deduction {
                 i += 2;
             }
         }
+        if (cv && actual->reference()) return false;
         if (cv) actual = t.plain(actual);
         if (nested.empty()) {
             if (forwarding && place && !cv && !pointer) actual = t.reference(actual);

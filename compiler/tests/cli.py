@@ -88,10 +88,18 @@ int decide(int n) {
     placement.write_text("int main(){ int x=0; return *new (&x) int(7); }\n")
     pool = root / "pool.cpp"
     pool.write_text("#include <new>\nint main(){ return *new int(8); }\n")
+    tables = root / "tables.cpp"
+    tables.write_text("""#include <type_traits>
+constexpr int data[2048] = {9,3};
+static_assert(std::is_same_v<std::remove_const_t<const int>, int>);
+static_assert(data[0] == 9);
+int main(){return sizeof(data)/sizeof(int);}
+""")
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
         # Placement construction is independent of the optional script heap.
         run(opt, "--run", "--stats", placement, contains=", globals 0\n")
+        run(opt, "--run", "--stats", tables, contains=", globals 0\n")
         run(opt, "--run", "--stats", pool, contains=", globals 512\n")
         run(opt, "--run", "--stats", "-DADVCC_HEAP_CELLS=3", pool, contains=", globals 3\n")
         run(opt, "--run", "-DADVCC_HEAP_CELLS=2", pool, fails=True, contains="(trap) code 2")

@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 
 namespace std {
 #ifdef __ADVCC__
@@ -8,9 +9,6 @@ constexpr decltype(auto) move(T&& value) {
     return __adv_move(value);
 }
 #else
-template<class T> struct remove_reference { using type = T; };
-template<class T> struct remove_reference<T&> { using type = T; };
-template<class T> struct remove_reference<T&&> { using type = T; };
 template<class T>
 constexpr typename remove_reference<T>::type&& move(T&& value) {
     return static_cast<typename remove_reference<T>::type&&>(value);
