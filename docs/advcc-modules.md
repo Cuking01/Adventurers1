@@ -66,3 +66,5 @@ compiler/tests/object_test.cpp 同时核对重复实例、私有静态变量、�
 对象的 functionCells 登记全局存储里的函数指针。每个登记过的单元低 32 位是从 1 开始的函数编号，上半部保留成员函数接收对象的有符号偏移。普通回调和虚表函数项的偏移为零。只有全零单元表示空指针。链接、O2 的函数裁剪和参数传播都按这条约定解析，避免重新编号时覆盖多继承引入的偏移。数据成员指针只有偏移，不在此表里。全局数据指针仍按整个单元解析。
 
 compiler/tests/object_test.cpp 的 adjustedMethods 检查同一模块实例化两份时的正负偏移。compiler/tests/corpus/method_pointers/preload.cpp 检查较早的动态初始化能否看到后面声明的静态成员函数指针表。
+
+compiler/tests/object_test.cpp 的 mixedRelocations 在同一记录中保存形似成员指针的普通整数、导入数组内部及尾后地址、带接收对象偏移的成员函数指针和普通导入函数指针。两份英雄对象分别绑定同一提供方或不同提供方。对 constexpr、constinit、const 及普通可变表各用三档优化，重载映像后连续执行 128 次，验证写入是否只影响绑定的实例和普通整数是否保持原值。

@@ -149,6 +149,83 @@ std::string bytes(const Image& image) {
     return out.str();
 }
 
+// A single record holds a raw integer that resembles a member pointer,
+// two imported data addresses and two different kinds of code address.
+// Only the relevant parts of each cell may change during link and pruning.
+void mixedRelocations() {
+    const auto data = object(R"(
+        using U=unsigned long long;
+        U unused(U x) { return x-12; }
+        U pool[3]={2,5,8};
+        U convert(U x) { return x*13+pool[1]; }
+    )",
+                             {"pool", "convert"});
+    const auto arbiter = object(R"(
+        using U=unsigned long long;
+        extern U left(U);
+        extern U right(U);
+        U decide(U x) {
+            U a=left(x), b=right(a), c=left(b);
+            return a*3+b*7+c*11;
+        }
+    )",
+                                {"decide"});
+    const std::string declarations = R"(
+        using U=unsigned long long;
+        extern U pool[3];
+        extern U convert(U);
+        struct Pad { U v=2; };
+        struct Stats { U hp=4; U read(U x) const { return x+hp; } };
+        struct Hero : Pad, Stats {};
+        using Method=U(Hero::*)(U) const;
+        using Callback=U(*)(U);
+        struct Table { U mark; U* p; U* end; Method action; Callback rate; };
+    )";
+    for (auto qualifier : {"constexpr ", "constinit ", "const ", ""}) {
+        auto source = declarations + qualifier + R"(
+            Table table{0x100000002ULL,pool+1,pool+3,&Stats::read,convert};
+            U step(U x) {
+                Hero h;
+                h.hp=x+*table.p;
+                U value=(h.*table.action)(table.mark);
+                if (x&1) *table.p+=2;
+                return table.rate(value)+(table.end-table.p);
+            }
+        )";
+        const auto hero = object(source, {"step"});
+        auto binding = [&](const char* name, const char* provider) {
+            return LinkInstance{
+                name, &hero, {{"pool", {provider, "pool"}}, {"convert", {provider, "convert"}}}};
+        };
+        for (bool shared : {false, true}) {
+            const std::array plan{
+                binding("first", "a"), LinkInstance{"a", &data},
+                LinkInstance{"team", &arbiter, {{"left", {"first", "step"}}, {"right", {"second", "step"}}}},
+                binding("second", shared ? "a" : "b"), LinkInstance{"b", &data}};
+            for (auto level : {0u, 1u, 2u}) {
+                auto program = advcc::link(plan, {"team", "decide"}, level);
+                std::istringstream in(bytes(buildImage(program, level != 0)), std::ios::binary);
+                Instance vm(readImage(in));
+                CHECK(vm.initialize());
+                ir::Word first = 5, second = 5;
+                auto expected = [](ir::Word& cell, ir::Word x) {
+                    auto value = x + cell + 0x100000002ULL;
+                    if (x & 1) cell += 2;
+                    return value * 13 + cell + 2;
+                };
+                for (ir::Word i = 0; i < 128; ++i) {
+                    auto x = i * 10237;
+                    auto a = expected(first, x);
+                    auto b = expected(shared ? first : second, a);
+                    auto c = expected(first, b);
+                    CHECK(vm.run(std::array{x}));
+                    CHECK(vm.result() == a * 3 + b * 7 + c * 11);
+                }
+            }
+        }
+    }
+}
+
 void teamStrategy() {
     const auto arbiter = object(team, {"decide"});
     const auto hero = object(worker, {"offer"});
@@ -687,6 +764,7 @@ int main() {
     constantMethods();
     constantCallbacks();
     exportedCallbacks();
+    mixedRelocations();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";
