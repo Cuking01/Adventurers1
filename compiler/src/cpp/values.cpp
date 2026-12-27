@@ -291,6 +291,18 @@ Ty Generator::storageType(const Variable& var, Ty pattern) {
     return deduce(type, var.init, inspect(var.init), var.name);
 }
 
+// A goto may bypass a declaration without bypassing the storage itself.
+// Move just its freshly emitted address to the entry block, so it dominates
+// uses after the label. Initializers and guards stay at the declaration.
+void Generator::allowSkippedDeclaration(Id id) {
+    if (!block || jumpCleanup.empty()) return;
+    auto& code = f.blocks[block].code;
+    if (code.empty() || code.back() != id)
+        throw std::logic_error("expected a newly emitted declaration address");
+    f.blocks.front().code.push_back(id);
+    code.pop_back();
+}
+
 void Generator::staticLocal(const Variable& var, Ty type) {
     type = storageType(var, type);
     auto& globals = module().globals;
@@ -299,6 +311,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     const auto start = Index(globals.size() + 1);
     globals.resize(globals.size() + n);
     auto target = address(start, true);
+    if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
     if (staticArray(start, type, var.init, var.name)) return;
     if (!var.init && !type->object()) {
@@ -378,6 +391,7 @@ void Generator::local(const Variable& var) {
         return;
     }
     auto slot = temporary(type, var.name);
+    if (!var.init && type->tag != Tag::Record) allowSkippedDeclaration(slot);
     define(var.name, {type, slot, true});
     if (var.init || type->object())
         initialize(slot, type, var.init, var.name);

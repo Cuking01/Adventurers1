@@ -144,9 +144,16 @@ void Generator::switchStatement(S s) {
     endScope();
 }
 
+Id Generator::label(const Token& name) {
+    auto [it, inserted] = namedLabels.try_emplace(name.text, none);
+    if (inserted) it->second = f.addBlock();
+    return it->second;
+}
+
 void Generator::emit(S s) {
     const bool wasOpen = open();
     if (!wasOpen) block = f.addBlock(); // still type check unreachable statements
+    if (s->entryRegion != none) jumpCleanup[s->entryRegion] = automatic.size();
     switch (s->kind) {
     case Stmt::block:
         scopes.emplace_back();
@@ -160,6 +167,7 @@ void Generator::emit(S s) {
             track(var);
             endExpression();
         }
+        if (s->jumpRegion != none) jumpCleanup[s->jumpRegion] = automatic.size();
         break;
     case Stmt::expression:
         // Inspect dependent aliases in their declaration scope, before
@@ -235,6 +243,23 @@ void Generator::emit(S s) {
     case Stmt::switch_:
         switchStatement(s);
         break;
+    case Stmt::label: {
+        auto target = label(s->token);
+        go(target);
+        block = target;
+        emit(s->body.front());
+        break;
+    }
+    case Stmt::goto_: {
+        // The destination's region is already active, including on a
+        // forward jump. Unwind exactly the suffix, not just whole blocks:
+        // a backward edge may leave objects declared in this same scope.
+        auto keep = jumpCleanup.at(s->jumpRegion);
+        for (auto i = automatic.size(); i > keep; --i)
+            cleanup(automatic[i - 1]);
+        go(label(s->token));
+        break;
+    }
     case Stmt::case_: {
         if (switches.empty()) fail(s->token, "case or default outside switch");
         auto& labels = switches.back();

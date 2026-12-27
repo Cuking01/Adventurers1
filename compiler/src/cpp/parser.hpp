@@ -28,6 +28,7 @@ class Parser {
     std::vector<Token> tokens;
     std::size_t pos{};
     std::size_t depth{};
+    std::size_t labelCount{};
     Pattern* pattern{};
     Instance* instance{};
     bool angle{};
@@ -167,8 +168,9 @@ class Parser {
     E nameExpression(Token name);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);
-    S statement();
+    S statement(bool blockItem = false);
     S compound();
+    S functionBody();
     S simple(bool terminate = true);
     void condition(S control, S clause);
     S assertion();

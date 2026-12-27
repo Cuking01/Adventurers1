@@ -321,6 +321,38 @@ constexpr Invalid cases[] = {
     {"int f(){return 1;} constexpr int x=f(); int main(){}", "constexpr"},
     {"constexpr int n=static_cast<int>(1.0/0.0); int main(){}", "undefined arithmetic"},
 };
+
+constexpr Invalid badJumps[] = {
+    {"int main(){ goto absent; return 1; }", "undefined label"},
+    {"int main(){start: ; {start:return 2;}}", "duplicate label"},
+    {"int main(){goto L;int x=3;L:return x;}", "crosses an initialization"},
+    {"struct T{T(){}}; int main(){goto L;T x;L:return 1;}", "crosses an initialization"},
+    {"int main(){int a=3;goto L;int& x=a;L:return x;}", "crosses an initialization"},
+    {"int main(){goto L;int a[2]{};L:return 1;}", "crosses an initialization"},
+    {"struct T{int n;};int main(){goto L;auto [x]=T{3};L:return x;}", "crosses an initialization"},
+    {"int main(){goto L;while(int x=2){L:return x;}}", "crosses an initialization"},
+    {"int main(){goto L;for(int i=0;i<3;++i){L:return i;}}", "crosses an initialization"},
+    {"int main(){int a[]{1,2};goto L;for(auto x:a){L:return x;}}", "crosses an initialization"},
+    {"int main(){goto L;switch(int x=3;x){L:case 3:return x;}}", "crosses an initialization"},
+    {"int main(){goto L;if(int x=3){L:return x;}}", "crosses an initialization"},
+    {"int main(){if(true){int x=2;goto L;}else{int y=3;L:return y;}}", "crosses an initialization"},
+    {"int main(){goto L;if constexpr(true){L:return 2;}}", "crosses an initialization"},
+    {"int main(){if constexpr(true){goto L;}else{L:return 2;}}", "crosses an initialization"},
+    {"int main(){switch(0){if constexpr(true){case 0:return 2;}}}", "case label cannot enter"},
+    {"int main(){auto next=[] {goto L;return 2;}; L:return next();}", "undefined label"},
+    {"int a(){L:return 3;}int main(){goto L;}", "undefined label"},
+    {"int main(){goto second; first:int n=0; second:return n;}", "crosses an initialization"},
+    {"int main(){goto ;return 3;}", "expected an identifier"},
+    {"int main(){if(int x=3){L:int x=2;return x;}}", "redeclaration"},
+    {"constexpr int f(int n){if(!n)return 0;goto L;L:return n;}constexpr int x=f(3);int main(){return x;}",
+     "goto is not allowed"},
+    {"int main(){goto L;if consteval {L:return 1;}else{return 0;}}", "crosses an initialization"},
+    {"int main(){if(false){goto L;}else{if constexpr(true){L:return 2;}}}", "crosses an initialization"},
+    // Nontriviality and static reference binding are conservatively checked.
+    {"struct T{int n;}; int main(){goto L;T x;L:x.n=2;return x.n;}", "crosses an initialization"},
+    {"int n=1;int main(){goto L;static int& alias=n;L:return alias;}", "crosses an initialization"},
+    {"int main(){\n goto nowhere;\n}", "undefined label", 2},
+};
 } // namespace
 
 void checkWarnings(CompileOptions options) {
@@ -400,6 +432,8 @@ int main() {
             return std::nullopt;
         };
         checkWarnings(options);
+        for (const auto& test : badJumps)
+            reject(options, test);
         for (const auto& test : cases)
             reject(options, test);
 

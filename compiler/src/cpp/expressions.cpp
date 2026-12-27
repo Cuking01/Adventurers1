@@ -40,7 +40,7 @@ void checkControlScope(S control) {
     if (control->init) inspect(control->init, true);
     inspect(control, true);
     auto immediate = [&](S s) {
-        while (s->kind == Stmt::case_)
+        while (s->kind == Stmt::case_ || s->kind == Stmt::label)
             s = s->body.front();
         if (s->kind == Stmt::declarations) inspect(s, false);
     };
@@ -52,6 +52,113 @@ void checkControlScope(S control) {
             immediate(body);
     }
 }
+
+// A jump may leave active initializations but cannot bypass one. Number
+// their regions in preorder, so ancestry is an interval test even for a
+// function with many consecutive declarations and backward jumps.
+class Labels {
+    struct Region {
+        Index parent;
+        S point;
+        bool after;
+        Index end = none;
+    };
+    std::vector<Region> regions;
+    Index current{};
+    std::map<std::string_view, Index> labels;
+    std::vector<std::pair<S, Index>> jumps;
+
+    void enter(S point, bool after = false) {
+        regions.push_back({current, point, after});
+        current = Index(regions.size() - 1);
+    }
+    void leave(Index outer) {
+        while (current != outer) {
+            regions[current].end = Index(regions.size());
+            current = regions[current].parent;
+        }
+    }
+    static bool protects(S s) {
+        if (!s) return false;
+        for (auto& var : s->variables) {
+            auto type = var.type;
+            // Static object addresses are available before initialization.
+            // A static reference, however, needs the result of a load.
+            if (var.flags.internal && !type->reference() && !type->undeduced() && !type->needsLookup() &&
+                var.bindings.empty())
+                continue;
+            // Accept vacuous scalar declarations, including arrays of
+            // scalars. Treat class construction conservatively.
+            while (type->tag == Tag::Array)
+                type = type->sub;
+            if (var.init || !(type->numeric() || type->pointer() || type->tag == Tag::Enum)) return true;
+        }
+        return false;
+    }
+    void visit(S s, bool limited) {
+        if (s->kind == Stmt::goto_) {
+            jumps.emplace_back(s, current);
+            return;
+        }
+        if (s->kind == Stmt::label || s->kind == Stmt::case_) {
+            if (s->kind == Stmt::label) {
+                if (!labels.emplace(s->token.text, current).second)
+                    fail(s->token, "duplicate label '" + s->token.text + "'");
+            } else if (limited) {
+                fail(s->token, "case label cannot enter a compile-time branch");
+            }
+            // A label does not introduce a scope. A declaration attached
+            // directly to it is still live in the enclosing block.
+            visit(s->body.front(), limited);
+            return;
+        }
+        if (s->kind == Stmt::declarations) {
+            if (protects(s)) enter(s, true);
+            return;
+        }
+        if (s->body.empty()) return;
+        auto outer = current;
+        if (s->kind == Stmt::block) {
+            for (auto child : s->body)
+                visit(child, limited);
+        } else {
+            // Normal if arms share a header. A range-for body also depends
+            // on the hidden range, both iterators and its current binding.
+            bool separate = s->compileTime || s->ifConsteval;
+            if (!separate && (s->kind == Stmt::range || protects(s->init) || protects(s)))
+                enter(s->body.front());
+            for (auto child : s->body) {
+                auto header = current;
+                if (separate) enter(child);
+                visit(child, separate || (limited && s->kind != Stmt::switch_));
+                leave(header);
+            }
+        }
+        leave(outer);
+    }
+
+  public:
+    void check(S body) {
+        if (body->body.empty()) return;
+        // The first statement sees all parameters and constructor setup.
+        enter(body->body.front());
+        visit(body, false);
+        for (auto [jump, origin] : jumps) {
+            auto it = labels.find(jump->token.text);
+            if (it == labels.end()) fail(jump->token, "undefined label '" + jump->token.text + "'");
+            auto target = it->second;
+            auto& region = regions[target];
+            if (origin < target || origin >= region.end)
+                fail(jump->token, "jump to label '" + jump->token.text +
+                                      "' crosses an initialization or enters a protected branch");
+            jump->jumpRegion = target;
+            if (region.after)
+                region.point->jumpRegion = target;
+            else
+                region.point->entryRegion = target;
+        }
+    }
+};
 } // namespace
 
 E Parser::expr(int minimum) {
@@ -335,9 +442,16 @@ S Parser::compound() {
     auto s = unit.make(Stmt::block, expect("{"));
     while (!eat("}")) {
         if (end()) fail(s->token, "unterminated block");
-        s->body.push_back(statement());
+        s->body.push_back(statement(true));
     }
     return s;
+}
+
+S Parser::functionBody() {
+    auto before = labelCount;
+    auto body = compound();
+    if (labelCount != before) Labels{}.check(body);
+    return body;
 }
 
 S Parser::assertion() {
@@ -354,7 +468,7 @@ S Parser::assertion() {
     return s;
 }
 
-S Parser::statement() {
+S Parser::statement(bool blockItem) {
     Depth guard(*this);
     auto token = peek();
     auto substatement = [&] {
@@ -388,11 +502,30 @@ S Parser::statement() {
         expect(";");
         return unit.make(token.text == "break" ? Stmt::stop : Stmt::next, token);
     }
+    auto labeledStatement = [&] {
+        // Since C++23 a label just before '}' names a null statement.
+        if (blockItem && at("}")) return unit.make(Stmt::expression, token);
+        return statement(blockItem);
+    };
     if (eat("case") || eat("default")) {
+        ++labelCount;
         auto s = unit.make(Stmt::case_, token);
         if (token.text == "case") s->expr = expr(2);
         expect(":");
-        s->body.push_back(statement());
+        s->body.push_back(labeledStatement());
+        return s;
+    }
+    if (eat("goto")) {
+        ++labelCount;
+        auto s = unit.make(Stmt::goto_, identifier());
+        expect(";");
+        return s;
+    }
+    if (token.kind == TokenKind::identifier && peek(1).text == ":") {
+        ++labelCount;
+        auto s = unit.make(Stmt::label, identifier());
+        expect(":");
+        s->body.push_back(labeledStatement());
         return s;
     }
     if (eat("if") || eat("switch")) {

@@ -125,6 +125,10 @@ class Generator {
         std::size_t depth;
     };
     std::vector<Jump> breaks, continues;
+    std::map<std::string_view, Id> namedLabels;
+    std::map<Index, std::size_t> jumpCleanup;
+    Id label(const Token& name);
+    void allowSkippedDeclaration(Id address);
     struct Cleanup {
         Value object;
         Token token;

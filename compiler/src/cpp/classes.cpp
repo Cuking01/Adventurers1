@@ -505,7 +505,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (!at("{")) fail(peek(), "expected constructor body");
     }
     if (!at("{")) return false;
-    fn.body = compound();
+    fn.body = functionBody();
     return true;
 }
 

@@ -211,6 +211,8 @@ enum class Stmt {
     next,
     switch_,
     case_,
+    label,
+    goto_,
     assertion
 };
 struct Statement {
@@ -226,6 +228,9 @@ struct Statement {
     Ty classContext{};
     Ty aliasType{};
     bool fallthrough{};
+    // The label check marks only cleanup boundaries needed by jumps.
+    Index entryRegion = none;
+    Index jumpRegion = none; // after a declaration, or the destination of goto
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };

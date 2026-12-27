@@ -2006,7 +2006,9 @@ Ty Evaluator::probeResult(const Function& fn) {
     auto ret = fn.body;
     while (ret && ret->kind != Stmt::ret) {
         charge(ret->token);
-        if (ret->kind == Stmt::block) {
+        if (ret->kind == Stmt::label) {
+            ret = ret->body.front();
+        } else if (ret->kind == Stmt::block) {
             S next = nullptr;
             for (auto child : ret->body) {
                 if (child->kind == Stmt::assertion || (child->kind == Stmt::expression && !child->expr))
@@ -2263,6 +2265,10 @@ Flow Evaluator::statement(S s, Frame& frame) {
         return Flow::ret;
     case Stmt::next:
         return Flow::next;
+    case Stmt::label:
+        return statement(s->body.front(), frame);
+    case Stmt::goto_:
+        fail(s->token, "goto is not allowed during constant evaluation");
     case Stmt::stop:
         return Flow::stop;
     case Stmt::test:
@@ -2384,7 +2390,8 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
     const auto& items = body->body;
     auto start = items.size(), fallback = items.size();
     for (auto i = std::size_t{}; i < items.size(); ++i) {
-        for (auto s = items[i]; s->kind == Stmt::case_; s = s->body.front()) {
+        for (auto s = items[i]; s->kind == Stmt::case_ || s->kind == Stmt::label; s = s->body.front()) {
+            if (s->kind == Stmt::label) continue;
             if (!s->expr)
                 fallback = i;
             else if (run(s->expr).bits == key.bits)
@@ -2393,7 +2400,7 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
     }
     for (auto i = start == items.size() ? fallback : start; i < items.size(); ++i) {
         auto s = items[i];
-        while (s->kind == Stmt::case_)
+        while (s->kind == Stmt::case_ || s->kind == Stmt::label)
             s = s->body.front();
         auto flow = statement(s, frame);
         if (flow == Flow::stop) break;

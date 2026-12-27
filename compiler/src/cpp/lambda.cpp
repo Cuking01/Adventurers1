@@ -79,7 +79,7 @@ E Parser::lambda() {
     }
     lambdaQualifiers(lambda);
     lambda.result = eat("->") ? typeId() : types.deduced;
-    lambda.body = compound();
+    lambda.body = functionBody();
     return result;
 }
 
@@ -197,7 +197,7 @@ void Parser::instantiateLambda(Record& closure) {
     fn.templateInstance = true;
     instance->function = &fn;
     substituting = false;
-    fn.body = compound();
+    fn.body = functionBody();
 }
 
 namespace {
@@ -272,7 +272,7 @@ struct Uses {
             variables(s->variables, needed);
             return;
         }
-        if (s->kind == Stmt::case_) {
+        if (s->kind == Stmt::case_ || s->kind == Stmt::label) {
             statement(s->body.front(), needed);
             return;
         }
@@ -345,6 +345,9 @@ struct Uses {
                 if (item.text == ")" && !--hidden.back()) hidden.pop_back();
             }
             if (item.kind != TokenKind::identifier || previous == "." || previous == "->" ||
+                previous == "goto" ||
+                (tokens[i + 1].text == ":" && (previous == "{" || previous == ";" || previous == "}" ||
+                                               previous == ")" || previous == "else" || previous == ":")) ||
                 previous == "::" || tokens[i + 1].text == "::")
                 continue;
             if (bound.contains(item.text)) continue;
