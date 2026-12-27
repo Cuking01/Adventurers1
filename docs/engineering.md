@@ -1,6 +1,6 @@
 # 技术路线与历史索引
 
-[战术虚拟机与指令集草案](strategy-vm.md) · [战斗回退与逐帧重演](battle-replay.md) · [C++ 风格脚本特性取舍](cpp-script.md)
+[战术虚拟机与指令集草案](strategy-vm.md) · [战斗回退与逐帧重演](battle-replay.md) · [C++ 风格脚本特性取舍](cpp-script.md) · [advcc 开发与验证](advcc.md)
 
 ## 当前工程
 

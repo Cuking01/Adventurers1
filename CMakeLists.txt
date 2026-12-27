@@ -3,6 +3,10 @@ project(Adventurers LANGUAGES CXX)
 
 include(CTest)
 add_subdirectory(vm)
+option(ADVENTURERS_COMPILER "Build the standalone advcc toolchain" ON)
+if(ADVENTURERS_COMPILER)
+    add_subdirectory(compiler)
+endif()
 option(ADVENTURERS_CLIENT "Build the raylib desktop client" ON)
 
 add_library(adventure_core STATIC core/battle.cpp core/damage.cpp

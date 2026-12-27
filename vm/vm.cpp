@@ -1,4 +1,4 @@
-#include "vm.hpp"
+#include "opcodes.hpp"
 #include "floating.hpp"
 #include <algorithm>
 #include <utility>
@@ -83,9 +83,18 @@ Word calculate(Op op, Word x, Word y, Word z, Index extra) {
 }
 } // namespace
 
+std::optional<Word> evaluate(Op op, Word x, Word y, Word z, Index extra) {
+    detail::Environment environment;
+    try {
+        return calculate(op, x, y, z, extra);
+    } catch (Fault) {
+        return std::nullopt;
+    }
+}
+
 Machine::Machine(Program program, Options options, std::vector<SystemCall> calls)
     : program_(std::move(program)), options_(options), calls_(std::move(calls)) {
-    validate();
+    validate(program_, options_, calls_);
     memory_.resize(options_.words);
     std::copy(program_.globals.begin(), program_.globals.end(), memory_.begin() + 1);
     for (const auto& sys : calls_)

@@ -163,6 +163,9 @@ struct Result {
     explicit operator bool() const { return fault == Fault::none; }
 };
 
+// Validate program layout and host bindings without allocating guest memory.
+void validate(const Program& program, const Options& options, std::span<const SystemCall> calls);
+
 class Machine {
   public:
     // Throws invalid_argument for malformed programs, unsupported features or invalid bindings.
@@ -186,6 +189,5 @@ class Machine {
     std::vector<Return> stack_;
     bool running_ = false;
     Index base() const { return Index(program_.globals.size() + 1); }
-    void validate() const;
 };
 } // namespace adventure::vm
