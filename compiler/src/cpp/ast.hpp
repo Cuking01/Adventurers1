@@ -123,6 +123,7 @@ struct Expr {
     std::string member{};
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
+    bool copyList = false;
 };
 
 enum class Access { public_, protected_, private_ };

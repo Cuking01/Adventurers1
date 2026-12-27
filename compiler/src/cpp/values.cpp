@@ -282,6 +282,8 @@ void Generator::local(const Variable& var) {
     if (!var.bindings.empty()) return decompose(var);
     if (var.flags.external) fail(var.name, "unsupported local storage class");
     Ty type = arrayBound(t, var);
+    if (type->tag == Tag::Auto && var.init && var.init->copyList)
+        type = t.qualified(deduceList(var.init), type->readOnly);
     if (var.flags.internal) return staticLocal(var, type);
     if (type->tag == Tag::Auto || (type->reference() && type->sub->tag == Tag::Auto)) {
         if (!var.init) fail(var.name, "auto requires an initializer");
@@ -322,6 +324,7 @@ void Generator::local(const Variable& var) {
         initialize(slot, type, var.init, var.name);
     else if (type->readOnly)
         fail(var.name, "const object requires an initializer");
+    if (listType(type)) extend({type, slot}, var.name);
     remember({type, slot}, var.name);
 }
 

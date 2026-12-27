@@ -97,6 +97,7 @@ class Parser {
     Parser(Unit& unit, std::vector<Token> tokens)
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
+    static Ty listType(Unit& unit, Ty element, const Token& at);
     static std::vector<Function*> specialize(Unit& unit, const Token& name,
                                              const std::vector<TemplateArgument>& arguments,
                                              const std::vector<std::pair<Ty, bool>>& actual);

@@ -32,6 +32,11 @@ void Generator::schedule(Value object, const Token& at) {
 }
 
 void Generator::extend(Value object, const Token& at) {
+    if (auto storage = listStorage.find(object.id); storage != listStorage.end()) {
+        auto underlying = storage->second;
+        listStorage.erase(storage);
+        extend(underlying, at);
+    }
     auto it = std::ranges::find_if(temporaries, [&](auto& item) { return item.object.id == object.id; });
     if (it == temporaries.end()) return;
     automatic.push_back({object, at, scopes.size(), it->flag});

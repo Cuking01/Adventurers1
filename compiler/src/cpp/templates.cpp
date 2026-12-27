@@ -241,6 +241,12 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     return result;
 }
 
+Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
+    auto it = unit.classTemplates.find("std::initializer_list");
+    if (it == unit.classTemplates.end()) fail(at, "include <initializer_list> to deduce a list");
+    return instantiate(unit, it->second, {{element}}).type;
+}
+
 Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(resolveName(name.text));
     auto& result = instantiate(unit, decl, templateArguments());

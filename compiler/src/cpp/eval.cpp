@@ -153,6 +153,7 @@ Ty Generator::typeOf(E e) {
     block = first;
     auto type = eval(e).type;
     f.nodes.resize(nodes);
+    listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
     f.scalars.resize(slots);
     f.locals = locals;
     temporaries.resize(temps);

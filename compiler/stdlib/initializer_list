@@ -1,0 +1,34 @@
+#pragma once
+#include <cstddef>
+
+namespace std {
+// The frontend supplies the backing array and controls its lifetime.
+// Copies of this two-cell view never copy or own the elements.
+template<class T>
+struct initializer_list {
+    const T* first = nullptr;
+    size_t count = 0;
+
+#ifndef __ADVCC__
+    // For standalone GCC/Clang checks under -nostdinc++. GCC constructs
+    // list views through this private constructor during list initialization.
+    constexpr initializer_list() = default;
+private:
+    constexpr initializer_list(const T* data, size_t length) : first(data), count(length) {}
+public:
+#endif
+    constexpr size_t size() const { return count; }
+    constexpr const T* begin() const { return first; }
+    constexpr const T* end() const { return count ? first + count : first; }
+};
+
+template<class T>
+constexpr const T* begin(initializer_list<T> values) {
+    return values.begin();
+}
+
+template<class T>
+constexpr const T* end(initializer_list<T> values) {
+    return values.end();
+}
+}

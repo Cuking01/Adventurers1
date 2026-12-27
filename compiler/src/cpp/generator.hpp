@@ -137,6 +137,10 @@ class Generator {
     void defaultOperation(const Function& fn, const std::vector<Id>& params);
     void defaultMember(Id dest, const Variable& var, Value parent);
     Value materialize(Ty type, E init, const Token& at);
+    std::map<Id, Value> listStorage;
+    bool listType(Ty type) const;
+    Ty deduceList(E expr);
+    void list(Id dest, const Record& rec, E init, const Token& at);
     Value argument(E expr, Ty param);
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);

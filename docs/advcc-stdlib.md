@@ -9,6 +9,8 @@
 | cstddef | size_t、ptrdiff_t | 计量脚本单元数和元素距离 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
 | array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |
+| initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
+| iterator | begin、end、size | 支持内建数组、std::array 和 std::initializer_list。自定义容器可直接调用成员函数 |
 | utility | pair、make_pair、swap | 复制值，暂不支持仅可移动类型和完美转发 |
 | algorithm | min、max、clamp、min_element、max_element、find、find_if、count、count_if | 最值及截断操作可接收比较器。不提供 initializer_list 重载 |
 | numeric | iota、accumulate、inner_product | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
@@ -31,12 +33,14 @@ int main() {
 
 这里返回 1，两个血量相同的目标选中前一个。
 
+列表初始化中的 `auto a = {3}` 推导为 `std::initializer_list<int>`，`auto b{3}` 推导为 int。列表按值传递时只复制首地址和元素数。复制列表不会延长元素寿命。局部声明直接绑定的数组保留到声明所在作用域结束。直接传给函数的花括号列表保留到这次调用所在的完整表达式结束，函数需要长期保存元素时应复制元素本身。
+
 accumulate 和 inner_product 遇到空区间时返回初值。inner_product 的第二个区间要至少和第一个区间一样长。用浮点数打分时传入 `0.0` 作为初值，可以保留每一步的小数部分。
 
 对 double，`std::numeric_limits<double>::min()` 是最小正规正数，取最小有限值用 `lowest()`。epsilon 是 1 与比它大的下一个可表示数之差。infinity 和 quiet_NaN 分别使用 `__adv_inf()` 和 `__adv_nan()`。对整数和 bool，epsilon、infinity 和 quiet_NaN 都返回零值。
 
 ## 验证与移植
 
-compiler/tests/corpus/stdlib、compiler/tests/corpus/numeric_library 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
+compiler/tests/corpus/stdlib、compiler/tests/corpus/numeric_library、compiler/tests/corpus/initializer_list 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
 
 原生对照时，cstddef 和 cstdint 使用编译器给出的本机类型，cmath 和 limits 使用本机内建操作。脚本端预定义 `__ADVCC__`，切换到单元模型和 VM 内建操作。测试不依赖主机 int 与 VM int 等宽。整数上下限与位操作的原生对照使用 std::int64_t 或 std::uint64_t，避免标准库按较窄整数的位数计算。最终仍需用 advcc 实际编译执行，核对每个优化级别的结果。

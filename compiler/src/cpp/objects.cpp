@@ -147,10 +147,26 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (values.size() == 1 && values[0]->form != Form::list && t.plain(typeOf(values.front())) == rec.type)
         return construct(dest, type, values[0], at);
 
+    if (listType(type)) return this->list(dest, rec, init, at);
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
         std::vector<Value> args{{t.pointer(rec.type), dest}};
+        if (init && init->token.text == "{") {
+            bool hasDefault = false;
+            Ty preferred = nullptr;
+            for (auto& target : tx.functions.at(name.text)) {
+                const auto& p = target.syntax->parameters;
+                if (p.size() == 1 || p[1].init) hasDefault = true;
+                if (p.size() >= 2 && listType(p[1].type) && (p.size() == 2 || p[2].init))
+                    preferred = p[1].type;
+            }
+            if (preferred && !(values.empty() && hasDefault)) {
+                args.push_back(argument(init, preferred));
+                direct(name, std::move(args));
+                return;
+            }
+        }
         for (auto arg : values)
             args.push_back(eval(arg));
         direct(name, std::move(args));

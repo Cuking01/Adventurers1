@@ -287,7 +287,11 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract) {
 }
 
 E Parser::initializer() {
-    if (eat("=")) return expr(2);
+    if (eat("=")) {
+        auto init = expr(2);
+        if (init->form == Form::list) init->copyList = true;
+        return init;
+    }
     if (at("{") || at("(")) {
         auto token = take();
         auto values = arguments(token.text == "{" ? "}" : ")");

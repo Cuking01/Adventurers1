@@ -272,7 +272,9 @@ Value Generator::call(E e, Value destination) {
         std::vector<Value> args;
         std::vector<std::pair<Ty, bool>> types;
         for (std::size_t i = 1; i < e->args.size(); ++i) {
-            auto v = eval(e->args[i]);
+            auto element = e->args[i];
+            auto v =
+                element->form == Form::list ? materialize(deduceList(element), element, name) : eval(element);
             args.push_back(v);
             types.emplace_back(v.type, v.place);
         }
@@ -348,6 +350,19 @@ Value Generator::call(E e, Value destination) {
             qualified = owner->type->name + "::" + qualified;
         }
         auto& choices = tx.functions.at(qualified);
+        if (choices.size() > 1) {
+            // List-initialization prefers an initializer_list parameter.
+            for (const auto& target : choices) {
+                auto& params = target.syntax->parameters;
+                std::size_t skip = base.type && target.syntax->method() ? 1 : 0;
+                if (params.size() < e->args.size() - 1 + skip) continue;
+                for (std::size_t i = 1; i < e->args.size(); ++i)
+                    if (e->args[i]->form == Form::list && listType(params[i - 1 + skip].type)) {
+                        offset = skip;
+                        signature = target.syntax->type;
+                    }
+            }
+        }
         if (choices.size() == 1) {
             signature = choices.front().syntax->type;
             if (base.type && choices.front().syntax->method()) offset = 1;
