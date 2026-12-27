@@ -73,3 +73,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值支持记录对象按值传递及返回、复制、引用传递和静态 constexpr auto，见 docs/advcc-constexpr.md。独立暂存快照 23 项 CTest、285 个差分程序通过，其中 15 个新增记录样例另以 Clang ASan/UBSan 验证。
 - 2026-12-28，增加标量、指针及标量引用的转换函数，包括显式直接初始化、上下文 bool、继承、虚分派和同一转换函数后标准转换的重载排序。内置运算在没有指定目标类型时要求单一最佳转换，未实现所有内置候选的穷举。修复模板构造函数遮蔽命名空间内类名。独立 23 项 CTest、291 个程序通过，转换组 9 个另与 GCC、Clang 的 UBSan 构建核对。
 - 2026-12-28，C++20 缩写函数模板。普通函数、类成员、构造函数和 operator() 的每个无约束 auto 形参追加一个可推导类型形参，复用已有模板的实例化、重载和常量求值。独立 23 项 CTest、294 个三档程序通过，modern 组另与 GCC、Clang 的 UBSan 构建核对。
+- 2026-12-28，std::string_view 加入脚本头。10 个新增用例按 GCC、Clang 各自标准库和脚本头、advcc 三档对照，另验证 4800 组查找输入。暂存快照 23 项 CTest、304 个三档程序通过，字符单元和越界规则见 docs/advcc-string-view.md。

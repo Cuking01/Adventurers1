@@ -1,0 +1,211 @@
+#pragma once
+#include <cstddef>
+
+namespace std {
+// A view never owns or terminates its source. All offsets use char units.
+class string_view {
+    const char* text_ = nullptr;
+    size_t length_ = 0;
+
+public:
+    using value_type = char;
+    using pointer = char*;
+    using const_pointer = const char*;
+    using reference = char&;
+    using const_reference = const char&;
+    using iterator = const char*;
+    using const_iterator = const char*;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    static constexpr size_type npos = static_cast<size_type>(-1);
+
+    constexpr string_view() = default;
+    constexpr string_view(const char* str) : text_(str) {
+        while (text_[length_] != 0) ++length_;
+    }
+    constexpr string_view(const char* str, size_type n) : text_(str), length_(n) {}
+    template<class U>
+    constexpr string_view(const char* first, U* last)
+        : text_(first), length_(first == last ? 0 : last - first) {}
+
+    constexpr size_type size() const { return length_; }
+    constexpr size_type length() const { return length_; }
+    constexpr bool empty() const { return length_ == 0; }
+    constexpr const char* data() const { return text_; }
+    constexpr const char* begin() const { return text_; }
+    constexpr const char* end() const { return shifted(length_); }
+    constexpr const char* cbegin() const { return text_; }
+    constexpr const char* cend() const { return shifted(length_); }
+    constexpr const char& operator[](size_type i) const { return text_[i]; }
+    constexpr const char& front() const { return text_[0]; }
+    constexpr const char& back() const { return text_[length_ - 1]; }
+
+    constexpr void remove_prefix(size_type n) {
+        if (n > length_) n = length_;
+        text_ = shifted(n);
+        length_ -= n;
+    }
+    constexpr void remove_suffix(size_type n) {
+        length_ = n < length_ ? length_ - n : 0;
+    }
+    constexpr void swap(string_view& other) {
+        string_view saved = other;
+        other = *this;
+        *this = saved;
+    }
+
+    // The VM has no exceptions. An invalid start yields no characters.
+    constexpr string_view substr(size_type pos = 0, size_type n = npos) const {
+        if (pos > length_) return string_view();
+        return string_view(shifted(pos), n < length_ - pos ? n : length_ - pos);
+    }
+    constexpr size_type copy(char* dst, size_type n, size_type pos = 0) const {
+        auto part = substr(pos, n);
+        for (size_t i = 0; i < part.length_; ++i) dst[i] = part.text_[i];
+        return part.length_;
+    }
+
+    constexpr int compare(string_view other) const {
+        for (size_t i = 0; i < length_ && i < other.length_; ++i) {
+            if (text_[i] == other.text_[i]) continue;
+            // Keep high-bit UTF-8 bytes after ASCII on native signed-char hosts.
+            return static_cast<unsigned>(text_[i]) < static_cast<unsigned>(other.text_[i]) ? -1 : 1;
+        }
+        if (length_ == other.length_) return 0;
+        return length_ < other.length_ ? -1 : 1;
+    }
+    constexpr int compare(size_type pos, size_type n, string_view other) const {
+        return substr(pos, n).compare(other);
+    }
+    constexpr int compare(size_type pos, size_type n, string_view other,
+                          size_type start, size_type length = npos) const {
+        return substr(pos, n).compare(other.substr(start, length));
+    }
+    constexpr int compare(size_type pos, size_type n, const char* str, size_type length) const {
+        return substr(pos, n).compare(string_view(str, length));
+    }
+
+    constexpr bool starts_with(string_view prefix) const {
+        return prefix.length_ <= length_ && matches(0, prefix);
+    }
+    constexpr bool ends_with(string_view suffix) const {
+        return suffix.length_ <= length_ && matches(length_ - suffix.length_, suffix);
+    }
+    constexpr bool starts_with(char c) const { return length_ && text_[0] == c; }
+    constexpr bool ends_with(char c) const { return length_ && text_[length_ - 1] == c; }
+
+    constexpr size_type find(char c, size_type pos = 0) const {
+        for (size_t i = pos; i < length_; ++i)
+            if (text_[i] == c) return i;
+        return npos;
+    }
+    constexpr size_type find(string_view target, size_type pos = 0) const {
+        if (pos > length_ || target.length_ > length_ - pos) return npos;
+        if (!target.length_) return pos;
+        for (size_t i = pos; i <= length_ - target.length_; ++i)
+            if (matches(i, target)) return i;
+        return npos;
+    }
+    constexpr size_type find(const char* str, size_type pos, size_type n) const {
+        return this->find(string_view(str, n), pos);
+    }
+
+    constexpr size_type rfind(char c, size_type pos = npos) const {
+        if (!length_) return npos;
+        size_t i = pos < length_ ? pos : length_ - 1;
+        for (;;) {
+            if (text_[i] == c) return i;
+            if (!i) return npos;
+            --i;
+        }
+    }
+    constexpr size_type rfind(string_view target, size_type pos = npos) const {
+        if (target.length_ > length_) return npos;
+        size_t i = pos < length_ - target.length_ ? pos : length_ - target.length_;
+        for (;;) {
+            if (matches(i, target)) return i;
+            if (!i) return npos;
+            --i;
+        }
+    }
+    constexpr size_type rfind(const char* str, size_type pos, size_type n) const {
+        return this->rfind(string_view(str, n), pos);
+    }
+
+    constexpr size_type find_first_of(string_view set, size_type pos = 0) const {
+        return scan(set, pos, false, false);
+    }
+    constexpr size_type find_last_of(string_view set, size_type pos = npos) const {
+        return scan(set, pos, true, false);
+    }
+    constexpr size_type find_first_not_of(string_view set, size_type pos = 0) const {
+        return scan(set, pos, false, true);
+    }
+    constexpr size_type find_last_not_of(string_view set, size_type pos = npos) const {
+        return scan(set, pos, true, true);
+    }
+    constexpr size_type find_first_of(char c, size_type pos = 0) const { return this->find(c, pos); }
+    constexpr size_type find_last_of(char c, size_type pos = npos) const { return this->rfind(c, pos); }
+    constexpr size_type find_first_not_of(char c, size_type pos = 0) const {
+        return find_first_not_of(string_view(&c, 1), pos);
+    }
+    constexpr size_type find_last_not_of(char c, size_type pos = npos) const {
+        return find_last_not_of(string_view(&c, 1), pos);
+    }
+    constexpr size_type find_first_of(const char* str, size_type pos, size_type n) const {
+        return find_first_of(string_view(str, n), pos);
+    }
+    constexpr size_type find_last_of(const char* str, size_type pos, size_type n) const {
+        return find_last_of(string_view(str, n), pos);
+    }
+    constexpr size_type find_first_not_of(const char* str, size_type pos, size_type n) const {
+        return find_first_not_of(string_view(str, n), pos);
+    }
+    constexpr size_type find_last_not_of(const char* str, size_type pos, size_type n) const {
+        return find_last_not_of(string_view(str, n), pos);
+    }
+
+private:
+    constexpr const char* shifted(size_type n) const { return n ? text_ + n : text_; }
+
+    // The caller has already checked that the whole target fits.
+    constexpr bool matches(size_type pos, const string_view& target) const {
+        for (size_t i = 0; i < target.length_; ++i)
+            if (text_[pos + i] != target.text_[i]) return false;
+        return true;
+    }
+
+    constexpr size_type scan(const string_view& set, size_type pos, bool reverse, bool invert) const {
+        if (!length_) return npos;
+        if (reverse && pos >= length_) pos = length_ - 1;
+        while (pos < length_) {
+            if ((set.find(text_[pos]) != npos) != invert) return pos;
+            if (reverse) {
+                if (!pos) break;
+                --pos;
+            } else {
+                ++pos;
+            }
+        }
+        return npos;
+    }
+};
+
+constexpr bool operator==(string_view a, string_view b) { return a.compare(b) == 0; }
+constexpr bool operator!=(string_view a, string_view b) { return a.compare(b) != 0; }
+constexpr bool operator<(string_view a, string_view b) { return a.compare(b) < 0; }
+constexpr bool operator<=(string_view a, string_view b) { return a.compare(b) <= 0; }
+constexpr bool operator>(string_view a, string_view b) { return a.compare(b) > 0; }
+constexpr bool operator>=(string_view a, string_view b) { return a.compare(b) >= 0; }
+
+// Connect the view to the script iterator overloads without making the
+// iterator header depend on string parsing.
+constexpr const char* begin(string_view s) { return s.begin(); }
+constexpr const char* end(string_view s) { return s.end(); }
+constexpr const char* cbegin(string_view s) { return s.cbegin(); }
+constexpr const char* cend(string_view s) { return s.cend(); }
+constexpr const char* data(string_view s) { return s.data(); }
+constexpr size_t size(string_view s) { return s.size(); }
+constexpr ptrdiff_t ssize(string_view s) { return static_cast<ptrdiff_t>(s.size()); }
+constexpr bool empty(string_view s) { return s.empty(); }
+}
