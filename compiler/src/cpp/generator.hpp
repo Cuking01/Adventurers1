@@ -257,6 +257,7 @@ class Generator {
     void list(Id dest, const Record& rec, E init, const Token& at);
     E functionName(E expr) const;
     Value contextual(E expr, Ty expected);
+    Value memberValue(E member, Ty expected = nullptr);
     Value callbackAddress(E source, Ty expected);
     Value callShape(E expr);
     Value argument(E expr, Ty param);
@@ -280,7 +281,7 @@ class Generator {
     Value increment(Value place, const Token& op, bool postfix);
     Value conditional(E expr, Value destination = {});
     Value logical(E expr);
-    Value unary(E expr);
+    Value unary(E expr, Value operand = {});
     Value memberAccess(E expr, Value* receiver = nullptr);
     std::optional<Value> methodAddress(E name, Ty expected = nullptr);
     Value convertMember(Value value, Ty to, const Token& at, bool explicitCast);

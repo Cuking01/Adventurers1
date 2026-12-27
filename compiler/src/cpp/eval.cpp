@@ -167,14 +167,14 @@ Value Generator::conditional(E e, Value destination) {
     return {type, f.parameter(block, place ? ir::Type::pointer : wordType(type)), place, place && a.expiring};
 }
 
-Value Generator::unary(E e) {
+Value Generator::unary(E e, Value v) {
     const auto& at = e->token;
     if (at.text == "&") {
         if (auto fn = methodAddress(e->args.front())) return *fn;
         if (auto m = unit.memberAddress(e->args.front(), active, inDefaultMember ? self.type : staticContext))
             return {m->type, constant(m->bits, m->type)};
     }
-    auto v = eval(e->args.front());
+    if (!v.type) v = eval(e->args.front());
     if (v.type->tag == Tag::Record) {
         std::vector<Value> rest;
         if (e->form == Form::postfix) rest.push_back({t.integer, constant(0, t.integer)});
@@ -324,8 +324,9 @@ Value Generator::evaluate(E e) {
                 }
             }
             auto rhs = s == "=" && args[1]->form == Form::list ? argument(args[1], target)
-                       : s == "=" && functionName(args[1])     ? read(contextual(args[1], target), at)
-                                                               : rvalue(args[1]);
+                       : s == "=" && (target->functionPointer() || functionName(args[1]))
+                           ? read(contextual(args[1], target), at)
+                           : rvalue(args[1]);
             // Built-in assignment evaluates the right operand, including a
             // potentially stateful conversion, before evaluating the left.
             if (s == "=" && rhs.type->tag == Tag::Record && !target->object()) rhs = convert(rhs, target, at);
@@ -384,12 +385,8 @@ Value Generator::evaluate(E e) {
     case Form::list:
         if (args.size() == 1) return eval(args[0]);
         fail(at, "initializer list requires a target type");
-    case Form::member: {
-        auto token = at;
-        token.text = e->member;
-        if (auto value = field(object(e), token)) return *value;
-        fail(at, "unknown data member '" + token.text + "'");
-    }
+    case Form::member:
+        return memberValue(e);
     }
     throw std::logic_error("invalid expression kind");
 }

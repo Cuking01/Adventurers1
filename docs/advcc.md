@@ -185,3 +185,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，支持类、枚举、继承、抽象类、虚析构、聚合及标量等分类，增加 underlying_type、conjunction、disjunction 和 negation。类布局完成后即可查询继承而来的纯虚函数，运行时同用这份结果。31 项 CTest、1084 个三档程序、135 个双编译器专项程序通过，64 个另测脚本库头。见 docs/advcc-stdlib.md。
 - 2026-12-28，扩大 d6883dd 的跨宿主复核到 1388 个程序，GCC 与 Clang 构建的 advcc 对应优化档的文件逐字节一致。原生执行结果通过，393 个另测脚本头，Clang 的宿主标准库缺少 expected。
 - 2026-12-28，新增 is_convertible、is_scoped_enum、to_underlying。模板调用探测在选出候选后检查基类访问路径、转换与特殊成员、按值复制、强制消除复制和 Lambda 签名，单纯取函数的指针类型不要求定义。31 项 CTest、1089 个三档程序及 153 个双编译器专项程序通过。见 docs/advcc-sfinae.md。
+- 2026-12-28，可经对象或指针获取静态成员函数及成员模板地址，保留接收者表达式的求值次数，支持目标函数指针签名选择。合并后 31 项 CTest、1095 个三档程序和 91 个 GCC、Clang 专项程序通过，两个宿主对部分重载取址的分歧单独测试。见 docs/advcc-constexpr.md。

@@ -33,10 +33,32 @@ Value Generator::contextual(E expr, Ty expected) {
     // The name denotes the function itself. Taking its address produces a
     // pointer prvalue, which cannot bind to a reference to that function.
     if (expected->reference() && expr->form == Form::unary) return eval(expr);
+    E member = expr->form == Form::unary && expr->token.text == "&" ? expr->args[0] : expr;
+    if (member->form == Form::member) {
+        auto value = memberValue(member, expected);
+        return member == expr ? value : unary(expr, value);
+    }
     E source = functionName(expr);
     if (!source) return eval(expr);
     resolveTemplate(source);
     return callbackAddress(source, expected);
+}
+
+Value Generator::memberValue(E member, Ty expected) {
+    resolveTemplate(member);
+    auto name = member->token;
+    name.text = member->member;
+    // The expression naming the object is evaluated exactly once, even
+    // for a static function. Data members retain their cv and category.
+    auto receiver = object(member);
+    if (auto value = field(receiver, name)) return *value;
+    if (!hasMethod(receiver.type, name.text)) fail(name, "unknown data member '" + name.text + "'");
+    auto owner = resolve(receiver, name, true);
+    name.text = owner.type->name + "::" + name.text;
+    Expr source{Form::name, name};
+    source.arguments = member->arguments;
+    // Keep the function lvalue until unary & or function-to-pointer decay.
+    return callbackAddress(&source, expected ? t.reference(expected->sub) : nullptr);
 }
 
 Value Generator::callbackAddress(E source, Ty expected) {

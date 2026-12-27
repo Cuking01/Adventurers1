@@ -349,6 +349,38 @@ void constantConversions() {
 }
 
 void constantInheritance() {
+    // GCC accepts an overload selected by the target pointer through
+    // an object expression. Clang 18 rejects that spelling.
+    check(R"cpp(
+        using Rule = int (*)(int);
+        struct Spell {
+            static constexpr int cost(int x) { return 3*x; }
+            static constexpr int cost(double x) { return static_cast<int>(x)+4; }
+        };
+        struct Special : Spell {};
+        constexpr Rule choose() { return Special{}.cost; }
+        constexpr int run() {
+            Spell spell{};
+            auto p = &spell;
+            int (*a)(double) = &p->cost;
+            Rule b = nullptr;
+            b = spell.cost;
+            return a(2.0) + b(3) + choose()(4);
+        }
+        static_assert(run() == 27);
+        int main() { return run(); }
+    )cpp",
+          27);
+    reject("struct A{static int f(int);static int f(double);};int main(){auto p=A{}.f;}",
+           "ambiguous function address");
+    reject("struct A{int f(int);};int main(){auto p=&A{}.f;}", "no matching function address");
+    reject("class A{static constexpr int f(){return 1;}};constexpr auto p=A{}.f;int main(){}",
+           "inaccessible static function");
+    reject("struct A{static int f();};struct B:private A{};int main(){auto p=B{}.f;}",
+           "inaccessible base class");
+    reject("struct A{static constexpr int f(){return 1;}}; struct B{static constexpr int f(){return 2;}};"
+           "struct C:A,B{};constexpr auto p=C{}.f;int main(){}",
+           "ambiguous base class");
     reject(R"cpp(
         class Limits { static constexpr int hidden = 7; };
         constexpr int bad = Limits{}.hidden;

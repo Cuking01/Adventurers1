@@ -173,7 +173,7 @@ bool supportedClass(const Record& record) {
 struct Target {
     const Function* fn{};
     Place self{};
-    bool throughUsing{};
+    bool accessChecked{}; // using-declaration or a previously formed pointer
 };
 
 ArgumentType argumentType(const Argument& arg) {
@@ -301,7 +301,8 @@ class Evaluator {
     Argument capture(Place place, const Token& at, bool execute);
     Argument callShape(E e, Frame& frame);
     Argument listArgument(E e, Ty param, Frame& frame, bool extend = false);
-    Argument argument(E e, Frame& frame, bool execute);
+    Argument argument(E e, Frame& frame, bool execute, Ty callbackType = nullptr);
+    Argument memberValue(E e, Frame& frame, bool execute, Ty callbackType = nullptr);
     template <class Select>
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
                                     const Function*& selected, Select select);
@@ -343,7 +344,7 @@ class Evaluator {
                                        std::vector<Argument> rest, Frame& frame, bool execute);
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute);
-    Argument operation(E e, Frame& frame, bool execute);
+    Argument operation(E e, Frame& frame, bool execute, Ty callbackType);
     std::optional<Literal> callback(E source, Frame& frame, Ty expected = nullptr);
     Literal closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at);
     void checkArgument(const Argument& arg, Ty parameter, const Frame& frame, const Token& at);
@@ -363,7 +364,7 @@ class Evaluator {
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
     void enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
-               const std::vector<Argument>& args, bool throughUsing = false);
+               const std::vector<Argument>& args, bool accessChecked = false);
 
     // Unevaluated operands need a type without reads, writes or a function call.
     Literal expr(E e, Frame& frame, bool execute = true);
@@ -987,10 +988,8 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         return value.place;
     }
     if (e->form == Form::member) {
-        auto base = receiver(e, frame, execute);
-        if (unit.record(base.type).lambda) fail(at, "cannot access a lambda capture as a member");
-        if (auto result = field(base, e->member, frame, at, execute); result.type) return result;
-        mismatch(at, "unknown member '" + e->member + "'");
+        if (auto result = memberValue(e, frame, execute); result.place.type) return result.place;
+        mismatch(at, "expected an object in constant expression");
     }
     if (e->form == Form::name) {
         auto& name = at.text;
@@ -1143,14 +1142,10 @@ Literal Evaluator::operand(E e, Frame& frame, bool execute, Ty target, bool allo
         allowExplicit = !e->copyList;
         e = e->args.front();
     }
-    if (target && target->functionPointer()) {
-        auto source = e->form == Form::unary && e->token.text == "&" ? e->args[0] : e;
-        if (auto fn = callback(source, frame, target)) return *fn;
-    }
     if (target && target->memberFunction() && e->form == Form::unary && e->token.text == "&") {
         if (auto method = methodAddress(e->args[0], frame, target)) return *method;
     }
-    auto value = argument(e, frame, execute);
+    auto value = argument(e, frame, execute, target && target->functionPointer() ? target : nullptr);
     auto x = scalar(converted(value, frame, e->token, execute, target, allowExplicit), e->token, execute);
     if (execute) checkListConversion(unit, e, x.type, target, x.bits, frame.context(), frame.active);
     if (directEnum && x.type->integral()) return {t.plain(target), x.bits};
@@ -1676,16 +1671,39 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
     return {{}, value};
 }
 
-Argument Evaluator::argument(E e, Frame& frame, bool execute) {
+Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType) {
+    const auto& at = e->token;
+    auto base = receiver(e, frame, execute);
+    if (unit.record(base.type).lambda) fail(at, "cannot access a lambda capture as a member");
+    if (auto result = field(base, e->member, frame, at, execute); result.type) return {{}, result};
+    auto name = at;
+    name.text = e->member;
+    if (auto owner = methodOwner(base, name, frame); owner.type) {
+        if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
+        name.text = owner.type->name + "::" + name.text;
+        Expr source{Form::name, name};
+        source.arguments = e->arguments;
+        if (auto fn = callback(&source, frame, callbackType)) return {*fn};
+        mismatch(at, "cannot take an instance method through an object");
+    }
+    mismatch(at, "unknown member '" + e->member + "'");
+}
+
+Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
     if (pending(e)) {
         Step step(*this, e->token);
         auto copy = resolved(e, frame);
-        return argument(&copy, frame, execute);
+        return argument(&copy, frame, execute, callbackType);
     }
     if (e->form == Form::name && e->token.text == "this")
         return {pointer(requireThis(frame, e->token, execute), e->token, execute)};
     if (e->form == Form::name)
-        if (auto fn = callback(e, frame)) return {*fn};
+        if (auto fn = callback(e, frame, callbackType)) return {*fn};
+    if (e->form == Form::member) {
+        Step step(*this, e->token);
+        auto value = memberValue(e, frame, execute, callbackType);
+        return value.place.type ? capture(value.place, e->token, execute) : value;
+    }
     if (e->form == Form::call) return call(e, frame, execute);
     if (e->form == Form::index) return subscript(e, frame, execute);
     if (e->form == Form::conditional) return conditional(e, frame, execute);
@@ -1739,13 +1757,13 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
         value.place.category = rvalue ? Category::xvalue : Category::lvalue;
         return value;
     }
-    if (e->form == Form::name || e->form == Form::member || e->form == Form::lambda || dereferencesThis(e) ||
+    if (e->form == Form::name || e->form == Form::lambda || dereferencesThis(e) ||
         e->token.kind == TokenKind::string ||
         (e->form == Form::construct && (e->type->tag == Tag::Record || e->type->deducedClass()))) {
         return capture(address(e, frame, execute), e->token, execute);
     }
     if (e->form == Form::binary || e->form == Form::unary || e->form == Form::postfix)
-        return operation(e, frame, execute);
+        return operation(e, frame, execute, callbackType);
     return {expr(e, frame, execute)};
 }
 
@@ -1985,8 +2003,17 @@ Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) {
 Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     const auto& at = e->token;
     bool increment = e->form != Form::binary;
-    auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute);
     auto lhs = e->args[0];
+    Ty callbackType = nullptr;
+    if (at.text == "=") {
+        auto source = e->args[1];
+        if (source->form == Form::unary && source->token.text == "&") source = source->args[0];
+        if (source->form == Form::member || source->form == Form::name) {
+            auto target = argument(lhs, frame, false).type();
+            if (target->functionPointer()) callbackType = target;
+        }
+    }
+    auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute, callbackType);
     if (at.text == "=" && value.type()->tag == Tag::Record) {
         auto target = argument(lhs, frame, false).type();
         value = target->tag == Tag::Record ? asBase(value, target, frame, at, Slice::assignment)
@@ -2160,7 +2187,7 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
     return capture(part(completeObject(object, at), type, Index(offset), at), at, true);
 }
 
-Argument Evaluator::operation(E e, Frame& frame, bool execute) {
+Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) {
     const auto& at = e->token;
     const auto& op = at.text;
     Step step(*this, at);
@@ -2173,7 +2200,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     auto access = e->args[0];
     if (op == "&" && e->form == Form::unary) {
         if (auto fn = methodAddress(access, frame)) return {*fn};
-        if (auto fn = callback(access, frame)) return {*fn};
+        if (auto fn = callback(access, frame, callbackType)) return {*fn};
         if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
     }
     if (op == ".*" || op == "->*") return projected(e, frame, execute);
@@ -2195,7 +2222,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
             return {pointerArithmetic(key, pos, index, true)};
         }
     }
-    auto first = argument(e->args[0], frame, execute);
+    auto first =
+        argument(access, frame, execute, op == "&" && e->form == Form::unary ? callbackType : nullptr);
     auto number = [&](Argument arg) {
         return scalar(converted(arg, frame, at, execute, nullptr), at, execute);
     };
@@ -2210,6 +2238,10 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
             return {closurePointer(first.type(), nullptr, frame, at)};
         if (op == "!") return {{t.boolean, !boolean(first)}};
         if (op == "&") {
+            // Static function values are represented by their symbol. A
+            // pointer-valued data member always has a distinct place.
+            if (access->form == Form::member && !first.place.type && first.type()->functionPointer())
+                return first;
             if (!first.lvalue()) fail(at, "address of a temporary in constant expression");
             return {pointer(first.place, at, execute)};
         }
@@ -2460,9 +2492,9 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
 }
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
-                      const std::vector<Argument>& args, bool throughUsing) {
+                      const std::vector<Argument>& args, bool accessChecked) {
     child.active = &fn;
-    if (!throughUsing && !unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
+    if (!accessChecked && !unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
     bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
     // Lambda call operators are implicitly constexpr when their executed
@@ -2538,6 +2570,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
             auto pointer = scalar(value, name, true);
             if (!pointer.bits) fail(name, "null function pointer in constant expression");
             target.fn = &unit.symbolicFunction(pointer.bits, name);
+            target.accessChecked = true;
         }
         return indirect(value.type()->sub, target);
     };
@@ -2652,7 +2685,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     const auto& fn = *target.fn;
     if (substituting) {
         if (fn.flags.deleted) mismatch(name, "use of deleted function");
-        if (!target.throughUsing &&
+        if (!target.accessChecked &&
             !unit.accessible(fn.owner, fn.flags.access, frame.active, frame.context()))
             mismatch(name, "inaccessible member function");
         const std::size_t skip = fn.method();
@@ -2680,7 +2713,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     Frame child;
     Frame::Scope scope{child, lives, true};
     if (fn.method()) child.self = target.self;
-    enter(child, frame, name, fn, args, target.throughUsing);
+    enter(child, frame, name, fn, args, target.accessChecked);
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
     if (!child.result) {
@@ -2887,7 +2920,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
                 temp.category = Category::temporary;
                 frame.result = Argument{{}, temp};
             } else {
-                auto value = argument(s->expr, frame, true);
+                auto value = argument(s->expr, frame, true, type->functionPointer() ? type : nullptr);
                 if (value.value.type)
                     checkListConversion(unit, s->expr, value.value.type, type, value.value.bits,
                                         frame.context(), frame.active);

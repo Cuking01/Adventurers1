@@ -394,7 +394,15 @@ bool Parser::memberArguments() {
             --level;
         else if (op == ">>")
             level -= 2;
-        if (level <= 0) return level == 0 && peek(i + 1).text == "(";
+        if (level < 0) return false;
+        if (level == 0) {
+            // A static member template can name a function value without
+            // a call. None of these delimiters can begin the RHS of >.
+            const auto& next = peek(i + 1).text;
+            return next == "(" || next == ";" || next == ")" || next == "]" || next == "}" ||
+                   next == "," || next == "?" || next == ":" || next == "==" || next == "!=" ||
+                   next == "||" || next == "&&";
+        }
     }
     return false;
 }
