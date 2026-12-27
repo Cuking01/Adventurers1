@@ -37,3 +37,23 @@ B 开始运行后，A 仍然记得上一次攻击的目标 5。B 用目标 0 验
 - **每份持久策略需要一个独立的 Instance**。先调用 initialize，之后每次更新目标快照并调用 run。重复 initialize 不会重跑构造函数。测试钩子 inspect 允许宿主核对字段，避免依赖编译器分配的全局地址。回调捕获的宿主对象需要活到实例停止使用这些回调为止。
 - **宿主负责检查调用阶段**。first_enemy 只允许在初始化阶段调用，weakest_enemy、wait、attack 只允许在决策阶段调用。回调拒绝请求会触发系统调用故障。初始化失败后实例不可继续决策。决策失败时不要读取旧结果。checkPhases 用两条故意越过阶段边界的脚本验证这些限制。
 - **只有无副作用且不会失败的查询才适合标记 stable**，还须保证不读取脚本内存、同次执行中同参同结果。示例中的目标查询只读当前快照，但调用本身会记录跟踪信息，还可能因阶段不符而失败，所以保留 stable=false。
+
+## 在独立 CMake 工程中使用内存链接器
+
+compiler/examples/embedded 是可单独复制的最小宿主工程。它在内存中编译一份策略和一个团队入口，把同一策略绑定到两个位置。链接完成后，源码与中间对象都先销毁，调用者只保留最终映像。三次决策输出 11、22、33。两位数的每一位分别来自一个实例的计数器。
+
+在仓库根目录执行以下命令。可把安装目录和示例复制到其他位置，重新配置宿主时传入新的安装前缀。
+
+```sh
+cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/advcc --target advcc
+cmake --install build/advcc --prefix "$PWD/build/advcc-sdk" --component advcc
+cmake -S compiler/examples/embedded -B build/advcc-embedded -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/build/advcc-sdk"
+cmake --build build/advcc-embedded
+ctest --test-dir build/advcc-embedded --output-on-failure
+```
+
+外部工程用 `find_package(advcc CONFIG REQUIRED)` 和 `target_link_libraries(strategy PRIVATE advcc::cpp advcc::runtime)`。包还导出 advcc::source、advcc::ir、advcc::vm 和可执行目标 advcc::advcc。库使用 C++23，宿主和安装包应使用兼容的工具链、目标架构与运行库。交叉编译时用目标平台的包链接宿主，如需在构建机上执行编译器，请另建本机版本。
+
+C++ 接口在 include/advcc。脚本头文件放在 share/advcc/include，宿主可通过 CompileOptions.include 提供给脚本，不要将它们加入本机 C++ 的头文件搜索路径。重新配置或移动安装包时，不需要改变脚本中的头文件名。

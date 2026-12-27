@@ -35,12 +35,16 @@ add_library(advcc_ir STATIC
     src/simplify.cpp
     src/unroll.cpp
 )
-target_include_directories(advcc_ir PUBLIC include)
+target_include_directories(advcc_ir PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:include>")
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
 
 add_library(advcc_source STATIC src/source.cpp src/literals.cpp)
-target_include_directories(advcc_source PUBLIC include)
+target_include_directories(advcc_source PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+    "$<INSTALL_INTERFACE:include>")
 advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
@@ -93,8 +97,25 @@ endif()
 target_link_libraries(advcc PRIVATE advcc_cpp advcc_runtime)
 target_compile_definitions(advcc PRIVATE ADVCC_STDLIB="${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
 advcc_target(advcc)
-install(TARGETS advcc RUNTIME DESTINATION bin)
-install(DIRECTORY stdlib/ DESTINATION share/advcc/include)
+# Offer the same host targets from a checkout and a relocated installation.
+# Script headers must never enter the native compiler's include search path.
+foreach(part IN ITEMS source ir cpp runtime)
+    set_target_properties(advcc_${part} PROPERTIES EXPORT_NAME ${part})
+    add_library(advcc::${part} ALIAS advcc_${part})
+endforeach()
+set_target_properties(strategy_vm PROPERTIES EXPORT_NAME vm)
+add_library(advcc::vm ALIAS strategy_vm)
+add_executable(advcc::advcc ALIAS advcc)
+install(TARGETS advcc advcc_source advcc_ir advcc_cpp advcc_runtime strategy_vm
+    EXPORT advccTargets
+    RUNTIME DESTINATION bin COMPONENT advcc
+    ARCHIVE DESTINATION lib COMPONENT advcc)
+install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc)
+install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/floating.hpp
+    DESTINATION include/advcc/vm COMPONENT advcc)
+install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
+install(EXPORT advccTargets NAMESPACE advcc:: FILE advcc-config.cmake
+    DESTINATION lib/cmake/advcc COMPONENT advcc)
 
 if(BUILD_TESTING)
     function(advcc_test name library)
@@ -137,6 +158,12 @@ if(BUILD_TESTING)
     advcc_target(advcc_bench)
     add_test(NAME advcc_bench_check COMMAND advcc_bench --check)
     if(NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME advcc_installed COMMAND "${CMAKE_COMMAND}"
+            "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dconfig=$<CONFIG>"
+            "-Dgenerator=${CMAKE_GENERATOR}" "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+            "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}" "-Dcompiler=${CMAKE_CXX_COMPILER}"
+            "-Dflags=${CMAKE_CXX_FLAGS}" "-Dlink_flags=${CMAKE_EXE_LINKER_FLAGS}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed.cmake")
         find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"

@@ -1,5 +1,7 @@
 add_library(strategy_vm STATIC vm.cpp validate.cpp)
-target_include_directories(strategy_vm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(strategy_vm PUBLIC
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+    "$<INSTALL_INTERFACE:include/advcc/vm>")
 target_compile_features(strategy_vm PUBLIC cxx_std_23)
 if(MSVC)
     target_compile_options(strategy_vm PRIVATE /fp:strict /W4)
