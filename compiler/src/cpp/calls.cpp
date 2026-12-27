@@ -454,6 +454,11 @@ Value Generator::call(E e, Value destination) {
         block = f.addBlock(); // continue checking the unreachable suffix
         return {t.unit, none};
     }
+    if (named && name.text == "__adv_bit_cast") {
+        auto [to, value] = bitCastOperand(t, e, [&](E arg) { return rvalue(arg); });
+        if (wordType(to) == wordType(value.type)) return {to, value.id};
+        return {to, op(Op::MOV, to, {value.id})};
+    }
     if (named && name.text == "__adv_addressof") {
         if (e->args.size() != 2) fail(name, "expected a single address operand");
         auto value = eval(e->args[1]);

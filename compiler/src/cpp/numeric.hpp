@@ -2,6 +2,8 @@
 
 #include "ast.hpp"
 
+#include <utility>
+
 namespace advcc::cpp {
 // A source comparison returns a bool (0 or 1), whereas VM comparisons
 // produce word masks. "invert" also handles floating != with NaNs.
@@ -13,6 +15,24 @@ struct Arithmetic {
     bool swap = false;
     bool invert = false;
 };
+
+// __adv_bit_cast(To{}, value) uses an empty construction as a type tag.
+// Neither path evaluates the tag or performs a numeric conversion.
+template<class Read>
+auto bitCastOperand(Types& types, E call, Read read) {
+    const auto& at = call->args.front()->token;
+    if (call->args.size() != 3 || call->args[1]->form != Form::construct || !call->args[1]->args.empty())
+        fail(at, "expected __adv_bit_cast(To{}, value)");
+    auto check = [&](Ty type) {
+        if (!type || (type->tag != Tag::Int && type->tag != Tag::UInt && type->tag != Tag::Double))
+            fail(at, "bit_cast requires a 64-bit integer or double");
+    };
+    auto target = call->args[1]->type;
+    check(target);
+    auto value = read(call->args[2]);
+    check(value.type);
+    return std::pair{types.plain(target), value};
+}
 
 Ty common(Types& types, Ty a, Ty b);
 Arithmetic arithmetic(Types& types, const Token& token, Ty a, Ty b);

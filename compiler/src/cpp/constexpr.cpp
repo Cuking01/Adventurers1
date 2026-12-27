@@ -1691,6 +1691,12 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         callee = &*replacement;
     }
     auto name = callee->token;
+    if (callee->form == Form::name && name.text == "__adv_bit_cast") {
+        auto [to, value] = bitCastOperand(t, e, [&](E arg) {
+            return scalar(argument(arg, frame, execute), name, execute);
+        });
+        return {{to, value.bits}};
+    }
     if (callee->form == Form::name && name.text == "__adv_addressof") {
         if (e->args.size() != 2) fail(name, "expected a single address operand");
         auto value = argument(e->args[1], frame, execute);
