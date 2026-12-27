@@ -41,11 +41,6 @@ class optional {
     const T* ptr() const { return __builtin_launder(reinterpret_cast<const T*>(storage_)); }
 #endif
 
-    T& activate(T* object) {
-        engaged_ = true;
-        return *object;
-    }
-
     void require_value() const {
         if (engaged_) return;
 #ifdef __ADVCC__
@@ -133,24 +128,12 @@ public:
             ptr()->~T();
         }
     }
-    T& emplace() {
+    template<class... Args>
+    T& emplace(Args&&... args) {
         reset();
-        return activate(new (slot()) T());
-    }
-    template<class A>
-    T& emplace(A&& a) {
-        reset();
-        return activate(new (slot()) T(std::forward<A>(a)));
-    }
-    template<class A, class B>
-    T& emplace(A&& a, B&& b) {
-        reset();
-        return activate(new (slot()) T(std::forward<A>(a), std::forward<B>(b)));
-    }
-    template<class A, class B, class C>
-    T& emplace(A&& a, B&& b, C&& c) {
-        reset();
-        return activate(new (slot()) T(std::forward<A>(a), std::forward<B>(b), std::forward<C>(c)));
+        T* object = new (slot()) T(std::forward<Args>(args)...);
+        engaged_ = true;
+        return *object;
     }
 
     void swap(optional& other) {
@@ -176,44 +159,38 @@ public:
     bool operator==(const T& value) const { return engaged_ && *ptr() == value; }
     bool operator!=(const T& value) const { return !engaged_ || *ptr() != value; }
 
+    // A tag alone must win over the single-value forwarding constructor.
     explicit optional(in_place_t) { emplace(); }
-    template<class A>
-    explicit optional(in_place_t, A&& a) { emplace(std::forward<A>(a)); }
-    template<class A, class B>
-    explicit optional(in_place_t, A&& a, B&& b) { emplace(std::forward<A>(a), std::forward<B>(b)); }
-    template<class A, class B, class C>
-    explicit optional(in_place_t, A&& a, B&& b, C&& c) {
-        emplace(std::forward<A>(a), std::forward<B>(b), std::forward<C>(c));
+    template<class... Args>
+    explicit optional(in_place_t, Args&&... args) {
+        emplace(std::forward<Args>(args)...);
     }
 };
 
 template<class T> struct __adv_is_optional<optional<T>> : true_type {};
 
 template<class T>
-optional<T> make_optional() {
-    return optional<T>(in_place);
-}
+bool operator==(nullopt_t, const optional<T>& x) { return !x.has_value(); }
+template<class T>
+bool operator!=(nullopt_t, const optional<T>& x) { return x.has_value(); }
+template<class T>
+bool operator==(const T& value, const optional<T>& x) { return x.has_value() && value == *x; }
+template<class T>
+bool operator!=(const T& value, const optional<T>& x) { return !x.has_value() || value != *x; }
+
 // make_optional(value) deduces the object type, including array decay.
 template<class T> struct __adv_optional_decay { using type = remove_cv_t<T>; };
 template<class T, size_t N> struct __adv_optional_decay<T[N]> { using type = T*; };
-template<class T, class A> struct __adv_optional_type { using type = T; };
+template<class T, class... Args> struct __adv_optional_type { using type = T; };
 template<class A>
 struct __adv_optional_type<void, A> {
     using Base = remove_reference_t<A>;
     using type = typename __adv_optional_decay<Base>::type;
 };
 
-template<class T = void, class A>
-auto make_optional(A&& a) {
-    using U = typename __adv_optional_type<T, A>::type;
-    return optional<U>(in_place, std::forward<A>(a));
-}
-template<class T, class A, class B>
-optional<T> make_optional(A&& a, B&& b) {
-    return optional<T>(in_place, std::forward<A>(a), std::forward<B>(b));
-}
-template<class T, class A, class B, class C>
-optional<T> make_optional(A&& a, B&& b, C&& c) {
-    return optional<T>(in_place, std::forward<A>(a), std::forward<B>(b), std::forward<C>(c));
+template<class T = void, class... Args>
+auto make_optional(Args&&... args) {
+    using U = typename __adv_optional_type<T, Args...>::type;
+    return optional<U>(in_place, std::forward<Args>(args)...);
 }
 }
