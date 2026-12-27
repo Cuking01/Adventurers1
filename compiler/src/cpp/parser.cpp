@@ -271,7 +271,8 @@ std::vector<Variable> Parser::parameters() {
 // Collect from the declared name outwards. Applying layers in reverse
 // distinguishes arrays of pointers from pointers to arrays, including holes in
 // abstract type names like int (*)(int).
-std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool abstract) {
+std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool abstract,
+                                          std::vector<TemplateArgument>* explicitArgs) {
     Depth guard(*this);
     std::vector<Layer> left, result;
     while (at("*") || at("&") || at("&&")) {
@@ -282,11 +283,12 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
     }
     if (at("(") && !(allowUnnamed && (startsType(1) || peek(1).text == ")"))) {
         take();
-        result = layers(name, allowUnnamed, abstract);
+        result = layers(name, allowUnnamed, abstract, explicitArgs);
         expect(")");
     } else if (!abstract && peek().kind == TokenKind::identifier &&
                (!keyword(peek().text) || at("operator"))) {
         name = qualifiedName();
+        if (explicitArgs && at("<")) *explicitArgs = templateArguments();
     } else if (!allowUnnamed)
         fail(peek(), "expected declarator name");
 
@@ -320,10 +322,11 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
     return result;
 }
 
-Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract) {
+Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
+                                std::vector<TemplateArgument>* explicitArgs) {
     Decl d;
     d.name.location = peek().location;
-    auto parts = layers(d.name, allowUnnamed, abstract);
+    auto parts = layers(d.name, allowUnnamed, abstract, explicitArgs);
     for (auto i = parts.rbegin(); i != parts.rend(); ++i) {
         if (base->reference() && i->tag != Tag::Function && i->tag != Tag::Reference &&
             i->tag != Tag::RReference)

@@ -297,7 +297,10 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             take();
         }
     } else {
-        if (special) fail(start, "expected an explicit class specialization");
+        if (special) {
+            if (owner) fail(start, "define member specializations outside the class");
+            return explicitFunction(start);
+        }
         while (!at("(") && !at("operator")) {
             if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
                 if (owner) fail(start, "static data member templates are not supported yet");
@@ -409,6 +412,95 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     }
 }
 
+// Match a definition to the signature of its primary. Do not instantiate
+// the primary body here: it need not make sense for the specialized type.
+void Parser::explicitFunction(const Token& start) {
+    auto spec = flags();
+    if (spec.internal || spec.external) fail(start, "storage class on an explicit function specialization");
+    std::vector<TemplateArgument> explicitArgs;
+    auto decl = declarator(specifier(), false, false, &explicitArgs);
+    if (decl.type->tag != Tag::Function) fail(start, "expected function specialization");
+    auto key = space + decl.name.text;
+    auto owner = qualifier(decl.name);
+    if (owner) {
+        decl.name.text.erase(0, decl.name.text.rfind("::") + 2);
+        key = owner->name + "::" + decl.name.text;
+    }
+    auto group = unit.functionTemplates.find(key);
+    if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
+    std::vector<std::pair<Ty, bool>> actual;
+    for (auto& param : decl.parameters) {
+        if (param.init) fail(param.name, "default argument on an explicit specialization");
+        Ty t = param.type;
+        actual.emplace_back(t->reference() ? t->sub : t, t->tag == Tag::Reference);
+    }
+    struct Match {
+        Pattern* primary;
+        Instance binding;
+        Flags spec;
+        std::vector<Variable> parameters;
+    };
+    std::vector<Match> matches;
+    auto suffix = [](Parser& p, Ty type) {
+        bool constant = p.eat("const");
+        p.eat("noexcept");
+        if (p.eat("->")) type = p.typeId();
+        return std::pair{type, constant};
+    };
+    auto posAfterDecl = pos;
+    auto result = suffix(*this, decl.type->sub);
+    pos = posAfterDecl;
+    for (auto& primary : group->second) {
+        auto args = deduceFunction(unit, primary, explicitArgs, actual);
+        if (!args) continue;
+        auto bound = bindings(unit, primary, *args);
+        bound.name = "$match" + std::to_string(unit.uniqueName++);
+        Parser probe(unit, primary.tokens);
+        probe.bindParameters(primary, bound);
+        auto originalFlags = probe.flags();
+        auto original = probe.declarator(probe.specifier());
+        if (original.type->tag != Tag::Function || original.type->parameters != decl.type->parameters ||
+            suffix(probe, original.type->sub) != result)
+            continue;
+        matches.push_back({&primary, std::move(bound), originalFlags, std::move(original.parameters)});
+    }
+    if (matches.empty()) fail(decl.name, "no matching primary function template");
+    auto preferred = [&](Match& a, Match& b) {
+        return orderPatterns(*a.primary, *b.primary, actual.size(), true) < 0;
+    };
+    auto* match = &matches.front();
+    for (auto& item : matches)
+        if (preferred(item, *match)) match = &item;
+    for (auto& item : matches)
+        if (&item != match && !preferred(*match, item)) fail(decl.name, "ambiguous function specialization");
+    auto& primary = *match->primary;
+    for (auto& old : primary.instances)
+        if (old.arguments == match->binding.arguments)
+            fail(decl.name, "duplicate function specialization or specialization after instantiation");
+    if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
+    auto& item = primary.instances.emplace_back(std::move(match->binding));
+    item.name = primary.name.text + "$" + std::to_string(unit.instanceCount++);
+    for (std::size_t i = 0; i < decl.parameters.size(); ++i)
+        decl.parameters[i].init = match->parameters[i].init;
+    spec.internal = match->spec.internal;
+    spec.access = primary.access;
+    std::optional<Scope> classScope;
+    if (owner)
+        classScope.emplace(*this, owner);
+    else
+        decl.name.text = item.name;
+
+    // Use the ordinary definition path, including parameter scope, deleted
+    // overloads and deferred generation, then cache it under the primary.
+    auto previous = std::exchange(instance, &item);
+    if (!function(std::move(decl), spec, owner ? &unit.record(owner) : nullptr)) {
+        if (!item.function->flags.deleted) fail(start, "function specialization requires a definition");
+        expect(";");
+    }
+    instance = previous;
+    item.function->origin = &primary;
+}
+
 void Parser::bindParameters(const Pattern& decl, const Instance& args) {
     space = decl.space;
     names = decl.context;
@@ -435,16 +527,7 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
     }
 }
 
-Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments) {
-    if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
-    if (decl.variadic() && arguments.size() > decl.fixed() + 256)
-        fail(decl.name, "parameter pack size limit exceeded");
-    struct Guard {
-        Unit& unit;
-        ~Guard() { --unit.templateDepth; }
-    } guard{unit};
-    if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
-
+Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments) {
     Instance item{{}, decl.name.text + "$" + std::to_string(unit.instanceCount)};
     const auto slots = std::max(decl.fixed(), arguments.size());
     for (std::size_t i = 0; i < slots; ++i) {
@@ -461,6 +544,20 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         }
         item.arguments.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
     }
+    return item;
+}
+
+Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments) {
+    if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
+    if (decl.variadic() && arguments.size() > decl.fixed() + 256)
+        fail(decl.name, "parameter pack size limit exceeded");
+    struct Guard {
+        Unit& unit;
+        ~Guard() { --unit.templateDepth; }
+    } guard{unit};
+    if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
+
+    auto item = bindings(unit, decl, arguments);
     for (auto& existing : decl.instances)
         if (existing.arguments == item.arguments) return existing;
     if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");

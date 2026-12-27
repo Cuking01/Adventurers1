@@ -45,6 +45,11 @@ class Parser {
     void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
     void templateHead(Pattern& decl);
+    void explicitFunction(const Token& start);
+    static std::optional<std::vector<TemplateArgument>>
+    deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
+                   const std::vector<std::pair<Ty, bool>>& actual);
+    static Instance bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments);
     bool guideStart() const;
     void guideDeclaration(Pattern guide);
     void instantiateGuide();
@@ -129,8 +134,10 @@ class Parser {
     Ty specifier(bool deduction = false);
     Ty typeId();
     Flags flags();
-    Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
-    std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
+    Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false,
+                    std::vector<TemplateArgument>* explicitArgs = nullptr);
+    std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract,
+                              std::vector<TemplateArgument>* explicitArgs);
     Variable parameter();
     std::vector<Variable> parameters();
     E lambda();

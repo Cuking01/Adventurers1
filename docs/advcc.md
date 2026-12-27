@@ -114,3 +114,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，脚本库增加 functional 和 memory，支持 ref、cref、invoke、not_fn、常见函数对象和 addressof。make_pair 和 make_tuple 能解包引用，回归覆盖同时存在可写拷贝与只读拷贝的元素。独立 26 项 CTest、572 个三档程序通过。边界见 docs/advcc-functional.md。
 - 2026-12-28，支持类成员 using 声明和参数包展开，可由不同闭包组成重载。新增 14 个正例与 8 个诊断，独立 26 项 CTest、586 个三档程序通过。另有 130 个 GCC 和 Clang UBSan 对照，含 34 个脚本头测试。示例见 docs/advcc-templates.md。
 - 2026-12-28，constexpr 可以解构数组、普通记录、pair 和 tuple，处理引用绑定、范围 for 以及构造委托。补充委托环、越界、绑定生命周期等诊断。独立 26 项 CTest、609 个三档程序通过。新增 23 个 GCC 与 Clang UBSan 对照，含 14 个脚本头测试。见 docs/advcc-constexpr.md。
+- 2026-12-28，显式函数模板特化复用主模板签名推导和缓存。覆盖普通函数、类外成员、常量调用、引用、取址及参数包。独立 26 项 CTest、620 个三档程序通过，另有 40 个 GCC 与 Clang UBSan 对照。见 docs/advcc-templates.md。

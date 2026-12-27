@@ -30,6 +30,21 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"template<class T>T f(T x){return x;} template<>double f<int>(int x){return x;} int main(){}",
+     "no matching primary function template"},
+    {"template<class T>T f(T x){return x;} template<>int f(int x){return x;} template<>int f<int>(int "
+     "x){return x;} int main(){}",
+     "duplicate function specialization"},
+    {"template<class T>constexpr T f(T x){return x;} constexpr int n=f(3); template<>int f(int x){return x;} "
+     "int main(){}",
+     "specialization after instantiation"},
+    {"template<class T>T f(T x){return x;} template<>int f(int x=1){return x;} int main(){}",
+     "default argument on an explicit specialization"},
+    {"template<class T>int f(T x){return 1;} template<>int f<int>(int x)=delete; int main(){return f(3);}",
+     "use of deleted function"},
+    {"template<class T>int f(T x){return 1;} template<>int f(int x); int main(){}",
+     "specialization requires a definition"},
     {"struct B{int f();};struct D{using B::f;};int main(){}", "unambiguous base"},
     {"struct B{};struct D:B{using B::f;};int main(){}", "unknown member in using"},
     {"class B{int f();};struct D:B{using B::f;};int main(){}", "inaccessible member in using"},

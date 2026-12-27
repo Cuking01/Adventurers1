@@ -243,30 +243,38 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
     return bindings;
 }
 
+std::optional<std::vector<TemplateArgument>>
+Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
+                       const std::vector<std::pair<Ty, bool>>& actual) {
+    auto fixed = pattern.formals.size() - pattern.parameterPack;
+    if (pattern.required > actual.size() || (!pattern.parameterPack && fixed < actual.size()) ||
+        (!pattern.variadic() && arguments.size() > pattern.fixed()))
+        return std::nullopt;
+    Deduction deduce{unit, pattern, arguments, arguments.size()};
+    deduce.bindings.resize(std::max(pattern.fixed(), arguments.size()));
+    if (pattern.parameterPack && !deduce.resizePack(actual.size() > fixed ? actual.size() - fixed : 0))
+        return std::nullopt;
+    bool ok = true;
+    for (std::size_t i = 0; i < arguments.size(); ++i)
+        ok &= bool(pattern.parameter(i).valueType) == arguments[i].value.has_value();
+    for (std::size_t i = 0; ok && i < actual.size(); ++i) {
+        if (i >= fixed) deduce.packIndex = i - fixed;
+        ok = deduce.match(pattern.formals[std::min(i, fixed)], actual[i].first, actual[i].second);
+    }
+    for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
+        ok = deduce.bindings[i].type || !pattern.parameter(i).fallback.empty();
+    if (!ok) return std::nullopt;
+    return std::move(deduce.bindings);
+}
+
 std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
                                           const std::vector<TemplateArgument>& arguments,
                                           const std::vector<std::pair<Ty, bool>>& actual) {
     std::vector<Function*> matches;
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
-        auto fixed = pattern.formals.size() - pattern.parameterPack;
-        if (pattern.required > actual.size() || (!pattern.parameterPack && fixed < actual.size()) ||
-            (!pattern.variadic() && arguments.size() > pattern.fixed()))
-            continue;
-        Deduction deduce{unit, pattern, arguments, arguments.size()};
-        deduce.bindings.resize(std::max(pattern.fixed(), arguments.size()));
-        if (pattern.parameterPack && !deduce.resizePack(actual.size() > fixed ? actual.size() - fixed : 0))
-            continue;
-        bool ok = true;
-        for (std::size_t i = 0; i < arguments.size(); ++i)
-            ok &= bool(pattern.parameter(i).valueType) == arguments[i].value.has_value();
-        for (std::size_t i = 0; ok && i < actual.size(); ++i) {
-            if (i >= fixed) deduce.packIndex = i - fixed;
-            ok = deduce.match(pattern.formals[std::min(i, fixed)], actual[i].first, actual[i].second);
-        }
-        for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
-            ok = deduce.bindings[i].type || !pattern.parameter(i).fallback.empty();
-        if (!ok) continue;
-        auto& instance = instantiate(unit, pattern, std::move(deduce.bindings));
+        auto bindings = deduceFunction(unit, pattern, arguments, actual);
+        if (!bindings) continue;
+        auto& instance = instantiate(unit, pattern, std::move(*bindings));
         if (!instance.function) fail(name, "recursive incomplete function template");
         matches.push_back(instance.function);
     }
