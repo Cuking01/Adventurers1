@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <utility>
 
 namespace std {
 // Select the first argument on ties. As in C++, these return references
@@ -106,5 +107,165 @@ constexpr It max_element(It first, It last, Less less) {
     while (++first != last)
         if (less(*best, *first)) best = first;
     return best;
+}
+
+template<class It, class Predicate>
+constexpr bool any_of(It first, It last, Predicate matches) {
+    for (; first != last; ++first)
+        if (matches(*first)) return true;
+    return false;
+}
+
+template<class It, class Predicate>
+constexpr bool all_of(It first, It last, Predicate matches) {
+    for (; first != last; ++first)
+        if (!matches(*first)) return false;
+    return true;
+}
+
+template<class It, class Predicate>
+constexpr bool none_of(It first, It last, Predicate matches) {
+    return !std::any_of(first, last, matches);
+}
+
+template<class It, class Output>
+constexpr Output copy(It first, It last, Output out) {
+    for (; first != last; ++first) {
+        *out = *first;
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class Output, class Predicate>
+constexpr Output copy_if(It first, It last, Output out, Predicate matches) {
+    for (; first != last; ++first) {
+        if (!matches(*first)) continue;
+        *out = *first;
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class T>
+constexpr void fill(It first, It last, const T& value) {
+    for (; first != last; ++first)
+        *first = value;
+}
+
+template<class It, class Size, class T>
+constexpr It fill_n(It first, Size n, const T& value) {
+    while (n > 0) {
+        *first = value;
+        ++first;
+        --n;
+    }
+    return first;
+}
+
+template<class It, class Output, class Unary>
+constexpr Output transform(It first, It last, Output out, Unary apply) {
+    for (; first != last; ++first) {
+        *out = apply(*first);
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class Other, class Output, class Binary>
+constexpr Output transform(It first, It last, Other second, Output out, Binary apply) {
+    for (; first != last; ++first) {
+        *out = apply(*first, *second);
+        ++second;
+        ++out;
+    }
+    return out;
+}
+
+template<class It>
+constexpr void reverse(It first, It last) {
+    while (first != last) {
+        --last;
+        if (first == last) break;
+        std::swap(*first, *last);
+        ++first;
+    }
+}
+
+// Both entry points use stable insertion sort for short script arrays.
+// The sorted prefix [first, current) only shifts on a strict comparison.
+template<class It, class Less>
+constexpr void stable_sort(It first, It last, Less less) {
+    if (first == last) return;
+    for (It current = first + 1; current != last; ++current) {
+        if (!less(*current, *(current - 1))) continue;
+        auto value = std::move(*current);
+        It hole = current;
+        do {
+            *hole = std::move(*(hole - 1));
+            --hole;
+        } while (hole != first && less(value, *(hole - 1)));
+        *hole = std::move(value);
+    }
+}
+
+template<class It>
+constexpr void stable_sort(It first, It last) {
+    std::stable_sort(first, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class Less>
+constexpr void sort(It first, It last, Less less) {
+    std::stable_sort(first, last, less);
+}
+
+template<class It>
+constexpr void sort(It first, It last) {
+    std::stable_sort(first, last);
+}
+
+template<class It, class T, class Less>
+constexpr It lower_bound(It first, It last, const T& value, Less less) {
+    while (first != last) {
+        It mid = first + (last - first) / 2;
+        if (less(*mid, value))
+            first = mid + 1;
+        else
+            last = mid;
+    }
+    return first;
+}
+
+template<class It, class T>
+constexpr It lower_bound(It first, It last, const T& value) {
+    return std::lower_bound(first, last, value, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class T, class Less>
+constexpr It upper_bound(It first, It last, const T& value, Less less) {
+    while (first != last) {
+        It mid = first + (last - first) / 2;
+        if (less(value, *mid))
+            last = mid;
+        else
+            first = mid + 1;
+    }
+    return first;
+}
+
+template<class It, class T>
+constexpr It upper_bound(It first, It last, const T& value) {
+    return std::upper_bound(first, last, value, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class T, class Less>
+constexpr bool binary_search(It first, It last, const T& value, Less less) {
+    It pos = std::lower_bound(first, last, value, less);
+    return pos != last && !less(value, *pos);
+}
+
+template<class It, class T>
+constexpr bool binary_search(It first, It last, const T& value) {
+    return std::binary_search(first, last, value, [](const auto& a, const auto& b) { return a < b; });
 }
 }

@@ -125,7 +125,7 @@ if(BUILD_TESTING)
                     --suite function_templates --suite class_templates --suite stdlib --suite range --suite library
                     --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
                     --suite decltype --suite move --suite forwarding
-                    --suite elision --suite special_members --suite sequencing)
+                    --suite elision --suite special_members --suite sequencing --suite algorithms)
             endif()
         endif()
     endif()

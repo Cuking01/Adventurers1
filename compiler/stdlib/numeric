@@ -40,4 +40,44 @@ constexpr T inner_product(It first, It last, Other second, T init, Binary combin
     }
     return init;
 }
+
+template<class It, class Output, class Binary>
+constexpr Output partial_sum(It first, It last, Output out, Binary combine) {
+    if (first == last) return out;
+    auto sum = *first;
+    *out = sum;
+    ++out;
+    while (++first != last) {
+        sum = combine(sum, *first);
+        *out = sum;
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class Output>
+constexpr Output partial_sum(It first, It last, Output out) {
+    return std::partial_sum(first, last, out, [](const auto& a, const auto& b) { return a + b; });
+}
+
+template<class It, class Output, class Binary>
+constexpr Output adjacent_difference(It first, It last, Output out, Binary difference) {
+    if (first == last) return out;
+    auto previous = *first;
+    *out = previous;
+    ++out;
+    while (++first != last) {
+        // Save the input before writing: the result may start at first.
+        auto current = *first;
+        *out = difference(current, previous);
+        previous = current;
+        ++out;
+    }
+    return out;
+}
+
+template<class It, class Output>
+constexpr Output adjacent_difference(It first, It last, Output out) {
+    return std::adjacent_difference(first, last, out, [](const auto& a, const auto& b) { return a - b; });
+}
 }

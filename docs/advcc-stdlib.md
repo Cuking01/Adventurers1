@@ -12,8 +12,8 @@
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
 | iterator | begin、end、size | 支持内建数组、std::array 和 std::initializer_list。自定义容器可直接调用成员函数 |
 | utility | pair、make_pair、swap、move、forward | 支持按类型转发、仅可移动对象的交换。make_pair 按值接参，不处理引用包装器 |
-| algorithm | min、max、clamp、min_element、max_element、find、find_if、count、count_if | 最值及截断操作可接收比较器。不提供 initializer_list 重载 |
-| numeric | iota、accumulate、inner_product | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
+| algorithm | min、max、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
+| numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
 | limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |
 | cmath | sqrt、fabs、isnan、isinf、isfinite | binary64。要求编译器提供同名的 `__adv_` 内建函数 |
 | bit | has_single_bit、popcount、bit_width、countl_zero、countr_zero、rotl、rotr | C++20 选取项，固定以 64 位无符号字为输入。循环按普通脚本指令计费 |
