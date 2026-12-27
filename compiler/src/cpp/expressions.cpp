@@ -352,22 +352,26 @@ E Parser::primary() {
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());
     if (at("this")) return unit.make(Form::name, take());
-    if (token.kind == TokenKind::identifier || at("::")) return nameExpression(referenceName());
+    if (token.kind == TokenKind::identifier || at("::")) return identifierExpression();
     fail(token, "expected an expression, got '" + token.text + "'");
 }
 
-E Parser::nameExpression(Token name) {
+E Parser::nameExpression(Token name, bool global) {
     auto value = unit.make(Form::name, std::move(name));
-    for (auto scope = names.rbegin(); scope != names.rend(); ++scope) {
+    for (auto scope = names.rbegin(); !global && scope != names.rend(); ++scope) {
         if (auto it = scope->locals.find(value->token.text); it != scope->locals.end()) {
             value->local = it->second;
             break;
         }
     }
-    if (at("<") && (unit.functionTemplates.contains(value->token.text) ||
-                    (unit.memberTemplateNames.contains(value->token.text) && memberArguments())))
+    if (!value->local && at("<") &&
+        (unit.functionTemplates.contains(value->token.text) ||
+         ((unit.memberTemplateNames.contains(value->token.text) ||
+           unit.adlNames.contains(value->token.text)) &&
+          memberArguments()))) {
+        value->explicitTemplate = true;
         value->arguments = templateArguments();
-    else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
+    } else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
         auto& pattern = unit.variableTemplates.at(value->token.text);
         auto args = templateArguments();
         if (discarded) return value;

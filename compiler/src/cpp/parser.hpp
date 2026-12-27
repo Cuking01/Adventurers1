@@ -70,8 +70,9 @@ class Parser {
         ~Scope() { parser.names.pop_back(); }
     };
     bool known(const std::string& name) const;
-    std::string lexicalName(const std::string& name) const;
-    std::string resolveName(const std::string& name) const;
+    std::string lexicalName(const std::string& name, LookupSet* functions, bool absolute) const;
+    std::string resolveName(const std::string& name, LookupSet* functions = nullptr,
+                            bool absolute = false) const;
     Ty findType(const std::string& name) const;
     Ty namedType(const Token& name) const;
     LocalBinding* declareLocal(const Token& name, Ty type);
@@ -80,7 +81,8 @@ class Parser {
     Literal templateValue(E expression) const;
     Ty enclosingClass() const;
     std::string templateName(const std::string& name) const;
-    Token referenceName();
+    Token referenceName(LookupSet* functions = nullptr);
+    E identifierExpression();
     void enumeration(bool local = false, Access typeAccess = Access::public_);
     void usingEnum(bool local);
     void lambdaQualifiers(Lambda& lambda);
@@ -131,6 +133,7 @@ class Parser {
     std::vector<std::vector<Token>> specializationArguments();
     static std::optional<Instance> partialMatch(Unit& unit, const Pattern& pattern, const Instance& args);
     void namespaceBlock();
+    void checkNamespaces() const;
     struct Depth {
         Parser& parser;
         explicit Depth(Parser& p) : parser(p) {
@@ -209,7 +212,7 @@ class Parser {
     E typeTrait();
     E cookedLiteral(Token value, std::string suffix);
     void requireOperand(E operand, const Token& op);
-    E nameExpression(Token name);
+    E nameExpression(Token name, bool global = false);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);
     S statement(bool blockItem = false);
@@ -230,10 +233,12 @@ class Parser {
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);
     static Ty deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args);
     static Ty listType(Unit& unit, Ty element, const Token& at);
+    static std::string patternName(Unit& unit, const Pattern& decl, const std::string& name);
     static Tokens listPattern(Unit& unit, const Pattern& decl, Tokens pattern, bool allowAlias = true);
     static std::vector<Function*> specialize(Unit& unit, const Token& name,
                                              const std::vector<TemplateArgument>& arguments,
-                                             const std::vector<ArgumentType>& actual);
+                                             const std::vector<ArgumentType>& actual,
+                                             const ImportedFunctions* visible = nullptr);
 };
 
 } // namespace advcc::cpp

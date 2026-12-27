@@ -357,10 +357,11 @@ class Evaluator {
                     bool execute);
     Argument conditional(E e, Frame& frame, bool execute);
     void specializations(std::vector<Function*>& candidates, Token name, const std::vector<Argument>& args,
-                         const std::vector<TemplateArgument>& explicitArgs = {});
+                         const std::vector<TemplateArgument>& explicitArgs = {},
+                         const ImportedFunctions* visible = nullptr);
     Target select(E callee, const std::vector<Argument>& args, Place self, const Frame& frame);
     std::vector<Function*> freeFunctions(const Token& name, const std::vector<Argument>& args,
-                                         const std::vector<TemplateArgument>& explicitArgs = {});
+                                         E source = nullptr);
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
     void enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
@@ -993,6 +994,10 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
     }
     if (e->form == Form::name) {
         auto& name = at.text;
+        if (e->globalName()) {
+            if (auto place = global(name, frame, at, execute); place.type) return place;
+            mismatch(at, "undeclared global identifier '" + name + "'");
+        }
         if (auto local = frame.lookup(name); local.type) return local;
         if (auto binding = uncaptured(frame, at)) {
             if (execute) fail(at, "'" + name + "' was not captured");
@@ -2104,17 +2109,22 @@ std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) 
     }
     const auto& at = source->token;
     const auto& name = at.text;
-    const bool generic = unit.functionTemplates.contains(name);
+    auto names = source->ordinaryNames();
+    const bool generic = std::ranges::any_of(
+        names, [&](const auto& key) { return unit.functionTemplates.contains(key.first); });
     if ((!generic && !unit.names.contains(name) && name.find("::") == std::string::npos) ||
-        frame.lookup(name).type || uncaptured(frame, at) || unit.constants.contains(name) ||
-        unit.constantObjects.contains(name))
+        (!source->globalName() && (frame.lookup(name).type || uncaptured(frame, at))) ||
+        unit.constants.contains(name) || unit.constantObjects.contains(name))
         return {};
-    if (frame.self.type && memberOwner(frame.self, name, frame, at, false).type) return {};
+    if (!source->globalName() && frame.self.type && memberOwner(frame.self, name, frame, at, false).type)
+        return {};
     std::vector<Function*> group;
-    if (source->arguments.empty()) {
+    if (!source->explicitTemplate && source->arguments.empty()) {
         for (auto& fn : unit.functions) {
-            if (fn.method() || fn.name.text != name) continue;
-            auto prior = std::ranges::find(group, fn.type, &Function::type);
+            auto path = names.find(fn.name.text);
+            if (fn.method() || path == names.end() || (path->second && !path->second->contains(fn))) continue;
+            auto prior = std::ranges::find_if(
+                group, [&](auto f) { return f->name.text == fn.name.text && f->type == fn.type; });
             if (prior == group.end())
                 group.push_back(&fn);
             else if (fn.body)
@@ -2312,12 +2322,13 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
 
 void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
                                 const std::vector<Argument>& args,
-                                const std::vector<TemplateArgument>& explicitArgs) {
+                                const std::vector<TemplateArgument>& explicitArgs,
+                                const ImportedFunctions* visible) {
     if (!unit.functionTemplates.contains(name.text)) return;
     std::vector<ArgumentType> actual;
     for (auto& a : args)
         actual.push_back(argumentType(a));
-    auto instances = Parser::specialize(unit, name, explicitArgs, actual);
+    auto instances = Parser::specialize(unit, name, explicitArgs, actual, visible);
     candidates.insert(candidates.end(), instances.begin(), instances.end());
 }
 
@@ -2328,7 +2339,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     if (callee->form == Form::member) name.text = callee->member;
     if (!self.type) {
         if (callee->form == Form::member) mismatch(name, "unknown class member '" + name.text + "'");
-        auto group = freeFunctions(name, args, callee->arguments);
+        auto group = freeFunctions(name, args, callee);
         if (substituting && group.empty() && args.empty() && callee->arguments.empty() &&
             !name.text.contains("::"))
             fail(name, "undeclared function '" + name.text + "'");
@@ -2374,24 +2385,24 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
 }
 
 std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::vector<Argument>& args,
-                                                const std::vector<TemplateArgument>& explicitArgs) {
+                                                E source) {
     std::vector<Function*> candidates;
-    if (explicitArgs.empty()) {
-        std::set<std::string> names;
-        if (unit.adlNames.contains(name.text)) {
-            std::vector<Ty> types;
-            for (auto& arg : args)
-                types.push_back(arg.type());
-            names = unit.associated(name.text, std::move(types));
-            for (const auto& full : names) {
-                Token target = name;
-                target.text = full;
-                specializations(candidates, target, args, {});
-            }
-        }
-        names.insert(name.text);
+    std::vector<Ty> types;
+    for (auto& arg : args)
+        types.push_back(arg.type());
+    auto names = unit.callNames(name, source, std::move(types));
+    for (const auto& [full, visible] : names) {
+        auto target = name;
+        target.text = full;
+        if (source)
+            specializations(candidates, target, args, source->arguments, visible);
+        else
+            specializations(candidates, target, args, {}, visible);
+    }
+    if (!source || (!source->explicitTemplate && source->arguments.empty())) {
         for (auto& fn : unit.functions) {
-            if (fn.method() || !names.contains(fn.name.text)) continue;
+            auto path = names.find(fn.name.text);
+            if (fn.method() || path == names.end() || (path->second && !path->second->contains(fn))) continue;
             auto prior = std::ranges::find_if(
                 candidates, [&](auto f) { return f->name.text == fn.name.text && f->type == fn.type; });
             if (prior == candidates.end())
@@ -2400,7 +2411,6 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
                 *prior = &fn;
         }
     }
-    specializations(candidates, name, args, explicitArgs);
     return candidates;
 }
 
@@ -2547,10 +2557,10 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         self = methodOwner(base, name, frame);
         if (!self.type) object = field(base, name.text, frame, name, execute);
     } else if (callee->form == Form::name) {
-        if (frame.lookup(name.text).type || uncaptured(frame, name) ||
+        if ((!callee->globalName() && (frame.lookup(name.text).type || uncaptured(frame, name))) ||
             unit.constantObjects.contains(name.text) || unit.constants.contains(name.text) || callee->local)
             object = address(callee, frame, execute);
-        else if (frame.self.type) {
+        else if (!callee->globalName() && frame.self.type) {
             self = methodOwner(frame.self, name, frame);
             if (!self.type) object = field(frame.self, name.text, frame, name, execute);
             if (!self.type && !object.type && unit.record(frame.self.type).lambda) {

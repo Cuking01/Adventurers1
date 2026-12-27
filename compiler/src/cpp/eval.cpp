@@ -273,9 +273,11 @@ Value Generator::evaluate(E e) {
     case Form::deleteArray:
         return release(e);
     case Form::name:
-        if (!e->arguments.empty() && unit.functionTemplates.contains(at.text) && functionName(e))
+        if ((e->explicitTemplate || !e->arguments.empty() ||
+             (e->lookup && (e->lookup->ordinary.size() > 1 || e->lookup->ordinary.begin()->second))) &&
+            functionName(e))
             return callbackAddress(e, nullptr);
-        return lookup(at);
+        return e->globalName() ? lookupNamespace(at) : lookup(at);
     case Form::literal: {
         if (at.kind == TokenKind::string) {
             if (unevaluated)

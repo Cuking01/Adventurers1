@@ -11,7 +11,7 @@ E Generator::functionName(E expr) const {
     if (expr->form != Form::name) return nullptr;
     auto& name = expr->token.text;
     if (!tx.functions.contains(name) && !unit.functionTemplates.contains(name)) return nullptr;
-    if (localName(name)) return nullptr;
+    if (!expr->globalName() && localName(name)) return nullptr;
     return expr;
 }
 
@@ -65,9 +65,13 @@ Value Generator::callbackAddress(E source, Ty expected) {
     auto& at = source->token;
     auto signature = expected ? expected->sub : nullptr;
     std::vector<Function*> group;
-    if (source->arguments.empty() && tx.functions.contains(at.text))
-        for (auto& item : tx.functions.at(at.text))
-            group.push_back(item.syntax);
+    if (!source->explicitTemplate && source->arguments.empty()) {
+        for (const auto& [name, visible] : source->ordinaryNames()) {
+            if (!tx.functions.contains(name)) continue;
+            for (auto& item : tx.functions.at(name))
+                if (!visible || visible->contains(*item.syntax)) group.push_back(item.syntax);
+        }
+    }
     auto pointer = selectCallback(unit, source, signature, std::move(group), active,
                                   inDefaultMember ? self.type : staticContext, [&](Function& fn) {
                                       auto candidate = tx.callableFor(fn);
@@ -85,13 +89,18 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
                        const Function* active, Ty context, const std::function<Ty(Function&)>& deduce,
                        bool substituting) {
     const auto& at = source->token;
-    if (unit.functionTemplates.contains(at.text)) {
+    // Taking an address uses only the ordinary set; the target signature
+    // does not contribute any associated namespaces.
+    for (const auto& [name, visible] : source->ordinaryNames()) {
+        if (!unit.functionTemplates.contains(name)) continue;
+        auto target = at;
+        target.text = name;
         std::vector<ArgumentType> types;
         if (signature)
             for (Ty p : signature->parameters)
                 types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);
-        auto instances = signature ? Parser::specialize(unit, at, source->arguments, types)
-                                   : addressSpecializations(unit, at, source->arguments);
+        auto instances = signature ? Parser::specialize(unit, target, source->arguments, types, visible)
+                                   : addressSpecializations(unit, target, source->arguments, visible);
         group.insert(group.end(), instances.begin(), instances.end());
     }
     struct Candidate {

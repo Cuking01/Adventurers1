@@ -219,6 +219,7 @@ class Generator {
     Value retype(Value value, Ty to, const Token& at);
     Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
     Id bind(Value value, Ty ref, const Token& at);
+    Value lookupNamespace(const Token& token);
     Value lookup(const Token& token);
     std::optional<Value> lookupGlobal(const Token& token);
     void define(const Token& name, Value value);
@@ -262,7 +263,8 @@ class Generator {
     Value callShape(E expr);
     Value argument(E expr, Ty param);
     std::vector<Callable> specialize(const Token& name, std::span<const Value> args,
-                                     const std::vector<TemplateArgument>& explicitArgs = {});
+                                     const std::vector<TemplateArgument>& explicitArgs = {},
+                                     bool onlyTemplates = false, const ImportedFunctions* visible = nullptr);
     enum class CallMode { ordinary, dynamic, copyList };
     Value callNamed(const Token& name, std::span<const E> expressions, Value receiver = {},
                     Value destination = {}, CallMode mode = CallMode::ordinary,
@@ -271,7 +273,7 @@ class Generator {
                   Value receiver, Value destination = {}, CallMode mode = CallMode::ordinary,
                   E delayedReceiver = nullptr);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
-    std::vector<Callable> associated(const Token& name, std::span<const Value> args);
+    std::vector<Callable> associated(const Token& name, std::span<const Value> args, E source = nullptr);
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});

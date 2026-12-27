@@ -5,6 +5,15 @@
 #include <span>
 
 namespace advcc::cpp {
+// Deduction sees tokens, not resolved types. Use the template's lexical
+// context for namespace aliases, imported primaries and inline namespaces.
+std::string Parser::patternName(Unit& unit, const Pattern& decl, const std::string& name) {
+    Parser context(unit, {decl.name});
+    context.space = decl.space;
+    context.names = decl.context;
+    return context.templateName(name);
+}
+
 // Identify a direct list parameter in its original lexical scope. A
 // same-named class in another namespace must not acquire list semantics.
 Parser::Tokens Parser::listPattern(Unit& unit, const Pattern& decl, Tokens pattern, bool allowAlias) {
@@ -19,12 +28,7 @@ Parser::Tokens Parser::listPattern(Unit& unit, const Pattern& decl, Tokens patte
         i += 2;
     }
     if (i >= pattern.size() || pattern[i].text != "<") return {};
-    if (!absolute && name != "std::initializer_list") {
-        Parser context(unit, {});
-        context.space = decl.space;
-        context.names = decl.context;
-        name = context.templateName(name);
-    }
+    if (!absolute && name != "std::initializer_list") name = patternName(unit, decl, name);
     if (name != "std::initializer_list") {
         if (!allowAlias) return {};
         auto it = unit.classTemplates.find(name);
@@ -124,8 +128,7 @@ struct Deduction {
             start += 2;
         }
         if (start + 2 >= tokens.size() || tokens[start].text != "<") return false;
-        if (unit.classTemplates.contains(alias.space + primary.text))
-            primary.text = alias.space + primary.text;
+        primary.text = Parser::patternName(unit, alias, primary.text);
         if (primary.text != unit.declaration(actual).primary) return false;
         std::vector<Token> pattern{primary};
         for (std::size_t i = start; i + 1 < tokens.size(); ++i) {
@@ -325,17 +328,11 @@ struct Deduction {
                     return false;
                 head = source->first;
             }
-        } else {
-            for (auto scope = decl.context.rbegin(); scope != decl.context.rend(); ++scope)
-                if (scope->templateHeads.contains(head)) {
-                    head = scope->imports.at(head);
-                    break;
-                }
-        }
+        } else
+            head = Parser::patternName(unit, decl, head);
         if (actual->tag != Tag::Record) return throughAlias(head, nested, actual);
         auto& rec = unit.declaration(actual);
-        if (rec.primary != head && rec.primary != decl.space + head)
-            return throughAlias(head, nested, actual);
+        if (rec.primary != head) return throughAlias(head, nested, actual);
         if (nested.size() == 1 && nested.front().empty()) return true;
         bool tail = !nested.back().empty() && nested.back().back().text == "...";
         auto fixed = nested.size() - tail;
@@ -441,9 +438,11 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
 
 std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
                                           const std::vector<TemplateArgument>& arguments,
-                                          const std::vector<ArgumentType>& actual) {
+                                          const std::vector<ArgumentType>& actual,
+                                          const ImportedFunctions* visible) {
     std::vector<Function*> matches;
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
+        if (visible && !visible->templates.contains(&pattern)) continue;
         auto bindings = deduceFunction(unit, pattern, arguments, actual);
         if (!bindings) continue;
         try {

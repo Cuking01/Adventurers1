@@ -190,3 +190,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，函数模板支持前置声明、重复声明、默认参数继承和早期取址，保留显式特化及已存入常量表的函数身份。31 项 CTest、1106 个三档程序和 141 个 GCC、Clang 专项程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，O2 对封闭程序中的固定虚表、成员函数指针和可证明无写入的回调单元恢复直接调用。扩展目标测试为 22 个单测程序。32 项 CTest、1111 个三档程序通过。定向的 1152 份策略与 GCC、Clang 的 UBSan 结果一致，其中 816 份降低了执行预算，总计 6011673 降至 4758681，另有 182 份长回调压力样例无回退。编译成本和边界见 docs/advcc-dispatch.md。
 - 2026-12-28，增加 invoke_result、is_invocable 和 is_invocable_r，成员指针探测检查对象类别与可访问路径，支持对自定义指针解引用。32 项 CTest、1115 个三档程序、147 个双编译器专项程序通过，143 个另测脚本头，Clang 的 expected 仅测脚本头。见 docs/advcc-functional.md。
+- 2026-12-28，命名空间可跨定义块延续，支持匿名与内联命名空间、别名、导入声明和按关联参数查找函数模板。32 项 CTest、1131 个三档程序通过。隔离基线的 1095 个原有程序在三档优化下的 ADVM 均未改变。见 docs/advcc-namespaces.md。

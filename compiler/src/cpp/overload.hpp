@@ -55,7 +55,8 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
                                            std::span<const ArgumentType> args,
                                            const std::vector<TemplateArgument>& explicitArgs, bool deduce);
 std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
-                                              const std::vector<TemplateArgument>& arguments);
+                                              const std::vector<TemplateArgument>& arguments,
+                                              const ImportedFunctions* visible = nullptr);
 Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> candidates,
                        const Function* active, Ty context, const std::function<Ty(Function&)>& deduce,
                        bool substituting = false);

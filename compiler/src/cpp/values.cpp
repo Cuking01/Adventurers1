@@ -292,6 +292,11 @@ Value Generator::lookup(const Token& token) {
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
     }
+    return lookupNamespace(token);
+}
+
+Value Generator::lookupNamespace(const Token& token) {
+    const auto& name = token.text;
     if (auto global = lookupGlobal(token)) return *global;
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
         auto [type, bits] = it->second;

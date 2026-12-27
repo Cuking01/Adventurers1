@@ -238,14 +238,17 @@ void Generator::arguments(std::vector<Value>& values, std::span<const E> express
 }
 
 std::vector<Callable> Generator::specialize(const Token& name, std::span<const Value> args,
-                                            const std::vector<TemplateArgument>& explicitArgs) {
+                                            const std::vector<TemplateArgument>& explicitArgs,
+                                            bool onlyTemplates, const ImportedFunctions* visible) {
     std::vector<ArgumentType> types;
     for (auto v : args)
         types.push_back(v.argumentType());
-    auto instances = Parser::specialize(unit, name, explicitArgs, types);
+    auto instances = Parser::specialize(unit, name, explicitArgs, types, visible);
     tx.synchronize();
     std::vector<Callable> candidates;
-    if (explicitArgs.empty() && tx.functions.contains(name.text)) candidates = tx.functions.at(name.text);
+    if (!onlyTemplates && explicitArgs.empty() && tx.functions.contains(name.text))
+        for (auto& item : tx.functions.at(name.text))
+            if (!visible || visible->contains(*item.syntax)) candidates.push_back(item);
     for (auto fn : instances)
         candidates.push_back(tx.functions.at(fn->name.text).front());
     return candidates;
@@ -409,23 +412,26 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
     return invokeSelected(selected, name, std::move(args), destination, dispatch);
 }
 
-std::vector<Callable> Generator::associated(const Token& name, std::span<const Value> args) {
+std::vector<Callable> Generator::associated(const Token& name, std::span<const Value> args, E source) {
     std::vector<Ty> types;
     for (auto arg : args)
         types.push_back(arg.type);
-    auto names = unit.associated(name.text, std::move(types));
-    names.insert(name.text);
+    auto names = unit.callNames(name, source, std::move(types));
+    bool onlyTemplates = source && (source->explicitTemplate || !source->arguments.empty());
     std::vector<Callable> candidates;
-    for (const auto& full : names) {
+    for (const auto& [full, visible] : names) {
         if (unit.functionTemplates.contains(full) &&
             std::ranges::all_of(args, [](auto arg) { return arg.type != nullptr; })) {
             Token target = name;
             target.text = full;
             // specialize() includes ordinary candidates at the same scope.
-            auto group = specialize(target, args);
+            auto group = source ? specialize(target, args, source->arguments, onlyTemplates, visible)
+                                : specialize(target, args, {}, false, visible);
             candidates.insert(candidates.end(), group.begin(), group.end());
-        } else if (const auto group = tx.functions.find(full); group != tx.functions.end()) {
-            candidates.insert(candidates.end(), group->second.begin(), group->second.end());
+        } else if (const auto group = tx.functions.find(full);
+                   !onlyTemplates && group != tx.functions.end()) {
+            for (auto& item : group->second)
+                if (!visible || visible->contains(*item.syntax)) candidates.push_back(item);
         }
     }
     return candidates;
@@ -459,7 +465,7 @@ Value Generator::call(E e, Value destination) {
     resolveTemplate(callee);
     auto name = callee->token;
     Value base{};
-    bool named = callee->form == Form::name && !localName(name.text);
+    bool named = callee->form == Form::name && (callee->globalName() || !localName(name.text));
     if (named && tx.functions.contains(name.text) &&
         std::ranges::all_of(tx.functions.at(name.text),
                             [](auto& target) { return target.syntax->flags.immediate; })) {
@@ -529,6 +535,8 @@ Value Generator::call(E e, Value destination) {
             return {t.unit, none};
         }
         named = true;
+    } else if (callee->globalName()) {
+        // The leading :: bypasses implicit-object lookup too.
     } else if (named && self.type && hasMethod(self.type, name.text)) {
         base = self;
     } else if (named && self.type && unit.record(self.type).lambda) {
@@ -539,14 +547,18 @@ Value Generator::call(E e, Value destination) {
     } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
         name.text = active->owner->name + "::" + name.text;
     }
-    if (named && !base.type && callee->arguments.empty() && unit.adlNames.contains(name.text) &&
+    if (named && !base.type &&
+        (callee->lookup || unit.adlNames.contains(name.text) ||
+         (callee->explicitTemplate && callee->arguments.empty())) &&
         !tx.globals.contains(name.text)) {
         auto expressions = std::span(e->args).subspan(1);
         std::vector<Value> shapes;
         for (auto arg : expressions)
             shapes.push_back(functionName(arg) ? Value{} : callShape(arg));
-        auto group = associated(name, shapes);
+        auto group = associated(name, shapes, callee);
         if (!group.empty()) return callSet(name, group, expressions, {}, destination);
+        if (callee->explicitTemplate || (callee->lookup && callee->lookup->ordinary.begin()->second))
+            fail(name, "no matching function for '" + name.text + "'");
     }
     if (named && !base.type && unit.functionTemplates.contains(name.text))
         return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,

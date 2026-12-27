@@ -186,6 +186,21 @@ inline bool pendingTypes(const std::vector<TemplateArgument>& args) {
     return false;
 }
 
+// Canonical overload sets found by ordinary lookup. Keep the unqualified
+// spelling separately: using N::f imports a name but does not disable ADL.
+struct Function;
+struct ImportedFunctions {
+    std::vector<const Function*> ordinary;
+    std::set<const Pattern*> templates;
+    bool contains(const Function& fn) const;
+    std::size_t size() const { return ordinary.size() + templates.size(); }
+};
+using LookupSet = std::map<std::string, const ImportedFunctions*>; // null means unrestricted
+struct FunctionLookup {
+    LookupSet ordinary;
+    std::string adl;
+};
+
 struct Expr {
     Form form;
     Token token; // operator, literal or name
@@ -197,6 +212,10 @@ struct Expr {
     bool copyList = false;
     bool listElement = false; // immediate element of a braced list, including aggregate fields
     bool parenthesized = false;
+    bool explicitTemplate = false; // includes f<>()
+    const FunctionLookup* lookup{};
+    LookupSet ordinaryNames() const { return lookup ? lookup->ordinary : LookupSet{{token.text, nullptr}}; }
+    bool globalName() const { return lookup && lookup->adl.empty() && !token.text.contains("::"); }
     // A class/alias or variable template whose argument types need lexical
     // information. Lookup must precede matching specializations and caching.
     Pattern* pendingTemplate{};
@@ -397,6 +416,7 @@ struct Names {
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, std::string> imports;
     std::vector<std::string> usingSpaces;
+    std::map<std::string, LookupSet> overloads{};
     // A null type denotes a binding whose type is known only during
     // expression checking, such as a structured binding or capture.
     std::map<std::string, LocalBinding*> locals;
@@ -532,10 +552,23 @@ struct Unit {
     const Record& record(Ty type) const { return records.at(type->name); }
 
     std::set<std::string> names;
-    std::set<std::string> namespaces;
+    // Namespace scope outlives each individual namespace definition.
+    // Keys (including the global empty key) have no trailing separator.
+    struct Namespace {
+        Token name{};
+        bool inlined{};
+        std::set<std::string> inlineChildren;
+        std::set<std::string> directives;
+        std::map<std::string, LookupSet> imports;
+        std::map<std::string, Token> importSites;
+    };
+    std::map<std::string, Namespace> namespaces{{"", {}}};
+    std::deque<FunctionLookup> lookups;
+    std::deque<ImportedFunctions> importedFunctions;
+    LookupSet callNames(const Token& name, E source, std::vector<Ty> types) const;
     std::set<std::pair<std::string, Tag>> literalOperators; // exact cooked argument categories
     std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
-    std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
+    LookupSet associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     // Visibility belongs to the nested name, not to the aliased type.
     struct TypeMember {

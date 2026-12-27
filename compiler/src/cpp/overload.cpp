@@ -526,9 +526,11 @@ Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* cons
 // Taking &f<Args...> without a target signature supplies no function
 // arguments. All template parameters must be explicit, defaulted or packs.
 std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
-                                              const std::vector<TemplateArgument>& arguments) {
+                                              const std::vector<TemplateArgument>& arguments,
+                                              const ImportedFunctions* visible) {
     std::vector<Function*> result;
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
+        if (visible && !visible->templates.contains(&pattern)) continue;
         if (!pattern.variadic() && arguments.size() > pattern.fixed()) continue;
         bool available = true;
         for (std::size_t i = 0; i < arguments.size(); ++i)

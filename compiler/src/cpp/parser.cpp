@@ -97,7 +97,7 @@ Token Parser::identifier() {
     return take();
 }
 Token Parser::qualifiedName() {
-    eat("::");
+    bool absolute = eat("::");
     auto name = at("operator") ? operatorName() : identifier();
     while (at("::") && peek(1).text != "*") {
         take();
@@ -108,6 +108,7 @@ Token Parser::qualifiedName() {
         }
         name.text += "::" + identifier().text;
     }
+    if (absolute) name.text = "::" + name.text;
     return name;
 }
 
@@ -171,7 +172,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         return true;
     if (s == "::") ++offset;
     if (peek(offset).kind != TokenKind::identifier) return false;
-    auto name = peek(offset++).text;
+    auto name = (s == "::" ? "::" : "") + peek(offset++).text;
     while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
         if (peek(offset + 1).text == "template") ++offset;
         name += "::" + peek(offset + 1).text;
@@ -699,7 +700,7 @@ void Parser::global() {
         alias();
         return;
     }
-    if (at("namespace")) return namespaceBlock();
+    if (at("namespace") || (at("inline") && peek(1).text == "namespace")) return namespaceBlock();
     if (at("template")) return templateDeclaration();
     if (enumStart()) return enumeration();
     if (recordStart()) return record();
@@ -726,6 +727,7 @@ void Parser::run() {
     }
     while (!end())
         global();
+    checkNamespaces();
 }
 
 void parse(Unit& unit, std::vector<Token> tokens) {
