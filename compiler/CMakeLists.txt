@@ -61,6 +61,7 @@ add_library(advcc_cpp STATIC
     src/cpp/object_file.cpp
     src/cpp/objects.cpp
     src/cpp/overload.cpp
+    src/cpp/packs.cpp
     src/cpp/parser.cpp
     src/cpp/range.cpp
     src/cpp/statements.cpp

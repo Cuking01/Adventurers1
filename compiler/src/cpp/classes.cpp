@@ -370,6 +370,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         return false;
     }
     Scope parameters(*this);
+    names.back().packs = std::exchange(pendingPacks, {});
     for (auto& p : fn.parameters)
         names.back().locals.insert(p.name.text);
     if (special == Special::constructor && eat(":")) {

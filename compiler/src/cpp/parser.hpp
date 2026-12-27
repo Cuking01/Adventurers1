@@ -1,6 +1,9 @@
 #pragma once
 #include "ast.hpp"
 
+#include <functional>
+#include <span>
+
 namespace advcc::cpp {
 
 class Parser {
@@ -33,6 +36,18 @@ class Parser {
     std::vector<TemplateArgument> templateArguments();
     TemplateArgument templateArgument();
     void bindParameters(const Pattern& decl, const Instance& args);
+    Packs pendingPacks; // named parameters become visible in the function scope
+    enum class PackUse { argument, templateArgument, parameter };
+    const std::vector<std::string>* pack(std::string_view name) const;
+    bool hasPacks() const;
+    using Tokens = std::span<const Token>;
+    bool templateOpen(Tokens sequence, std::size_t i) const;
+    std::vector<std::size_t> unexpanded(Tokens pattern) const;
+    std::optional<std::size_t> packSize(Tokens pattern) const;
+    Parser substitute(Tokens pattern, std::size_t item, const Token* suffix = nullptr);
+    bool expand(PackUse use, const std::function<void(Parser&)>& parse);
+    E fold();
+    E packLength();
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
     Ty specializeClass(const Token& name);
     void valueTemplate(Pattern decl, std::size_t first);
@@ -91,6 +106,7 @@ class Parser {
     Flags flags();
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
+    Variable parameter(bool generic);
     std::vector<Variable> parameters(bool generic = false);
     E lambda();
     void alias(bool local = false);

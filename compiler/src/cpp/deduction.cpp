@@ -13,16 +13,32 @@ struct Deduction {
     const Pattern& decl;
     std::vector<TemplateArgument> bindings;
     std::size_t explicitCount;
+    std::size_t packIndex{};
+    std::size_t slot(std::size_t i) const { return decl.parameters[i].pack ? i + packIndex : i; }
+
+    // A pack may be deduced by a trailing function parameter or inside
+    // a class-template argument list. All its occurrences must agree.
+    std::optional<std::size_t> extent{};
+    bool resizePack(std::size_t size) {
+        if (!decl.variadic() || (extent && *extent != size)) return false;
+        if (decl.fixed() + size < explicitCount) return false;
+        if (size > 256) fail(decl.name, "parameter pack size limit exceeded");
+        extent = size;
+        bindings.resize(decl.fixed() + size);
+        return true;
+    }
 
     bool bind(const std::string& name, TemplateArgument value) {
         for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
             const auto& param = decl.parameters[i];
             if (param.name.text != name) continue;
-            if (i < explicitCount) return true; // allow ordinary conversions after explicit substitution
+            auto index = slot(i);
+            if (index >= bindings.size()) return false;
+            if (index < explicitCount) return true; // allow ordinary conversions after explicit substitution
             if (bool(param.valueType) != value.value.has_value()) return false;
             if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
-            if (bindings[i].type) return bindings[i] == value;
-            bindings[i] = value;
+            if (bindings[index].type) return bindings[index] == value;
+            bindings[index] = value;
             return true;
         }
         return true; // a concrete type is checked later by normal overload resolution
@@ -33,9 +49,10 @@ struct Deduction {
         // allow an implicit conversion such as nullptr to a pointer.
         if (top) {
             bool dependent = false;
-            for (std::size_t i = explicitCount; i < decl.parameters.size(); ++i)
-                dependent |= std::ranges::any_of(
-                    pattern, [&](auto& token) { return token.text == decl.parameters[i].name.text; });
+            for (std::size_t i = 0; i < decl.parameters.size(); ++i)
+                dependent |= slot(i) >= explicitCount && std::ranges::any_of(pattern, [&](auto& token) {
+                                 return token.text == decl.parameters[i].name.text;
+                             });
             if (!dependent) return true;
         }
         auto& t = unit.types;
@@ -116,15 +133,24 @@ struct Deduction {
         if (actual->tag != Tag::Record) return false;
         auto& rec = unit.record(actual);
         if (rec.primary != head && rec.primary != decl.space + head) return false;
-        if (nested.size() > rec.arguments.size()) return false;
-        for (std::size_t i = 0; i < nested.size(); ++i) {
-            auto args = nested[i];
+        bool tail = !nested.back().empty() && nested.back().back().text == "...";
+        auto fixed = nested.size() - tail;
+        if (fixed > rec.arguments.size()) return false;
+        if (tail && !resizePack(rec.arguments.size() - fixed)) return false;
+        auto saved = packIndex;
+        for (std::size_t i = 0; i < (tail ? rec.arguments.size() : fixed); ++i) {
+            auto args = nested[std::min(i, fixed)];
+            if (i >= fixed) {
+                packIndex = i - fixed;
+                args = args.first(args.size() - 1);
+            }
             if (args.empty()) return false;
             if (rec.arguments[i].value) {
                 if (!bind(args[0].text, rec.arguments[i])) return false;
             } else if (!match(args, rec.arguments[i].type, false, false))
                 return false;
         }
+        packIndex = saved;
         return true;
     }
 };
@@ -134,12 +160,16 @@ struct Deduction {
 // candidate substitution, then parse its argument patterns with those
 // bindings to check concrete parts and cv-qualifiers as well.
 std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern, const Instance& args) {
-    if (pattern.formals.size() != args.arguments.size()) return std::nullopt;
+    auto fixed = pattern.formals.size() - pattern.parameterPack;
+    if (args.arguments.size() < fixed || (!pattern.parameterPack && args.arguments.size() != fixed))
+        return std::nullopt;
     Deduction deduce{unit, pattern, {}, 0};
-    deduce.bindings.resize(pattern.parameters.size());
+    deduce.bindings.resize(pattern.fixed());
+    if (pattern.parameterPack && !deduce.resizePack(args.arguments.size() - fixed)) return std::nullopt;
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
+        if (i >= fixed) deduce.packIndex = i - fixed;
         auto& arg = args.arguments[i];
-        auto& formal = pattern.formals[i];
+        auto& formal = pattern.formals[std::min(i, fixed)];
         if (arg.value) {
             if (formal.size() == 1 && !deduce.bind(formal[0].text, arg)) return std::nullopt;
         } else if (!deduce.match(formal, arg.type, false, false))
@@ -148,12 +178,20 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
     if (std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.type; })) return std::nullopt;
     Instance bindings{std::move(deduce.bindings), args.name + "$partial"};
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
-        auto tokens = pattern.formals[i];
+        auto tokens = pattern.formals[std::min(i, fixed)];
         tokens.push_back({TokenKind::end, {}, pattern.name.location});
         Parser parser(unit, std::move(tokens));
         parser.bindParameters(pattern, bindings);
-        auto probe = parser.templateArgument();
-        if (!parser.end()) fail(parser.peek(), "unexpected partial specialization suffix");
+        auto parse = [](Parser& p) {
+            auto probe = p.templateArgument();
+            if (!p.end()) fail(p.peek(), "unexpected partial specialization suffix");
+            return probe;
+        };
+        auto probe = [&] {
+            if (i < fixed) return parse(parser);
+            auto child = parser.substitute(pattern.formals.back(), i - fixed);
+            return parse(child);
+        }();
         auto& concrete = args.arguments[i];
         if (probe.value && concrete.value) {
             auto converted =
@@ -170,18 +208,23 @@ std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
                                           const std::vector<std::pair<Ty, bool>>& actual) {
     std::vector<Function*> matches;
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
-        if (pattern.required > actual.size() || pattern.formals.size() < actual.size() ||
-            arguments.size() > pattern.parameters.size())
+        auto fixed = pattern.formals.size() - pattern.parameterPack;
+        if (pattern.required > actual.size() || (!pattern.parameterPack && fixed < actual.size()) ||
+            (!pattern.variadic() && arguments.size() > pattern.fixed()))
             continue;
         Deduction deduce{unit, pattern, arguments, arguments.size()};
-        deduce.bindings.resize(pattern.parameters.size());
+        deduce.bindings.resize(std::max(pattern.fixed(), arguments.size()));
+        if (pattern.parameterPack && !deduce.resizePack(actual.size() > fixed ? actual.size() - fixed : 0))
+            continue;
         bool ok = true;
         for (std::size_t i = 0; i < arguments.size(); ++i)
-            ok &= bool(pattern.parameters[i].valueType) == arguments[i].value.has_value();
-        for (std::size_t i = 0; ok && i < actual.size(); ++i)
-            ok = deduce.match(pattern.formals[i], actual[i].first, actual[i].second);
-        for (std::size_t i = 0; ok && i < pattern.parameters.size(); ++i)
-            ok = deduce.bindings[i].type || !pattern.parameters[i].fallback.empty();
+            ok &= bool(pattern.parameter(i).valueType) == arguments[i].value.has_value();
+        for (std::size_t i = 0; ok && i < actual.size(); ++i) {
+            if (i >= fixed) deduce.packIndex = i - fixed;
+            ok = deduce.match(pattern.formals[std::min(i, fixed)], actual[i].first, actual[i].second);
+        }
+        for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
+            ok = deduce.bindings[i].type || !pattern.parameter(i).fallback.empty();
         if (!ok) continue;
         auto& instance = instantiate(unit, pattern, std::move(deduce.bindings));
         if (!instance.function) fail(name, "recursive incomplete function template");

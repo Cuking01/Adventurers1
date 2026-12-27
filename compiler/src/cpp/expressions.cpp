@@ -83,6 +83,10 @@ std::vector<E> Parser::arguments(std::string_view close) {
             field = identifier().text;
             expect("=");
         }
+        if (field.empty() && expand(PackUse::argument, [&](Parser& item) { args.push_back(item.expr(2)); })) {
+            if (!eat(",") || (close == "}" && at("}"))) break;
+            continue;
+        }
         auto arg = expr(2);
         if (!field.empty()) {
             arg = unit.make(Form::list, arg->token, {arg});
@@ -110,6 +114,7 @@ E Parser::prefix() {
         auto op = take();
         return unit.make(Form::unary, op, {prefix()});
     }
+    if (at("sizeof") && peek(1).text == "...") return packLength();
     if (at("sizeof") || at("alignof")) {
         auto op = take();
         auto form = op.text == "sizeof" ? Form::size : Form::align;
@@ -122,6 +127,8 @@ E Parser::prefix() {
         if (form == Form::align) fail(op, "alignof expects a type");
         return unit.make(form, op, {prefix()});
     }
+    if (at("(") && hasPacks())
+        if (auto value = fold()) return postfix(value);
     if (at("(") && startsType(1)) {
         auto op = take();
         auto type = typeId();

@@ -105,7 +105,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             if (op == ">") --depth;
             if (op == ">>") depth -= 2;
         }
-        if (peek(offset).text != "::") return followsType(offset);
+        if (depth < 0 || peek(offset).text != "::") return followsType(offset);
         std::vector<Token> arguments(tokens.begin() + pos + first, tokens.begin() + pos + offset);
         arguments.push_back({TokenKind::end, {}, peek(offset).location});
         Parser probe(unit, std::move(arguments));
@@ -225,6 +225,17 @@ Flags Parser::flags() {
     return f;
 }
 
+Variable Parser::parameter(bool generic) {
+    if (at("...")) fail(peek(), "C variadic functions are not supported");
+    auto d = declarator(specifier(), true);
+    if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
+    if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
+    if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
+    if (d.type->undeduced() && !generic) fail(d.name, "auto parameter requires a generic function");
+    E init = eat("=") ? expr(2) : nullptr;
+    return {std::move(d.name), d.type, init};
+}
+
 std::vector<Variable> Parser::parameters(bool generic) {
     std::vector<Variable> args;
     if (eat(")")) return args;
@@ -233,14 +244,8 @@ std::vector<Variable> Parser::parameters(bool generic) {
         return args;
     }
     do {
-        if (at("...")) fail(peek(), "C variadic functions are not supported");
-        auto d = declarator(specifier(), true);
-        if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
-        if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
-        if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
-        if (d.type->undeduced() && !generic) fail(d.name, "auto parameter requires a generic function");
-        E init = eat("=") ? expr(2) : nullptr;
-        args.push_back({std::move(d.name), d.type, init});
+        if (!expand(PackUse::parameter, [&](Parser& item) { args.push_back(item.parameter(generic)); }))
+            args.push_back(parameter(generic));
     } while (eat(","));
     expect(")");
     return args;
@@ -283,7 +288,10 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             result.push_back({Tag::Array, op, false, count});
         } else if (at("(") && ((startsType(1) && peek(2).text != "{" &&
                                 (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}))) ||
-                               peek(1).text == ")" || peek(1).text == "...")) {
+                               peek(1).text == ")" || peek(1).text == "..." ||
+                               std::ranges::any_of(names, [&](auto& scope) {
+                                   return !scope.typePack.empty() && scope.typePack == peek(1).text;
+                               }))) {
             auto op = take();
             result.push_back({Tag::Function, op, false, 0, parameters()});
         } else

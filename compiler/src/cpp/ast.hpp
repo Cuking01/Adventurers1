@@ -274,18 +274,24 @@ struct Literal {
     Word bits;
 };
 
+// Bound packs name the individual, ordinary declarations created for one
+// specialization. An empty vector still denotes a valid pack.
+using Packs = std::map<std::string, std::vector<std::string>, std::less<>>;
 struct Names {
     Ty owner{};
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, std::string> imports;
     std::vector<std::string> usingSpaces;
     std::set<std::string> locals;
+    Packs packs;
+    std::string typePack;
 };
 
 struct TemplateParameter {
     Token name;
     Ty valueType{}; // null for a type parameter
     std::vector<Token> fallback{};
+    bool pack = false;
 };
 struct Instance {
     std::vector<TemplateArgument> arguments;
@@ -310,6 +316,12 @@ struct Pattern {
     std::size_t required{};
     bool record = false;
     bool alias = false;
+    bool parameterPack = false; // final formal parameter or specialization argument expands
+    bool variadic() const { return !parameters.empty() && parameters.back().pack; }
+    std::size_t fixed() const { return parameters.size() - variadic(); }
+    const TemplateParameter& parameter(std::size_t i) const {
+        return i < fixed() ? parameters[i] : parameters.back();
+    }
     std::vector<Pattern> partials;
     Ty owner{};
     Access access = Access::public_;
@@ -335,7 +347,7 @@ struct Unit {
     std::map<std::string, Pattern> variableTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
     std::set<std::string> memberTemplateNames;
-    std::size_t instanceCount{}, templateDepth{}, uniqueName{};
+    std::size_t instanceCount{}, templateDepth{}, uniqueName{}, packTokens{};
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }
 

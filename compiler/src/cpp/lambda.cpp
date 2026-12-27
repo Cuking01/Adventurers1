@@ -38,6 +38,7 @@ E Parser::lambda() {
     for (auto& capture : lambda.captures)
         names.back().locals.insert(capture.name.text);
     if (eat("(")) lambda.parameters = parameters(true);
+    names.back().packs = std::exchange(pendingPacks, {});
     for (auto& param : lambda.parameters)
         if (!param.name.text.empty() &&
             (captured.contains(param.name.text) || !names.back().locals.insert(param.name.text).second))

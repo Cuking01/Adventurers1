@@ -34,7 +34,9 @@ std::vector<TemplateArgument> Parser::templateArguments() {
     std::vector<TemplateArgument> args;
     if (!at(">") && !at(">>")) {
         do {
-            args.push_back(templateArgument());
+            if (!expand(PackUse::templateArgument,
+                        [&](Parser& item) { args.push_back(item.templateArgument()); }))
+                args.push_back(templateArgument());
         } while (eat(","));
     }
     closeAngle();
@@ -97,8 +99,8 @@ bool Parser::abbreviatedTemplate() const {
         const auto& token = peek(i++).text;
         if (token == ";" || token == "=" || token == "{") break;
         if (token != "(") continue;
-        bool callOperator = i >= 4 && peek(i - 4).text == "operator" && peek(i - 3).text == "(" &&
-                            peek(i - 2).text == ")";
+        bool callOperator =
+            i >= 4 && peek(i - 4).text == "operator" && peek(i - 3).text == "(" && peek(i - 2).text == ")";
         if (!callOperator && (i < 2 || peek(i - 2).kind != TokenKind::identifier)) break;
         bool skip = peek(i - 2).text == "decltype" || peek(i - 2).text == "operator";
         unsigned depth = 1;
@@ -139,11 +141,20 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                 if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
                     fail(start, "only integral template parameters are supported");
             }
-            auto param = identifier();
+            if (decl.variadic()) fail(peek(), "template parameter pack must be last");
+            bool pack = eat("...");
+            auto param = peek();
+            if (at(",") || at(">") || at(">>") || at("=")) {
+                param.kind = TokenKind::identifier;
+                param.text = "$unnamed" + std::to_string(unit.uniqueName++);
+            } else
+                param = identifier();
             if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
                 fail(param, "duplicate template parameter");
             auto& slot = decl.parameters.emplace_back(param, type);
+            slot.pack = pack;
             if (eat("=")) {
+                if (pack) fail(param, "a parameter pack cannot have a default");
                 int nesting = 0;
                 while (nesting || (!at(",") && !at(">") && !at(">>"))) {
                     if (at(">>") && nesting == 1) {
@@ -185,6 +196,13 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             body = pos;
         } else if (at("<")) {
             decl.formals = specializationArguments();
+            auto& last = decl.formals.back();
+            if (last.back().text == "...") {
+                if (!decl.variadic() || last.size() == 1)
+                    fail(last.back(), "missing template parameter pack");
+                decl.parameterPack = true;
+                last.pop_back();
+            }
             body = pos;
         }
         while (!at("{")) {
@@ -226,8 +244,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         expect("(");
         if (!eat(")")) {
             do {
+                if (decl.parameterPack) fail(peek(), "function parameter pack must be last");
                 int nesting = 0;
-                bool defaulted = false;
+                bool defaulted = false, invented = false;
                 auto& formal = decl.formals.emplace_back();
                 while (nesting || (!at(")") && !at(","))) {
                     if (!nesting && at("=")) defaulted = true;
@@ -235,7 +254,16 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                         // Both the deduction pattern and the stored body
                         // must refer to the same invented type parameter.
                         tokens[pos].text = "$auto" + std::to_string(unit.uniqueName++);
+                        if (decl.variadic()) fail(peek(), "template parameter pack must be last");
                         decl.parameters.emplace_back(peek());
+                        invented = true;
+                    }
+                    if (!nesting && !defaulted && at("...")) {
+                        if (invented) decl.parameters.back().pack = true;
+                        if (!decl.variadic()) fail(peek(), "missing template parameter pack");
+                        decl.parameterPack = true;
+                        take();
+                        continue;
                     }
                     if (at("(") || at("[") || at("<") || at("{")) ++nesting;
                     if (at(")") || at("]") || at(">") || at("}")) --nesting;
@@ -245,7 +273,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                     if (!defaulted) formal.push_back(std::move(token));
                 }
                 if (formal.empty()) fail(peek(), "empty template function parameter");
-                if (!defaulted) decl.required = decl.formals.size();
+                if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
+                if (!defaulted && !decl.parameterPack) decl.required = decl.formals.size();
             } while (eat(","));
             expect(")");
         }
@@ -293,17 +322,19 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         auto& primary = found->second;
         if (primary.alias) fail(start, "cannot specialize an alias template");
         if (!special) {
-            if (decl.formals.size() != primary.parameters.size())
+            if (decl.formals.size() < primary.fixed() ||
+                (!primary.variadic() && (decl.parameterPack || decl.formals.size() != primary.fixed())))
                 fail(start, "wrong number of partial specialization arguments");
             for (auto& prior : primary.instances)
                 if (partialMatch(unit, decl, prior)) fail(start, "specialization after instantiation");
             primary.partials.push_back(std::move(decl));
             return;
         }
-        if (keyArguments.size() != primary.parameters.size())
+        if (keyArguments.size() < primary.fixed() ||
+            (!primary.variadic() && keyArguments.size() != primary.fixed()))
             fail(start, "wrong number of specialization arguments");
         for (std::size_t i = 0; i < keyArguments.size(); ++i) {
-            auto type = primary.parameters[i].valueType;
+            auto type = primary.parameter(i).valueType;
             if (bool(type) != bool(keyArguments[i].value)) fail(start, "wrong specialization argument kind");
             if (type && type->tag != Tag::Auto) keyArguments[i].type = type;
         }
@@ -325,20 +356,32 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
     space = decl.space;
     names = decl.context;
     auto& scope = names.emplace_back();
+    if (decl.variadic()) {
+        auto& last = decl.parameters.back();
+        scope.packs.try_emplace(last.name.text);
+        if (!last.valueType) scope.typePack = last.name.text;
+    }
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
-        const auto& param = decl.parameters[i];
+        const auto& param = decl.parameter(i);
         const auto& arg = args.arguments[i];
+        auto name = param.name.text;
+        if (param.pack) {
+            name = "$pack" + std::to_string(unit.uniqueName++);
+            scope.packs.at(param.name.text).push_back(name);
+        }
         if (arg.value) {
-            auto key = args.name + "::" + param.name.text;
+            auto key = args.name + "::" + name;
             unit.constants[key] = {arg.type, *arg.value};
-            scope.imports[param.name.text] = key;
+            scope.imports[name] = key;
         } else
-            scope.aliases[param.name.text] = arg.type;
+            scope.aliases[name] = arg.type;
     }
 }
 
 Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments) {
-    if (arguments.size() > decl.parameters.size()) fail(decl.name, "too many template arguments");
+    if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
+    if (decl.variadic() && arguments.size() > decl.fixed() + 256)
+        fail(decl.name, "parameter pack size limit exceeded");
     struct Guard {
         Unit& unit;
         ~Guard() { --unit.templateDepth; }
@@ -346,8 +389,9 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
 
     Instance item{{}, decl.name.text + "$" + std::to_string(unit.instanceCount)};
-    for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
-        auto& param = decl.parameters[i];
+    const auto slots = std::max(decl.fixed(), arguments.size());
+    for (std::size_t i = 0; i < slots; ++i) {
+        auto& param = decl.parameter(i);
         TemplateArgument arg;
         if (i < arguments.size() && arguments[i].type) {
             arg = arguments[i];
