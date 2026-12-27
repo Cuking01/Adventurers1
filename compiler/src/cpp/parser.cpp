@@ -92,7 +92,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
-    if (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name))) {
+    if (peek(offset).text == "<" && unit.classTemplates.contains(templateName(name))) {
         if (use == TypeUse::expression) return true;
         // Name lookup distinguishes List<T>::value_type from List<T>::size.
         // Materialize the specialization only when a qualifier follows it.
@@ -168,7 +168,7 @@ Ty Parser::specifier() {
     } else {
         if (at("typename") || at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
-        if (at("<") && unit.classTemplates.contains(resolveName(name.text)))
+        if (at("<") && unit.classTemplates.contains(templateName(name.text)))
             type = specializeClass(name);
         else
             type = findType(name.text);

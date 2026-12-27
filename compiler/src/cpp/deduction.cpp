@@ -44,6 +44,43 @@ struct Deduction {
         return true; // a concrete type is checked later by normal overload resolution
     }
 
+    // Deduce through a direct alias of a class specialization. Replace
+    // the alias formals by the patterns from the caller, not by concrete
+    // types, so reordered arguments and trailing packs keep their identity.
+    bool throughAlias(const std::string& name, const std::vector<Tokens>& nested, Ty actual) {
+        auto it = unit.classTemplates.find(decl.space + name);
+        if (it == unit.classTemplates.end()) it = unit.classTemplates.find(name);
+        if (it == unit.classTemplates.end() || !it->second.alias) return false;
+        auto& alias = it->second;
+        auto& tokens = alias.tokens;
+        if (tokens.size() < 4 || tokens[1].text != "<" || nested.size() < alias.fixed() ||
+            (!alias.variadic() && nested.size() != alias.fixed()))
+            return false;
+        auto primary = tokens.front();
+        if (unit.classTemplates.contains(alias.space + primary.text))
+            primary.text = alias.space + primary.text;
+        if (primary.text != unit.record(actual).primary) return false;
+        std::vector<Token> pattern{primary};
+        for (std::size_t i = 1; i + 1 < tokens.size(); ++i) {
+            const auto& token = tokens[i];
+            auto param = std::ranges::find_if(alias.parameters,
+                                              [&](const auto& p) { return p.name.text == token.text; });
+            if (param == alias.parameters.end()) {
+                pattern.push_back(token);
+                continue;
+            }
+            auto slot = std::size_t(param - alias.parameters.begin());
+            if (param->pack && tokens[++i].text != "...") return false;
+            auto end = param->pack ? nested.size() : slot + 1;
+            for (auto j = slot; j < end; ++j) {
+                if (j != slot) pattern.push_back({TokenKind::symbol, ",", token.location});
+                pattern.insert(pattern.end(), nested[j].begin(), nested[j].end());
+                if (pattern.size() > 65536) fail(token, "alias deduction token limit exceeded");
+            }
+        }
+        return match(pattern, actual, false, false);
+    }
+
     bool match(Tokens pattern, Ty actual, bool place, bool top = true) {
         // A concrete formal is checked by overload resolution, which may
         // allow an implicit conversion such as nullptr to a pointer.
@@ -132,7 +169,8 @@ struct Deduction {
         }
         if (actual->tag != Tag::Record) return false;
         auto& rec = unit.record(actual);
-        if (rec.primary != head && rec.primary != decl.space + head) return false;
+        if (rec.primary != head && rec.primary != decl.space + head)
+            return throughAlias(head, nested, actual);
         bool tail = !nested.back().empty() && nested.back().back().text == "...";
         auto fixed = nested.size() - tail;
         if (fixed > rec.arguments.size()) return false;

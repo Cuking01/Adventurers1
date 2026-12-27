@@ -135,6 +135,22 @@ std::string Parser::lexicalName(const std::string& name) const {
     return name;
 }
 
+// Inside a class template, Box denotes this specialization while Box<U>
+// names the primary template even when Box lives inside a namespace.
+std::string Parser::templateName(const std::string& name) const {
+    for (auto it = names.rbegin(); it != names.rend(); ++it) {
+        if (it->locals.contains(name)) break;
+        auto alias = it->aliases.find(name);
+        if (alias == it->aliases.end()) continue;
+        if (auto type = alias->second; type->tag == Tag::Record) {
+            auto& record = unit.record(type);
+            if (record.name.text == name && !record.primary.empty()) return record.primary;
+        }
+        break;
+    }
+    return resolveName(name);
+}
+
 Ty Parser::findType(const std::string& name) const {
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
         if (i->locals.contains(name)) return nullptr;

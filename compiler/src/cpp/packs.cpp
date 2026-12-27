@@ -33,7 +33,7 @@ bool Parser::hasPacks() const {
 
 bool Parser::templateOpen(Tokens sequence, std::size_t i) const {
     if (!i || sequence[i - 1].kind != TokenKind::identifier) return false;
-    auto name = resolveName(sequence[i - 1].text);
+    auto name = templateName(sequence[i - 1].text);
     return unit.classTemplates.contains(name) || unit.functionTemplates.contains(name) ||
            unit.variableTemplates.contains(name) ||
            (i >= 2 && (sequence[i - 2].text == "::" || sequence[i - 2].text == "template"));

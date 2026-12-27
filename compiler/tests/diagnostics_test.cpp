@@ -83,6 +83,8 @@ constexpr Invalid cases[] = {
     {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
 
     {"template<class... T, class U> struct A {};", "pack must be last"},
+    {"template<class T, T n> struct A {}; A<double,3> a;",
+     "dependent template parameter requires integral type"},
     {"template<int... I=1> struct A {};", "pack cannot have a default"},
     {"int main(){int n=1; return sizeof...(n);}", "expected a parameter pack"},
     {"template<class... T> int sum(T... x){return (x + ...);} int main(){return sum();}",

@@ -84,3 +84,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，脚本头 optional 使用对象内部存储，不引入分配器。空 value() 对应 trap 3，访问、交换、移动、复制和析构行为见 docs/advcc-optional.md。独立 26 项 CTest、359 个三档程序，另有 2000 次混合操作的存活对象计数与 GCC、Clang 结果一致。
 - 2026-12-28，成员和自由运算符模板，含按关联命名空间查找函数模板。独立 26 项 CTest、364 个三档程序通过。成员赋值、下标、算术、逻辑、命名空间比较与 constexpr 调用均已对照 GCC、Clang UBSan。
 - 2026-12-28，optional 的原位构造与工厂改用参数包转发，并支持空值和值在左侧的比较。14 个 optional 用例通过 GCC、Clang 各自标准库与脚本头 UBSan 检查。独立 26 项 CTest、368 个三档程序通过。
+- 2026-12-28，非类型模板参数可以引用前序类型，支持从简单别名模板反推类型和尾部参数包。utility 增加整数与下标序列，在 256 项上验证生成深度。独立 26 项 CTest、371 个三档程序通过，另有 43 个相关程序与 GCC、Clang UBSan 对照通过。

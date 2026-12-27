@@ -15,7 +15,7 @@
 | type_traits | integral_constant、常用类型判断、去引用与 const、条件类型 | 脚本的统一数值宽度，支持定长数组，暂无完整 SFINAE |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
 | iterator | begin、end、size、data、empty、distance、advance、next、prev | 支持内建数组、std::array、std::span 和 std::initializer_list。自定义容器可直接调用成员函数 |
-| utility | pair、make_pair、swap、move、forward | 支持按类型转发、仅可移动对象的交换。make_pair 按值接参，不处理引用包装器 |
+| utility | pair、make_pair、swap、move、forward、integer_sequence 和 index_sequence 系列 | 支持按类型转发、仅可移动对象的交换。make_pair 按值接参，不处理引用包装器 |
 | algorithm | min、max、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
 | numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
 | limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |

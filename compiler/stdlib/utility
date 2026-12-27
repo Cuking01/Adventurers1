@@ -38,3 +38,44 @@ constexpr pair<T, U> make_pair(T first, U second) {
     return pair<T, U>{std::move(first), std::move(second)};
 }
 }
+
+namespace std {
+template<class T, T... I>
+struct integer_sequence {
+    static_assert(is_integral_v<T>);
+    using value_type = T;
+    static constexpr size_t size() { return sizeof...(I); }
+};
+
+template<size_t... I>
+using index_sequence = integer_sequence<size_t, I...>;
+
+// Double the first half and append the last index for odd lengths.
+// This keeps the instantiation depth logarithmic for a full 256-element pack.
+template<class T, class Half, bool Odd>
+struct __adv_double_sequence {};
+template<class T, T... I>
+struct __adv_double_sequence<T, integer_sequence<T, I...>, false> {
+    using type = integer_sequence<T, I..., (static_cast<T>(sizeof...(I) + I))...>;
+};
+template<class T, T... I>
+struct __adv_double_sequence<T, integer_sequence<T, I...>, true> {
+    using type = integer_sequence<T, I..., (static_cast<T>(sizeof...(I) + I))...,
+                                  static_cast<T>(2 * sizeof...(I))>;
+};
+template<class T, size_t N>
+struct __adv_sequence {
+    using half = typename __adv_sequence<T, N / 2>::type;
+    using type = typename __adv_double_sequence<T, half, (N % 2 != 0)>::type;
+};
+template<class T>
+struct __adv_sequence<T, 0> {
+    using type = integer_sequence<T>;
+};
+template<class T, T N>
+using make_integer_sequence = typename __adv_sequence<T, N>::type;
+template<size_t N>
+using make_index_sequence = make_integer_sequence<size_t, N>;
+template<class... T>
+using index_sequence_for = make_index_sequence<sizeof...(T)>;
+}

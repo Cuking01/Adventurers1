@@ -8,6 +8,23 @@ namespace {
 Token eof(const Token& last) {
     return {TokenKind::end, {}, last.location};
 }
+
+// Normalize explicit and deduced non-type arguments before looking up
+// existing instances. A dependent value type refers to an earlier slot.
+TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param,
+                                    std::span<const TemplateArgument> previous, TemplateArgument arg) {
+    auto type = param.valueType;
+    if (bool(type) != arg.value.has_value()) fail(param.name, "wrong template argument kind");
+    if (!type) return arg;
+    if (param.typeParameter) {
+        type = previous[*param.typeParameter].type;
+        if (!type->integral() && type->tag != Tag::Enum)
+            fail(param.name, "dependent template parameter requires integral type");
+    }
+    if (type->tag == Tag::Auto) return arg;
+    auto converted = castConstant(types, param.name, {arg.type, *arg.value}, type);
+    return {converted.type, converted.bits};
+}
 } // namespace
 
 void Parser::closeAngle() {
@@ -138,8 +155,17 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     bool special = !abbreviated && at(">");
     if (!special && !abbreviated) do {
             Ty type = nullptr;
+            std::optional<std::size_t> dependent;
             if (!eat("class") && !eat("typename")) {
-                type = specifier();
+                for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
+                    const auto& prior = decl.parameters[i];
+                    if (!prior.valueType && at(prior.name.text)) {
+                        dependent = i;
+                        take();
+                        break;
+                    }
+                }
+                type = dependent ? types.deduced : specifier();
                 if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
                     fail(start, "only integral template parameters are supported");
             }
@@ -155,6 +181,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                 fail(param, "duplicate template parameter");
             auto& slot = decl.parameters.emplace_back(param, type);
             slot.pack = pack;
+            slot.typeParameter = dependent;
             if (eat("=")) {
                 if (pack) fail(param, "a parameter pack cannot have a default");
                 int nesting = 0;
@@ -336,9 +363,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             (!primary.variadic() && keyArguments.size() != primary.fixed()))
             fail(start, "wrong number of specialization arguments");
         for (std::size_t i = 0; i < keyArguments.size(); ++i) {
-            auto type = primary.parameter(i).valueType;
-            if (bool(type) != bool(keyArguments[i].value)) fail(start, "wrong specialization argument kind");
-            if (type && type->tag != Tag::Auto) keyArguments[i].type = type;
+            keyArguments[i] = normalizedArgument(types, primary.parameter(i), keyArguments, keyArguments[i]);
         }
         for (auto& prior : primary.specializations)
             if (prior.arguments == keyArguments) fail(start, "duplicate explicit specialization");
@@ -405,12 +430,7 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
             arg = defaults.templateArgument();
             if (!defaults.end()) fail(defaults.peek(), "unexpected template default suffix");
         }
-        if (bool(param.valueType) != arg.value.has_value()) fail(param.name, "wrong template argument kind");
-        if (arg.value && param.valueType->tag != Tag::Auto) {
-            auto converted = castConstant(unit.types, param.name, {arg.type, *arg.value}, param.valueType);
-            arg = {converted.type, converted.bits};
-        }
-        item.arguments.push_back(arg);
+        item.arguments.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
     }
     for (auto& existing : decl.instances)
         if (existing.arguments == item.arguments) return existing;
@@ -458,7 +478,7 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
 }
 
 Ty Parser::specializeClass(const Token& name) {
-    auto& decl = unit.classTemplates.at(resolveName(name.text));
+    auto& decl = unit.classTemplates.at(templateName(name.text));
     auto& result = instantiate(unit, decl, templateArguments());
     if (!result.type) fail(name, "recursive incomplete specialization");
     return result.type;

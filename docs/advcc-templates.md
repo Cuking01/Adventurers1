@@ -31,3 +31,9 @@ int main() {
 ## 运算符模板
 
 成员函数模板可以定义下标、调用、赋值、算术等重载。自由运算符模板和普通函数模板都能按参数的关联命名空间查找。常量求值和运行时选择共用实例化缓存，实参转换同样好时优先普通函数。若左操作数已声明同名成员运算符，当前先尝试该成员集合，尚未统一排列成员与自由候选。验证见 compiler/tests/corpus/operator_templates。
+
+## 依赖前序类型的数值参数
+
+支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 需解析为允许的整型或枚举。显式实参和推导结果均按 T 转换，再查找已缓存的特化。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
+
+utility 中的 std::integer_sequence 和 std::index_sequence 使用这些规则。make_integer_sequence、make_index_sequence 递归生成前半段，再复制并平移得到后半段，奇数长度再补最后一个下标。这样 256 项也能在模板深度限制内生成。index_sequence_for 以给定类型数为长度。

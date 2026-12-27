@@ -292,6 +292,7 @@ struct TemplateParameter {
     Ty valueType{}; // null for a type parameter
     std::vector<Token> fallback{};
     bool pack = false;
+    std::optional<std::size_t> typeParameter{}; // T in template<class T, T N>
 };
 struct Instance {
     std::vector<TemplateArgument> arguments;

@@ -26,6 +26,7 @@ class Parser {
     std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
+    std::string templateName(const std::string& name) const;
     Token referenceName();
     void enumeration();
     bool abbreviatedTemplate() const;
