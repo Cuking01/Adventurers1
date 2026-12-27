@@ -2,10 +2,45 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+
+
+def relocated(exe: Path, root: Path) -> None:
+    # Use a deliberately incomplete installation. Falling back to the
+    # build machine's headers would incorrectly make <array> available.
+    prefix = root / "临时 install"
+    binary = prefix / "bin"
+    headers = prefix / "share" / "advcc" / "include"
+    binary.mkdir(parents=True)
+    headers.mkdir(parents=True)
+    shutil.copy2(exe, binary / exe.name)
+    (headers / "installed.hpp").write_text("#define RESULT 81\n")
+    work = root / "client"
+    work.mkdir()
+    (work / "stdlib").mkdir()
+    (work / "stdlib" / "installed.hpp").write_text("#error wrong directory\n")
+    (work / "use.cpp").write_text("""#include <installed.hpp>
+#if __has_include(<array>)
+#error mixed library roots
+#endif
+int main() { return RESULT; }
+""")
+    env = os.environ.copy()
+    env["PATH"] = os.pathsep.join([str(binary), str(exe.parent), env.get("PATH", "")])
+    command = [exe.name, "--run", "use.cpp"]
+    if os.name == "nt":
+        # CreateProcess searches the parent PATH. Resolve the name in the
+        # child instead, with the same PATH and directory the user sees.
+        command = ["cmd.exe", "/d", "/c", *command]
+    result = subprocess.run(command, cwd=work, env=env, capture_output=True, text=True,
+                            errors="replace", timeout=15)
+    if result.returncode or result.stdout != "81\n":
+        raise RuntimeError(f"relocated CLI did not use installed headers: {result}")
 
 
 def tests(exe: Path, root: Path) -> None:
@@ -64,6 +99,37 @@ int decide(int n) {
                "--arg", "1", source)
     if "101" not in run("-I", inc, "-E", source):
         raise RuntimeError("preprocessing failed")
+    scripts = root / "脚本 folder"
+    scripts.mkdir()
+    (scripts / "配置.hpp").write_text("#define BASE 12\n")
+    macros = scripts / "宏.cpp"
+    macros.write_text("""#include "配置.hpp"
+#if !defined(ENABLED) || defined(OLD) || !__has_include(<local.hpp>)
+#error missing options
+#endif
+#include <local.hpp>
+int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
+""", encoding="utf-8-sig")
+    flags = ["-DENABLED", "-DOLD=2", "-U", "OLD", "-D", "EMPTY=", "-DVALUE=3",
+             "-DVALUE=4", "-UVALUE", "-DVALUE=8", "-DLINE=__LINE__", "-I", inc]
+    output("int main ( ) { return 101 + 12 + 1 + 8 + 6 ; }\n", "-E", *flags, macros)
+    output("128\n", "--run", *flags, macros)
+    output("124\n", "--run", *flags, "-DVALUE=4", macros)
+    macros.write_text("#line 90 \"generated\"\n#include \"配置.hpp\"\n#error bad\n", encoding="utf-8")
+    for action in ("-E", "--check"):
+        run(action, *flags, macros, fails=True, contains="generated:91:")
+    macros.write_text("#include <cstddef>\nint main() { return VALUE; }\n")
+    (inc / "cstddef").write_text("#pragma once\n")
+    for flag in ("-nostdinc", "-nostdinc++"):
+        run(flag, "-E", macros, fails=True, contains="cannot resolve header")
+        run(flag, macros, fails=True, contains="cannot resolve header")
+        output("16\n", "--run", flag, "-Iheaders", "-DVALUE=(3 + 1) * 4", macros)
+    for flag in ("-D", "-U", "-D=5", "-D1BAD", "-DNO-WAY", "-UX=3", "-DNAME=1\n#undef X", "-DX=\\"):
+        run(source, flag, fails=True)
+    run("-D__LINE__=1", source, fails=True, contains="<command line>:")
+    for flag in ("-DNAME", "-UOLD", "-nostdinc++"):
+        run(flag, file, fails=True, contains="requires C++ source")
+    relocated(exe, root)
     if "entry f" not in run("-I", inc, "--emit-ir", source):
         raise RuntimeError("missing IR")
     if "RET" not in run("-S", file):

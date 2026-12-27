@@ -13,6 +13,7 @@ struct CompileOptions {
     Include include;
     SourceLimits limits;
     std::vector<ir::System> systems; // visible only via matching prototypes in source
+    std::string preamble{};         // preprocessing directives before the main source
 };
 
 struct Compilation {

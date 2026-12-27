@@ -50,7 +50,11 @@ struct SourceLimits {
     std::size_t maxExpansionDepth = 128;
 };
 
-std::vector<Token> preprocess(Source source, Include include = {}, SourceLimits limits = {});
+// The optional preamble is processed as a separate <command line> source.
+// It shares macros and work limits, leaving the main file's identity and
+// line numbers, including the end token, intact.
+std::vector<Token> preprocess(Source source, Include include = {}, SourceLimits limits = {},
+                              std::string preamble = {});
 
 // One cell per Unicode scalar value. Characters produce exactly one cell.
 // Strings omit their implicit trailing zero so callers can size the object.

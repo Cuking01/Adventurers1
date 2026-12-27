@@ -1,5 +1,6 @@
 #include "advcc/runtime.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cerrno>
@@ -15,6 +16,16 @@
 #include <stdexcept>
 #include <string_view>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 using namespace advcc;
 namespace fs = std::filesystem;
@@ -27,6 +38,9 @@ constexpr auto usage = R"(Usage: advcc [options] input.cpp | input.advm
 
   -O0, -O1, -O2     optimization level, default -O1
   -I DIR             add a source include directory
+  -DNAME[=VALUE]     define an object macro (default value 1)
+  -UNAME             undefine a macro
+  -nostdinc++        skip the built-in script headers (also -nostdinc)
   --entry NAME       select a source function (default decide, then main)
   -E                 print preprocessed source tokens
   --emit-ir          print the compiler's SSA representation
@@ -59,7 +73,39 @@ struct Command {
     std::optional<Index> initBudget;
     Action action = Action::check;
     bool stats = false;
+    bool noStdInc = false;
 };
+
+// Source names and include requests are UTF-8, even when the host uses
+// wide paths. Keep native paths for all filesystem operations.
+fs::path nativePath(std::string_view name) {
+    return fs::path(std::u8string(name.begin(), name.end()));
+}
+
+std::string utf8(const fs::path& path) {
+    const auto text = path.u8string();
+    return {text.begin(), text.end()};
+}
+
+void macroOption(std::string& preamble, bool define, std::string_view spec) {
+    const auto equal = spec.find('=');
+    const auto name = spec.substr(0, equal);
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    auto valid = [&](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || digit(c) ||
+               static_cast<unsigned char>(c) >= 128;
+    };
+    if (name.empty() || digit(name.front()) || !std::ranges::all_of(name, valid) ||
+        (!define && equal != spec.npos))
+        throw std::invalid_argument("invalid macro name for " + std::string(define ? "-D" : "-U"));
+    // Each option takes effect in order, with the last definition winning.
+    preamble.append("#undef ").append(name).push_back('\n');
+    if (!define) return;
+    auto value = equal == spec.npos ? std::string_view("1") : spec.substr(equal + 1);
+    if (value.find_first_of("\r\n") != value.npos || value.ends_with('\\'))
+        throw std::invalid_argument("expected a single-line macro value for -D");
+    preamble.append("#define ").append(name).append(" ").append(value).push_back('\n');
+}
 
 Word number(std::string_view text, Word max, std::string_view option) {
     int base = 10;
@@ -74,7 +120,7 @@ Word number(std::string_view text, Word max, std::string_view option) {
     return n;
 }
 
-Command parse(int argc, char** argv) {
+Command parse(const std::vector<std::string>& argv) {
     Command cmd;
     bool haveAction = false, endOptions = false, repeated = false;
     auto choose = [&](Action action) {
@@ -82,16 +128,21 @@ Command parse(int argc, char** argv) {
         cmd.action = action;
         haveAction = true;
     };
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        auto next = [&]() -> std::string {
-            if (i + 1 >= argc || !*argv[i + 1]) throw std::invalid_argument("expected a value after " + arg);
+    for (std::size_t i = 1; i < argv.size(); ++i) {
+        const auto& arg = argv[i];
+        auto next = [&]() -> const std::string& {
+            if (i + 1 >= argv.size() || argv[i + 1].empty())
+                throw std::invalid_argument("expected a value after " + arg);
             return argv[++i];
+        };
+        auto attached = [&]() -> std::string_view {
+            if (arg.size() == 2) return next();
+            return std::string_view(arg).substr(2);
         };
         auto quantity = [&]() { return Index(number(next(), std::numeric_limits<Index>::max(), arg)); };
         if (endOptions || !arg.starts_with('-')) {
             if (!cmd.input.empty()) throw std::invalid_argument("expected one input file");
-            cmd.input = arg;
+            cmd.input = nativePath(arg);
         } else if (arg == "--")
             endOptions = true;
         else if (arg == "-h" || arg == "--help") {
@@ -113,10 +164,12 @@ Command parse(int argc, char** argv) {
             choose(Action::ir);
         else if (arg == "--run")
             choose(Action::run);
-        else if (arg == "-I")
-            cmd.includes.emplace_back(next());
         else if (arg.starts_with("-I"))
-            cmd.includes.emplace_back(arg.substr(2));
+            cmd.includes.push_back(nativePath(attached()));
+        else if (arg.starts_with("-D") || arg.starts_with("-U"))
+            macroOption(cmd.compile.preamble, arg[1] == 'D', attached());
+        else if (arg == "-nostdinc++" || arg == "-nostdinc")
+            cmd.noStdInc = true;
         else if (arg == "--arg")
             cmd.args.push_back(next());
         else if (arg == "--repeat") {
@@ -131,7 +184,7 @@ Command parse(int argc, char** argv) {
         else if (arg == "--max-instructions")
             cmd.limits.maxInstructions = quantity();
         else if (arg == "-o")
-            cmd.output = next();
+            cmd.output = nativePath(next());
         else
             throw std::invalid_argument("unknown option " + arg);
     }
@@ -142,23 +195,25 @@ Command parse(int argc, char** argv) {
     if (!cmd.output.empty() && (cmd.output.extension() != ".advm" || cmd.action == Action::preprocess))
         throw std::invalid_argument("-o requires a binary .advm output and compilation");
     if (cmd.input.extension() == ".advm" &&
-        (!cmd.compile.entry.empty() || !cmd.includes.empty() || !cmd.output.empty() ||
-         cmd.action == Action::preprocess || cmd.action == Action::ir))
+        (!cmd.compile.entry.empty() || !cmd.includes.empty() || cmd.noStdInc ||
+         !cmd.compile.preamble.empty() || !cmd.output.empty() || cmd.action == Action::preprocess ||
+         cmd.action == Action::ir))
         throw std::invalid_argument("this option requires C++ source input");
     return cmd;
 }
 
 Source loadSource(const fs::path& file, const Command& cmd) {
     const auto path = fs::canonical(file);
+    auto name = utf8(path);
     if (!cmd.output.empty() && fs::exists(cmd.output) && fs::equivalent(cmd.output, path))
         throw std::invalid_argument("output aliases an input file");
-    if (!fs::is_regular_file(path)) throw std::runtime_error("not a regular file: " + path.string());
+    if (!fs::is_regular_file(path)) throw std::runtime_error("not a regular file: " + name);
     const auto bytes = fs::file_size(path);
-    if (bytes > cmd.compile.limits.maxBytes) throw Error({path.string()}, "source byte limit exceeded");
+    if (bytes > cmd.compile.limits.maxBytes) throw Error({name}, "source byte limit exceeded");
     std::ifstream in(path, std::ios::binary);
     std::string text(bytes, '\0');
-    if (!in.read(text.data(), std::streamsize(bytes))) throw Error({path.string()}, "source read failed");
-    return {path.string(), std::move(text)};
+    if (!in.read(text.data(), std::streamsize(bytes))) throw Error({name}, "source read failed");
+    return {std::move(name), std::move(text)};
 }
 
 void printTokens(const std::vector<Token>& tokens) {
@@ -306,35 +361,55 @@ int run(Image image, const Command& cmd) {
     return 0;
 }
 
-int mainImpl(int argc, char** argv) {
-    auto cmd = parse(argc, argv);
+fs::path executableDirectory(std::string_view invocation) {
+    std::error_code ec;
+    fs::path file;
+#if defined(_WIN32)
+    std::wstring buffer(32768, L'\0');
+    auto count = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (count && count < buffer.size()) file = buffer.substr(0, count);
+#elif defined(__linux__)
+    file = fs::read_symlink("/proc/self/exe", ec);
+#endif
+    if (file.empty()) file = nativePath(invocation);
+    // A bare argv[0] found via PATH does not identify the working directory.
+    if (!file.has_parent_path()) return {};
+    auto real = fs::canonical(file, ec);
+    return (ec ? fs::absolute(file) : real).parent_path();
+}
+
+void addLibrary(Command& cmd, std::string_view invocation) {
+    if (cmd.noStdInc) return;
+    auto bin = executableDirectory(invocation);
+    if (!bin.empty()) {
+        // Pick a single library root so an installed distribution cannot
+        // accidentally mix headers with the source tree it was built from.
+        for (const auto& dir : {bin.parent_path() / "share" / "advcc" / "include", bin / "stdlib"}) {
+            if (fs::is_directory(dir)) {
+                cmd.includes.push_back(dir);
+                return;
+            }
+        }
+    }
+#ifdef ADVCC_STDLIB
+    cmd.includes.push_back(nativePath(ADVCC_STDLIB));
+#endif
+}
+
+int mainImpl(const std::vector<std::string>& argv) {
+    auto cmd = parse(argv);
     Image image;
     if (cmd.input.extension() == ".advm") {
         std::ifstream in(cmd.input, std::ios::binary);
-        if (!in) throw std::runtime_error("cannot open " + cmd.input.string());
+        if (!in) throw std::runtime_error("cannot open " + utf8(cmd.input));
         image = readImage(in, cmd.limits);
     } else {
-        // A bare argv[0] can come from PATH. Do not mistake the working
-        // directory for the tool installation.
-        fs::path binary = argv[0];
-#ifdef __linux__
-        std::error_code ec;
-        const auto executable = fs::read_symlink("/proc/self/exe", ec);
-        if (!ec) binary = executable;
-#endif
-        if (binary.has_parent_path()) {
-            const auto bin = fs::absolute(binary).parent_path();
-            cmd.includes.push_back(bin / "stdlib");
-            cmd.includes.push_back(bin.parent_path() / "share" / "advcc" / "include");
-        }
-#ifdef ADVCC_STDLIB
-        cmd.includes.emplace_back(ADVCC_STDLIB);
-#endif
+        addLibrary(cmd, argv.front());
         cmd.compile.include = [&](std::string_view name, std::string_view from,
                                   bool angled) -> std::optional<Source> {
-            const fs::path relative(name);
+            const auto relative = nativePath(name);
             if (!angled) {
-                const auto candidate = fs::path(from).parent_path() / relative;
+                const auto candidate = nativePath(from).parent_path() / relative;
                 if (fs::is_regular_file(candidate)) return loadSource(candidate, cmd);
             }
             for (const auto& dir : cmd.includes) {
@@ -345,7 +420,8 @@ int mainImpl(int argc, char** argv) {
         };
         auto source = loadSource(cmd.input, cmd);
         if (cmd.action == Action::preprocess) {
-            printTokens(preprocess(std::move(source), cmd.compile.include, cmd.compile.limits));
+            printTokens(preprocess(std::move(source), cmd.compile.include, cmd.compile.limits,
+                                   std::move(cmd.compile.preamble)));
             return 0;
         }
         auto compilation = compile(std::move(source), cmd.compile);
@@ -368,9 +444,16 @@ int mainImpl(int argc, char** argv) {
 }
 } // namespace
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     try {
-        return mainImpl(argc, argv);
+        std::vector<std::string> args;
+        for (int i = 0; i < argc; ++i)
+            args.push_back(utf8(argv[i]));
+        return mainImpl(args);
     } catch (const advcc::Error& e) {
         const auto& pos = e.location;
         std::cerr << pos.file << ':' << pos.line << ':' << pos.column << ": " << e.what() << '\n';

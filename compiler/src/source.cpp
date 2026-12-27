@@ -469,7 +469,8 @@ class Preprocessor {
         : include(std::move(include)), limits(limits), remaining(limits),
           expansionTokens(limits.maxTokens), expansionBytes(limits.maxBytes) {}
 
-    std::vector<Token> process(const Source& source) {
+    std::vector<Token> process(const Source& source, std::string preamble) {
+        if (!preamble.empty()) file({"<command line>", std::move(preamble)}, 0);
         auto end = file(source, 0);
         result.push_back({TokenKind::end, "", std::move(end)});
         return std::move(result);
@@ -935,8 +936,8 @@ class Preprocessor {
 };
 } // namespace
 
-std::vector<Token> preprocess(Source source, Include include, SourceLimits limits) {
-    return Preprocessor(std::move(include), limits).process(source);
+std::vector<Token> preprocess(Source source, Include include, SourceLimits limits, std::string preamble) {
+    return Preprocessor(std::move(include), limits).process(source, std::move(preamble));
 }
 
 } // namespace advcc

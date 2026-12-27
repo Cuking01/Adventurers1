@@ -1,6 +1,6 @@
 # advcc 命令行和宿主接口
 
-按 [独立构建说明](advcc.md) 编译工具。下面命令从仓库根目录运行，假设脚本保存在 build/advcc/example.cpp。
+按 docs/advcc.md 编译工具。下面命令从仓库根目录运行，假设脚本保存在 build/advcc/example.cpp。
 
 ```cpp
 int counter = 10;
@@ -24,13 +24,46 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 | 选择入口 | 编译默认选择 decide，再尝试 main。用 `--entry NAME` 指定其他函数，保存的映像已有固定入口 |
 | 选择动作 | `--check`（默认）只编译或装载并校验。也可任选 `-E` 查看预处理记号、`--emit-ir` 查看 SSA、`-S` 反汇编、`--run` 运行 |
 | 编译 | `-O0`、`-O1`（默认）、`-O2`。用 `-I DIR` 或 `-IDIR` 逐个添加头文件搜索路径 |
-| 二进制输出 | `-o FILE.advm` 只写 [程序映像](advcc-image.md)，可与 `--run` 一起使用。拒绝写入当前源码、已读取的头文件、符号链接或已有的非映像文件 |
+| 预处理 | `-DNAME[=VALUE]` 定义对象宏，`-UNAME` 取消定义。`-nostdinc++` 或 `-nostdinc` 禁用默认脚本库，仍搜索显式给出的目录 |
+| 二进制输出 | `-o FILE.advm` 写入程序映像，格式见 docs/advcc-image.md。可与 `--run` 一起使用。拒绝写入当前源码、已读取的头文件、符号链接或已有的非映像文件 |
 | 传参 | 每个 `--arg VALUE` 传递一个入口参数，按声明顺序排列。整数支持十进制和 0x 前缀。指针是 VM 单元地址，可传 nullptr |
 | 持久化状态 | `--repeat N` 用同一组参数重复运行 N 次，复用状态，每次获得新预算 |
 | 资源 | `--budget N` 设每次决策的预算，`--init-budget N` 单独设置初始化预算，省略时沿用决策额度。`--words N` 设数据内存单元数，`--max-instructions N` 设程序静态指令上限 |
 | 统计 | `--stats` 报告各次优化前后的 IR 计数、映像大小、初始化及每次决策消耗的预算 |
 
-命令行的头文件解析器读取本地文件。双引号包含先查询当前文件的目录。随后按顺序搜索用户提供的目录、可定位的工具旁 stdlib 和安装目录中的 share/advcc/include、构建时配置的标准库目录。服务端处理外部提交的源码时，可通过 CompileOptions.include 自行提供只访问已授权源文件的解析器。
+## 预处理
+
+宏选项按命令行顺序生效。`-DDEBUG` 等价于 `-DDEBUG=1`，`-DDEBUG=` 定义空替换列表。后面的 `-D` 可以覆盖前面的定义，`-U` 可以取消尚未定义的名字。也可写成 `-D DEBUG=1` 和 `-U DEBUG`。替换内容限单行，含空格时将整个参数加引号。函数宏仍写在源码或头文件中。
+
+~~~sh
+advcc -DFEATURE -DSTEP=3 -UDEBUG -E example.cpp
+advcc -DFEATURE -DSTEP=3 -UDEBUG --run --arg 3 example.cpp
+advcc -nostdinc++ -I compiler/stdlib -DADVCC_HEAP_CELLS=128 --check example.cpp
+~~~
+
+`-E` 和编译使用同一套宏定义及头文件查找规则。命令行宏在单独的 `<command line>` 源中处理，主文件的行列、文件名和相对包含基准保持不变。命令行宏与源码共用预处理预算。宏、头文件路径和禁用默认脚本库的选项只适用于源码输入。
+
+双引号包含先搜索发出包含指令的文件所在目录。接着按命令行顺序搜索各个 `-I` 目录，最后查询默认脚本库。尖括号包含从 `-I` 开始。禁用默认脚本库仍可读取本地文件。服务端可通过 CompileOptions.include 提供只访问已授权源文件的解析器，使用 CompileOptions.preamble 向主文件之前插入独立的预处理输入。
+
+## 安装和迁移
+
+用 CMake 的安装前缀指定工具目录。完整复制或移动安装目录时，保留 bin 与 share/advcc/include 的相对位置。将新目录下的 bin 加入 PATH 后，可以在其他工作目录直接运行 advcc。
+
+~~~sh
+cmake --install build/advcc --prefix "$HOME/advcc"
+export PATH="$HOME/advcc/bin:$PATH"
+advcc --help
+~~~
+
+Windows PowerShell 下可按下面的方式安装。多配置生成器的 `--config` 应与先前构建的配置一致。
+
+~~~powershell
+cmake --install build/advcc --config Release --prefix "$HOME/advcc"
+$env:Path = "$HOME/advcc/bin;$env:Path"
+advcc --help
+~~~
+
+Linux 和 Windows 通过实际运行的可执行文件定位默认脚本库。优先使用安装目录中的 share/advcc/include，其次使用可执行文件旁的 stdlib。两者均不存在时，开发构建可回退到构建时指定的源码库目录。默认库只选一个根目录，避免混用不同版本的头文件。
 
 ## 嵌入宿主
 

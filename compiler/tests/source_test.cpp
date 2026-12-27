@@ -325,6 +325,31 @@ wrong
     fails("__has_include(\"x\")", "requires #if");
 }
 
+void preamble() {
+    Include resolve = [](auto name, auto from, bool angled) -> std::optional<Source> {
+        CHECK(!angled && name == "local" && from == "root");
+        return Source{"header", "PLACE"};
+    };
+    Source input{"root", "\xef\xbb\xbf#include \"local\"\n PLACE VALUE\n"};
+    auto ts = preprocess(input, resolve, {.maxIncludeDepth = 1},
+                         "#define VALUE 15\n#define PLACE __FILE__ __LINE__\n");
+    CHECK(spells(ts) == R"("header" 1 "root" 2 15)");
+    CHECK(ts[2].location.file == "root" && ts[2].location.line == 2 && ts[2].location.column == 2);
+    CHECK(ts.back().location.file == "root" && ts.back().location.line == 3);
+    try {
+        (void)preprocess({"root", "#endif"}, {}, {}, "#if 1\n");
+        throw std::runtime_error("conditional escaped preamble");
+    } catch (const Error& e) {
+        CHECK(e.location.file == "<command line>" && e.location.line == 1);
+    }
+    try {
+        (void)preprocess({"root", "A"}, {}, {.maxBytes = 11}, "#define A 1");
+        throw std::runtime_error("missing cumulative preamble byte limit");
+    } catch (const Error& e) {
+        CHECK(e.location.file == "root" && std::string_view(e.what()).contains("byte limit"));
+    }
+}
+
 void lineControl() {
     auto tokens = preprocess({"root", R"cpp(#define NEXT 40
 #define FILE "gen\\file.cpp"
@@ -386,6 +411,7 @@ int main() {
     headers();
     variadics();
     probes();
+    preamble();
     lineControl();
     std::cout << "advcc source checks passed\n";
 }
