@@ -1,0 +1,24 @@
+#pragma once
+
+#include "advcc/optimize.hpp"
+#include "advcc/source.hpp"
+
+namespace advcc {
+
+struct CompileOptions {
+    std::string entry; // empty: prefer decide(), otherwise main()
+    unsigned optimization = 1; // 0: plain lowering, 1: scalar SSA, 2: additional transforms
+    Include include;
+    SourceLimits limits;
+    std::vector<ir::System> systems; // visible only via matching prototypes in source
+};
+
+struct Compilation {
+    ir::Module module;
+    ir::Id initializer = ir::none; // void(), called once per instance before its first decision
+    std::vector<ir::PassReport> passes;
+};
+
+Compilation compile(Source source, const CompileOptions& options = {});
+
+} // namespace advcc

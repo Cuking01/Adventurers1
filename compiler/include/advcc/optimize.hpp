@@ -1,0 +1,20 @@
+#pragma once
+
+#include "advcc/ir.hpp"
+
+namespace advcc::ir {
+
+// After promotion. All passes preserve function indices, ABI and global
+// storage. The counts here are IR counts, not VM instruction costs.
+struct PassReport {
+    std::string function;
+    std::string pass;
+    std::size_t before;
+    std::size_t after;
+};
+
+std::size_t size(const Function& fn);
+void simplify(Module& m, std::vector<PassReport>& reports);
+std::vector<PassReport> optimize(Module& m, unsigned level);
+
+} // namespace advcc::ir

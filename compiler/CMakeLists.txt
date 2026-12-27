@@ -15,7 +15,8 @@ function(advcc_target target)
     endif()
 endfunction()
 
-add_library(advcc_ir STATIC src/ir.cpp src/dump.cpp src/backend.cpp src/promote.cpp)
+add_library(advcc_ir STATIC src/ir.cpp src/dump.cpp src/backend.cpp src/promote.cpp
+    src/optimize.cpp src/simplify.cpp src/image.cpp)
 target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
@@ -35,6 +36,8 @@ if(BUILD_TESTING)
 
     advcc_test(source advcc_source)
     advcc_test(ir advcc_ir)
+    advcc_test(simplify advcc_ir)
+    advcc_test(image advcc_ir)
     advcc_test(backend advcc_ir)
     advcc_test(promote advcc_ir)
 endif()
