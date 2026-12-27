@@ -12,6 +12,25 @@ cmake --build build/advcc
 ctest --test-dir build/advcc --output-on-failure
 ```
 
+## 按任务查阅
+
+第一次运行可以从 compiler/examples/host.cpp 看一次初始化和多次决策，再改 compiler/examples/lineup/policy.cpp 试验提案。五个位置默认各自使用同一份源码。只改其中一个位置时，在 compiler/examples/lineup/lineup.advlink 中为该实例指定另一份源码。
+
+| 任务 | 相关说明 |
+| --- | --- |
+| 编译、运行、保存、加载 | [命令行](advcc-cli.md)、[宿主接口](advcc-host.md)、[ADVM 映像](advcc-image.md)、[策略 VM](strategy-vm.md) |
+| 组合多份策略 | [模块与绑定](advcc-modules.md)、[链接与重定位](advcc-link.md) |
+| 判断源码能否移植 | [语言取舍](cpp-script.md)、[预处理](advcc-preprocessor.md)、[字面量](advcc-literals.md)、[标签与跳转](advcc-goto.md) |
+| 分析初始化和对象寿命 | [列表初始化](advcc-initialization.md)、[花括号推导](advcc-list-deduction.md)、[常量求值](advcc-constexpr.md)、[脚本堆](advcc-allocator.md) |
+| 编写模板 | [模板与参数包](advcc-templates.md)、[前置声明](advcc-class-forward.md)、[模板实参](advcc-template-template.md)、[名字查找](advcc-namespaces.md)、[替换失败](advcc-sfinae.md) |
+| 调用函数和对象 | [Lambda](advcc-lambda.md)、[成员引用限定](advcc-ref-qualifiers.md)、[回调与引用](advcc-functional.md) |
+| 选择容器和数据表示 | [库清单](advcc-stdlib.md)、[视图](advcc-views.md)、[元组](advcc-tuple.md)、[可选值](advcc-optional.md)、[多选一](advcc-variant.md)、[结果与错误](advcc-expected.md) |
+| 处理数据 | [算法](advcc-algorithms.md)、[位运算](advcc-bit.md)、[位集合](advcc-bitset.md)、[字符串视图](advcc-string-view.md)、[整数与文本转换](advcc-charconv.md) |
+| 分析优化效果 | [跨函数传播](advcc-propagate.md)、[内联](advcc-inline.md)、[固定回调](advcc-callback-inline.md)、[虚调用](advcc-dispatch.md)、[自尾递归](advcc-tail-opt.md)、[裁剪](advcc-prune.md) |
+| 分析控制流与访存 | [分支](advcc-branches.md)、[范围](advcc-ranges.md)、[循环变量](advcc-induction.md)、[展开](advcc-unroll.md)、[标量替换](advcc-sroa.md)、[访存](advcc-memory.md) |
+| 检查 VM 指令与开销 | [指令生成](advcc-backend.md)、[数值指令](advcc-numeric-opt.md)、[压力测试](advcc-pressure.md)、[预算基准](advcc-bench.md) |
+| 复现回归 | [语料差分](advcc-corpus.md)、[策略差分](advcc-differential.md)、[跨平台验证](advcc-targets.md) |
+
 ## 数据流和约束
 
 - 公共 IR 的入口在 compiler/include/advcc/ir.hpp。每个函数内部用独立编号表示块和单元值。入口块的参数确定 ABI，其他块的参数通过边上的并行赋值传入。指针是单元地址，函数指针等于函数号加一。计算使用 VM 操作码语义，比较产生掩码。类型标注确定传递方式，不隐式插入数值转换。

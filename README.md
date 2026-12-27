@@ -156,6 +156,13 @@ cmake --build build/advcc --target advcc advcc_host
 ./build/advcc/advcc_host
 ```
 
+也可以用五份独立状态的单英雄策略组成一支队伍。下面的两次运行分别传入满员和只保留首尾两个槽位的掩码。第二次运行直接加载已保存的程序，从初始状态开始。组合规则与 C++ 调用方式见 docs/advcc-modules.md。
+
+```sh
+./build/advcc/advcc -O2 --run --arg 31 --repeat 4 -o build/advcc/lineup.advm compiler/examples/lineup/lineup.advlink
+./build/advcc/advcc --run --arg 17 --repeat 4 build/advcc/lineup.advm
+```
+
 ## 项目地图
 
 | 目录 | 职责 |
