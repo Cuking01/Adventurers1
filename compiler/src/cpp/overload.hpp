@@ -59,7 +59,7 @@ std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
 Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> candidates,
                        const Function* active, Ty context, const std::function<Ty(Function&)>& deduce,
                        bool substituting = false);
-void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at);
+void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at, bool substituting = false);
 std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
                                            Ty context, const std::function<Ty(Function&)>& deduce);
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,

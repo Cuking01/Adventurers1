@@ -108,14 +108,17 @@ Word Unit::memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, 
     return to->memberFunction() ? delta << 32 : delta;
 }
 
-Base Unit::memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context) const {
-    if (!member->memberPointer()) fail(at, "expected a data member pointer");
+Base Unit::memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context,
+                      bool substituting) const {
+    if (!member->memberPointer()) rejectOperand(substituting, at, "expected a data member pointer");
     auto path = base(object, memberClass(member));
     if (!path)
-        fail(at, member->memberFunction() ? "incompatible object for member function pointer"
-                                          : "incompatible object for data member pointer");
-    if (path->offset == none) fail(at, "ambiguous base class");
-    if (!accessibleBase(object, *path, active, context)) fail(at, "inaccessible base class");
+        rejectOperand(substituting, at,
+                      member->memberFunction() ? "incompatible object for member function pointer"
+                                               : "incompatible object for data member pointer");
+    if (path->offset == none) rejectOperand(substituting, at, "ambiguous base class");
+    if (!accessibleBase(object, *path, active, context))
+        rejectOperand(substituting, at, "inaccessible base class");
     return *path;
 }
 
@@ -131,12 +134,13 @@ Value Generator::convertMember(Value x, Ty to, const Token& at, bool explicitCas
     return {to, op(Op::SEL, to, {x.id, adjusted, x.id})};
 }
 
-void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at) {
-    if (!method->constMethod && object->readOnly) fail(at, "non-const member function on a const object");
+void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at, bool substituting) {
+    if (!method->constMethod && object->readOnly)
+        rejectOperand(substituting, at, "non-const member function on a const object");
     if (method->refQualifier == RefQualifier::lvalue && !lvalue && !method->constMethod)
-        fail(at, "member function requires an lvalue");
+        rejectOperand(substituting, at, "member function requires an lvalue");
     if (method->refQualifier == RefQualifier::rvalue && lvalue)
-        fail(at, "member function requires an rvalue");
+        rejectOperand(substituting, at, "member function requires an rvalue");
 }
 
 Value Generator::memberAccess(E expr, Value* receiver) {

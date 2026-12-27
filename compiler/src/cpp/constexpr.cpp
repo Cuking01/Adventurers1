@@ -2157,13 +2157,13 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
     auto access = e->args[0];
     auto input = argument(access, frame, execute);
     auto object = op == ".*" ? input.place : dereference(scalar(input, at, execute), at, execute);
-    if (!object.type) fail(at, "expected an object for data member access");
+    if (!object.type) mismatch(at, "expected an object for data member access");
     auto member = scalar(argument(e->args[1], frame, execute), at, execute);
-    auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context());
+    auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context(), substituting);
     auto type = member.type->sub;
     if (member.type->memberFunction()) {
         if (!target) fail(at, "member function access requires a call");
-        checkMethodObject(type, object.type, object.category == Category::lvalue, at);
+        checkMethodObject(type, object.type, object.category == Category::lvalue, at, substituting);
         if (!execute) return {{type, 0}};
         if (!member.bits) fail(at, "null member function pointer in constant expression");
         auto& fn = unit.symbolicFunction(member.bits, at);
@@ -2567,6 +2567,9 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         object = value.place;
         if (!object.type) mismatch(name, "expected a callable in constant expression");
     }
+    // A function reference from declval or a forwarding call already
+    // denotes a function. No pointer value is needed to check its arguments.
+    if (!execute && object.type && object.type->tag == Tag::Function) return indirect(object.type, {});
     if (object.type && object.type->functionPointer()) return callbackCall(capture(object, name, execute));
     Expr functor{Form::member, name};
     if (object.type) {

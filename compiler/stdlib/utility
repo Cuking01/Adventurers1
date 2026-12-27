@@ -100,10 +100,6 @@ constexpr void swap(pair<T, U>& left, pair<T, U>& right) {
 
 // <functional> specializes this rule for reference_wrapper. All ordinary
 // arguments decay into values, even when supplied as lvalues.
-template<class T> struct __adv_ref_info {
-    static constexpr bool wrapped = false;
-    using type = T;
-};
 template<class T> using __adv_unwrap_t = typename __adv_ref_info<decay_t<T>>::type;
 
 template<class T>

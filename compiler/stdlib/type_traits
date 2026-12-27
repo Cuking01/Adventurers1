@@ -91,6 +91,7 @@ template<class T> struct __adv_member_info {
     static constexpr bool function = false;
 };
 template<class T, class C> struct __adv_member_info<T C::*> {
+    using owner = C;
     static constexpr bool member = true;
     static constexpr bool function = is_function<T>::value;
 };
@@ -243,4 +244,80 @@ template<class T> struct decay {
     using type = typename __adv_decay<Base>::type;
 };
 template<class T> using decay_t = typename decay<T>::type;
+
+// INVOKE uses the original object, a wrapped lvalue, or the result of
+// dereferencing a pointer-like argument. Keep invalid expressions in the
+// immediate context so that probing a bad signature does not run a body.
+template<class T> class reference_wrapper;
+template<class T> struct __adv_ref_info {
+    static constexpr bool wrapped = false;
+    using type = T;
+};
+template<class T> struct __adv_ref_info<reference_wrapper<T>> {
+    static constexpr bool wrapped = true;
+    using type = T&;
+};
+
+template<class F, class T>
+inline constexpr bool __adv_direct_v = is_base_of_v<typename __adv_member_info<remove_cvref_t<F>>::owner,
+                                                  remove_cvref_t<T>>;
+template<class T, bool Direct, bool Wrapped, class = void>
+struct __adv_receiver {};
+template<class T, bool Wrapped>
+struct __adv_receiver<T, true, Wrapped, void> : type_identity<T> {};
+template<class T>
+struct __adv_receiver<T, false, true, void> : __adv_ref_info<remove_cvref_t<T>> {};
+template<class T>
+struct __adv_receiver<T, false, false, void_t<decltype(*std::declval<T>())>>
+    : type_identity<decltype(*std::declval<T>())> {};
+template<class F, class T>
+using __adv_receiver_t = typename __adv_receiver<T, __adv_direct_v<F, T>,
+                                                __adv_ref_info<remove_cvref_t<T>>::wrapped>::type;
+
+template<class F, class... A>
+using __adv_call_t = decltype(std::declval<F>()(std::declval<A>()...));
+template<class F, class T, class... A>
+using __adv_method_t = decltype((std::declval<__adv_receiver_t<F, T>>().*std::declval<F>())(std::declval<A>()...));
+template<class F, class T>
+using __adv_field_t = decltype((std::declval<__adv_receiver_t<F, T>>().*std::declval<F>()));
+
+template<int Kind, class, class F, class... A>
+struct __adv_result {};
+template<class F, class... A>
+struct __adv_result<0, void_t<__adv_call_t<F, A...>>, F, A...>
+    : type_identity<__adv_call_t<F, A...>> {};
+template<class F, class T, class... A>
+struct __adv_result<1, void_t<__adv_method_t<F, T, A...>>, F, T, A...>
+    : type_identity<__adv_method_t<F, T, A...>> {};
+template<class F, class T>
+struct __adv_result<2, void_t<__adv_field_t<F, T>>, F, T>
+    : type_identity<__adv_field_t<F, T>> {};
+
+template<class F, class... A>
+struct invoke_result : __adv_result<is_member_function_pointer_v<remove_cvref_t<F>> ? 1 :
+                                  is_member_object_pointer_v<remove_cvref_t<F>> ? 2 : 0, void, F, A...> {};
+template<class F, class... A>
+using invoke_result_t = typename invoke_result<F, A...>::type;
+
+// Unlike declval, a by-value call produces a prvalue. Test that exact
+// category to allow guaranteed copy elision for non-movable results.
+template<class T> T __adv_value();
+template<class R, class V, class = void> struct __adv_implicit_return : false_type {};
+template<class R, class V>
+struct __adv_implicit_return<R, V, void_t<decltype(std::__adv_accept<R>(std::__adv_value<V>()))>>
+    : true_type {};
+template<class R, class V>
+struct __adv_returnable : conditional_t<is_void_v<R> || is_void_v<V> || is_array_v<R> || is_function_v<R>,
+                                          is_void<R>, __adv_implicit_return<R, V>> {};
+template<class R, class, class F, class... A> struct __adv_invocable : false_type {};
+template<class R, class F, class... A>
+struct __adv_invocable<R, void_t<invoke_result_t<F, A...>>, F, A...>
+    : __adv_returnable<R, invoke_result_t<F, A...>> {};
+template<class F, class... A>
+struct is_invocable : __adv_invocable<void, void, F, A...> {};
+template<class R, class F, class... A>
+struct is_invocable_r : __adv_invocable<R, void, F, A...> {};
+template<class F, class... A> inline constexpr bool is_invocable_v = is_invocable<F, A...>::value;
+template<class R, class F, class... A> inline constexpr bool is_invocable_r_v = is_invocable_r<R, F, A...>::value;
+
 }

@@ -6,16 +6,20 @@
 
 namespace std {
 template<class F, class T>
+constexpr decltype(auto) __adv_invoke_object(T&& target) {
+    if constexpr (__adv_direct_v<F, T>) return std::forward<T>(target);
+    else if constexpr (__adv_ref_info<remove_cvref_t<T>>::wrapped) return target.get();
+    else return *std::forward<T>(target);
+}
+
+template<class F, class T>
 constexpr decltype(auto) __adv_project(F member, T&& target) {
-    if constexpr (is_pointer_v<remove_cvref_t<T>>) return (target->*member);
-    else return (std::__adv_unwrap(std::forward<T>(target)).*member);
+    return (std::__adv_invoke_object<F>(std::forward<T>(target)).*member);
 }
 
 template<class F, class T, class... Args>
 constexpr decltype(auto) __adv_call_member(F member, T&& target, Args&&... args) {
-    if constexpr (is_pointer_v<remove_cvref_t<T>>)
-        return (target->*member)(std::forward<Args>(args)...);
-    else return (std::__adv_unwrap(std::forward<T>(target)).*member)(std::forward<Args>(args)...);
+    return (std::__adv_invoke_object<F>(std::forward<T>(target)).*member)(std::forward<Args>(args)...);
 }
 
 template<class F, class... Args>
@@ -63,11 +67,6 @@ class reference_wrapper {
 };
 template<class T>
 reference_wrapper(T&) -> reference_wrapper<T>;
-template<class T> struct __adv_ref_info<reference_wrapper<T>> {
-    static constexpr bool wrapped = true;
-    using type = T&;
-};
-
 template<class T>
 constexpr reference_wrapper<T> ref(T& value) {
     return reference_wrapper<T>(value);

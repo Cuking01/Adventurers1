@@ -582,7 +582,8 @@ struct Unit {
     Ty commonMember(Ty a, Ty b, const Token& at);
     Word memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, const Function* active,
                           Ty context);
-    Base memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context) const;
+    Base memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context,
+                    bool substituting = false) const;
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;

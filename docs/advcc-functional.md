@@ -95,7 +95,7 @@ int main() {
 }
 ```
 
-返回 88。字段本身可以是数组、记录或指针。直接用 `object.*field`、`pointer->*field`，或通过 `std::invoke`、`std::mem_fn`、`std::apply` 访问。调用辅助函数接受对象、原生指针和引用包装器。`<type_traits>` 可用 `is_member_pointer`、`is_member_object_pointer`、`is_member_function_pointer` 和 `is_function` 及对应的 `_v`。不支持把自定义智能指针当作调用目标。
+返回 88。字段本身可以是数组、记录或指针。直接用 `object.*field`、`pointer->*field`，或通过 `std::invoke`、`std::mem_fn`、`std::apply` 访问。调用辅助函数接受对象、原生指针、引用包装器，以及解引用后能取得对象的自定义类型。`<type_traits>` 可用 `is_member_pointer`、`is_member_object_pointer`、`is_member_function_pointer` 和 `is_function` 及对应的 `_v`。
 
 - 取址时检查访问权。普通字段通过 `&C::name` 取得，引用成员不允许取成员指针。继承的字段以声明它的类为准。基类成员指针可转换到具有可访问且无歧义基类的派生类，逆向需显式转换。只能把转换结果应用到实际具有该成员的对象。
 - 成员指针支持零初始化、判空、相等比较、条件表达式和常量求值。取字段前需要排除空值。常量求值会诊断解引用空值，运行期和普通指针一样由脚本保证有效性。
@@ -170,3 +170,21 @@ static_assert(estimate<&Unit::after>(Unit{55}) == 45);
 python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite functional --suite type_traits --suite modern --suite cpp23 --suite tuple --suite member_pointers --suite method_pointers --cxx g++ --cxx clang++ --check-headers --ubsan
 python3 compiler/tests/cli.py --advcc build/advcc/advcc
 ```
+
+## 检查调用表达式
+
+`<type_traits>` 提供 `std::invoke_result_t<F, Args...>`、`std::is_invocable_v<F, Args...>` 和 `std::is_invocable_r_v<R, F, Args...>` 及对应类模板。调用不存在时，invoke_result 不提供 type，两个判断返回 false。参数按给定的类型和值类别参与重载选择。传入 `F&` 可以检测一个有状态的左值回调。
+
+```cpp
+#include <functional>
+
+struct Planner {
+    int score;
+    int read() const { return score; }
+};
+static_assert(std::is_invocable_r_v<int, decltype(&Planner::read), const Planner&>);
+static_assert(std::is_same_v<std::invoke_result_t<decltype(&Planner::score), Planner&>, int&>);
+static_assert(!std::is_invocable_v<decltype(&Planner::read), int>);
+```
+
+成员调用检查基类是否可访问、是否存在多条路径、成员的 const 和引用限定。普通函数引用、成员指针、仿函数、Lambda、引用包装器及自定义解引用操作按同一规则检查。返回值转换保留纯右值的强制复制消除。推导其他函数的 auto 返回类型时，其函数体内的错误仍会报告。尚未提供异常相关的 nothrow 特征，也不检查 C++23 新增的临时量引用悬空约束。用例见 compiler/tests/corpus/type_traits/invocable*.cpp。
