@@ -45,9 +45,34 @@ bool Parser::known(const std::string& name) const {
 // Resolve from the innermost block out. Leave unqualified local names in the
 // AST; the generator handles their storage and implicit member lookup.
 std::string Parser::resolveName(const std::string& name) const {
+    auto result = lexicalName(name);
+    if (!result.contains("::")) return result;
+    // An alias can itself qualify a nested type, static member or enum.
+    // Replace at most one qualifier per source component.
+    for (auto split = result.find("::"); split != std::string::npos; split = result.find("::", split + 2)) {
+        auto prefix = result.substr(0, split);
+        Ty type = nullptr;
+        for (auto scope = names.rbegin(); scope != names.rend(); ++scope) {
+            if (scope->locals.contains(prefix)) return result;
+            if (auto it = scope->aliases.find(prefix); it != scope->aliases.end()) {
+                type = it->second;
+                break;
+            }
+        }
+        if (!type) {
+            if (auto it = unit.aliases.find(prefix); it != unit.aliases.end()) type = it->second;
+        }
+        if (!type || (type->tag != Tag::Record && type->tag != Tag::Enum)) continue;
+        result.replace(0, split, type->name);
+        split = type->name.size();
+    }
+    return result;
+}
+
+std::string Parser::lexicalName(const std::string& name) const {
     auto head = name.substr(0, name.find("::"));
     for (auto i = names.rbegin(); i != names.rend(); ++i) {
-        if (i->locals.contains(head)) return name;
+        if (i->locals.contains(head) || i->aliases.contains(head)) return name;
         if (auto it = i->imports.find(head); it != i->imports.end())
             return it->second + name.substr(head.size());
         for (Ty owner = i->owner; owner; owner = unit.record(owner).enclosing) {

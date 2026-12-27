@@ -20,6 +20,7 @@ class Parser {
         ~Scope() { parser.names.pop_back(); }
     };
     bool known(const std::string& name) const;
+    std::string lexicalName(const std::string& name) const;
     std::string resolveName(const std::string& name) const;
     Ty findType(const std::string& name) const;
     Token referenceName();
@@ -31,6 +32,9 @@ class Parser {
     void bindParameters(const Pattern& decl, const Instance& args);
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
     Ty specializeClass(const Token& name);
+    void valueTemplate(Pattern decl, std::size_t first);
+    std::vector<std::vector<Token>> specializationArguments();
+    static std::optional<Instance> partialMatch(Unit& unit, const Pattern& pattern, const Instance& args);
     void namespaceBlock();
     struct Depth {
         Parser& parser;

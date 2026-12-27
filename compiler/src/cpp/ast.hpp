@@ -309,6 +309,8 @@ struct Pattern {
     std::vector<ClassSpecialization> specializations;
     std::size_t required{};
     bool record = false;
+    bool alias = false;
+    std::deque<Pattern> partials;
 };
 
 struct ConstantObject {
@@ -328,6 +330,7 @@ struct Unit {
     std::map<std::string, Record> records;
     std::map<std::string, StaticMember> staticMembers;
     std::map<std::string, Pattern> classTemplates;
+    std::map<std::string, Pattern> variableTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
     std::size_t instanceCount{}, templateDepth{}, uniqueName{};
     Record& record(Ty type) { return records.at(type->name); }

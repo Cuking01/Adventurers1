@@ -51,6 +51,10 @@ struct Deduction {
             if (token.text == "&" || token.text == "&&") ref = true;
             if (token.text == "&&") forwarding = true;
         }
+        if (!top && ref) {
+            if (!actual->reference() || (actual->tag == Tag::RReference) != forwarding) return false;
+            actual = actual->sub;
+        }
         if (top && !ref) {
             if (actual->tag == Tag::Array)
                 actual = t.pointer(actual->sub);
@@ -124,6 +128,41 @@ struct Deduction {
     }
 };
 } // namespace
+
+// Unlike calls, partial specializations match exact types. Deduce a
+// candidate substitution, then parse its argument patterns with those
+// bindings to check concrete parts and cv-qualifiers as well.
+std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern, const Instance& args) {
+    if (pattern.formals.size() != args.arguments.size()) return std::nullopt;
+    Deduction deduce{unit, pattern, {}, 0};
+    deduce.bindings.resize(pattern.parameters.size());
+    for (std::size_t i = 0; i < args.arguments.size(); ++i) {
+        auto& arg = args.arguments[i];
+        auto& formal = pattern.formals[i];
+        if (arg.value) {
+            if (formal.size() == 1 && !deduce.bind(formal[0].text, arg)) return std::nullopt;
+        } else if (!deduce.match(formal, arg.type, false, false))
+            return std::nullopt;
+    }
+    if (std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.type; })) return std::nullopt;
+    Instance bindings{std::move(deduce.bindings), args.name + "$partial"};
+    for (std::size_t i = 0; i < args.arguments.size(); ++i) {
+        auto tokens = pattern.formals[i];
+        tokens.push_back({TokenKind::end, {}, pattern.name.location});
+        Parser parser(unit, std::move(tokens));
+        parser.bindParameters(pattern, bindings);
+        auto probe = parser.templateArgument();
+        if (!parser.end()) fail(parser.peek(), "unexpected partial specialization suffix");
+        auto& concrete = args.arguments[i];
+        if (probe.value && concrete.value) {
+            auto converted =
+                castConstant(unit.types, pattern.name, {probe.type, *probe.value}, concrete.type);
+            if (converted.bits != *concrete.value) return std::nullopt;
+        } else if (probe != concrete)
+            return std::nullopt;
+    }
+    return bindings;
+}
 
 std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
                                           const std::vector<TemplateArgument>& arguments,

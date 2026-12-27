@@ -41,6 +41,53 @@ std::vector<TemplateArgument> Parser::templateArguments() {
     return args;
 }
 
+// Split a partial specialization into dependent patterns. Keep the
+// inner closing '>' of ">>" with its argument and leave the other for us.
+std::vector<std::vector<Token>> Parser::specializationArguments() {
+    expect("<");
+    std::vector<std::vector<Token>> result;
+    do {
+        auto& part = result.emplace_back();
+        int nested = 0;
+        while (nested || (!at(">") && !at(">>") && !at(","))) {
+            if (at(">>") && nested == 1) {
+                auto token = peek();
+                token.text = ">";
+                part.push_back(token);
+                closeAngle();
+                break;
+            }
+            if (at("<") || at("(") || at("[")) ++nested;
+            if (at(">") || at(")") || at("]")) --nested;
+            if (at(">>")) nested -= 2;
+            if (nested < 0) fail(peek(), "unbalanced specialization pattern");
+            part.push_back(take());
+        }
+        if (part.empty()) fail(peek(), "empty specialization pattern");
+    } while (eat(","));
+    closeAngle();
+    return result;
+}
+
+// Alias templates store just the type-id. Variable templates replay the
+// original declaration so initialization and storage follow normal rules.
+void Parser::valueTemplate(Pattern decl, std::size_t first) {
+    auto key = decl.name.text = space + decl.name.text;
+    int depth = 0;
+    while (depth || !at(";")) {
+        auto tok = take();
+        if (tok.text == "{") ++depth;
+        if (tok.text == "}" && --depth < 0) fail(tok, "expected ';' in template declaration");
+    }
+    decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
+    auto terminator = expect(";");
+    if (!decl.alias) decl.tokens.push_back(terminator);
+    decl.tokens.push_back(eof(terminator));
+    unit.names.insert(key);
+    auto& table = decl.alias ? unit.classTemplates : unit.variableTemplates;
+    if (!table.emplace(key, std::move(decl)).second) fail(terminator, "template redefinition");
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
 void Parser::templateDeclaration() {
@@ -83,6 +130,13 @@ void Parser::templateDeclaration() {
         } while (eat(","));
     closeAngle();
     auto first = pos;
+    if (eat("using")) {
+        if (special) fail(start, "cannot specialize an alias template");
+        decl.alias = true;
+        decl.name = identifier();
+        expect("=");
+        return valueTemplate(std::move(decl), pos);
+    }
     std::vector<TemplateArgument> keyArguments;
     std::size_t body = 0;
     decl.record = at("struct") || at("class");
@@ -92,8 +146,10 @@ void Parser::templateDeclaration() {
         if (special) {
             keyArguments = templateArguments();
             body = pos;
-        } else if (at("<"))
-            fail(peek(), "partial class specialization is not supported");
+        } else if (at("<")) {
+            decl.formals = specializationArguments();
+            body = pos;
+        }
         while (!at("{")) {
             if (at(";")) fail(start, "template definition required");
             take();
@@ -101,6 +157,10 @@ void Parser::templateDeclaration() {
     } else {
         if (special) fail(start, "expected an explicit class specialization");
         while (!at("(")) {
+            if (at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
+                decl.name = tokens[pos - 1];
+                return valueTemplate(std::move(decl), first);
+            }
             if (eat("decltype")) {
                 expect("(");
                 unsigned nesting = 1;
@@ -151,7 +211,7 @@ void Parser::templateDeclaration() {
         if (token.text == "}") --braces;
     }
     if (decl.record) expect(";");
-    if (special) {
+    if (body) {
         decl.tokens.assign(tokens.begin() + first, tokens.begin() + first + 2);
         decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
     } else
@@ -159,10 +219,19 @@ void Parser::templateDeclaration() {
     decl.tokens.push_back(eof(start));
     auto key = decl.name.text = space + decl.name.text;
     unit.names.insert(key);
-    if (special) {
+    if (body) {
         auto found = unit.classTemplates.find(key);
         if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
         auto& primary = found->second;
+        if (primary.alias) fail(start, "cannot specialize an alias template");
+        if (!special) {
+            if (decl.formals.size() != primary.parameters.size())
+                fail(start, "wrong number of partial specialization arguments");
+            for (auto& prior : primary.instances)
+                if (partialMatch(unit, decl, prior)) fail(start, "specialization after instantiation");
+            primary.partials.push_back(std::move(decl));
+            return;
+        }
         if (keyArguments.size() != primary.parameters.size())
             fail(start, "wrong number of specialization arguments");
         for (std::size_t i = 0; i < keyArguments.size(); ++i) {
@@ -235,18 +304,32 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     auto& result = decl.instances.emplace_back(std::move(item));
     auto it =
         std::ranges::find_if(decl.specializations, [&](auto& s) { return s.arguments == result.arguments; });
-    bool primary = it == decl.specializations.end();
-    Parser parser(unit, primary ? decl.tokens : it->definition);
+    bool explicitMatch = it != decl.specializations.end();
+    Pattern* selected = &decl;
+    std::optional<Instance> bindings;
+    if (!explicitMatch) {
+        for (auto& candidate : decl.partials) {
+            if (auto match = partialMatch(unit, candidate, result)) {
+                if (bindings) fail(decl.name, "ambiguous partial specialization");
+                bindings = std::move(match);
+                selected = &candidate;
+            }
+        }
+    }
+    Parser parser(unit, explicitMatch ? it->definition : selected->tokens);
     parser.pattern = &decl;
     parser.instance = &result;
-    if (primary)
-        parser.bindParameters(decl, result);
+    if (!explicitMatch)
+        parser.bindParameters(*selected, bindings ? *bindings : result);
     else {
         parser.space = decl.space;
         parser.names = it->context;
         parser.names.emplace_back();
     }
-    parser.global();
+    if (decl.alias)
+        result.type = parser.typeId();
+    else
+        parser.global();
     if (!parser.end()) fail(parser.peek(), "unexpected tokens in template definition");
     return result;
 }

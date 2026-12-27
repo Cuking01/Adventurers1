@@ -177,6 +177,11 @@ E Parser::primary() {
         auto value = unit.make(Form::name, referenceName());
         if (at("<") && unit.functionTemplates.contains(value->token.text))
             value->arguments = templateArguments();
+        else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
+            auto& pattern = unit.variableTemplates.at(value->token.text);
+            auto& object = instantiate(unit, pattern, templateArguments());
+            value->token.text = object.name;
+        }
         return value;
     }
     fail(token, "expected an expression, got '" + token.text + "'");

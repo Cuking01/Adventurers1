@@ -82,7 +82,8 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     };
     auto& s = peek(offset).text;
     if (builtin(s)) return use != TypeUse::controlHeader || followsType(offset + 1);
-    if (s == "decltype" || oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
+    if (s == "typename" || s == "decltype" ||
+        oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
     if (s == "::") ++offset;
     if (peek(offset).kind != TokenKind::identifier) return false;
@@ -93,8 +94,9 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     }
     if (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name))) {
         if (use == TypeUse::expression) return true;
-        // A specialization can qualify a value rather than introduce a
-        // declaration. Leave the tokens untouched during this lookahead.
+        // Name lookup distinguishes List<T>::value_type from List<T>::size.
+        // Materialize the specialization only when a qualifier follows it.
+        auto first = offset;
         int depth = 1;
         ++offset;
         while (depth > 0 && peek(offset).kind != TokenKind::end) {
@@ -103,7 +105,19 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             if (op == ">") --depth;
             if (op == ">>") depth -= 2;
         }
-        return peek(offset).text != "::" && followsType(offset);
+        if (peek(offset).text != "::") return followsType(offset);
+        std::vector<Token> arguments(tokens.begin() + pos + first, tokens.begin() + pos + offset);
+        arguments.push_back({TokenKind::end, {}, peek(offset).location});
+        Parser probe(unit, std::move(arguments));
+        probe.space = space;
+        probe.names = names;
+        auto type = probe.specializeClass({TokenKind::identifier, name, peek(first).location});
+        auto qualified = type->name;
+        while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
+            qualified += "::" + peek(offset + 1).text;
+            offset += 2;
+        }
+        return findType(qualified) && followsType(offset);
     }
     return findType(name) != nullptr && followsType(offset);
 }
@@ -152,13 +166,20 @@ Ty Parser::specifier() {
         }
         type = uns ? types.natural : types.integer;
     } else {
-        if (at("struct") || at("class") || at("enum")) take();
+        if (at("typename") || at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
         if (at("<") && unit.classTemplates.contains(resolveName(name.text)))
             type = specializeClass(name);
         else
             type = findType(name.text);
         if (!type) fail(name, "unknown type '" + name.text + "'");
+        while ((type->tag == Tag::Record || type->tag == Tag::Enum) && at("::") &&
+               peek(1).kind == TokenKind::identifier) {
+            auto nested = findType(type->name + "::" + peek(1).text);
+            if (!nested) break;
+            type = nested;
+            pos += 2;
+        }
     }
     if (eat("const")) {
         if (isConst) fail(peek(), "duplicate const qualifier");
