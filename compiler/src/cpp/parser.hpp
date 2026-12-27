@@ -146,7 +146,7 @@ class Parser {
     };
     bool memberPointerStart(std::size_t offset = 0) const;
 
-    enum class TypeUse { ordinary, expression, controlHeader, typeId };
+    enum class TypeUse { ordinary, expression, statement, controlHeader, typeId };
     bool startsType(std::size_t offset = 0, TypeUse use = TypeUse::ordinary) const;
     bool startsDeclaration(bool header) const;
     Ty specifier(bool deduction = false);

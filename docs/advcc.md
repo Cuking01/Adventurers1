@@ -149,3 +149,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，冻结 fefc2a6，Linux GCC 13 Release 和 Clang 18 ASan/UBSan 各通过 29 项 CTest 与 821 个程序。两版编译器对 1,025 个程序逐档输出相同映像，与原生 GCC、Clang UBSan 差分通过，其中 278 个同时用脚本头对照。Clang 的系统库缺少 expected，该组原生参考用 GCC。Wine 下的 Windows x64 与 Android ARM64 真机各通过 20 个测试程序、host、bench，另各 15 份映像与 Linux 逐字节一致。
 - 2026-12-28，普通函数与静态成员函数共享回调签名选择、编译期取址和调用，支持函数指针模板实参及混合回调表。导出是回调模板唯一使用点时也会生成函数体，两个使用相同回调表的模块可分别绑定外部函数。29 项 CTest 和 831 个三档程序通过，109 个 GCC、Clang UBSan 专项对照中有 41 个双头验证。见 docs/advcc-functional.md。
 - 2026-12-28，类模板前置声明可先建立稳定的类型身份，使用成员或布局时再选择定义。支持主模板、特化的分离声明与定义、指针相互引用和默认参数合并。合并后 29 项 CTest 与 850 个三档程序通过，新增 19 个 GCC、Clang UBSan 正例和 27 个诊断用例。见 docs/advcc-class-forward.md。
+- 2026-12-28，独立表达式语句识别临时对象构造及随后的成员调用，同时保留带括号的声明和函数指针声明。29 项 CTest、853 个三档程序和 49 个 GCC、Clang UBSan 专项对照通过。

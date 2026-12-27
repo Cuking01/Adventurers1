@@ -135,7 +135,19 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
                 ++next;
             return oneOf(peek(next).text, {")", "[", "("});
         }
-        if (use != TypeUse::controlHeader || peek(next).text != "(") return true;
+        if ((use != TypeUse::controlHeader && use != TypeUse::statement) || peek(next).text != "(")
+            return true;
+        if (use == TypeUse::statement) {
+            // Prefer declarations in T(x); and T(*p)(int);, but T(1),
+            // T(a,b) and T(a).member() can only be expressions. Probe
+            // tokens without registering a speculative local or class.
+            auto core = next + 1;
+            while (oneOf(peek(core).text, {"(", "*", "&", "&&", "const"}))
+                ++core;
+            if (memberPointerStart(core)) return true;
+            if (peek(core).kind != TokenKind::identifier || keyword(peek(core).text)) return false;
+            if (!oneOf(peek(core + 1).text, {")", "(", "["})) return false;
+        }
         // A functional cast such as bool(*p) is an expression. Parenthesized
         // declarators instead continue into an initializer, suffix or range.
         ++next;
@@ -145,11 +157,13 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             if (op == "(") ++depth;
             if (op == ")") --depth;
         }
+        if (use == TypeUse::statement && oneOf(peek(next).text, {";", ","})) return true;
         return oneOf(peek(next).text, {"=", "{", "(", "[", ":"});
     };
     auto& s = peek(offset).text;
     if (builtin(s)) return use == TypeUse::ordinary || followsType(offset + 1);
-    if (use == TypeUse::typeId && s == "decltype" && peek(offset + 1).text == "(") {
+    if ((use == TypeUse::typeId || use == TypeUse::statement || use == TypeUse::controlHeader) &&
+        s == "decltype" && peek(offset + 1).text == "(") {
         offset += 2;
         int depth = 1;
         while (depth && peek(offset).kind != TokenKind::end) {
@@ -210,7 +224,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
 }
 
 bool Parser::startsDeclaration(bool header) const {
-    return attributeStart() || startsType(0, header ? TypeUse::controlHeader : TypeUse::ordinary) ||
+    return attributeStart() || startsType(0, header ? TypeUse::controlHeader : TypeUse::statement) ||
            oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
 }
 
