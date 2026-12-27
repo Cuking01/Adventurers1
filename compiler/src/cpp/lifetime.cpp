@@ -9,6 +9,7 @@ bool nontrivial(const Unit& unit, Ty type) {
     if (type->tag != Tag::Record) return false;
     auto& rec = unit.record(type);
     return rec.destructor ||
+           std::ranges::any_of(rec.bases, [&](auto& base) { return nontrivial(unit, base.type); }) ||
            std::ranges::any_of(rec.fields, [&](auto& field) { return nontrivial(unit, field.var.type); });
 }
 } // namespace
@@ -53,6 +54,8 @@ void Generator::destroy(Value object, const Token& at) {
     } else {
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
             if (nontrivial(unit, it->var.type)) destroy({it->var.type, offset(object.id, it->offset)}, at);
+        for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)
+            if (nontrivial(unit, it->type)) destroy({it->type, offset(object.id, it->offset)}, at);
     }
 }
 
@@ -114,6 +117,8 @@ void Generator::epilogue() {
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
             if (nontrivial(unit, it->var.type))
                 destroy({it->var.type, offset(self.id, it->offset)}, it->var.name);
+        for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)
+            if (nontrivial(unit, it->type)) destroy({it->type, offset(self.id, it->offset)}, active->name);
     }
 }
 } // namespace advcc::cpp

@@ -49,6 +49,7 @@ void Translation::build() {
     for (auto& f : unit.functions)
         declare(f);
     allocate();
+    dispatchTables();
     const auto entry =
         options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
     auto found = functions.find(entry);

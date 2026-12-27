@@ -64,6 +64,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     if (to == t.unit && explicitCast) return {t.unit, none};
     Value x = read(value, at);
     if (x.type == to || (to->tag == Tag::Record && t.plain(x.type) == to)) return x;
+    if (auto b = unit.base(x.type, to)) return adjust(x, *b, at);
     if (to == t.boolean) return asBool(x, at);
     if (x.type->numeric() && to->numeric()) {
         Op code = numericCast(x.type, to);
@@ -75,6 +76,19 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         if (x.type->pointer()) {
             bool related = t.plain(x.type->sub) == t.plain(to->sub) || t.plain(to->sub) == t.unit;
             bool strips = x.type->sub->readOnly && !to->sub->readOnly;
+            if (!related && (!strips || explicitCast) && at.text != "reinterpret_cast") {
+                if (auto b = unit.base(x.type->sub, to->sub)) {
+                    if (b->offset == none) fail(at, "ambiguous base class");
+                    if (!accessible(x.type->sub, b->access)) fail(at, "inaccessible base class");
+                    return {to, adjustPointer(x.id, b->offset)};
+                }
+                if (explicitCast) {
+                    if (auto b = unit.base(to->sub, x.type->sub)) {
+                        if (b->offset == none) fail(at, "ambiguous base class");
+                        return {to, adjustPointer(x.id, Word(0) - b->offset)};
+                    }
+                }
+            }
             if (explicitCast || (related && !strips)) return {to, x.id};
         }
         if (x.type->integral() &&
@@ -87,6 +101,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
 
 Id Generator::bind(Value value, Ty ref, const Token& at) {
     Ty target = ref->sub;
+    if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
     if (value.place && t.plain(value.type) == t.plain(target)) {
         if (value.type->readOnly && !target->readOnly) fail(at, "reference discards const");
         if (ref->tag == Tag::RReference) fail(at, "cannot bind rvalue reference to lvalue");

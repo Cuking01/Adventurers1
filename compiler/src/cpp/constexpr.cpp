@@ -2,7 +2,6 @@
 #include "opcodes.hpp"
 
 #include <algorithm>
-#include <ranges>
 
 namespace advcc::cpp {
 namespace {
@@ -19,8 +18,8 @@ struct Frame {
     std::optional<Literal> result;
 
     Local* lookup(std::string_view name) {
-        for (auto& local : std::views::reverse(locals))
-            if (local.name == name) return &local;
+        for (auto i = locals.rbegin(); i != locals.rend(); ++i)
+            if (i->name == name) return &*i;
         return nullptr;
     }
 
@@ -58,6 +57,7 @@ class Evaluator {
     Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
     Literal modify(E e, Frame& frame);
     Literal call(E e, Frame& frame, bool execute);
+    E defaultArg(const Function& fn, std::size_t i) const;
     const Function& select(const Token& name, const std::vector<Literal>& args) const;
 
     // In unevaluated operands (sizeof and the unchosen arm of ?:), only
@@ -95,16 +95,26 @@ Literal Evaluator::modify(E e, Frame& frame) {
     if (!local) fail(lhs->token, "constant expression may only modify local variables");
     if (local->type->readOnly) fail(lhs->token, "modification of const variable");
     if (increment && local->type == t.boolean) fail(e->token, "cannot increment or decrement bool");
+    Literal before{local->type, local->value.value_or(0)};
     if (e->token.text != "=") {
         if (!local->value) fail(lhs->token, "read of uninitialized variable in constant expression");
         auto op = e->token;
         op.text.pop_back();
-        rhs = binary(op, {local->type, *local->value}, rhs, true);
+        rhs = binary(op, before, rhs, true);
     }
     auto after = castConstant(t, e->token, rhs, local->type);
-    if (e->form == Form::postfix) std::swap(*local->value, after.bits);
-    else local->value = after.bits;
-    return after;
+    local->value = after.bits;
+    return e->form == Form::postfix ? before : after;
+}
+
+// Initializers can run while parsing, before Translation::declare has merged
+// defaults from forward declarations into the definition.
+E Evaluator::defaultArg(const Function& fn, std::size_t i) const {
+    if (auto init = fn.parameters[i].init) return init;
+    for (auto& decl : unit.functions)
+        if (decl.type == fn.type && decl.name.text == fn.name.text && decl.parameters[i].init)
+            return decl.parameters[i].init;
+    return nullptr;
 }
 
 // Mirror Generator::select for by-value scalar arguments, including
@@ -120,7 +130,7 @@ const Function& Evaluator::select(const Token& name, const std::vector<Literal>&
         for (std::size_t i = 0; ok && i < fn.parameters.size(); ++i) {
             const auto& param = fn.parameters[i];
             if (i >= args.size()) {
-                ok = param.init != nullptr;
+                ok = defaultArg(fn, i) != nullptr;
                 continue;
             }
             auto from = t.plain(args[i].type);
@@ -166,9 +176,9 @@ Literal Evaluator::call(E e, Frame& frame, bool execute) {
     for (std::size_t i = 0; i < fn.parameters.size(); ++i) {
         auto& p = fn.parameters[i];
         if (!p.type->numeric()) fail(p.name, "unsupported constexpr parameter type");
-        auto x = i < args.size() ? args[i] : run(p.init);
-        if (!p.name.text.empty())
-            child.locals.push_back({p.name.text, p.type, castConstant(t, p.name, x, p.type).bits});
+        auto x = i < args.size() ? args[i] : run(defaultArg(fn, i));
+        auto value = castConstant(t, p.name, x, p.type);
+        if (!p.name.text.empty()) child.locals.push_back({p.name.text, p.type, value.bits});
     }
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
@@ -195,6 +205,8 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         for (const auto& global : unit.globals)
             if (global.name.text == op) {
                 if (!execute) return {t.plain(global.type), 0};
+                if (global.type->readOnly && global.type->integral() && global.init)
+                    return castConstant(t, at, run(global.init), global.type);
                 fail(at, "read of non-constant global '" + op + "' in constant expression");
             }
         break;

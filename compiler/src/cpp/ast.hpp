@@ -168,6 +168,7 @@ struct Function {
     Ty owner{};
     Special special = Special::ordinary;
     std::vector<std::pair<Token, E>> members{};
+    Index virtualSlot = none;
     bool method() const { return owner && !flags.internal; }
 };
 
@@ -192,6 +193,9 @@ struct Record {
     bool final_ = false;
     bool constructors = false;
     bool destructor = false;
+    bool abstract = false;
+    std::vector<Function*> virtuals{};
+    Index depth = 1;
 };
 
 struct Literal {
@@ -224,6 +228,8 @@ struct Unit {
     }
 
     Index cells(Ty type, const Location& where) const;
+    std::optional<Base> base(Ty derived, Ty target) const;
+    void layout(Record& record);
 };
 
 [[noreturn]] inline void fail(const Token& token, std::string message) {

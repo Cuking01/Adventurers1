@@ -75,7 +75,8 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
             auto to = params[i].type;
             if (to->reference()) {
                 if (to->tag == Tag::RReference && args[i].place) ok = false;
-                if (to->tag == Tag::Reference && !to->sub->readOnly && t.plain(from) != t.plain(to->sub))
+                if (to->tag == Tag::Reference && !to->sub->readOnly && t.plain(from) != t.plain(to->sub) &&
+                    !unit.base(from, to->sub))
                     ok = false;
                 if (to->tag == Tag::Reference && !to->sub->readOnly && (!args[i].place || from->readOnly))
                     ok = false;
@@ -86,12 +87,16 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
                 if (from->tag == Tag::Function) from = t.pointer(from);
             }
             if (t.plain(from) == t.plain(to)) continue;
-            if (from->numeric() && to->numeric())
+            if (unit.base(from, to))
+                cost += 3;
+            else if (from->numeric() && to->numeric())
                 cost += (from == t.boolean || from == t.character) && to == t.integer ? 2 : 3;
             else if (to->pointer() && from->pointer()) {
                 if (from->sub->readOnly && !to->sub->readOnly) ok = false;
                 if (t.plain(from->sub) == t.plain(to->sub))
                     ++cost;
+                else if (unit.base(from->sub, to->sub))
+                    cost += 2;
                 else if (t.plain(to->sub) == t.unit)
                     cost += 3;
                 else
@@ -118,7 +123,8 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
     if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
     if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
         fail(name, "inaccessible function '" + name.text + "'");
-    if (best->id == none) fail(name, "no definition for function '" + name.text + "'");
+    if (best->id == none && !best->syntax->flags.pure)
+        fail(name, "no definition for function '" + name.text + "'");
     return *best;
 }
 
@@ -173,24 +179,45 @@ Value Generator::argument(E expr, Ty param) {
     return value;
 }
 
-Value Generator::direct(Token name, std::vector<Value> args, Value destination) {
+Value Generator::direct(Token name, std::vector<Value> args, Value destination, bool dispatch) {
     auto target = select(name, args);
     const auto& fun = *target.syntax;
-    for (auto i = args.size(); i < fun.parameters.size(); ++i)
-        args.push_back(argument(fun.parameters[i].init, fun.parameters[i].type));
+    if (args.size() < fun.parameters.size()) {
+        // Default arguments are evaluated at the call but looked up in the
+        // declaration's context. Never capture the caller's locals or this.
+        auto caller = std::exchange(active, &fun);
+        auto saved = std::exchange(self, Value{});
+        auto hidden = std::exchange(inDefaultMember, true);
+        for (auto i = args.size(); i < fun.parameters.size(); ++i)
+            args.push_back(argument(fun.parameters[i].init, fun.parameters[i].type));
+        inDefaultMember = hidden;
+        self = saved;
+        active = caller;
+    }
+    if (dispatch && fun.virtualSlot != none) {
+        auto table = load(args.front().id, t.pointer(t.unit));
+        auto entry = offset(table, 2 * fun.virtualSlot);
+        auto function = load(entry, t.pointer(fun.type));
+        auto delta = load(offset(entry, 1), t.integer);
+        args[0].id = op(Op::ADD, ir::Type::pointer, {args.front().id, delta});
+        return invoke(name, fun.type, ir::Kind::callIndirect, function, args, destination);
+    }
+    if (target.id == none) fail(name, "pure virtual function has no direct definition");
     return invoke(name, fun.type, target.system ? ir::Kind::system : ir::Kind::call, target.id, args,
                   destination);
 }
 
 bool Generator::hasMethod(Ty owner, const std::string& name) const {
-    return tx.functions.contains(owner->name + "::" + name);
+    return memberOwner(owner, name, true).has_value();
 }
 
 Value Generator::method(Value base, Token name, std::vector<Value> args, Value destination) {
+    bool dispatch = name.text.find("::") == std::string::npos;
+    base = resolve(base, name, true);
     name.text = base.type->name + "::" + name.text;
     const auto& choices = tx.functions.at(name.text);
     if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
-    return direct(name, std::move(args), destination);
+    return direct(name, std::move(args), destination, dispatch);
 }
 
 std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, Value lhs,
@@ -212,7 +239,7 @@ Value Generator::call(E e, Value destination) {
     auto name = callee->token;
     auto local = [&](const auto& scope) { return scope.contains(name.text); };
     Value base{};
-    bool named = callee->form == Form::name && std::ranges::none_of(scopes, local);
+    bool named = callee->form == Form::name && (inDefaultMember || std::ranges::none_of(scopes, local));
     if (callee->form == Form::member) {
         base = object(callee);
         name.text = callee->member;
@@ -245,7 +272,14 @@ Value Generator::call(E e, Value destination) {
     }
     std::size_t offset = 0;
     if (pointer == none) {
-        auto& choices = tx.functions.at(base.type ? base.type->name + "::" + name.text : name.text);
+        auto qualified = name.text;
+        if (base.type) {
+            auto owner = memberOwner(base.type, name.text, true);
+            if (owner->offset == none) fail(name, "ambiguous base class");
+            if (auto p = qualified.rfind("::"); p != std::string::npos) qualified.erase(0, p + 2);
+            qualified = owner->type->name + "::" + qualified;
+        }
+        auto& choices = tx.functions.at(qualified);
         if (choices.size() == 1) {
             signature = choices.front().syntax->type;
             if (base.type && choices.front().syntax->method()) offset = 1;
@@ -284,6 +318,7 @@ ir::Function Generator::body(const Function& fun) {
         }
     }
     if (fun.special == Special::constructor) members(fun);
+    if (fun.special == Special::destructor) installTables(self);
     for (auto statement : fun.body->body)
         emit(statement);
     if (open()) {

@@ -1,0 +1,190 @@
+#include "generator.hpp"
+
+#include <algorithm>
+
+namespace advcc::cpp {
+namespace {
+std::string_view unqualified(const Function& fn) {
+    if (fn.special == Special::destructor) return "~";
+    auto name = std::string_view(fn.name.text);
+    return name.substr(name.rfind("::") + 2);
+}
+
+bool overrides(const Function& candidate, const Function& slot) {
+    if (!candidate.method() || candidate.special == Special::constructor ||
+        unqualified(candidate) != unqualified(slot))
+        return false;
+    auto& a = candidate.type->parameters;
+    auto& b = slot.type->parameters;
+    return a[0]->sub->readOnly == b[0]->sub->readOnly &&
+           std::equal(a.begin() + 1, a.end(), b.begin() + 1, b.end());
+}
+
+Base combine(Base enclosing, Base part) {
+    if (part.offset != none) part.offset += enclosing.offset;
+    part.access = std::max(part.access, enclosing.access);
+    return part;
+}
+} // namespace
+
+std::optional<Base> Unit::base(Ty derived, Ty target) const {
+    if (derived->tag != Tag::Record || target->tag != Tag::Record) return {};
+    if (derived->name == target->name) return Base{record(target).type, 0, Access::public_};
+    std::optional<Base> result;
+    for (auto b : record(derived).bases) {
+        if (auto part = base(b.type, target)) {
+            if (result) return Base{target, none, Access::private_};
+            result = combine(b, *part);
+        }
+    }
+    return result;
+}
+
+void Unit::layout(Record& owner) {
+    // Each declaring class owns its own virtual slots. An overriding function
+    // also replaces the appropriate entries in all affected base subobjects.
+    for (auto fn : owner.methods) {
+        if (!fn->method() || fn->special == Special::constructor) continue;
+        bool inherited = false;
+        auto check = [&](auto& visit, const Record& part) -> void {
+            for (auto slot : part.virtuals) {
+                if (!overrides(*fn, *slot)) continue;
+                if (slot->flags.final_) fail(fn->name, "overrides a final member");
+                if (slot->type->sub != fn->type->sub) fail(fn->name, "incompatible override return type");
+                inherited = true;
+            }
+            for (auto b : part.bases)
+                visit(visit, record(b.type));
+        };
+        for (auto b : owner.bases)
+            check(check, record(b.type));
+        if (!inherited && fn->flags.override_) fail(fn->name, "function marked override does not override");
+        fn->flags.virtual_ |= inherited;
+        if (!fn->flags.virtual_) {
+            if (fn->flags.pure || fn->flags.final_) fail(fn->name, "expected virtual function");
+            continue;
+        }
+        fn->virtualSlot = Index(owner.virtuals.size());
+        owner.virtuals.push_back(fn);
+    }
+    Word size = !owner.virtuals.empty();
+    auto append = [&](Ty type, Index& offset, const Token& where) {
+        auto element = type;
+        while (element->tag == Tag::Array)
+            element = element->sub;
+        if (element->tag == Tag::Record) {
+            owner.depth = std::max(owner.depth, record(element).depth + 1);
+            if (owner.depth > 128) fail(where, "excessive subobject nesting");
+        }
+        offset = Index(size);
+        size += cells(type, where.location);
+        if (size > 1'000'000) fail(where, "object exceeds storage limit");
+    };
+    for (auto& b : owner.bases)
+        append(b.type, b.offset, owner.name);
+    for (auto& field : owner.fields)
+        append(field.var.type, field.offset, field.var.name);
+    owner.size = std::max(Index(size), Index(1));
+}
+
+// Every table entry is a pair (one-based function pointer, signed this delta).
+// Looking up the final overrider along this specific path matters for repeated
+// non-virtual bases: two copies of a common base can dispatch differently.
+void Translation::dispatchTables() {
+    auto& data = result.module.globals;
+    for (auto& [name, mostDerived] : unit.records) {
+        std::vector<std::pair<Record*, Index>> path;
+        auto build = [&](auto& visit, Record& part, Index pos) -> void {
+            path.emplace_back(&part, pos);
+            if (!part.virtuals.empty()) tables[name].push_back({pos, Index(data.size() + 1)});
+            for (auto slot : part.virtuals) {
+                Function* target = nullptr;
+                Index position = 0;
+                for (auto [owner, offset] : path) {
+                    for (auto method : owner->virtuals)
+                        if (overrides(*method, *slot)) {
+                            target = method;
+                            position = offset;
+                            break;
+                        }
+                    if (target) break;
+                }
+                if (!target) throw std::logic_error("missing virtual slot");
+                Id id = none;
+                if (target->flags.pure)
+                    mostDerived.abstract = true;
+                else {
+                    for (auto& choice : functions.at(target->name.text)) {
+                        if (choice.syntax->type == target->type) id = choice.id;
+                    }
+                    if (id == none) fail(target->name, "missing virtual function definition");
+                }
+                if (data.size() + 2 > 1'000'000) fail(part.name, "excessive dispatch table storage");
+                data.push_back(id == none ? 0 : Word(id) + 1);
+                data.push_back(Word(position) - pos);
+            }
+            for (auto b : part.bases)
+                visit(visit, unit.record(b.type), pos + b.offset);
+            path.pop_back();
+        };
+        build(build, mostDerived, 0);
+    }
+}
+
+void Generator::installTables(Value object) {
+    auto it = tx.tables.find(object.type->name);
+    if (it == tx.tables.end()) return;
+    for (auto [position, table] : it->second)
+        store(offset(object.id, position), address(table, true));
+}
+
+Value Generator::adjust(Value object, Base to, const Token& at) {
+    if (to.offset == none) fail(at, "ambiguous base class");
+    if (!accessible(object.type, to.access)) fail(at, "inaccessible base class");
+    return {t.qualified(to.type, object.type->readOnly), offset(object.id, to.offset), object.place};
+}
+
+Id Generator::adjustPointer(Id pointer, Word delta) {
+    if (!delta) return pointer;
+    Id adjusted = op(Op::ADD, ir::Type::pointer, {pointer, constant(delta, t.natural)});
+    return op(Op::SEL, ir::Type::pointer, {pointer, adjusted, pointer});
+}
+
+std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {
+    const auto& rec = unit.record(type);
+    if (auto split = name.rfind("::"); split != std::string::npos) {
+        auto it = unit.aliases.find(name.substr(0, split));
+        if (it == unit.aliases.end()) return {};
+        auto parent = unit.base(type, it->second);
+        if (!parent) return {};
+        auto found = memberOwner(parent->type, name.substr(split + 2), method);
+        if (!found || parent->offset == none) return found ? parent : std::nullopt;
+        return combine(*parent, *found);
+    }
+    const auto full = type->name + "::" + name;
+    if (method ? tx.functions.contains(full)
+               : (tx.globals.contains(full) ||
+                  std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })))
+        return Base{rec.type, 0, Access::public_};
+    std::optional<Base> result;
+    for (auto b : rec.bases) {
+        auto part = memberOwner(b.type, name, method);
+        if (!part) continue;
+        if (result) return Base{part->type, none, Access::private_};
+        result = combine(b, *part);
+    }
+    return result;
+}
+
+Value Generator::resolve(Value object, Token& name, bool method) {
+    auto owner = memberOwner(object.type, name.text, method);
+    if (!owner) fail(name, "unknown class member '" + name.text + "'");
+    if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
+    return adjust(object, *owner, name);
+}
+
+void Generator::baseInit(Id dest, Ty type, E init, const Token& at) {
+    construct(dest, type, init, at, true);
+}
+
+} // namespace advcc::cpp

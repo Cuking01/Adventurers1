@@ -43,7 +43,21 @@ void Parser::record() {
     if (eat(";")) return;
     if (owner.size) fail(name, "class redefinition");
     owner.final_ = eat("final");
-    if (at(":")) fail(peek(), "base classes are not supported yet");
+    if (eat(":")) {
+        do {
+            auto visibility = access(initial);
+            if (at("virtual")) fail(peek(), "virtual base classes are not supported");
+            auto where = peek();
+            auto base = specifier();
+            if (base->tag != Tag::Record || base->readOnly) fail(where, "expected a class as base");
+            auto& parent = unit.record(base);
+            if (!parent.size) fail(where, "incomplete base class");
+            if (parent.final_) fail(where, "cannot derive from final class");
+            if (std::ranges::any_of(owner.bases, [&](auto& b) { return b.type == base; }))
+                fail(where, "duplicate direct base");
+            owner.bases.push_back({base, 0, visibility});
+        } while (eat(","));
+    }
     expect("{");
     auto visibility = initial;
     while (!eat("}")) {
@@ -60,13 +74,7 @@ void Parser::record() {
         }
         member(owner, visibility);
     }
-    Word size = 0;
-    for (auto& field : owner.fields) {
-        field.offset = Index(size);
-        size += unit.cells(field.var.type, field.var.name.location);
-        if (size >= none) fail(name, "object size exceeds address space");
-    }
-    owner.size = std::max(Index(size), Index(1));
+    unit.layout(owner);
     expect(";");
 }
 
@@ -157,8 +165,6 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if ((spec.virtual_ || spec.override_ || spec.final_) &&
         (!owner || spec.internal || special == Special::constructor))
         fail(d.name, "invalid virtual specifier");
-    if (spec.virtual_ || spec.override_ || spec.final_)
-        fail(d.name, "virtual functions are not supported yet");
     std::vector<Ty> signature;
     for (const auto& param : d.parameters)
         signature.push_back(param.type);
@@ -170,6 +176,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (eat("default")) {
             fn.flags.defaulted = true;
             fn.body = unit.make(Stmt::block, d.name);
+        } else if (eat("0")) {
+            if (!fn.method() || special == Special::constructor) fail(d.name, "invalid pure specifier");
+            fn.flags.pure = true;
         } else if (eat("delete"))
             fn.flags.deleted = true;
         else

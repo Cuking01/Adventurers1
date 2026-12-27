@@ -18,6 +18,11 @@ struct Translation {
     Compilation result;
     std::map<std::string, std::vector<Callable>> functions;
     std::map<std::string, Global> globals;
+    struct Vptr {
+        Index offset, address;
+    };
+    std::map<std::string, std::vector<Vptr>> tables;
+    void dispatchTables();
 
     Translation(Unit& unit, const CompileOptions& options) : unit(unit), options(options) {}
     void declare(Function& f);
@@ -101,15 +106,21 @@ class Generator {
     void staticLocal(const Variable& var, Ty type);
 
     bool accessible(Ty owner, Access access) const;
+    Value adjust(Value object, Base to, const Token& at);
+    Id adjustPointer(Id pointer, Word delta);
+    void installTables(Value object);
+    std::optional<Base> memberOwner(Ty type, const std::string& name, bool method) const;
+    Value resolve(Value base, Token& name, bool method);
+    void baseInit(Id dest, Ty type, E init, const Token& at);
     Value object(E member);
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
-    void construct(Id dest, Ty type, E init, const Token& at);
+    void construct(Id dest, Ty type, E init, const Token& at, bool subobject = false);
     void members(const Function& fn);
     void defaultMember(Id dest, const Variable& var, Value parent);
     Value materialize(Ty type, E init, const Token& at);
     Value argument(E expr, Ty param);
-    Value direct(Token name, std::vector<Value> args, Value destination = {});
+    Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});
     bool hasMethod(Ty owner, const std::string& name) const;

@@ -7,6 +7,8 @@ namespace advcc::cpp {
 bool Generator::accessible(Ty owner, Access access) const {
     if (access == Access::public_) return true;
     if (active && active->owner == t.plain(owner)) return true;
+    if (access == Access::protected_ && active && active->owner && unit.base(active->owner, owner))
+        return true;
     return inDefaultMember && self.type && t.plain(self.type) == t.plain(owner);
 }
 
@@ -21,7 +23,10 @@ Value Generator::object(E member) {
     return object;
 }
 
-std::optional<Value> Generator::field(Value base, const Token& at) {
+std::optional<Value> Generator::field(Value base, const Token& token) {
+    if (!memberOwner(base.type, token.text, false)) return {};
+    auto at = token;
+    base = resolve(base, at, false);
     auto& owner = unit.record(base.type);
     for (auto& [var, position] : owner.fields) {
         if (var.name.text != at.text) continue;
@@ -33,11 +38,17 @@ std::optional<Value> Generator::field(Value base, const Token& at) {
     }
     auto qualified = at;
     qualified.text = owner.type->name + "::" + at.text;
-    if (tx.globals.contains(qualified.text)) return lookup(qualified);
+    if (auto i = tx.globals.find(qualified.text); i != tx.globals.end()) {
+        const auto& g = i->second;
+        auto addr = address(g.address, true);
+        if (g.type->reference()) return Value{g.type->sub, load(addr, g.type), true};
+        return Value{g.type, addr, true};
+    }
     return {};
 }
 
 void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignment) {
+    if (auto b = unit.base(from.type, type)) from = adjust(from, *b, at);
     if (t.plain(from.type) != t.plain(type))
         fail(at, "cannot copy '" + describe(from.type) + "' into '" + describe(type) + "'");
     if (type->tag == Tag::Array) {
@@ -64,6 +75,11 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
             return;
         }
     }
+    for (auto b : rec.bases) {
+        auto src = t.qualified(b.type, from.type->readOnly);
+        copy(offset(dest, b.offset), b.type, {src, offset(from.id, b.offset), true}, at, assignment);
+    }
+    if (!assignment) installTables({rec.type, dest});
     for (auto& [var, position] : rec.fields) {
         auto src = from.type->readOnly ? t.qualified(var.type) : var.type;
         copy(offset(dest, position), var.type, {src, offset(from.id, position), true}, at, assignment);
@@ -82,10 +98,17 @@ void Generator::defaultMember(Id dest, const Variable& var, Value parent) {
 void Generator::members(const Function& fn) {
     auto& rec = unit.record(fn.owner);
     for (const auto& [name, init] : fn.members) {
+        if (std::ranges::any_of(rec.bases, [&](auto& b) { return b.type->name == name.text; })) continue;
         if (std::ranges::none_of(rec.fields,
                                  [&](const Field& field) { return field.var.name.text == name.text; }))
             fail(name, "unknown member initializer '" + name.text + "'");
     }
+    for (auto b : rec.bases) {
+        auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == b.type->name; });
+        baseInit(offset(self.id, b.offset), b.type, it == fn.members.end() ? nullptr : it->second, fn.name);
+        endExpression();
+    }
+    installTables(self);
     for (auto& [var, position] : rec.fields) {
         auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == var.name.text; });
         auto dest = offset(self.id, position);
@@ -104,14 +127,15 @@ Value Generator::materialize(Ty type, E init, const Token& at) {
     return result;
 }
 
-void Generator::construct(Id dest, Ty type, E init, const Token& at) {
+void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
     auto& rec = unit.record(type);
+    if (!subobject && rec.abstract) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
     bool list = init && (init->form == Form::list ||
                          (init->form == Form::construct && t.plain(init->type) == rec.type));
     if (init && !list) {
         auto v = init->form == Form::call ? call(init, {type, dest}) : eval(init);
         if (v.id == dest) return;
-        if (v.type->tag == Tag::Record && t.plain(v.type) == rec.type) return copy(dest, type, v, at);
+        if (unit.base(v.type, type)) return copy(dest, type, v, at);
         if (!rec.constructors) fail(at, "no converting constructor for '" + describe(type) + "'");
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
@@ -135,6 +159,11 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at) {
     std::size_t i = 0;
     bool designated =
         !values.empty() && !values.front()->member.empty() && values.front()->form == Form::list;
+    for (auto b : rec.bases) {
+        auto value = !designated && i < values.size() ? values[i++] : nullptr;
+        baseInit(offset(dest, b.offset), b.type, value, at);
+    }
+    installTables({rec.type, dest});
     for (auto& [var, position] : rec.fields) {
         auto target = offset(dest, position);
         E value = i < values.size() ? values[i] : nullptr;

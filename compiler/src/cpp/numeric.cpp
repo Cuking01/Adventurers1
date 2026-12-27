@@ -9,14 +9,6 @@
 
 namespace advcc::cpp {
 namespace {
-using adventure::vm::evaluate;
-
-Word checked(const Token& t, Op op, Word x, Word y = 0) {
-    auto result = evaluate(op, x, y);
-    if (!result) fail(t, "undefined arithmetic in constant expression");
-    return *result;
-}
-
 bool truth(Literal x) {
     return x.type->tag == Tag::Double ? (x.bits << 1) != 0 : x.bits != 0;
 }
@@ -166,11 +158,13 @@ Op numericCast(Ty from, Ty to) {
 
 Literal castConstant(Types& t, const Token& token, Literal x, Ty to) {
     to = t.plain(to);
-    if (to == t.boolean) return {to, truth(x)};
+    if (to == t.boolean && x.type != t.unit) return {to, truth(x)};
     if (to->pointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (t.plain(x.type) == to) return {to, x.bits};
     if (!x.type->numeric() || !to->numeric()) fail(token, "invalid constant conversion");
-    return {to, checked(token, numericCast(x.type, to), x.bits)};
+    auto result = adventure::vm::evaluate(numericCast(x.type, to), x.bits);
+    if (!result) fail(token, "undefined arithmetic in constant expression");
+    return {to, *result};
 }
 
 } // namespace advcc::cpp

@@ -145,6 +145,36 @@ int main() {
         "struct A{int n=1; int add(int);}; int A::add(int x){return n+=x;} int main(){A a;return a.add(41);}",
         42);
     check("struct A{int n=2;}; int main(){A a[2]{{1},{4}}; A* p=a; return (++p)->n+a[0].n;}", 5);
+    check(R"cpp(
+        struct I { virtual int get() const = 0; };
+        struct A : I { int x=3; int get() const override {return x;} };
+        struct B : I { int y=9; int get() const override {return y;} };
+        struct Both : A,B {};
+        int read(const I& i){return i.get();}
+        int main(){
+            Both all;
+            A& a=all;
+            B& b=all;
+            B* pb=&all;
+            Both* source=static_cast<Both*>(pb);
+            source->x=4;
+            return 10*read(a)+read(b);
+        }
+    )cpp",
+          49);
+    check(R"cpp(
+        struct Extra { int x=5; };
+        struct Interface { virtual int f()=0; };
+        struct Concrete : Extra,Interface { int f() override { return 42; } };
+        int main(){Concrete c; Interface* p=&c; return p->f();}
+    )cpp",
+          42);
+    reject("struct A{virtual int f()=0;}; int main(){A a;}", "abstract");
+    reject("struct A final{}; struct B:A{}; int main(){}", "final");
+    reject("struct A{}; struct B:virtual A{}; int main(){}", "virtual base");
+    reject("struct A{int f() override{return 1;}};int main(){}", "override");
+    reject("struct A{virtual int f() final{return 2;}};struct B:A{int f(){return 1;}};int main(){}", "final");
+    reject("struct A{};struct B:A{}; struct C:A{};struct D:B,C{};int main(){D d;A& a=d;}", "ambiguous");
     reject("class A{int n;}; int main(){A a;return a.n;}", "inaccessible");
     reject("struct A{int f(){return 1;}}; int main(){const A a{};return a.f();}", "matching");
     reject("struct A{A a;}; int main(){}", "incomplete");
