@@ -146,3 +146,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，支持常量成员函数指针、非类型模板实参和非虚常量调用。修复同名局部变量遮蔽全局常量时读错对象的问题，验证静态回调表在两份模块实例中分别修改各自的状态。29 项 CTest、816 个三档程序及 62 个 GCC、Clang UBSan 专项对照通过。两项编译期判空避开 GCC 13 的 UBSan 限制，仍在运行时验证。见 docs/advcc-functional.md。
 - 2026-12-28，O2 对已算好的单值分支生成 SEL，按整数比较合并最值选择，简化移位掩码和乘加。29 项 CTest 和 820 个三档程序通过。1,024 份生成策略的 128 轮决策累计预算由 26,523,841 降至 26,252,374，原有 12 个基准的静态指令与预算不变。见 docs/advcc-numeric-opt.md。
 - 2026-12-28，构造目标类型比较前解析依赖 decltype 的类模板实例，允许直接返回删除复制和移动构造函数的结果。29 项 CTest、821 个三档程序和 13 个 GCC、Clang UBSan 专项对照通过。
+- 2026-12-28，冻结 fefc2a6，Linux GCC 13 Release 和 Clang 18 ASan/UBSan 各通过 29 项 CTest 与 821 个程序。两版编译器对 1,025 个程序逐档输出相同映像，与原生 GCC、Clang UBSan 差分通过，其中 278 个同时用脚本头对照。Clang 的系统库缺少 expected，该组原生参考用 GCC。Wine 下的 Windows x64 与 Android ARM64 真机各通过 20 个测试程序、host、bench，另各 15 份映像与 Linux 逐字节一致。
