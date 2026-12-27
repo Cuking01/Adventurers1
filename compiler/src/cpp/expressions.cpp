@@ -138,6 +138,35 @@ E Parser::prefix() {
     return postfix(primary());
 }
 
+// Require the cooked signature before constructing a normal call. In
+// particular, an integer literal cannot fall back to a floating overload.
+E Parser::cookedLiteral(Token value, std::string suffix) {
+    value.text.resize(value.text.size() - suffix.size());
+    Tag category = value.kind == TokenKind::string ? Tag::Pointer : Tag::Char;
+    if (value.kind == TokenKind::number) {
+        if (std::string_view("uUlL").contains(value.text.back()))
+            fail(value, "cannot combine built-in and user-defined numeric suffixes");
+        if (literal(types, value).type == types.real)
+            category = Tag::Double;
+        else {
+            category = Tag::UInt;
+            value.text += 'U';
+        }
+    }
+    auto name = resolveName("operator\"\"" + suffix);
+    if (!unit.literalOperators.contains({name, category}))
+        fail(value, "no matching literal operator '" + name + "'");
+    const auto where = value.location;
+    auto op = unit.make(Form::name, {TokenKind::identifier, std::move(name), where});
+    auto arg = unit.make(Form::literal, std::move(value));
+    auto call = unit.make(Form::call, {TokenKind::symbol, "(", where}, {op, arg});
+    if (category == Tag::Pointer) {
+        auto size = std::to_string(decodeLiteral(arg->token).size()) + "U";
+        call->args.push_back(unit.make(Form::literal, {TokenKind::number, std::move(size), where}));
+    }
+    return call;
+}
+
 E Parser::primary() {
     if (at("[")) return lambda();
     if (eat("(")) {
@@ -183,6 +212,8 @@ E Parser::primary() {
         if (open.text != "(" && open.text != "{") fail(open, "expected initializer after type");
         return unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
     }
+    if (auto suffix = literalSuffix(token); !suffix.empty())
+        return cookedLiteral(take(), std::string(suffix));
     if (token.kind == TokenKind::number || token.kind == TokenKind::character ||
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());
@@ -300,7 +331,8 @@ S Parser::assertion() {
     expect("(");
     s->expr = expr(2);
     if (eat(",")) {
-        if (peek().kind != TokenKind::string) fail(peek(), "static_assert expects a string message");
+        if (peek().kind != TokenKind::string || !literalSuffix(peek()).empty())
+            fail(peek(), "static_assert expects a string message");
         s->update = unit.make(Form::literal, take());
     }
     expect(")");

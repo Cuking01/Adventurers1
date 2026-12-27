@@ -71,6 +71,7 @@ void decode(const Token& token, auto emit) {
     if (!character && token.kind != TokenKind::string)
         throw Error(where, "expected a character or string literal");
     auto text = std::string_view(token.text);
+    text.remove_suffix(literalSuffix(token).size());
     if (text.starts_with("u8")) text.remove_prefix(2);
     else if (text.starts_with('L') || text.starts_with('u') || text.starts_with('U'))
         throw Error(where, "wide literal prefixes are not supported");
@@ -126,6 +127,23 @@ void append(std::string& text, Scalar value) {
 
 } // namespace
 
+std::string_view literalSuffix(const Token& token) {
+    std::string_view text = token.text;
+    if (token.kind == TokenKind::number) {
+        auto start = text.find('_');
+        if (start == text.npos) return {};
+        // pp-numbers can also contain separators, dots and exponent signs.
+        auto suffix = text.substr(start);
+        if (suffix.find_first_of(".+-'") != suffix.npos)
+            throw Error(token.location, "invalid user-defined literal suffix");
+        return suffix;
+    }
+    if (token.kind != TokenKind::string && token.kind != TokenKind::character) return {};
+    auto close = text.rfind(token.kind == TokenKind::string ? '"' : '\'');
+    if (close == text.npos || !text.substr(close + 1).starts_with('_')) return {};
+    return text.substr(close + 1);
+}
+
 std::vector<std::uint64_t> decodeLiteral(const Token& token) {
     std::vector<std::uint64_t> result;
     decode(token, [&](Scalar value) { result.push_back(value); });
@@ -141,9 +159,17 @@ void concatenateStrings(std::vector<Token>& tokens) {
             while (i < tokens.size() && tokens[i].kind == TokenKind::string) ++i;
         if (i != first + 1) {
             std::string spelling = "\"";
-            for (auto j = first; j < i; ++j)
+            std::string_view suffix;
+            for (auto j = first; j < i; ++j) {
+                if (auto next = literalSuffix(tokens[j]); !next.empty()) {
+                    if (!suffix.empty() && suffix != next)
+                        throw Error(tokens[j].location, "conflicting string literal suffixes");
+                    suffix = next;
+                }
                 decode(tokens[j], [&](Scalar value) { append(spelling, value); });
+            }
             spelling += '"';
+            spelling += suffix;
             tokens[first].text = std::move(spelling);
         } else if (kind == TokenKind::string || kind == TokenKind::character) {
             // Some literals (e.g. a passing static_assert message) are never

@@ -129,6 +129,7 @@ class Parser {
         Ty type = nullptr;
         std::vector<Variable> parameters;
     };
+    void registerLiteral(const Decl& decl);
     bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);
     struct Layer {
         Tag tag;
@@ -162,6 +163,7 @@ class Parser {
     E prefix();
     E allocation();
     E primary();
+    E cookedLiteral(Token value, std::string suffix);
     E nameExpression(Token name);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);

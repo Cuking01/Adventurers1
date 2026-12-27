@@ -417,6 +417,7 @@ struct Unit {
 
     std::set<std::string> names;
     std::set<std::string> namespaces;
+    std::set<std::pair<std::string, Tag>> literalOperators; // exact cooked argument categories
     std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;

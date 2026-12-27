@@ -240,6 +240,10 @@ class Lexer {
                 }
             }
         }
+        // A literal and its attached user-defined suffix are one pp-token.
+        // An identifier produced later by macro expansion stays separate.
+        if ((token.kind == TokenKind::string || token.kind == TokenKind::character) && cur.current() == '_')
+            do { t += cur.take(); } while (letter(cur.current()) || digit(cur.current()));
         return token;
     }
 };
@@ -373,7 +377,9 @@ class Condition {
             if (token.text == "!") left = {!left.bits};
             if (token.text == "~") left.bits = ~left.bits;
             if (token.text == "-") left.bits = 0 - left.bits;
-        } else if (token.kind == TokenKind::number) left = number(token);
+        } else if (!literalSuffix(token).empty())
+            throw Error(token.location, "user-defined literal in #if");
+        else if (token.kind == TokenKind::number) left = number(token);
         else if (token.kind == TokenKind::character) left = {decodeLiteral(token).front()};
         else if (token.kind == TokenKind::identifier) left = {token.text == "true"};
         else throw Error(token.location, "expected expression in #if");
@@ -463,7 +469,7 @@ Lexeme predefined(Lexeme token) {
 // #line receives a string literal (with escapes), whereas a quoted #include
 // receives a header name. Only the former changes the diagnostic spelling.
 std::string lineFilename(const Token& token) {
-    if (token.kind != TokenKind::string || !token.text.starts_with('"'))
+    if (token.kind != TokenKind::string || !token.text.starts_with('"') || !literalSuffix(token).empty())
         throw Error(token.location, "expected an ordinary string literal after #line number");
     auto text = std::string_view(token.text).substr(1, token.text.size() - 2);
     std::string name;
@@ -851,7 +857,8 @@ class Preprocessor {
         }
         std::string name;
         bool angled = false;
-        if (args.size() == 1 && args.front().kind == TokenKind::string && args.front().text.starts_with('"')) {
+        if (args.size() == 1 && args.front().kind == TokenKind::string && args.front().text.starts_with('"') &&
+            literalSuffix(args.front()).empty()) {
             name = args.front().text.substr(1, args.front().text.size() - 2);
         } else if (args.size() > 2 && args.front().text == "<" && args.back().text == ">") {
             angled = true;

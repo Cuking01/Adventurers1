@@ -8,7 +8,15 @@ namespace advcc::cpp {
 
 Token Parser::operatorName() {
     auto name = expect("operator");
-    if (startsType(0)) {
+    if (peek().kind == TokenKind::string) {
+        auto marker = take();
+        std::string suffix(literalSuffix(marker));
+        if (marker.text != "\"\"" + suffix)
+            fail(marker, "literal operator requires an empty ordinary string");
+        if (suffix.empty()) suffix = identifier().text;
+        if (!suffix.starts_with('_')) fail(marker, "literal operator suffix must begin with '_'");
+        name.text += "\"\"" + suffix;
+    } else if (startsType(0)) {
         name.text += " " + describe(conversionType());
     } else if (eat("(")) {
         expect(")");
@@ -352,7 +360,24 @@ void Parser::member(Record& owner, Access visibility) {
     expect(";");
 }
 
+void Parser::registerLiteral(const Decl& d) {
+    if (std::ranges::any_of(d.parameters, [](const Variable& var) { return var.init; }))
+        fail(d.name, "literal operators cannot have default arguments");
+    const auto count = d.parameters.size();
+    const auto first = count ? types.plain(d.parameters.front().type) : types.unit;
+    const bool text = first == types.pointer(types.qualified(types.character));
+    if (count == 1 && text) fail(d.name, "raw numeric literal operators are not supported");
+    if (!(count == 1 && (first == types.natural || first == types.real || first == types.character)) &&
+        !(count == 2 && text && types.plain(d.parameters[1].type) == types.natural))
+        fail(d.name, "invalid literal operator parameters");
+    unit.literalOperators.emplace(d.name.text, first->tag);
+}
+
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
+    if (d.name.text.contains("operator\"\"")) {
+        if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
+        registerLiteral(d);
+    }
     if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");
     if (isConst &&

@@ -1,4 +1,4 @@
-# advcc 的字符与字符串字面量
+# advcc 的字符、字符串与用户定义字面量
 
 脚本源码使用 UTF-8。**每个 Unicode 标量值占一个 64 位 VM 单元**，字符串对象末尾另有一个零单元。字符字面量必须恰好包含一个标量值。例如 '冰' 的值是 0x51B0，'😀' 的值是 0x1F600，两者都只占一个单元。
 
@@ -34,3 +34,51 @@ int main() {
 4. decodeLiteral 返回字符或字符串的内容单元。前端在构造字符串对象时补一个末尾零，初始化更长的 char 数组时继续补零。
 
 接口声明位于 compiler/include/advcc/source.hpp，解码实现位于 compiler/src/literals.cpp，回归用例位于 compiler/tests/source_test.cpp。
+
+## 用户定义字面量
+
+自定义后缀须以下划线开头。先在全局或命名空间作用域声明对应的字面量运算符，再通过普通名字查找、using 声明或 using namespace 使用。下面的脚本把秒换算为逻辑帧，字符数以解码后的单元计。
+
+~~~cpp
+#include <cstddef>
+
+namespace units {
+constexpr int operator""_sec(unsigned long long seconds) {
+    return int(seconds * 40);
+}
+
+constexpr std::size_t operator""_len(const char*, std::size_t n) {
+    return n;
+}
+}
+
+using units::operator""_sec;
+using units::operator""_len;
+
+static_assert(2_sec == 80);
+static_assert("冰\0" "😀"_len == 3);
+
+int main() {
+    return 3_sec + int(R"(a\n)"_len);
+}
+~~~
+
+| 表达式 | 运算符形参 | 传入的值 |
+|---|---|---|
+| 0xff_id、1'000_id | unsigned long long | 解析后的 64 位无符号数 |
+| .5_sec、0x1.8p+1_sec | double | 解析后的 binary64 浮点数 |
+| '冰'_code | char | 一个 Unicode 标量值 |
+| "abc"_len、R"(a\n)"_len | const char* 和 std::size_t | 字符串首地址和内容单元数。长度包含显式写入的零，排除隐式末尾零 |
+
+同一后缀可以按上表重载。编译器先检查是否有当前字面量类别的签名，再将表达式转换为普通调用。因此仅有整数版本的 _sec 不能接收 1.0_sec。负号在调用之后作用于返回值。运算符可以返回对象，也可以在运行时产生副作用。常量求值沿用普通 constexpr 函数的能力和限制。
+
+脚本只有一种无符号整数类型和一种浮点类型。标准 C++ 的浮点字面量运算符要求 long double。跨编译器测试可用 `__ADVCC__` 分支分别声明 double 和 long double，并选择两端都能精确表示的输入。宿主的 char 数组长度按字节计算，含非 ASCII 字符时不能直接套用脚本的长度预期。
+
+### 词法边界与限制
+
+- 运算符名可写为 `operator""_sec` 或 `operator "" _sec`。使用时后缀须紧贴字面量，与前面的内容组成单个预处理记号。后缀自身不会再被当作宏展开。宏可用 ## 拼出这个记号。
+- 多个相邻字符串先连接，再调用一次运算符。有后缀的片段必须使用同一后缀。例如 `"a"_len "bc"` 等价于 `"abc"_len`。
+- 数字保留预处理记号的最长匹配规则。后缀末尾的 e、E、p、P 遇到紧邻的正负号会被读成同一记号，因此应写 `3_hp + 2`。要访问数字运算符返回的对象成员，可写 `(2_sec).ticks`。
+- 不支持将内建数值后缀与自定义后缀叠加、接收原始数字拼写的单指针重载、字面量运算符模板、成员运算符或默认实参。#if 中不调用字面量运算符。
+
+预处理后的原始记号保留后缀。literalSuffix 返回借用记号文本的视图，decodeLiteral 只解码内容。端到端用例位于 compiler/tests/corpus/user_literals。

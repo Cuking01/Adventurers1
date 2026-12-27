@@ -47,7 +47,8 @@ const Attributes* Parser::attributes(bool statement) {
                 if (reason) fail(name, "duplicate attribute '" + name.text + "'");
                 reason.emplace();
                 if (eat("(")) {
-                    if (peek().kind != TokenKind::string) fail(peek(), "expected attribute message string");
+                    if (peek().kind != TokenKind::string || !literalSuffix(peek()).empty())
+                        fail(peek(), "expected attribute message string");
                     *reason = take().text;
                     expect(")");
                 }

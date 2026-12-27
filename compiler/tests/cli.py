@@ -132,6 +132,24 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
+    literals = Path(__file__).resolve().parent / "corpus" / "user_literals" / "signatures.cpp"
+    for cases, expected in (
+        ((1, 2, 3), "invalid literal operator parameters"),
+        ((4,), "raw numeric literal operators"),
+        ((5,), "literal operator templates"),
+        ((6,), "namespace-scope functions"),
+        ((7,), "default arguments"),
+        ((8,), "must begin with"),
+        ((9, 10, 11, 12, 15), "no matching literal operator"),
+        ((13,), "cannot combine built-in"),
+        ((14,), "conflicting string literal suffixes"),
+        ((16,), "static_assert expects"),
+        ((17,), "empty ordinary string"),
+        ((18,), "literal operator must be a function"),
+        ((19,), "attribute message string"),
+    ):
+        for case in cases:
+            run("--check", f"-DREJECT_CASE={case}", literals, fails=True, contains=expected)
     bit_types = Path(__file__).resolve().parent / "corpus" / "bit" / "types.cpp"
     for case in range(1, 11):
         run("--check", f"-DREJECT_CASE={case}", bit_types, fails=True,

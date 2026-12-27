@@ -343,6 +343,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             take();
         }
         if (at("operator")) {
+            if (peek(1).kind == TokenKind::string) fail(peek(), "literal operator templates are not supported");
             decl.name = operatorName();
         } else {
             if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)

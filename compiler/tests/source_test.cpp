@@ -151,6 +151,45 @@ U8("😀") SPELL("中") "";
     }
 }
 
+void literalSuffixes() {
+    auto words = preprocess({"units", R"cpp(#define _tag unused
+#define JOIN(a, b) a ## b
+#define SPELL(a) #a
+#define TEXT "ab"
+operator""_tag 0x1.fp-2_tag 'x'_tag u8"😀"_tag JOIN(R"(\n)", _tag)
+SPELL("ab"_tag) TEXT _tag "a"/**/_tag "b"\
+_tag
+)cpp"});
+    CHECK(
+        spells(words) ==
+        R"cpp(operator ""_tag 0x1.fp-2_tag 'x'_tag u8"😀"_tag R"(\n)"_tag "\"ab\"_tag" "ab" unused "a" unused "b"_tag)cpp");
+    for (auto i : {1, 2, 3, 4, 5, 11})
+        CHECK(literalSuffix(words[i]) == "_tag");
+    CHECK(literalSuffix(words[6]).empty() && literalSuffix(words[8]).empty());
+    CHECK(decodeLiteral(words[3]) == Cells({'x'}));
+    CHECK(decodeLiteral(words[4]) == Cells({0x1f600}));
+    CHECK(decodeLiteral(words[5]) == Cells({'\\', 'n'}));
+
+    auto joined = preprocess({"units", R"cpp("a"_tag "b" R"(\n)"_tag; "c" "d"_tag)cpp"});
+    concatenateStrings(joined);
+    CHECK(spells(joined) == R"cpp("ab\\n"_tag ; "cd"_tag)cpp");
+    CHECK(literalSuffix(joined[0]) == "_tag" && joined[0].location.column == 1);
+    CHECK(decodeLiteral(joined[0]) == Cells({'a', 'b', '\\', 'n'}));
+    auto conflict = preprocess({"units", "\"a\"_one\n#line 7 \"other\"\n  \"b\"_two"});
+    try {
+        concatenateStrings(conflict);
+        throw std::runtime_error("accepted conflicting string literal suffixes");
+    } catch (const Error& e) {
+        CHECK(std::string_view(e.what()).contains("conflicting string literal suffixes"));
+        CHECK(e.location.file == "other" && e.location.line == 7 && e.location.column == 3);
+    }
+    fails("#if 'x'_flag\n#endif", "user-defined literal");
+    fails("#if 1_flag\n#endif", "user-defined literal");
+    fails("#line 2 \"file\"_tag", "ordinary string literal");
+    fails("#include \"file\"_tag", "header name");
+    fails("#if __has_include(\"file\"_tag)\n#endif", "header name");
+}
+
 void macros() {
     CHECK(run(R"cpp(
 #define M 3
@@ -514,6 +553,7 @@ int main() {
     lex();
     literals();
     adjacentStrings();
+    literalSuffixes();
     macros();
     rescanning();
     conditionalBranches();

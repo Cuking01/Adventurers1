@@ -458,6 +458,8 @@ Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
     }
     if (!parts.empty() && parts.front().tag == Tag::Function)
         d.parameters = std::move(parts.front().parameters);
+    if (base->tag != Tag::Function && d.name.text.contains("operator\"\""))
+        fail(d.name, "literal operator must be a function");
     d.type = base;
     return d;
 }

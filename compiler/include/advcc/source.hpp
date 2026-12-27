@@ -56,6 +56,10 @@ struct SourceLimits {
 std::vector<Token> preprocess(Source source, Include include = {}, SourceLimits limits = {},
                               std::string preamble = {});
 
+// The underscore-prefixed user-defined suffix, if any, borrows token.text.
+// The spelling (including the suffix) stays intact throughout preprocessing.
+std::string_view literalSuffix(const Token& token);
+
 // One cell per Unicode scalar value. Characters produce exactly one cell.
 // Strings omit their implicit trailing zero so callers can size the object.
 std::vector<std::uint64_t> decodeLiteral(const Token& token);
