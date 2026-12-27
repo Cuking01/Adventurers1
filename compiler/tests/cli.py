@@ -293,6 +293,25 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
         output(expected, *flags, f"-O{level}", callbacks, "-o", image)
         output(expected, *flags, image)
 
+    lineup = Path(__file__).resolve().parents[1] / "examples/lineup/lineup.advlink"
+    # Independent oracle: sort slots by team priority, then choose the
+    # first caster, the first attacker or wait. No compaction on holes.
+    def decisions(mask: int) -> str:
+        available = [slot for slot in (1, 4, 2, 0, 3) if mask & (1 << slot)]
+        result = []
+        for turn in range(1, 9):
+            ready = {slot: (slot + turn) % 4 for slot in available}
+            casts = [10 * (slot + 1) + 2 for slot, phase in ready.items() if phase == 0]
+            attacks = [10 * (slot + 1) + 1 for slot, phase in ready.items() if phase >= 2]
+            result.append(str((casts or attacks or [0])[0]))
+        return "\n".join(result) + "\n"
+
+    for level in range(3):
+        image = root / f"lineup-{level}.advm"
+        output(decisions(31), "--run", "--arg", 31, "--repeat", 8, f"-O{level}", lineup, "-o", image)
+        for mask in range(32):
+            output(decisions(mask), "--run", "--arg", mask, "--repeat", 8, image)
+
     team = root / "团队 链接"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/team", team)
     plan = team / "team.advlink"

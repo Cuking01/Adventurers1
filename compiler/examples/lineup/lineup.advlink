@@ -1,0 +1,14 @@
+# Changing a single module path can replace just one slot's policy.
+module team arbiter.cpp decide
+module a policy.cpp propose
+module b policy.cpp propose
+module c policy.cpp propose
+module d policy.cpp propose
+module e policy.cpp propose
+
+bind team.first a.propose
+bind team.second b.propose
+bind team.third c.propose
+bind team.fourth d.propose
+bind team.fifth e.propose
+entry team.decide

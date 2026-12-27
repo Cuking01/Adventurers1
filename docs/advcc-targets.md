@@ -41,7 +41,7 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 
 ## 验证范围
 
-每套编译器分别以 -O0、-O1、-O2 编译六组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。每个实例传入参数 5，连续调用三次 decide，保留各次调用之间的状态。
+每套编译器分别以 -O0、-O1、-O2 编译七组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。每个实例传入参数 5，连续调用三次 decide，保留各次调用之间的状态。
 
 | 用例 | 主要覆盖范围 | 三次返回值 |
 | --- | --- | --- |
@@ -49,18 +49,19 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 | library | array、span、模板成员、类型判断、Lambda、固定池的普通和数组分配，每次决策后检查空闲容量 | 9、17、25 |
 | templates | 模板构造、下标序列、折叠表达式、显式模板 Lambda、optional 和 expected 的错误分支 | 4、1、-1 |
 | rotation | 常量求值中的 Lambda、类模板实参推导、可变参数基类、函数引用、tuple 解构、稳定排序及查找 | 2181、4122、3183 |
+| lineup | 五个策略实例、常量回调表、空槽位、按紧急程度和优先级仲裁 | 31、32、11 |
 | team | 重复链接同一策略两次，由团队入口仲裁 | 10802、10904、21106 |
 | callbacks | 模板回调表、非虚多继承的成员函数指针、同一模块的两套内部状态 | 100812、141016、181220 |
 
 compiler/tests/targets/callbacks/callbacks.advlink 分别导入两个实例的常量表，检查字符串地址、整数数组切片和尾后地址。两张表各自持有回调，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
 
-check 由测试脚本生成，team 使用 compiler/examples/team/team.advlink，其余源文件在 compiler/tests/targets 下。
+check 由测试脚本生成，team 和 lineup 分别使用 compiler/examples/team/team.advlink 与 compiler/examples/lineup/lineup.advlink，其余源文件在 compiler/tests/targets 下。
 
 compiler/tests/targets/rotation.cpp 在打断蓄力和优先攻击低生命目标两种策略之间轮换。第一次决策时 2 号和 3 号目标评分相同，稳定排序保留 2 号领先。接下来两次都跳过已选中的 2 号，依次选择 4 号与 3 号。返回值为 `槽位编号 × 1000 + 评分 × 10 + 决策次数`。第三次回到打断策略，可以检出决策间误清空冷却记录的问题。
 
 主机编译器重新加载自己的映像。每个对照构建还要执行主机生成的映像，主机也执行对照构建生成的映像。对同一用例、同一优化档逐字节比较 ADVM，并打印 SHA256 便于核对日志。不同优化档只对照约定的输出。
 
-这里的映像一致性检查只覆盖上述六组用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
+这里的映像一致性检查只覆盖上述七组用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
 
 ## 比较两份本地编译器
 

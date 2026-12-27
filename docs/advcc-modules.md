@@ -68,3 +68,16 @@ compiler/tests/object_test.cpp 同时核对重复实例、私有静态变量、�
 compiler/tests/object_test.cpp 的 adjustedMethods 检查同一模块实例化两份时的正负偏移。compiler/tests/corpus/method_pointers/preload.cpp 检查较早的动态初始化能否看到后面声明的静态成员函数指针表。
 
 compiler/tests/object_test.cpp 的 mixedRelocations 在同一记录中保存形似成员指针的普通整数、导入数组内部及尾后地址、带接收对象偏移的成员函数指针和普通导入函数指针。两份英雄对象分别绑定同一提供方或不同提供方。对 constexpr、constinit、const 及普通可变表各用三档优化，重载映像后连续执行 128 次，验证写入是否只影响绑定的实例和普通整数是否保持原值。
+
+## 五个策略实例
+
+compiler/examples/lineup/lineup.advlink 演示一个团队入口复用五份独立状态。它会编译一次 policy.cpp，再把五个实例的 propose 分别绑定到一张回调表。替换清单中的某个源文件就能换掉一个位置的策略，保留相同的提案接口即可。
+
+```sh
+build/advcc/advcc -O2 --arg 31 --repeat 4 --run -o build/advcc/lineup.advm compiler/examples/lineup/lineup.advlink
+build/advcc/advcc --arg 17 --repeat 4 --run build/advcc/lineup.advm
+```
+
+输入的低五位表示哪些槽位有人。31 表示满员，17 只保留第一个和第五个位置。团队入口走访全部在场英雄，先比较提案紧急程度，再比较队伍预设的优先级，相同时保留较早的槽位。输出的十位是从 1 开始的槽位，个位 1 表示普攻，2 表示施法，0 单独表示全队等待。两次启动各自从初始状态开始，依次得到 `42 32 22 52` 和 `0 51 51 52`。
+
+策略中的四步循环仅用于模拟提案和校验状态隔离。仲裁和表现编码都由脚本决定，VM 没有内置英雄或编队概念。compiler/tests/cli.py 用三档优化验证所有 32 种占位组合和映像重载。
