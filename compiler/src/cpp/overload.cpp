@@ -481,9 +481,7 @@ E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
     // During parsing the forward declaration and definition may not have
     // been merged yet.
     for (auto& decl : unit.functions)
-        if (decl.type == fn.type && decl.name.text == fn.name.text && decl.refQualifier == fn.refQualifier &&
-            decl.parameters[index].init)
-            return decl.parameters[index].init;
+        if (decl.sameDeclaration(fn) && decl.parameters[index].init) return decl.parameters[index].init;
     return nullptr;
 }
 
@@ -499,8 +497,10 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
                           std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
-        if (!receiver.type && fn->refQualifier != RefQualifier::none) continue;
-        const std::size_t skip = receiver.type && fn->method();
+        // The hidden this pointer is never a source argument. For a
+        // qualified call without an object, rank the explicit arguments
+        // first; a selected instance method then needs a receiver.
+        const std::size_t skip = fn->method();
         if (fn->parameters.size() < args.size() + skip) continue;
         bool complete = true;
         for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
@@ -520,10 +520,7 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
             candidate.ranks.push_back(*step);
         }
         if (candidate.ranks.size() != args.size()) continue;
-        auto prior = std::ranges::find_if(viable, [&](auto& c) {
-            return c.fn->name.text == fn->name.text && c.fn->type == fn->type &&
-                   c.fn->refQualifier == fn->refQualifier;
-        });
+        auto prior = std::ranges::find_if(viable, [&](auto& c) { return c.fn->sameDeclaration(*fn); });
         if (prior == viable.end())
             viable.push_back(std::move(candidate));
         else if (fn->body)
@@ -536,6 +533,8 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
     for (auto& candidate : viable)
         if (&candidate != best && !better(unit, *best, candidate))
             rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
+    if (best->fn->method() && !receiver.type)
+        rejectOperand(substituting, name, "non-static member function requires an object");
     return *best->fn;
 }
 

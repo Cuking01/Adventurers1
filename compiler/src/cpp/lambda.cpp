@@ -608,9 +608,7 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
         auto key = at;
         key.text = rec.type->name + "::operator()";
         auto choices = explicitArgs ? specialize(key, args, *explicitArgs, true) : specialize(key, args);
-        auto shapes = args;
-        if (!rec.fields.empty()) shapes.insert(shapes.begin(), {t.pointer(rec.type), none});
-        return select(at, shapes, choices);
+        return select(at, args, choices, {rec.type, none, true});
     }
     if (explicitArgs) fail(at, "expected a template lambda");
     if (args.size() != lambda.parameters.size()) fail(at, "wrong number of lambda arguments");

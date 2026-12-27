@@ -2145,9 +2145,7 @@ std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) 
         for (auto& fn : unit.functions) {
             auto path = names.find(fn.name.text);
             if (path == names.end() || (path->second && !path->second->contains(fn))) continue;
-            auto prior = std::ranges::find_if(group, [&](auto f) {
-                return f->name.text == fn.name.text && f->type == fn.type && f->method() == fn.method();
-            });
+            auto prior = std::ranges::find_if(group, [&](auto f) { return f->sameDeclaration(fn); });
             if (prior == group.end())
                 group.push_back(&fn);
             else if (fn.body)
@@ -2426,9 +2424,8 @@ std::vector<Function*> Evaluator::freeFunctions(const Token& name, const std::ve
     if (!source || !source->templateId()) {
         for (auto& fn : unit.functions) {
             auto path = names.find(fn.name.text);
-            if (fn.method() || path == names.end() || (path->second && !path->second->contains(fn))) continue;
-            auto prior = std::ranges::find_if(
-                candidates, [&](auto f) { return f->name.text == fn.name.text && f->type == fn.type; });
+            if (path == names.end() || (path->second && !path->second->contains(fn))) continue;
+            auto prior = std::ranges::find_if(candidates, [&](auto f) { return f->sameDeclaration(fn); });
             if (prior == candidates.end())
                 candidates.push_back(&fn);
             else if (fn.body)

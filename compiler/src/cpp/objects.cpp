@@ -18,9 +18,7 @@ bool Unit::accessible(Ty owner, Access access, const Function* active, Ty contex
     // has the rights of its enclosing class, never the other way round.
     for (; active; active = active->owner ? record(active->owner).lexicalFunction : nullptr) {
         for (auto fn : target.friendFunctions)
-            if (fn == active || (fn->name.text == active->name.text && fn->type == active->type &&
-                                 fn->refQualifier == active->refQualifier))
-                return true;
+            if (fn == active || fn->sameDeclaration(*active)) return true;
         for (Ty type = active->owner; type; type = record(type).enclosing) {
             if (type == target.type ||
                 std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
@@ -119,7 +117,7 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         if (assignment)
             method({rec.type, dest, true}, fn->name, {from});
         else
-            direct(fn->name, {{t.pointer(rec.type), dest}, from});
+            direct(fn->name, {from}, {rec.type, dest, true});
         return;
     }
     if (declaredMove) fail(at, "use of implicitly deleted copy operation");
@@ -213,7 +211,7 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
     if (choices.empty()) fail(at, "explicit constructor in copy initialization");
     auto dest = destination == none ? temporary(rec.type, at) : destination;
     std::vector<Value> args{{t.pointer(rec.type), dest}, from};
-    auto ctor = select(name, args, choices);
+    auto ctor = select(name, std::span(args).subspan(1), choices, {rec.type, dest, true});
     invokeSelected(ctor, name, std::move(args), {}, false);
     Value result{rec.type, dest};
     if (destination == none) schedule(result, at);

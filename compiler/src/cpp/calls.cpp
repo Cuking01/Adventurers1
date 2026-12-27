@@ -31,16 +31,21 @@ void Translation::declare(Function& f) {
     auto& group = functions[f.name.text];
     Callable* symbol = nullptr;
     for (auto& c : group) {
-        if (c.syntax->refQualifier != f.refQualifier) {
+        bool mixed = c.syntax->method() != f.method();
+        if (mixed || c.syntax->refQualifier != f.refQualifier) {
             // A ref-qualified declaration cannot coexist with an unqualified
             // member of the same explicit parameter list, even across cv.
-            if (c.syntax->refQualifier == RefQualifier::none || f.refQualifier == RefQualifier::none) {
+            // A static and an instance overload need distinct lists too.
+            if (mixed || c.syntax->refQualifier == RefQualifier::none ||
+                f.refQualifier == RefQualifier::none) {
                 auto params = [](const Function& fn) {
                     return std::span(fn.type->parameters).subspan(fn.method());
                 };
                 auto same = [&](Ty a, Ty b) { return unit.types.plain(a) == unit.types.plain(b); };
-                if (std::ranges::equal(params(*c.syntax), params(f), same))
+                if (std::ranges::equal(params(*c.syntax), params(f), same)) {
+                    if (mixed) fail(f.name, "static and non-static members require different parameters");
                     fail(f.name, "cannot mix ref-qualified and unqualified member overloads");
+                }
             }
             continue;
         }
@@ -317,6 +322,8 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
 Value Generator::callSet(const Token& name, const std::vector<Callable>& choices,
                          std::span<const E> expressions, Value receiver, Value destination, CallMode mode,
                          E delayedReceiver) {
+    if (!receiver.type && choices.size() == 1 && choices.front().syntax->method())
+        fail(name, "non-static member function requires an object");
     // Keep the category of the original object separate from the hidden
     // pointer. Static overloads in the same set need no pointer at all.
     auto implicit = [&](Callable fn) -> std::size_t { return receiver.type && fn.syntax->method(); };
@@ -347,9 +354,10 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
     return call(select(name, shapes, choices, receiver));
 }
 
-Value Generator::direct(Token name, std::vector<Value> args, Value destination, bool dispatch) {
-    auto target = select(name, args, tx.functions.at(name.text));
-    return invokeSelected(target, name, std::move(args), destination, dispatch);
+Value Generator::direct(Token name, std::vector<Value> args, Value receiver) {
+    auto target = select(name, args, tx.functions.at(name.text), receiver);
+    if (target.syntax->method()) args.insert(args.begin(), {t.pointer(receiver.type), receiver.id});
+    return invokeSelected(target, name, std::move(args), {}, false);
 }
 
 Value Generator::invokeSelected(Callable target, const Token& name, std::vector<Value> args,

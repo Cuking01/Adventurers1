@@ -349,6 +349,23 @@ void constantConversions() {
 }
 
 void constantInheritance() {
+    reject("struct A{static int f(const A* p,int n=4){return n;}int f(int n)const{return n+1;}};"
+           "int main(){return A{}.f();}",
+           "no matching call");
+    reject("struct A{static int f(int);int f(const int) const;}; int main(){}",
+           "static and non-static members require different parameters");
+    reject("struct A{int f();static int f();}; int main(){}",
+           "static and non-static members require different parameters");
+    reject("struct A{int f(){return 1;}};int main(){A a{};return A::f(&a);}",
+           "non-static member function requires an object");
+    reject("struct A{int f(int){return 1;}static int f(double){return 2;}};int main(){return A::f(3);}",
+           "non-static member function requires an object");
+    reject("struct A{constexpr int f(int)const{return 1;}static constexpr int f(double){return 2;}};"
+           "constexpr int n=A::f(3);int main(){return n;}",
+           "non-static member function requires an object");
+    reject("struct A{int f(){return 1;}static int f(A* x=nullptr){return 2;}};"
+           "int main(){return A::f();}",
+           "ambiguous call");
     reject("struct R{static int f(int);int f(double);};int main(){auto p=R{}.f;}",
            "ambiguous function address");
     reject("struct R{static int f(int);int f(double);};int main(){auto p=&R::f;}",

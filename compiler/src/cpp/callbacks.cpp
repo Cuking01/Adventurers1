@@ -155,9 +155,7 @@ Index Unit::functionSymbol(Function& fn) {
     if (fn.body) {
         for (Index i = 0; i < functionSymbols.size(); ++i) {
             const auto& other = *functionSymbols[i];
-            if (other.body || other.name.text != fn.name.text || other.type != fn.type ||
-                other.refQualifier != fn.refQualifier)
-                continue;
+            if (other.body || !other.sameDeclaration(fn)) continue;
             functionSymbols[i] = &fn;
             return functionNumbers[&fn] = i + 1;
         }
@@ -172,9 +170,7 @@ Function& Unit::symbolicFunction(Word value, const Token& at) {
     auto& fn = *functionSymbols[number - 1];
     if (!fn.body)
         for (auto& item : functions)
-            if (item.body && item.name.text == fn.name.text && item.type == fn.type &&
-                item.refQualifier == fn.refQualifier)
-                return item;
+            if (item.body && item.sameDeclaration(fn)) return item;
     return fn;
 }
 
@@ -185,9 +181,7 @@ Callable Translation::callableFor(Function& fn) {
     if (entry == group.end()) {
         // A constexpr table can be declared between a forward declaration
         // and its definition. The IR overload set retains just the latter.
-        entry = std::ranges::find_if(group, [&](auto& c) {
-            return c.syntax->type == fn.type && c.syntax->refQualifier == fn.refQualifier;
-        });
+        entry = std::ranges::find_if(group, [&](auto& c) { return c.syntax->sameDeclaration(fn); });
     }
     if (entry == group.end()) fail(fn.name, "missing function declaration");
     return require(*entry);

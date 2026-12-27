@@ -322,6 +322,12 @@ struct Function {
     // both forms still receive an ordinary pointer to the object.
     RefQualifier refQualifier = RefQualifier::none;
     bool method() const { return owner && !flags.internal; }
+    // A::f() and static A::f(A*) can have identical lowered parameter
+    // types. Their implicit object requirements still distinguish them.
+    bool sameDeclaration(const Function& other) const {
+        return name.text == other.name.text && type == other.type && method() == other.method() &&
+               refQualifier == other.refQualifier;
+    }
 };
 
 struct Capture {
