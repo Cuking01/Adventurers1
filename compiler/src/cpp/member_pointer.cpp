@@ -2,6 +2,8 @@
 #include "overload.hpp"
 #include "parser.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 // Look for the nested-name-specifier that ends in ::*. A qualified
 // declarator such as int C::f() still belongs to the ordinary name parser.
@@ -29,7 +31,7 @@ bool Parser::memberPointerStart(std::size_t i) const {
 
 // &Derived::inherited has the declaring class's member pointer type.
 // The object's base offset is added only on application or conversion.
-std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty context) {
+std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty context, bool substituting) {
     if (e->form != Form::name || e->parenthesized) return {};
     auto& at = e->token;
     auto split = at.text.rfind("::");
@@ -38,39 +40,21 @@ std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty conte
     if (recordIt == records.end()) return {};
     auto name = at.text.substr(split + 2);
     auto owner = recordIt->second.type;
-    Ty declaring{};
-    const Field* field{};
-    auto visit = [&](auto&& recurse, Ty type) -> void {
-        auto& cls = record(type);
-        auto full = type->name + "::" + name;
-        if (staticMembers.contains(full)) return;
-        for (auto fn : cls.methods) {
-            if (fn->name.text != full) continue;
-            if (fn->method()) fail(at, "member function address in constant expression");
-            return;
-        }
-        for (auto& f : cls.fields) {
-            if (f.var.name.text != name) continue;
-            if (field) fail(at, "ambiguous data member");
-            declaring = type;
-            field = &f;
-            return;
-        }
-        for (auto& base : cls.bases)
-            recurse(recurse, base.type);
-    };
-    visit(visit, owner);
-    if (!field) return {};
-    if (!record(declaring).size) fail(at, "member address requires completed class layout");
+    auto path = memberPath(owner, name, false, active, context);
+    if (!path) return {};
+    if (path->offset == none) rejectOperand(substituting, at, "ambiguous data member");
+    auto declaring = path->type;
+    auto& cls = record(declaring);
+    if (staticMembers.contains(declaring->name + "::" + name)) return {};
+    const auto field = std::ranges::find_if(cls.fields, [&](auto& f) { return f.var.name.text == name; });
+    if (field == cls.fields.end()) return {};
+    if (!cls.size) rejectOperand(substituting, at, "member address requires completed class layout");
     const auto& var = field->var;
-    if (var.type->reference()) fail(at, "pointer to a reference member");
+    if (var.type->reference()) rejectOperand(substituting, at, "pointer to a reference member");
     if (!accessible(declaring, var.flags.access, active, context))
-        fail(at, "inaccessible member '" + name + "'");
-    if (declaring != owner) {
-        auto path = base(owner, declaring);
-        if (!path || path->offset == none) fail(at, "ambiguous base class");
-        if (!accessibleBase(owner, *path, active, context)) fail(at, "inaccessible base class");
-    }
+        rejectOperand(substituting, at, "inaccessible member '" + name + "'");
+    if (!accessibleBase(owner, *path, active, context))
+        rejectOperand(substituting, at, "inaccessible base class");
     deprecated(at, var.flags.attributes);
     return Literal{types.memberPointer(declaring, var.type), Word(field->offset) + memberBias};
 }

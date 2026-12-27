@@ -205,3 +205,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，固定基准增至 14 个脚本。五次确定目标的虚调用在 O2 的平均预算为 20，带双向对象调整的两次成员指针调用为 4，模板闭包与直接评分均为 83.23。三轮测量预算一致。33 项 CTest 和 1160 个三档程序通过。见 docs/advcc-bench.md。
 - 2026-12-28，非空 constexpr 和 constinit 静态列表可以持久保存底层数组，两份模块的地址和回调分别重定位。33 项 CTest、1164 个三档程序和 94 个双编译器专项程序通过。见 docs/advcc-list-deduction.md。
 - 2026-12-28，新增 compiler/examples/lineup/lineup.advlink，复用一个单英雄策略源码五次，通过普通回调表收集提案、按紧急程度和队伍优先级仲裁。33 项 CTest、1164 个三档程序通过，CLI 覆盖全部 32 种占位组合与重载。见 docs/advcc-modules.md。
+- 2026-12-28，依赖类型的字段、静态成员和方法地址探测按可见性、继承路径、重载和删除规则替换失败，类外定义的友元保留访问权。33 项 CTest、1169 个三档程序和 96 组 GCC、Clang 地址探测通过。见 docs/advcc-sfinae.md。

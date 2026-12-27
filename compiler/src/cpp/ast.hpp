@@ -425,6 +425,8 @@ struct TemplateParameter;
 using TemplateHead = std::shared_ptr<const std::vector<TemplateParameter>>;
 struct Names {
     Ty owner{};
+    // A free friend has no enclosing class at its out-of-line definition.
+    const Function* function{};
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, std::string> imports;
     std::vector<std::string> usingSpaces;
@@ -623,7 +625,8 @@ struct Unit {
     std::optional<Base> base(Ty derived, Ty target);
     std::optional<Base> base(Ty derived, Ty target) const;
     Ty memberClass(Ty member) const { return records.at(member->name).type; }
-    std::optional<Literal> memberAddress(E name, const Function* active, Ty context);
+    std::optional<Literal> memberAddress(E name, const Function* active, Ty context,
+                                         bool substituting = false);
     Ty commonMember(Ty a, Ty b, const Token& at);
     Word memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, const Function* active,
                           Ty context);

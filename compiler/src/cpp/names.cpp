@@ -217,7 +217,22 @@ std::string Parser::resolveName(const std::string& name, LookupSet* functions, b
                 }
                 return found;
             };
-            if (auto base = declaring(declaring, type)) type = base;
+            auto base = declaring(declaring, type);
+            // A qualified static name can be rewritten to its owner only
+            // after checking the original path. Otherwise &Derived::name
+            // could bypass a private base or a conflicting sibling field.
+            bool staticData = base && unit.staticMembers.contains(base->name + suffix);
+            if (end == std::string::npos && (!base || staticData)) {
+                auto key = suffix.substr(2);
+                auto active = enclosingFunction();
+                auto path = unit.memberPath(type, key, !staticData, active, enclosingClass());
+                if (path && path->offset != none && unit.staticMember(path->type, key, !staticData) &&
+                    unit.accessibleBase(type, *path, active, enclosingClass()))
+                    base = path->type;
+                else
+                    base = nullptr;
+            }
+            if (base) type = base;
         }
         result.replace(0, split, type->name);
         split = type->name.size();
@@ -325,6 +340,12 @@ Ty Parser::enclosingClass() const {
     return nullptr;
 }
 
+const Function* Parser::enclosingFunction() const {
+    for (auto i = names.rbegin(); i != names.rend(); ++i)
+        if (i->function) return i->function;
+    return nullptr;
+}
+
 // Inside a class template, Box denotes this specialization while Box<U>
 // names the primary template even when Box lives inside a namespace.
 std::string Parser::templateName(const std::string& name) const {
@@ -372,7 +393,7 @@ Ty Parser::declaredType(E e) {
     }
     if (auto it = unit.staticMembers.find(name);
         it != unit.staticMembers.end() &&
-        !unit.accessible(it->second.owner, it->second.access, nullptr, enclosingClass()))
+        !unit.accessible(it->second.owner, it->second.access, enclosingFunction(), enclosingClass()))
         rejectOperand(substituting, e->token, "inaccessible static data member");
     if (auto pos = name.rfind("::"); pos != std::string::npos) {
         auto it = unit.records.find(name.substr(0, pos));
@@ -380,7 +401,7 @@ Ty Parser::declaredType(E e) {
             auto& rec = unit.record(it->second.type);
             for (auto& field : rec.fields) {
                 if (field.var.name.text != name.substr(pos + 2)) continue;
-                if (!unit.accessible(rec.type, field.var.flags.access, nullptr, enclosingClass()))
+                if (!unit.accessible(rec.type, field.var.flags.access, enclosingFunction(), enclosingClass()))
                     rejectOperand(substituting, e->token, "inaccessible data member");
                 return knownType(field.var.type);
             }

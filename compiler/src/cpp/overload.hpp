@@ -67,7 +67,8 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
                        bool substituting = false);
 void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at, bool substituting = false);
 std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
-                                           Ty context, const std::function<Ty(Function&)>& deduce);
+                                           Ty context, const std::function<Ty(Function&)>& deduce,
+                                           bool substituting = false);
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
                             const std::vector<TemplateArgument>* explicitArgs,

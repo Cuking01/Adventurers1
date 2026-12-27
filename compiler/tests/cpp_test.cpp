@@ -370,6 +370,16 @@ void constantInheritance() {
            "ambiguous function address");
     reject("struct R{static int f(int);int f(double);};int main(){auto p=&R::f;}",
            "ambiguous member function address");
+    // A substitution can discard an invalid address, but not an error in
+    // the body instantiated to deduce the addressed function's result.
+    reject(R"cpp(
+        template<class T> struct Probe { static auto read() { return T::missing; } };
+        template<class T> auto score(int) -> decltype(&T::read, 0) { return 2; }
+        template<class T> int score(double) { return 1; }
+        struct Empty {};
+        int main() { return score<Probe<Empty>>(0); }
+    )cpp",
+           "expected an object");
     reject("struct R{static constexpr int f(int x){return x;}int f(double);};"
            "constexpr auto fn=R{}.f;int main(){}",
            "ambiguous function address");

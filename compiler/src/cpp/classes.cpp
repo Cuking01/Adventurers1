@@ -557,6 +557,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         return false;
     }
     Scope parameters(*this);
+    names.back().function = &fn;
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& p : fn.parameters)
         p.local = declareLocal(p.name, p.type);

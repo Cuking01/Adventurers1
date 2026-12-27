@@ -142,10 +142,11 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
             rejectOperand(substituting, at, "ambiguous function address");
     auto& fn = *match->fn;
     unit.deprecated(at, fn.flags.attributes);
-    if (fn.flags.deleted) fail(at, "address of deleted function");
-    if (fn.flags.immediate) fail(at, "cannot take the address of an immediate function");
+    if (fn.flags.deleted) rejectOperand(substituting, at, "address of deleted function");
+    if (fn.flags.immediate)
+        rejectOperand(substituting, at, "cannot take the address of an immediate function");
     if (fn.owner && !unit.accessible(fn.owner, fn.flags.access, active, context))
-        fail(at, "inaccessible static function");
+        rejectOperand(substituting, at, "inaccessible static function");
     return {unit.types.pointer(match->signature), unit.functionSymbol(fn)};
 }
 

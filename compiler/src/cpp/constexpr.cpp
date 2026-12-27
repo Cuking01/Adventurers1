@@ -329,6 +329,19 @@ class Evaluator {
     [[noreturn]] void mismatch(const Token& at, std::string message) const {
         rejectOperand(substituting, at, std::move(message));
     }
+    struct DefinitionScope {
+        bool& flag;
+        bool old = std::exchange(flag, false);
+        ~DefinitionScope() { flag = old; }
+    };
+    Ty addressResult(Function& fn) {
+        // A trailing return type uses only the signature. An auto return
+        // type instantiates the body, outside the immediate context.
+        if (!fn.type->sub->undeduced()) return probeResult(fn);
+        DefinitionScope guard{substituting};
+        Parser::completeBody(unit, fn);
+        return probeResult(fn);
+    }
     Ty probeResult(const Function& fn);
     Ty expressionType(E e, const Argument& value) {
         if (!e->parenthesized && (e->form == Form::name || e->form == Form::member))
@@ -2143,8 +2156,7 @@ Literal Evaluator::closurePointer(Ty closure, Ty target, const Frame& frame, con
     return selectCallback(
         unit, &source, target ? target->sub : nullptr, std::move(candidates), frame.active, frame.context(),
         [&](Function& fn) {
-            Parser::completeBody(unit, fn);
-            auto result = probeResult(fn);
+            auto result = addressResult(fn);
             if (result->undeduced()) fail(at, "cannot deduce constexpr lambda return type");
             return result;
         },
@@ -2187,11 +2199,9 @@ std::optional<Literal> Evaluator::callback(E source, Frame& frame, Ty expected) 
         }
     }
     if (group.empty() && !generic) return {};
-    return selectCallback(unit, source, expected ? expected->sub : nullptr, std::move(group), frame.active,
-                          frame.context(), [&](Function& fn) {
-                              Parser::completeBody(unit, fn);
-                              return probeResult(fn);
-                          });
+    return selectCallback(
+        unit, source, expected ? expected->sub : nullptr, std::move(group), frame.active, frame.context(),
+        [&](Function& fn) { return addressResult(fn); }, substituting);
 }
 
 std::optional<Literal> Evaluator::methodAddress(E source, Frame& frame, Ty expected) {
@@ -2201,10 +2211,9 @@ std::optional<Literal> Evaluator::methodAddress(E source, Frame& frame, Ty expec
         copy = resolved(source, frame);
         source = &*copy;
     }
-    return selectMethodAddress(unit, source, expected, frame.active, frame.context(), [&](Function& fn) {
-        Parser::completeBody(unit, fn);
-        return probeResult(fn);
-    });
+    return selectMethodAddress(
+        unit, source, expected, frame.active, frame.context(),
+        [&](Function& fn) { return addressResult(fn); }, substituting);
 }
 
 Argument Evaluator::probeValue(Ty result) {
@@ -2267,7 +2276,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         if (!callbackType)
             if (auto fn = methodAddress(access, frame)) return {*fn};
         if (auto fn = callback(access, frame, callbackType)) return {*fn};
-        if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
+        if (auto member = unit.memberAddress(access, frame.active, frame.context(), substituting))
+            return {*member};
     }
     if (op == ".*" || op == "->*") return projected(e, frame, execute);
     if (execute && op == "&" && e->form == Form::unary &&
@@ -2308,7 +2318,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
             // pointer-valued data member always has a distinct place.
             if (access->form == Form::member && !first.place.type && first.type()->functionPointer())
                 return first;
-            if (!first.lvalue()) fail(at, "address of a temporary in constant expression");
+            if (!first.lvalue()) mismatch(at, "address of a temporary in constant expression");
             return {pointer(first.place, at, execute)};
         }
         if (op == "*") {
@@ -2724,11 +2734,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     }
     // Instantiating another definition to deduce its auto return type is a
     // side effect of substitution, outside the immediate context.
-    struct DefinitionScope {
-        bool& flag;
-        bool old = std::exchange(flag, false);
-        ~DefinitionScope() { flag = old; }
-    } guard{substituting};
+    DefinitionScope guard{substituting};
     if (execute || fn.type->sub->undeduced()) Parser::completeBody(unit, fn);
     Ty result = execute && !fn.type->sub->needsLookup() ? fn.type->sub : probeResult(fn);
     if (result->tag != Tag::Record) result = t.plain(result);

@@ -80,6 +80,7 @@ class Parser {
     Ty resolveDeclaredType(Ty type, const Token& at) const;
     Literal templateValue(E expression) const;
     Ty enclosingClass() const;
+    const Function* enclosingFunction() const;
     std::string templateName(const std::string& name) const;
     Token referenceName(LookupSet* functions = nullptr);
     E identifierExpression();

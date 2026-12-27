@@ -31,7 +31,8 @@ Id Translation::virtualAddress(const Function& fn) {
 }
 
 std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
-                                           Ty context, const std::function<Ty(Function&)>& deduce) {
+                                           Ty context, const std::function<Ty(Function&)>& deduce,
+                                           bool substituting) {
     auto& t = unit.types;
     if (source->form != Form::name || source->parenthesized) return {};
     auto at = source->token;
@@ -41,33 +42,17 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     if (rec == unit.records.end()) return {};
     auto owner = rec->second.type;
     auto name = at.text.substr(split + 2);
-    if (std::ranges::any_of(rec->second.fields, [&](auto& field) { return field.var.name.text == name; }) ||
-        unit.staticMembers.contains(at.text))
-        return {};
-    auto find = [&](auto&& visit, Ty current) -> Ty {
-        auto& cls = unit.record(current);
-        auto key = current->name + "::" + name;
-        if (unit.staticMembers.contains(key) ||
-            std::ranges::any_of(cls.fields, [&](auto& f) { return f.var.name.text == name; }))
-            return nullptr;
-        if (cls.usingMethods.contains(name) || unit.functionTemplates.contains(key) ||
-            std::ranges::any_of(cls.methods, [&](auto f) { return f->name.text == key; }))
-            return current;
-        Ty result{};
-        for (auto edge : cls.bases) {
-            if (auto declaring = visit(visit, edge.type)) {
-                if (result) fail(at, "ambiguous member function");
-                result = declaring;
-            }
-        }
-        return result;
-    };
-    auto declaring = find(find, owner);
-    if (!declaring) return {};
-    auto path = unit.base(owner, declaring);
+    // Resolve the whole name before splitting instance and static
+    // candidates. A sibling field can make a function lookup ambiguous.
+    auto path = unit.memberPath(owner, name, true, active, context);
     if (!path) return {};
-    if (path->offset == none) fail(at, "ambiguous member function");
-    if (!unit.accessibleBase(owner, *path, active, context)) fail(at, "inaccessible base class");
+    if (path->offset == none) {
+        const auto& fields = unit.record(path->type).fields;
+        bool data = std::ranges::any_of(fields, [&](auto& f) { return f.var.name.text == name; });
+        rejectOperand(substituting, at, data ? "ambiguous data member" : "ambiguous member function");
+    }
+    if (!unit.accessibleBase(owner, *path, active, context))
+        rejectOperand(substituting, at, "inaccessible base class");
     auto token = at;
     token.text = name;
     std::vector<ArgumentType> actual;
@@ -106,8 +91,8 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     if (!expected &&
         (std::ranges::any_of(choices, [](auto& item) { return !item.fn->method(); }) ||
          (!source->templateId() && unit.functionTemplates.contains(path->type->name + "::" + name))))
-        fail(at, "ambiguous member function address");
-    if (viable.empty()) fail(at, "no matching member function address");
+        rejectOperand(substituting, at, "ambiguous member function address");
+    if (viable.empty()) rejectOperand(substituting, at, "no matching member function address");
     auto better = [&](const auto& a, const auto& b) {
         return preferredTemplate(*a.symbol, *b.symbol, a.signature->parameters.size() + 1);
     };
@@ -115,13 +100,16 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     for (auto& item : viable)
         if (better(item, *best)) best = &item;
     for (auto& item : viable)
-        if (&item != best && !better(*best, item)) fail(at, "ambiguous member function address");
+        if (&item != best && !better(*best, item))
+            rejectOperand(substituting, at, "ambiguous member function address");
     auto& fn = *best->symbol;
     auto signature = best->signature;
     unit.deprecated(at, fn.flags.attributes);
-    if (fn.flags.deleted) fail(at, "use of deleted function");
-    if (!unit.accessible(path->type, best->access, active, context)) fail(at, "inaccessible function");
-    if (fn.flags.immediate) fail(at, "cannot take the address of an immediate function");
+    if (fn.flags.deleted) rejectOperand(substituting, at, "use of deleted function");
+    if (!unit.accessible(path->type, best->access, active, context))
+        rejectOperand(substituting, at, "inaccessible function");
+    if (fn.flags.immediate)
+        rejectOperand(substituting, at, "cannot take the address of an immediate function");
     return Literal{t.memberPointer(fn.owner, signature), unit.functionSymbol(fn)};
 }
 
