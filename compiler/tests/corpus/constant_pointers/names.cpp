@@ -7,7 +7,7 @@ constexpr int search(std::string_view target) {
     }
     return -1;
 }
-static_assert(search(std::string_view("armor")) == 3 && search(std::string_view("attack")) == -1);
+static_assert(search("armor") == 3 && search("attack") == -1);
 int main() {
-    return search(std::string_view("speed"));
+    return search("speed");
 }

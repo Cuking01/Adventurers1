@@ -265,6 +265,11 @@ class Evaluator {
     Place requireThis(Frame& frame, const Token& at, bool execute);
     Place closure(E expr, Frame& frame, bool execute);
     void construct(Place dest, E init, Frame& frame, const Token& at, bool zero);
+    void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
+                       const std::vector<Argument>& args, bool zero);
+    void members(Place dest, E init, Frame& frame, const Token& at, bool zero, const Function* ctor);
+    Argument convertRecord(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
+                           bool allowExplicit);
     Place address(E e, Frame& frame, bool execute);
     Literal read(Place src, const Token& at, bool execute) const;
     Literal scalar(Argument arg, const Token& at, bool execute) const;
@@ -928,8 +933,39 @@ Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const 
     return value;
 }
 
+// A converting constructor sees the original expression type (including
+// array bounds). Only its parameter may apply a standard conversion.
+Argument Evaluator::convertRecord(Argument value, const Frame& frame, const Token& at, bool execute,
+                                  Ty target, bool allowExplicit) {
+    Step step(*this, at);
+    auto type = t.plain(target->reference() ? target->sub : target);
+    auto choices = conversionConstructors(unit, argumentType(value), type);
+    if (choices.empty()) fail(at, "no converting constructor for '" + describe(type) + "'");
+    if (!allowExplicit) std::erase_if(choices, [](auto fn) { return fn->flags.explicit_; });
+    if (choices.empty()) fail(at, "explicit constructor in copy initialization");
+    const auto& ctor = choose(at, choices, {value}, {type});
+    Place place{type};
+    if (execute) {
+        if (!supportedClass(unit.record(type))) fail(at, "unsupported constexpr class");
+        place = storage(type, at);
+        constructWith(place, frame, at, ctor, {value}, false);
+    }
+    place.category = Category::temporary;
+    return {{}, place};
+}
+
 Argument Evaluator::converted(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
                               bool allowExplicit) {
+    if (target) {
+        auto type = target->reference() ? target->sub : target;
+        if (type->tag == Tag::Record) {
+            if (unit.base(value.type(), type) || t.plain(type) == t.plain(value.type()))
+                return asBase(value, type, frame, at, target->reference() ? Slice::reference : Slice::copy);
+            // A static downcast retains the identity of the existing object.
+            if (allowExplicit && target->reference() && unit.base(type, value.type())) return value;
+            return convertRecord(value, frame, at, execute, target, allowExplicit);
+        }
+    }
     if (value.type()->tag == Tag::Array && (!target || !target->reference())) {
         if (!value.place.type) fail(at, "expected an array object");
         return {pointer(value.place, at, execute, true)};
@@ -937,8 +973,6 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
     if (value.type()->tag != Tag::Record) return value;
     if (target) {
         auto type = target->reference() ? target->sub : target;
-        if (type->tag == Tag::Record)
-            return asBase(value, type, frame, at, target->reference() ? Slice::reference : Slice::copy);
         if (type->object() || type->tag == Tag::Auto) return value;
     }
     Step step(*this, at);
@@ -1164,7 +1198,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     if (!supportedClass(record)) fail(at, "unsupported constexpr class");
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
-        return transfer(dest, asBase(argument(init, frame, true), record.type, frame, at, Slice::copy), at);
+        return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at);
     if (!record.constructors && init && init->args.size() == 1 && init->args.front()->form != Form::list) {
         auto item = init->args.front();
         if (unit.base(argument(item, frame, false).type(), record.type))
@@ -1172,45 +1206,55 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
                             at);
     }
 
-    // Constructors see a non-const this, even when the destination is const.
-    // In-class defaults see this but never the caller's locals or the constructor's parameters.
-    Frame child, defaults;
-    Frame::Scope call{child, lives, true};
-    child.self = defaults.self = dest;
-    child.self.type = defaults.self.type = record.type;
-    child.self.constObject = defaults.self.constObject = false; // construction is still in progress
+    if (!record.constructors) return members(dest, init, frame, at, zero || init, nullptr);
     const Function* ctor = nullptr;
-    auto body = [&] {
-        auto flow = statement(ctor->body, child);
-        if (flow == Flow::stop || flow == Flow::next || child.result)
-            fail(at, "invalid control flow in constexpr constructor");
+    auto selectCtor = [&](const std::vector<Argument>& args) -> const Function& {
+        return constructor(record, at, args);
     };
-    auto count = init ? init->args.size() : 0;
-    if (record.constructors) {
-        auto selectCtor = [&](const std::vector<Argument>& args) -> const Function& {
-            return constructor(record, at, args);
-        };
-        auto args = init ? arguments(init->args, frame, true, ctor, selectCtor) : std::vector<Argument>{};
-        if (args.size() == 1 && t.plain(args.front().type()) == record.type)
-            return transfer(dest, args.front(), at);
-        if (!ctor) ctor = &selectCtor(args);
-        if (ctor->flags.explicit_ && init && init->copyList)
-            fail(at, "explicit constructor in copy-list initialization");
-        enter(child, frame, at, *ctor, args);
-        if (auto delegate = delegation(*ctor)) {
-            auto key = std::pair{dest.first, ctor};
-            if (std::ranges::find(delegating, key) != delegating.end())
-                fail(at, "recursive constexpr constructor delegation");
-            delegating.push_back(key);
-            {
-                Expression expression{*this};
-                initialize(dest, delegate, child, ctor->name);
-            }
-            delegating.pop_back();
-            return body();
-        }
-    }
+    auto args = init ? arguments(init->args, frame, true, ctor, selectCtor) : std::vector<Argument>{};
+    if (args.size() == 1 && t.plain(args.front().type()) == record.type)
+        return transfer(dest, args.front(), at);
+    if (!ctor) ctor = &selectCtor(args);
+    if (ctor->flags.explicit_ && init && init->copyList)
+        fail(at, "explicit constructor in copy-list initialization");
+    constructWith(dest, frame, at, *ctor, args, zero || init);
+}
 
+void Evaluator::constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
+                              const std::vector<Argument>& args, bool zero) {
+    Frame child;
+    Frame::Scope call{child, lives, true};
+    // A constructor may write the destination even when its final type is const.
+    child.self = dest;
+    child.self.constObject = false;
+    Parser::completeBody(unit, ctor);
+    enter(child, caller, at, ctor, args);
+    if (auto delegate = delegation(ctor)) {
+        auto key = std::pair{dest.first, &ctor};
+        if (std::ranges::find(delegating, key) != delegating.end())
+            fail(at, "recursive constexpr constructor delegation");
+        delegating.push_back(key);
+        {
+            Expression expression{*this};
+            initialize(dest, delegate, child, ctor.name);
+        }
+        delegating.pop_back();
+    } else {
+        members(dest, nullptr, child, at, zero && ctor.flags.defaulted, &ctor);
+    }
+    auto flow = statement(ctor.body, child);
+    if (flow == Flow::stop || flow == Flow::next || child.result)
+        fail(at, "invalid control flow in constexpr constructor");
+}
+
+void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool zero, const Function* ctor) {
+    const auto& record = unit.record(dest.type);
+    auto count = init ? init->args.size() : 0;
+    // In-class defaults see this but neither caller locals nor constructor parameters.
+    Frame defaults;
+    defaults.self = dest;
+    defaults.self.type = record.type;
+    defaults.self.constObject = false;
     // The VM reserves one cell even for an empty class.
     if (record.fields.empty() && record.bases.empty()) cells[dest.first] = {0, true};
     std::unordered_map<std::string_view, E> initializers;
@@ -1231,8 +1275,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
             value = init->args[next++];
         }
         auto partObject = part(dest, base.type, base.offset, at);
-        initialize(partObject, value, ctor ? child : frame, at,
-                   (zero || init) && (!ctor || ctor->flags.defaulted));
+        initialize(partObject, value, frame, at, zero);
     }
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
@@ -1244,7 +1287,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
         auto place = part(dest, var.type, member.offset, var.name);
         if (ctor) {
             if (auto item = initializers.find(var.name.text); item != initializers.end()) {
-                initialize(place, item->second, child, var.name);
+                initialize(place, item->second, frame, var.name);
                 initializers.erase(item);
                 continue;
             }
@@ -1273,12 +1316,10 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
                 continue;
             }
         }
-        bool valueInit = (zero || init) && (!ctor || ctor->flags.defaulted);
-        initialize(place, var.init, defaults, var.name, valueInit);
+        initialize(place, var.init, defaults, var.name, zero);
     }
     if (ctor) {
         if (!initializers.empty()) fail(at, "unsupported constructor initializer");
-        body();
     } else if (next != count) {
         fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");
     }
@@ -1506,27 +1547,22 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
     std::vector<Argument> args;
     for (auto e : expressions) {
         auto arg = argument(e, frame, execute);
-        // A conversion may mutate its receiver. Resolve the overload before
-        // the next expression in this case, probing only the remaining types.
-        // The type-only path never probes recursively.
-        if (execute && !selected && args.size() + 1 < expressions.size() && arg.type()->tag == Tag::Record) {
-            const auto& rec = unit.record(arg.type());
-            auto conversion = [](auto fn) { return fn->special == Special::conversion; };
-            if (!rec.bases.empty() || std::ranges::any_of(rec.methods, conversion)) {
-                auto types = args;
-                types.push_back(arg);
-                for (auto later : expressions.subspan(types.size()))
-                    types.push_back(argument(later, frame, false));
-                selected = &select(types);
-            }
+        // Even a scalar may invoke a converting constructor. Resolve its
+        // parameter before executing the next argument, without evaluating
+        // later side effects or re-entering this path from a type probe.
+        if (execute && !selected && expressions.size() > 1) {
+            std::vector<Argument> types{arg};
+            for (auto later : expressions.subspan(1))
+                types.push_back(argument(later, frame, false));
+            selected = &select(types);
         }
         if (selected) {
             auto& param = selected->parameters[args.size() + std::size_t(selected->method())];
             arg = converted(arg, frame, e->token, true, param.type);
         }
-        // The overload isn't known yet. Keep the original alias for a
-        // reference parameter, and preserve the old contents in case a later
-        // argument mutates a by-value source. Frozen tables cannot change.
+        // Preserve the old contents of a by-value source when a later
+        // argument mutates it. References keep the alias and ignore the
+        // snapshot. Frozen tables cannot change.
         auto place = arg.place;
         if (execute && args.size() + 1 < expressions.size() && place.first != none &&
             place.type->tag == Tag::Record && place.category != Category::temporary) {
@@ -2328,7 +2364,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
         if (child.result->type()->tag == Tag::Array) result = t.pointer(child.result->type()->sub);
     }
     if (result->tag == Tag::Record) {
-        auto value = byValue(result, asBase(*child.result, result, child, name, Slice::copy), name);
+        auto value = byValue(result, converted(*child.result, child, name, true, result), name);
         value.category = Category::temporary;
         return {{}, value};
     }

@@ -188,6 +188,19 @@ void constantValues() {
         int main() { return sum(); }
     )cpp",
           17);
+    // Converting constructors run before the next argument, even if the
+    // source type is a plain scalar. This ordering is specific to advcc.
+    check(R"cpp(
+        struct Count {
+            int n;
+            constexpr Count(int& x) : n(++x) {}
+        };
+        constexpr int read(Count c, int n) { return c.n*10+n; }
+        constexpr int run() { int n=3; return read(n, ++n); }
+        static_assert(run()==45);
+        int main() { return run(); }
+    )cpp",
+          45);
     // Both evaluators take a by-value snapshot before the next argument.
     // A reference keeps the alias and observes the later mutation instead.
     check(R"cpp(

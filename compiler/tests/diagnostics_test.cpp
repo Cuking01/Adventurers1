@@ -584,6 +584,13 @@ constexpr Invalid cases[] = {
     {"int main(){return auto{};}", "construction"},
     {"using Fn=int(int); int main(){return Fn{}(2);}", "construction"},
 
+    {"struct C{constexpr explicit C(int){}};constexpr C c=1;int main(){}",
+     "explicit constructor in copy initialization"},
+    {"struct C{C(int){}};constexpr C c=1;int main(){}", "requires a constexpr definition"},
+    {"class C{constexpr C(int){}};constexpr C c=1;int main(){}", "inaccessible member function"},
+    {"struct C{constexpr C(int)=delete;};constexpr C c=1;int main(){}", "requires a constexpr definition"},
+    {"struct A{constexpr A(int){}};struct B{constexpr B(A){}};constexpr B b=1;int main(){}",
+     "no converting constructor"},
     // A required constant expression must diagnose invalid operations on evaluated paths.
     {"int g; constexpr int f(){return ++g;} constexpr int n=f(); int main(){}", "modify"},
     {"constexpr int f(){int n;return n;} constexpr int x=f(); int main(){}", "uninitialized"},
