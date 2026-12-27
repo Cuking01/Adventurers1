@@ -33,14 +33,24 @@ bool Generator::accessible(Ty owner, Access access) const {
     return unit.accessible(owner, access, active, inDefaultMember ? self.type : staticContext);
 }
 
-Value Generator::object(E member) {
+Value Generator::object(E member, bool destructor) {
     auto object = eval(member->args.front());
     if (member->token.text == "->") {
         object = read(object, member->token);
+        if (object.type->tag == Tag::Record) {
+            std::set<Ty> seen;
+            auto arrow = member->token;
+            arrow.text = "operator->";
+            while (object.type->tag == Tag::Record && hasMethod(object.type, arrow.text)) {
+                if (!seen.insert(object.type).second) fail(arrow, "recursive operator->");
+                object = read(method(object, arrow, {}), arrow);
+            }
+        }
         if (!object.type->pointer()) fail(member->token, "expected a pointer before '->'");
         object = {object.type->sub, object.id, true};
     }
-    if (object.type->tag != Tag::Record) fail(member->token, "member access requires a record type");
+    if (object.type->tag != Tag::Record && !destructor)
+        fail(member->token, "member access requires a record type");
     return object;
 }
 

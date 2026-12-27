@@ -188,7 +188,7 @@ class Generator {
     std::optional<Base> memberOwner(Ty type, const std::string& name, bool method) const;
     Value resolve(Value base, Token& name, bool method);
     void baseInit(Id dest, Ty type, E init, const Token& at);
-    Value object(E member);
+    Value object(E member, bool destructor = false);
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
     void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);

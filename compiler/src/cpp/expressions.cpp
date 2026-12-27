@@ -226,9 +226,11 @@ E Parser::postfix(E value) {
         } else if (at(".") || at("->")) {
             auto op = take();
             value = unit.make(Form::member, op, {value});
-            if (eat("~"))
-                value->member = "~" + identifier().text;
-            else {
+            if (eat("~")) {
+                auto type = identifier();
+                value->member = "~" + type.text;
+                value->type = findType(type.text);
+            } else {
                 bool dependent = eat("template");
                 value->member = qualifiedName().text;
                 if (dependent || memberArguments()) value->arguments = templateArguments();

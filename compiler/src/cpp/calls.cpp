@@ -380,6 +380,14 @@ Value Generator::call(E e, Value destination) {
         auto value = evaluateConstant(unit, e, staticContext, active);
         return {value.type, constant(value.bits, value.type)};
     }
+    if (named && name.text == "__adv_trap") {
+        if (e->args.size() != 2) fail(name, "expected one integer trap code");
+        auto code = rvalue(e->args[1]);
+        if (!code.type->integral()) fail(name, "trap code must be an integer");
+        f.blocks[block].end = {ir::End::trap, code.id};
+        block = f.addBlock(); // continue checking the unreachable suffix
+        return {t.unit, none};
+    }
     if (named && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = eval(e->args[1]);
@@ -405,12 +413,19 @@ Value Generator::call(E e, Value destination) {
         return comparison(op(Op::FTEST, ir::Type::mask, {x, constant(categories, t.natural)}));
     }
     if (callee->form == Form::member) {
-        base = object(callee);
         name.text = callee->member;
-        if (name.text.starts_with("~")) {
-            if (name.text != "~" + unit.record(base.type).name.text || e->args.size() != 1)
+        bool destructor = name.text.starts_with("~");
+        base = object(callee, destructor);
+        if (destructor) {
+            bool record = base.type->tag == Tag::Record;
+            bool matching = callee->type ? t.plain(callee->type) == t.plain(base.type)
+                                         : record && name.text == "~" + unit.record(base.type).name.text;
+            if (!matching || e->args.size() != 1 || base.type->tag == Tag::Void ||
+                base.type->tag == Tag::Function || base.type->tag == Tag::Array)
                 fail(name, "invalid explicit destructor call");
-            destroyDynamic(base, name);
+            // A scalar pseudo-destructor evaluates its receiver but has
+            // no cleanup code to emit.
+            if (record) destroyDynamic(base, name);
             return {t.unit, none};
         }
         named = true;
