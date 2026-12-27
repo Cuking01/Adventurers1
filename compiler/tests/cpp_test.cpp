@@ -38,6 +38,21 @@ void reject(std::string source, std::string_view expected) {
     throw std::runtime_error("expected a diagnostic: " + std::string(expected));
 }
 
+void reentrantStatic(unsigned level) {
+    CompileOptions options;
+    options.optimization = level;
+    auto compilation = compile({"guard.cpp", R"cpp(
+        int once(int x) { static int y = x ? once(x-1) : 10; return ++y; }
+        int main(){ return once(1); }
+    )cpp"},
+                               options);
+    vm::Machine machine(buildImage(compilation, level != 0).program);
+    for (int i = 0; i < 2; ++i) {
+        auto r = machine.execute();
+        CHECK(r.fault == vm::Fault::trap && r.trapCode == 1);
+    }
+}
+
 void stateful(unsigned level) {
     const auto src = R"cpp(
         #include <mock>
@@ -79,8 +94,10 @@ void stateful(unsigned level) {
 } // namespace
 
 int main() {
-    for (auto level : {0u, 1u, 2u})
+    for (auto level : {0u, 1u, 2u}) {
         stateful(level);
+        reentrantStatic(level);
+    }
     check("int main(){int i=0; return i++ * 10 + ++i;}", 2);
     check("int main(){int x=1; if (0 && 3 / 0) return 1; return x ? 42 : 1/0;}", 42);
     check("int main(){double x=-0.0; return !x + (0.0/0.0 != x) * 2 + (1.0/x < 0);}", 4);
@@ -96,6 +113,43 @@ int main() {
     check("constexpr int n=1+2; static_assert(n==3); int main(){int x[n]={1}; return x[0]+x[2];}", 1);
     check("int add(int,int=2); int add(int x,int y){return x+y;} int main(){return add(2);}", 4);
     check("int main(){int i=0; do{if(++i==2) continue;}while(i<5); return i;}", 5);
+    check(R"cpp(
+        int starts = 0;
+        struct Team {
+            int total;
+            Team(int v) : total(v) { ++starts; }
+            int add(int n) { return total += n; }
+        };
+        int turn(int n) { static Team state(n); return state.add(n); }
+        int main(){int a=turn(3); int b=turn(7); return 100*starts+10*a+b;}
+    )cpp",
+          173);
+    check(R"cpp(
+        int objects = 0;
+        struct Guard {
+            Guard() { ++objects; }
+            ~Guard() { --objects; }
+            bool ok() const { return objects==1; }
+        };
+        int main(){
+            int n=0;
+            for (int i=0;i<4;i++) {
+                if ((i&1) && Guard().ok()) n+=10;
+                n+=objects;
+            }
+            return n;
+        }
+    )cpp",
+          20);
+    check(
+        "struct A{int n=1; int add(int);}; int A::add(int x){return n+=x;} int main(){A a;return a.add(41);}",
+        42);
+    check("struct A{int n=2;}; int main(){A a[2]{{1},{4}}; A* p=a; return (++p)->n+a[0].n;}", 5);
+    reject("class A{int n;}; int main(){A a;return a.n;}", "inaccessible");
+    reject("struct A{int f(){return 1;}}; int main(){const A a{};return a.f();}", "matching");
+    reject("struct A{A a;}; int main(){}", "incomplete");
+    reject("struct A{int n;}; int main(){A a{1,2};}", "too many");
+    reject("struct A{A()=delete;}; int main(){A a;}", "deleted");
     reject("int main(){return missing;}", "undeclared");
     reject("int main(){int x=1;int x=2;}", "redeclaration");
     reject("int main(){const int x=1; x=2;}", "modifiable");

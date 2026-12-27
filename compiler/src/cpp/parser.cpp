@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "numeric.hpp"
 
 #include <algorithm>
 #include <array>
@@ -52,9 +53,14 @@ Token Parser::identifier() {
 }
 Token Parser::qualifiedName() {
     eat("::");
-    auto name = identifier();
-    while (eat("::"))
+    auto name = at("operator") ? operatorName() : identifier();
+    while (eat("::")) {
+        if (at("operator")) {
+            name.text += "::" + operatorName().text;
+            break;
+        }
         name.text += "::" + identifier().text;
+    }
     return name;
 }
 
@@ -130,6 +136,12 @@ Flags Parser::flags() {
             f.internal = true;
         else if (eat("constexpr"))
             f.constant = true;
+        else if (eat("explicit"))
+            f.explicit_ = true;
+        else if (eat("virtual"))
+            f.virtual_ = true;
+        else if (eat("mutable"))
+            f.mutable_ = true;
         else if (eat("inline"))
             f.inlined = true;
         else if (eat("extern"))
@@ -179,7 +191,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
         take();
         result = layers(name, allowUnnamed, abstract);
         expect(")");
-    } else if (!abstract && peek().kind == TokenKind::identifier && !keyword(peek().text)) {
+    } else if (!abstract && peek().kind == TokenKind::identifier &&
+               (!keyword(peek().text) || at("operator"))) {
         name = qualifiedName();
     } else if (!allowUnnamed)
         fail(peek(), "expected declarator name");
@@ -195,7 +208,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             }
             expect("]");
             result.push_back({Tag::Array, op, false, count});
-        } else if (at("(") && (startsType(1) || peek(1).text == ")" || peek(1).text == "...")) {
+        } else if (at("(") && ((startsType(1) && peek(2).text != "{" && peek(2).text != "(") ||
+                               peek(1).text == ")" || peek(1).text == "...")) {
             auto op = take();
             result.push_back({Tag::Function, op, false, 0, parameters()});
         } else
@@ -284,21 +298,24 @@ S Parser::declarations(bool globalScope) {
         auto d = declarator(base);
         if (d.type->tag == Tag::Function) {
             if (!globalScope) fail(d.name, "function declaration in block scope");
-            if (eat("->")) {
-                if (d.type->sub != types.deduced) fail(d.name, "trailing return type requires auto");
-                d.type = types.function(typeId(), d.type->parameters);
+            Record* owner = nullptr;
+            if (auto i = d.name.text.rfind("::"); i != std::string::npos) {
+                if (auto it = unit.records.find(d.name.text.substr(0, i)); it != unit.records.end()) {
+                    owner = &it->second;
+                    d.name.text.erase(0, i + 2);
+                }
             }
-            auto& func = unit.functions.emplace_back(d.name, d.type, std::move(d.parameters), nullptr, spec);
-            if (at("{")) {
-                func.body = compound();
-                return nullptr;
-            }
+            if (function(std::move(d), spec, owner)) return nullptr;
         } else {
             if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
             if (spec.constant) d.type = types.qualified(d.type);
             Variable v{d.name, d.type, initializer(), spec};
             if (globalScope) {
-                if (spec.constant && v.init) unit.constants[v.name.text] = evaluateConstant(unit, v.init);
+                if (spec.constant && v.init && !v.type->object()) {
+                    auto x = evaluateConstant(unit, v.init);
+                    unit.constants[v.name.text] =
+                        v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
+                }
                 unit.globals.push_back(v);
             } else
                 locals->variables.push_back(v);
@@ -311,6 +328,7 @@ S Parser::declarations(bool globalScope) {
 void Parser::global() {
     if (eat(";")) return;
     if (at("using") || at("typedef")) return alias();
+    if ((at("struct") || at("class")) && oneOf(peek(2).text, {"{", ":", "final", ";"})) return record();
     if (at("static_assert")) {
         unit.assertions.push_back(assertion());
         return;

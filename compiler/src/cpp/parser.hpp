@@ -27,12 +27,17 @@ class Parser {
     Token expect(std::string_view text);
     Token identifier();
     Token qualifiedName();
+    Token operatorName();
+    Access access(Access fallback);
+    void record();
+    void member(Record& owner, Access visibility);
 
     struct Decl {
         Token name;
         Ty type = nullptr;
         std::vector<Variable> parameters;
     };
+    bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);
     struct Layer {
         Tag tag;
         Token token;

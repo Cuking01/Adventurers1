@@ -28,8 +28,8 @@ struct Translation {
 // Scalar expressions hold a value or the address of a place. Records and
 // arrays are backed by storage even when they are temporaries.
 struct Value {
-    Ty type;
-    Id id;
+    Ty type{};
+    Id id = none;
     bool place = false;
 };
 
@@ -43,7 +43,33 @@ class Generator {
     Id block = 0;
     Id returnAddress = none;
     std::vector<std::unordered_map<std::string, Value>> scopes{1};
-    std::vector<Id> breaks, continues;
+    const Function* active{};
+    Value self{};
+    bool inDefaultMember = false;
+    struct Jump {
+        Id block;
+        std::size_t depth;
+    };
+    std::vector<Jump> breaks, continues;
+    struct Cleanup {
+        Value object;
+        Token token;
+        std::size_t scope;
+        Index flag = none;
+    };
+    std::vector<Cleanup> automatic, temporaries;
+    std::vector<Index> guards;
+    unsigned conditionalDepth{};
+    void cleanup(Cleanup item);
+    void remember(Value object, const Token& at);
+    void schedule(Value object, const Token& at);
+    void extend(Value object, const Token& at);
+    void destroy(Value object, const Token& at);
+    void endExpression(std::size_t mark = 0);
+    void unwind(std::size_t remaining);
+    void endScope();
+    void prologue();
+    void epilogue();
     struct Switch {
         Id fallback = none;
         std::map<Word, Id> cases;
@@ -72,15 +98,30 @@ class Generator {
     void assign(Value lhs, Value rhs, const Token& token);
     void initialize(Id dest, Ty type, E init, const Token& at);
     void local(const Variable& var);
-    void global(const Variable& var);
+    void staticLocal(const Variable& var, Ty type);
+
+    bool accessible(Ty owner, Access access) const;
+    Value object(E member);
+    std::optional<Value> field(Value base, const Token& at);
+    void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
+    void construct(Id dest, Ty type, E init, const Token& at);
+    void members(const Function& fn);
+    void defaultMember(Id dest, const Variable& var, Value parent);
+    Value materialize(Ty type, E init, const Token& at);
+    Value argument(E expr, Ty param);
+    Value direct(Token name, std::vector<Value> args, Value destination = {});
+    std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
+    Value method(Value base, Token name, std::vector<Value> args, Value destination = {});
+    bool hasMethod(Ty owner, const std::string& name) const;
 
     Value binary(const Token& op, Value lhs, Value rhs);
     Value increment(Value place, const Token& op, bool postfix);
     Value conditional(E expr);
     Value logical(E expr);
     Value unary(E expr);
-    Value call(E expr);
-    Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args);
+    Value call(E expr, Value destination = {});
+    Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
+                 Value destination = {});
     Callable select(const Token& name, const std::vector<Value>& args);
     Value eval(E expr);
     Value evaluate(E expr);

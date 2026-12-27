@@ -57,7 +57,9 @@ Value Generator::logical(E e) {
     else
         f.branch(block, lhs.id, {next}, done);
     block = next;
+    ++conditionalDepth;
     auto rhs = asBool(eval(e->args[1]), at);
+    --conditionalDepth;
     f.jump(block, join, {rhs.id});
     block = join;
     return {t.boolean, f.parameter(block, ir::Type::i64)};
@@ -69,10 +71,12 @@ Value Generator::conditional(E e) {
     auto left = f.addBlock(), right = f.addBlock(), join = f.addBlock();
     f.branch(block, condition.id, {left}, {right});
     block = left;
+    ++conditionalDepth;
     auto a = eval(e->args[1]);
     left = block;
     block = right;
     auto b = eval(e->args[2]);
+    --conditionalDepth;
     right = block;
     if (a.type == t.unit && b.type == t.unit) {
         f.jump(left, join);
@@ -110,6 +114,11 @@ Value Generator::conditional(E e) {
 Value Generator::unary(E e) {
     const auto& at = e->token;
     auto v = eval(e->args.front());
+    if (v.type->tag == Tag::Record) {
+        std::vector<Value> rest;
+        if (e->form == Form::postfix) rest.push_back({t.integer, constant(0, t.integer)});
+        if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;
+    }
     if (at.text == "&") {
         if (!v.place && v.type->tag != Tag::Function) fail(at, "address of a temporary");
         return {t.pointer(v.type), v.id};
@@ -135,12 +144,16 @@ Ty Generator::typeOf(E e) {
     auto old = block;
     auto nodes = f.nodes.size(), slots = f.scalars.size();
     auto locals = f.locals;
+    auto temps = temporaries.size(), flags = guards.size(), globals = module().globals.size();
     auto first = f.addBlock();
     block = first;
     auto type = eval(e).type;
     f.nodes.resize(nodes);
     f.scalars.resize(slots);
     f.locals = locals;
+    temporaries.resize(temps);
+    guards.resize(flags);
+    module().globals.resize(globals);
     f.blocks.resize(first);
     block = old;
     return type;
@@ -188,6 +201,7 @@ Value Generator::evaluate(E e) {
         if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
             auto rhs = rvalue(args[1]);
             auto lhs = eval(args[0]);
+            if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
             if (s != "=") {
                 auto base = at;
                 base.text.pop_back();
@@ -198,6 +212,7 @@ Value Generator::evaluate(E e) {
         }
         auto a = rvalue(args[0]);
         auto b = rvalue(args[1]);
+        if (auto value = overloaded(at, s, a, {b})) return *value;
         return binary(at, a, b);
     }
     case Form::size:
@@ -209,6 +224,7 @@ Value Generator::evaluate(E e) {
     case Form::index: {
         auto a = rvalue(args[0]);
         auto b = rvalue(args[1]);
+        if (auto value = overloaded(at, "[]", a, {b})) return *value;
         auto add = at;
         add.text = "+";
         auto p = binary(add, a, b);
@@ -220,14 +236,19 @@ Value Generator::evaluate(E e) {
     case Form::convert:
         return convert(eval(args[0]), e->type, at, true);
     case Form::construct:
+        if (e->type->object()) return materialize(e->type, e, at);
         if (args.empty()) return {e->type, constant(0, e->type)};
         if (args.size() == 1) return convert(eval(args[0]), e->type, at, true);
         fail(at, "too many arguments to scalar conversion");
     case Form::list:
         if (args.size() == 1) return eval(args[0]);
         fail(at, "initializer list requires a target type");
-    case Form::member:
-        fail(at, "member access requires a record type");
+    case Form::member: {
+        auto token = at;
+        token.text = e->member;
+        if (auto value = field(object(e), token)) return *value;
+        fail(at, "unknown data member '" + token.text + "'");
+    }
     }
     throw std::logic_error("invalid expression kind");
 }

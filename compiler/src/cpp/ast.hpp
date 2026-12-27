@@ -109,11 +109,22 @@ struct Expr {
     std::string member{};
 };
 
+enum class Access { public_, protected_, private_ };
+
 struct Flags {
     bool constant = false;
     bool internal = false;
     bool external = false;
     bool inlined = false;
+    bool explicit_ = false;
+    bool virtual_ = false;
+    bool override_ = false;
+    bool final_ = false;
+    bool pure = false;
+    bool defaulted = false;
+    bool deleted = false;
+    bool mutable_ = false;
+    Access access = Access::public_;
 };
 
 struct Variable {
@@ -147,12 +158,40 @@ struct Statement {
     std::vector<Variable> variables{};
 };
 
+enum class Special { ordinary, constructor, destructor };
 struct Function {
     Token name;
     Ty type; // function type
     std::vector<Variable> parameters;
     S body = nullptr;
     Flags flags{};
+    Ty owner{};
+    Special special = Special::ordinary;
+    std::vector<std::pair<Token, E>> members{};
+    bool method() const { return owner && !flags.internal; }
+};
+
+struct Field {
+    Variable var;
+    Index offset;
+};
+
+struct Base {
+    Ty type;
+    Index offset;
+    Access access;
+};
+
+struct Record {
+    Token name;
+    Ty type;
+    std::vector<Field> fields{};
+    std::vector<Function*> methods{};
+    std::vector<Base> bases{};
+    Index size{};
+    bool final_ = false;
+    bool constructors = false;
+    bool destructor = false;
 };
 
 struct Literal {
@@ -167,6 +206,9 @@ struct Unit {
     std::deque<Function> functions;
     std::deque<Variable> globals;
     std::vector<S> assertions;
+    std::map<std::string, Record> records;
+    Record& record(Ty type) { return records.at(type->name); }
+    const Record& record(Ty type) const { return records.at(type->name); }
 
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;

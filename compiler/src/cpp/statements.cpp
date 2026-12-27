@@ -5,24 +5,27 @@ namespace advcc::cpp {
 void Generator::exit(E expr, const Token& at) {
     if (result == t.unit) {
         if (expr && eval(expr).type != t.unit) fail(at, "void function cannot return a value");
+        epilogue();
         f.ret(block);
         return;
     }
     if (!expr) fail(at, "expected a return value");
     if (result->object()) {
         initialize(returnAddress, result, expr, at);
+        epilogue();
         f.ret(block);
         return;
     }
     auto x = eval(expr);
     auto value = result->reference() ? bind(x, result, at) : convert(x, result, at).id;
+    epilogue();
     f.ret(block, value);
 }
 
 void Generator::scoped(S s) {
     scopes.emplace_back();
     emit(s);
-    scopes.pop_back();
+    endScope();
 }
 
 void Generator::loop(S s) {
@@ -34,12 +37,13 @@ void Generator::loop(S s) {
     block = test;
     if (s->expr) {
         auto c = asBool(eval(s->expr), s->token);
+        endExpression();
         f.branch(block, c.id, {body}, {after});
     } else
         go(body);
     block = body;
-    breaks.push_back(after);
-    continues.push_back(next);
+    breaks.push_back({after, scopes.size()});
+    continues.push_back({next, scopes.size()});
     scoped(s->body.front());
     continues.pop_back();
     breaks.pop_back();
@@ -47,16 +51,18 @@ void Generator::loop(S s) {
     if (s->update) {
         block = next;
         eval(s->update);
+        endExpression();
         go(test);
     }
     block = after;
-    scopes.pop_back();
+    endScope();
 }
 
 void Generator::switchStatement(S s) {
     scopes.emplace_back();
     if (s->init) emit(s->init);
     auto input = rvalue(s->expr);
+    endExpression();
     if (!input.type->integral() && input.type->tag != Tag::Enum)
         fail(s->token, "expected integral switch condition");
     const auto test = block, after = f.addBlock();
@@ -64,7 +70,7 @@ void Generator::switchStatement(S s) {
     // a label, but the preceding body can still fall through into it.
     block = f.addBlock();
     switches.emplace_back();
-    breaks.push_back(after);
+    breaks.push_back({after, scopes.size()});
     scoped(s->body.front());
     breaks.pop_back();
     go(after);
@@ -79,7 +85,7 @@ void Generator::switchStatement(S s) {
     go(fallback == none ? after : fallback);
     switches.pop_back();
     block = after;
-    scopes.pop_back();
+    endScope();
 }
 
 void Generator::emit(S s) {
@@ -89,14 +95,17 @@ void Generator::emit(S s) {
         scopes.emplace_back();
         for (auto child : s->body)
             emit(child);
-        scopes.pop_back();
+        endScope();
         break;
     case Stmt::declarations:
-        for (const auto& var : s->variables)
+        for (const auto& var : s->variables) {
             local(var);
+            endExpression();
+        }
         break;
     case Stmt::expression:
         if (s->expr) eval(s->expr);
+        endExpression();
         break;
     case Stmt::ret:
         exit(s->expr, s->token);
@@ -105,6 +114,7 @@ void Generator::emit(S s) {
         scopes.emplace_back();
         if (s->init) emit(s->init);
         auto c = asBool(eval(s->expr), s->token);
+        endExpression();
         auto yes = f.addBlock(), after = f.addBlock(), no = s->body.size() == 2 ? f.addBlock() : after;
         f.branch(block, c.id, {yes}, {no});
         block = yes;
@@ -116,7 +126,7 @@ void Generator::emit(S s) {
             go(after);
         }
         block = after;
-        scopes.pop_back();
+        endScope();
         break;
     }
     case Stmt::loop:
@@ -144,11 +154,13 @@ void Generator::emit(S s) {
     }
     case Stmt::stop:
         if (breaks.empty()) fail(s->token, "break outside loop or switch");
-        go(breaks.back());
+        unwind(breaks.back().depth);
+        go(breaks.back().block);
         break;
     case Stmt::next:
         if (continues.empty()) fail(s->token, "continue outside loop");
-        go(continues.back());
+        unwind(continues.back().depth);
+        go(continues.back().block);
         break;
     case Stmt::assertion:
         if (!castConstant(t, s->token, evaluateConstant(unit, s->expr), t.boolean).bits)

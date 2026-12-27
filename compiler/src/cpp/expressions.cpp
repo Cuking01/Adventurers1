@@ -45,7 +45,17 @@ std::vector<E> Parser::arguments(std::string_view close) {
     std::vector<E> args;
     if (eat(close)) return args;
     do {
-        args.push_back(expr(2));
+        std::string field;
+        if (close == "}" && eat(".")) {
+            field = identifier().text;
+            expect("=");
+        }
+        auto arg = expr(2);
+        if (!field.empty()) {
+            arg = unit.make(Form::list, arg->token, {arg});
+            arg->member = std::move(field);
+        }
+        args.push_back(arg);
         if (!eat(",")) break;
         if (close == "}" && at("}")) break;
     } while (true);

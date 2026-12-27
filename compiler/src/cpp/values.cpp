@@ -22,7 +22,7 @@ void Generator::store(Id pointer, Id value) {
 Id Generator::temporary(Ty type, const Token& at) {
     Index start = f.locals;
     Index count = unit.cells(type, at.location);
-    if (Word(start) + count >= none) fail(at, "local storage exceeds VM address space");
+    if (Word(start) + count > 1'000'000) fail(at, "local storage exceeds VM address space");
     f.locals += count;
     if (!type->object()) f.scalars.push_back(start);
     return address(start);
@@ -43,6 +43,11 @@ Value Generator::comparison(Id mask, bool invert) {
 
 Value Generator::asBool(Value value, const Token& at, bool flip) {
     auto x = read(value, at);
+    if (x.type->tag == Tag::Record && hasMethod(x.type, "operator bool")) {
+        auto name = at;
+        name.text = "operator bool";
+        return asBool(method(x, name, {}), at, flip);
+    }
     if (x.type == t.boolean && !flip) return x;
     if (x.type == t.real) {
         Id eq = op(Op::FEQ, ir::Type::mask, {x.id, constant(0, t.real)});
@@ -58,7 +63,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     to = t.plain(to);
     if (to == t.unit && explicitCast) return {t.unit, none};
     Value x = read(value, at);
-    if (x.type == to) return x;
+    if (x.type == to || (to->tag == Tag::Record && t.plain(x.type) == to)) return x;
     if (to == t.boolean) return asBool(x, at);
     if (x.type->numeric() && to->numeric()) {
         Op code = numericCast(x.type, to);
@@ -98,9 +103,19 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
 
 Value Generator::lookup(const Token& token) {
     const auto& name = token.text;
-    for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
-        auto it = i->find(name);
-        if (it != i->end()) return it->second;
+    if (name == "this" && self.type) return {t.pointer(self.type), self.id};
+    if (!inDefaultMember)
+        for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
+            auto it = i->find(name);
+            if (it != i->end()) return it->second;
+        }
+    if (self.type) {
+        if (auto member = field(self, token)) return *member;
+    }
+    if (active && active->owner && tx.globals.contains(active->owner->name + "::" + name)) {
+        Token qualified = token;
+        qualified.text = active->owner->name + "::" + name;
+        return lookup(qualified);
     }
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         const auto& g = it->second;
@@ -130,6 +145,7 @@ void Generator::define(const Token& name, Value value) {
 void Generator::assign(Value lhs, Value rhs, const Token& at) {
     if (!lhs.place || lhs.type->readOnly || lhs.type->tag == Tag::Array)
         fail(at, "expected a modifiable lvalue");
+    if (lhs.type->tag == Tag::Record) return copy(lhs.id, lhs.type, rhs, at, true);
     store(lhs.id, convert(rhs, lhs.type, at).id);
 }
 
@@ -149,6 +165,7 @@ Ty arrayBound(Types& t, const Variable& var) {
 } // namespace
 
 void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
+    if (type->tag == Tag::Record) return construct(dest, type, init, at);
     if (type->tag == Tag::Array) {
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
             auto text = characters(init->token);
@@ -177,9 +194,62 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     store(dest, init ? convert(eval(init), type, at).id : constant(0, type));
 }
 
+void Generator::staticLocal(const Variable& var, Ty type) {
+    if (type->tag == Tag::Auto) {
+        if (!var.init) fail(var.name, "auto requires an initializer");
+        Ty source = typeOf(var.init);
+        if (source->tag == Tag::Array) source = t.pointer(source->sub);
+        if (source->tag == Tag::Function) source = t.pointer(source);
+        type = t.qualified(source, type->readOnly);
+    }
+    auto& globals = module().globals;
+    const auto n = unit.cells(type, var.name.location);
+    if (Word(n) + globals.size() + 1 > 1'000'000) fail(var.name, "excessive static storage");
+    const auto start = Index(globals.size() + 1);
+    globals.resize(globals.size() + n);
+    auto target = address(start, true);
+    if (!type->reference()) define(var.name, {type, target, true});
+    if (!var.init && !type->object()) {
+        if (type->reference() || type->readOnly) fail(var.name, "object requires an initializer");
+        return;
+    }
+    if (var.init && var.init->form == Form::literal && !type->object() && !type->reference() &&
+        var.init->token.kind != TokenKind::string && type->numeric()) {
+        globals[start - 1] = castConstant(t, var.name, literal(t, var.init->token), type).bits;
+        return;
+    }
+
+    // A failed or recursive initialization stays poisoned for this instance.
+    // The host can discard it; destructors are only run on normal scope exits.
+    globals.push_back(0);
+    Id guard = address(start + n, true), state = load(guard, t.integer);
+    Id pending = f.addBlock(), first = f.addBlock(), poisoned = f.addBlock(), ready = f.addBlock();
+    f.branch(block, op(Op::EQ, ir::Type::mask, {state, constant(2, t.integer)}), {ready}, {pending});
+    block = pending;
+    f.branch(block, state, {poisoned}, {first});
+    block = poisoned;
+    f.blocks[block].end = {ir::End::trap, constant(1, t.integer)};
+    block = first;
+    store(guard, constant(1, t.integer));
+    if (type->reference()) {
+        if (!var.init) fail(var.name, "reference requires an initializer");
+        auto value = eval(var.init);
+        if (!value.place || t.plain(value.type) != t.plain(type->sub))
+            fail(var.name, "static reference requires a matching lvalue");
+        store(target, bind(value, type, var.name));
+    } else
+        initialize(target, type, var.init, var.name);
+    endExpression();
+    store(guard, constant(2, t.integer));
+    go(ready);
+    block = ready;
+    if (type->reference()) define(var.name, {type->sub, load(target, type), true});
+}
+
 void Generator::local(const Variable& var) {
-    if (var.flags.internal || var.flags.external) fail(var.name, "unsupported local storage class");
+    if (var.flags.external) fail(var.name, "unsupported local storage class");
     Ty type = arrayBound(t, var);
+    if (var.flags.internal) return staticLocal(var, type);
     if (type->tag == Tag::Auto || (type->reference() && type->sub->tag == Tag::Auto)) {
         if (!var.init) fail(var.name, "auto requires an initializer");
         auto value = eval(var.init);
@@ -187,26 +257,39 @@ void Generator::local(const Variable& var) {
             Ty ref = t.reference(type->sub->readOnly ? t.qualified(value.type) : value.type,
                                  type->tag == Tag::RReference && !value.place);
             define(var.name, {ref->sub, bind(value, ref, var.name), true});
+            extend(value, var.name);
             return;
         }
         value = read(value, var.name);
         type = t.qualified(value.type, type->readOnly);
+        if (type->object() && !value.place) {
+            define(var.name, {type, value.id, true});
+            extend(value, var.name);
+            return;
+        }
         auto slot = temporary(type, var.name);
         define(var.name, {type, slot, true});
-        store(slot, value.id);
+        if (type->object())
+            copy(slot, type, value, var.name);
+        else
+            store(slot, value.id);
+        remember({type, slot}, var.name);
         return;
     }
     if (type->reference()) {
         if (!var.init) fail(var.name, "reference requires an initializer");
-        define(var.name, {type->sub, bind(eval(var.init), type, var.name), true});
+        auto value = argument(var.init, type);
+        define(var.name, {type->sub, bind(value, type, var.name), true});
+        extend(value, var.name);
         return;
     }
     auto slot = temporary(type, var.name);
     define(var.name, {type, slot, true});
-    if (var.init)
+    if (var.init || type->object())
         initialize(slot, type, var.init, var.name);
     else if (type->readOnly)
         fail(var.name, "const object requires an initializer");
+    remember({type, slot}, var.name);
 }
 
 void Translation::allocate() {

@@ -74,6 +74,9 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
             auto from = args[i].type;
             auto to = params[i].type;
             if (to->reference()) {
+                if (to->tag == Tag::RReference && args[i].place) ok = false;
+                if (to->tag == Tag::Reference && !to->sub->readOnly && t.plain(from) != t.plain(to->sub))
+                    ok = false;
                 if (to->tag == Tag::Reference && !to->sub->readOnly && (!args[i].place || from->readOnly))
                     ok = false;
                 to = to->sub;
@@ -85,7 +88,17 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
             if (t.plain(from) == t.plain(to)) continue;
             if (from->numeric() && to->numeric())
                 cost += (from == t.boolean || from == t.character) && to == t.integer ? 2 : 3;
-            else if (to->pointer() && (from->pointer() || from == t.null || from->integral()))
+            else if (to->pointer() && from->pointer()) {
+                if (from->sub->readOnly && !to->sub->readOnly) ok = false;
+                if (t.plain(from->sub) == t.plain(to->sub))
+                    ++cost;
+                else if (t.plain(to->sub) == t.unit)
+                    cost += 3;
+                else
+                    ok = false;
+            } else if (to->pointer() && (from == t.null || (from->integral() && !args[i].place &&
+                                                            f.nodes[args[i].id].kind == ir::Kind::constant &&
+                                                            !f.nodes[args[i].id].data)))
                 cost += 3;
             else if (to == t.boolean && from->pointer())
                 cost += 3;
@@ -102,70 +115,167 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args) {
     }
     if (!best || ambiguous)
         fail(name, (ambiguous ? "ambiguous call to '" : "no matching call to '") + name.text + "'");
+    if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
+    if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
+        fail(name, "inaccessible function '" + name.text + "'");
     if (best->id == none) fail(name, "no definition for function '" + name.text + "'");
     return *best;
 }
 
-Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args) {
+Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
+                        Value destination) {
     if (signature->parameters.size() != args.size()) fail(at, "wrong number of arguments");
     auto type = signature->sub;
     std::vector<Id> inputs;
     if (kind == ir::Kind::callIndirect) inputs.push_back(id);
     Id object = none;
     if (type->object()) {
-        object = temporary(type, at);
+        object = destination.type && t.plain(destination.type) == t.plain(type) ? destination.id
+                                                                                : temporary(type, at);
         inputs.push_back(object);
     }
     for (std::size_t i = 0; i < args.size(); ++i) {
         Ty param = signature->parameters[i];
-        inputs.push_back(param->reference() ? bind(args[i], param, at) : convert(args[i], param, at).id);
+        if (param->tag == Tag::Record) {
+            // The caller provides storage for the parameter. The callee owns
+            // destruction, so prvalues can transfer their storage directly.
+            const auto& source = args[i];
+            if (!source.place && t.plain(source.type) == t.plain(param)) {
+                std::erase_if(temporaries, [&](auto& item) { return item.object.id == source.id; });
+                inputs.push_back(source.id);
+            } else {
+                auto slot = temporary(param, at);
+                copy(slot, param, source, at);
+                inputs.push_back(slot);
+            }
+        } else
+            inputs.push_back(param->reference() ? bind(args[i], param, at) : convert(args[i], param, at).id);
     }
     auto result = f.emit(block, {kind, type->object() ? ir::Type::unit : wordType(type),
                                  kind == ir::Kind::callIndirect ? 0 : id, std::move(inputs)});
-    if (type->object()) return {type, object};
+    if (type->object()) {
+        Value value{type, object};
+        if (object != destination.id) schedule(value, at);
+        return value;
+    }
     if (type->reference()) return {type->sub, result, true};
     return {t.plain(type), type == t.unit ? none : result};
 }
 
-Value Generator::call(E e) {
-    E callee = e->args[0];
-    const auto& at = callee->token;
-    auto candidates = tx.functions.find(at.text);
-    bool direct = callee->form == Form::name && candidates != tx.functions.end() &&
-                  std::ranges::none_of(scopes, [&](const auto& scope) { return scope.contains(at.text); });
-    Ty signature = nullptr;
-    Id pointer = none;
-    if (!direct) {
-        auto fn = rvalue(callee);
-        if (!fn.type->pointer() || fn.type->sub->tag != Tag::Function) fail(at, "expression is not callable");
-        signature = fn.type->sub;
-        pointer = fn.id;
-    } else if (candidates->second.size() == 1)
-        signature = candidates->second.front().syntax->type;
-    std::vector<Value> args;
-    for (std::size_t i = 1; i < e->args.size(); ++i) {
-        auto x = eval(e->args[i]);
-        // Capture by-value arguments before evaluating the next expression.
-        if (signature && i <= signature->parameters.size() && !signature->parameters[i - 1]->reference())
-            x = read(x, e->args[i]->token);
-        args.push_back(x);
+Value Generator::argument(E expr, Ty param) {
+    if (expr->form == Form::list && param) {
+        auto type = param->reference() ? param->sub : param;
+        if (type->object()) return materialize(type, expr, expr->token);
+        if (expr->args.empty()) return {type, constant(0, type)};
     }
-    if (!direct) return invoke(at, signature, ir::Kind::callIndirect, pointer, args);
-    auto target = select(at, args);
+    auto value = eval(expr);
+    if (param && !param->reference()) return read(value, expr->token);
+    return value;
+}
+
+Value Generator::direct(Token name, std::vector<Value> args, Value destination) {
+    auto target = select(name, args);
     const auto& fun = *target.syntax;
     for (auto i = args.size(); i < fun.parameters.size(); ++i)
-        args.push_back(eval(fun.parameters[i].init));
-    return invoke(at, fun.type, target.system ? ir::Kind::system : ir::Kind::call, target.id, args);
+        args.push_back(argument(fun.parameters[i].init, fun.parameters[i].type));
+    return invoke(name, fun.type, target.system ? ir::Kind::system : ir::Kind::call, target.id, args,
+                  destination);
+}
+
+bool Generator::hasMethod(Ty owner, const std::string& name) const {
+    return tx.functions.contains(owner->name + "::" + name);
+}
+
+Value Generator::method(Value base, Token name, std::vector<Value> args, Value destination) {
+    name.text = base.type->name + "::" + name.text;
+    const auto& choices = tx.functions.at(name.text);
+    if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
+    return direct(name, std::move(args), destination);
+}
+
+std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, Value lhs,
+                                           std::vector<Value> rest) {
+    if (lhs.type->tag != Tag::Record &&
+        std::ranges::none_of(rest, [](const Value& v) { return v.type->tag == Tag::Record; }))
+        return {};
+    auto name = at;
+    name.text = "operator" + symbol;
+    if (lhs.type->tag == Tag::Record && hasMethod(lhs.type, name.text))
+        return method(lhs, name, std::move(rest));
+    if (!tx.functions.contains(name.text)) return {};
+    rest.insert(rest.begin(), lhs);
+    return direct(name, std::move(rest));
+}
+
+Value Generator::call(E e, Value destination) {
+    E callee = e->args[0];
+    auto name = callee->token;
+    auto local = [&](const auto& scope) { return scope.contains(name.text); };
+    Value base{};
+    bool named = callee->form == Form::name && std::ranges::none_of(scopes, local);
+    if (callee->form == Form::member) {
+        base = object(callee);
+        name.text = callee->member;
+        named = true;
+    } else if (named && self.type && hasMethod(self.type, name.text)) {
+        base = self;
+    } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
+        name.text = active->owner->name + "::" + name.text;
+    }
+    Ty signature = nullptr;
+    Id pointer = none;
+    if (!named || (base.type ? !hasMethod(base.type, name.text) : !tx.functions.contains(name.text))) {
+        Value fn;
+        if (base.type) {
+            auto data = field(base, name);
+            if (!data) fail(name, "no member named '" + name.text + "'");
+            fn = read(*data, name);
+            base = {};
+        } else
+            fn = rvalue(callee);
+        if (fn.type->tag == Tag::Record && hasMethod(fn.type, "operator()")) {
+            base = fn;
+            name.text = "operator()";
+        } else {
+            if (!fn.type->pointer() || fn.type->sub->tag != Tag::Function)
+                fail(name, "expression is not callable");
+            signature = fn.type->sub;
+            pointer = fn.id;
+        }
+    }
+    std::size_t offset = 0;
+    if (pointer == none) {
+        auto& choices = tx.functions.at(base.type ? base.type->name + "::" + name.text : name.text);
+        if (choices.size() == 1) {
+            signature = choices.front().syntax->type;
+            if (base.type && choices.front().syntax->method()) offset = 1;
+        }
+    }
+    std::vector<Value> args;
+    for (std::size_t i = 1; i < e->args.size(); ++i) {
+        std::size_t index = i - 1 + offset;
+        Ty param = signature && index < signature->parameters.size() ? signature->parameters[index] : nullptr;
+        args.push_back(argument(e->args[i], param));
+    }
+    if (pointer != none) return invoke(name, signature, ir::Kind::callIndirect, pointer, args, destination);
+    if (base.type) return method(base, name, std::move(args), destination);
+    return direct(name, std::move(args), destination);
 }
 
 ir::Function Generator::body(const Function& fun) {
+    active = &fun;
     addParameters(f, fun.type);
     const auto params = f.blocks[0].parameters;
     std::size_t index = 0;
     if (result->object()) returnAddress = params[index++];
     for (const auto& var : fun.parameters) {
         Id arg = params[index++];
-        if (var.type->reference())
+        if (fun.method() && var.name.text == "this") {
+            self = {var.type->sub, arg, true};
+        } else if (var.type->tag == Tag::Record) {
+            define(var.name, {var.type, arg, true});
+            remember({var.type, arg}, var.name);
+        } else if (var.type->reference())
             define(var.name, {var.type->sub, arg, true});
         else {
             Id slot = temporary(var.type, var.name);
@@ -173,9 +283,11 @@ ir::Function Generator::body(const Function& fun) {
             define(var.name, {var.type, slot, true});
         }
     }
+    if (fun.special == Special::constructor) members(fun);
     for (auto statement : fun.body->body)
         emit(statement);
     if (open()) {
+        epilogue();
         if (result == t.unit)
             f.ret(block);
         else if (fun.name.text == "main" && result == t.integer)
@@ -183,6 +295,7 @@ ir::Function Generator::body(const Function& fun) {
         else
             f.blocks[block].end = {ir::End::trap, constant(0, t.integer)};
     }
+    prologue();
     return std::move(f);
 }
 } // namespace advcc::cpp

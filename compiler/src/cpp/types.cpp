@@ -105,6 +105,11 @@ std::string describe(Ty type) {
 Index Unit::cells(Ty type, const Location& where) const {
     if (type->tag == Tag::Void || type->tag == Tag::Auto || type->tag == Tag::Function)
         throw Error(where, "incomplete object type '" + describe(type) + "'");
+    if (type->tag == Tag::Record) {
+        auto n = record(type).size;
+        if (!n) throw Error(where, "incomplete type '" + describe(type) + "'");
+        return n;
+    }
     if (type->tag == Tag::Array) {
         const auto count = Word(type->count) * cells(type->sub, where);
         if (!count || count >= none) throw Error(where, "invalid array size");

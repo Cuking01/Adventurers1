@@ -1,0 +1,168 @@
+#include "generator.hpp"
+
+#include <algorithm>
+
+namespace advcc::cpp {
+
+bool Generator::accessible(Ty owner, Access access) const {
+    if (access == Access::public_) return true;
+    if (active && active->owner == t.plain(owner)) return true;
+    return inDefaultMember && self.type && t.plain(self.type) == t.plain(owner);
+}
+
+Value Generator::object(E member) {
+    auto object = eval(member->args.front());
+    if (member->token.text == "->") {
+        object = read(object, member->token);
+        if (!object.type->pointer()) fail(member->token, "expected a pointer before '->'");
+        object = {object.type->sub, object.id, true};
+    }
+    if (object.type->tag != Tag::Record) fail(member->token, "member access requires a record type");
+    return object;
+}
+
+std::optional<Value> Generator::field(Value base, const Token& at) {
+    auto& owner = unit.record(base.type);
+    for (auto& [var, position] : owner.fields) {
+        if (var.name.text != at.text) continue;
+        if (!accessible(base.type, var.flags.access)) fail(at, "inaccessible member '" + at.text + "'");
+        Id addr = offset(base.id, position);
+        if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true};
+        Ty type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
+        return Value{type, addr, true};
+    }
+    auto qualified = at;
+    qualified.text = owner.type->name + "::" + at.text;
+    if (tx.globals.contains(qualified.text)) return lookup(qualified);
+    return {};
+}
+
+void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignment) {
+    if (t.plain(from.type) != t.plain(type))
+        fail(at, "cannot copy '" + describe(from.type) + "' into '" + describe(type) + "'");
+    if (type->tag == Tag::Array) {
+        auto stride = unit.cells(type->sub, at.location);
+        for (Index i = 0; i < type->count; ++i) {
+            copy(offset(dest, i * stride), type->sub, {from.type->sub, offset(from.id, i * stride), true}, at,
+                 assignment);
+        }
+        return;
+    }
+    if (type->tag != Tag::Record) {
+        if (assignment && (type->readOnly || type->reference())) fail(at, "member prevents copy assignment");
+        store(dest, load(from.id, type));
+        return;
+    }
+    auto& rec = unit.record(type);
+    if (!assignment) {
+        for (auto fn : rec.methods) {
+            if (fn->special != Special::constructor || fn->parameters.size() != 2 || fn->flags.defaulted)
+                continue;
+            auto p = fn->parameters[1].type;
+            if (!p->reference() || t.plain(p->sub) != rec.type) continue;
+            direct(fn->name, {{t.pointer(rec.type), dest}, from});
+            return;
+        }
+    }
+    for (auto& [var, position] : rec.fields) {
+        auto src = from.type->readOnly ? t.qualified(var.type) : var.type;
+        copy(offset(dest, position), var.type, {src, offset(from.id, position), true}, at, assignment);
+    }
+}
+
+void Generator::defaultMember(Id dest, const Variable& var, Value parent) {
+    auto saved = std::exchange(self, parent);
+    bool wasDefault = std::exchange(inDefaultMember, true);
+    initialize(dest, var.type, var.init, var.name);
+    self = saved;
+    inDefaultMember = wasDefault;
+}
+
+// Member-initializer order is declaration order, even when the list is reversed.
+void Generator::members(const Function& fn) {
+    auto& rec = unit.record(fn.owner);
+    for (const auto& [name, init] : fn.members) {
+        if (std::ranges::none_of(rec.fields,
+                                 [&](const Field& field) { return field.var.name.text == name.text; }))
+            fail(name, "unknown member initializer '" + name.text + "'");
+    }
+    for (auto& [var, position] : rec.fields) {
+        auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == var.name.text; });
+        auto dest = offset(self.id, position);
+        if (it != fn.members.end())
+            initialize(dest, var.type, it->second, it->first);
+        else
+            defaultMember(dest, var, self);
+        endExpression();
+    }
+}
+
+Value Generator::materialize(Ty type, E init, const Token& at) {
+    auto result = Value{type, temporary(type, at)};
+    initialize(result.id, type, init, at);
+    schedule(result, at);
+    return result;
+}
+
+void Generator::construct(Id dest, Ty type, E init, const Token& at) {
+    auto& rec = unit.record(type);
+    bool list = init && (init->form == Form::list ||
+                         (init->form == Form::construct && t.plain(init->type) == rec.type));
+    if (init && !list) {
+        auto v = init->form == Form::call ? call(init, {type, dest}) : eval(init);
+        if (v.id == dest) return;
+        if (v.type->tag == Tag::Record && t.plain(v.type) == rec.type) return copy(dest, type, v, at);
+        if (!rec.constructors) fail(at, "no converting constructor for '" + describe(type) + "'");
+        Token name = at;
+        name.text = rec.type->name + "::" + rec.name.text;
+        direct(name, {{t.pointer(rec.type), dest}, v});
+        return;
+    }
+    const std::vector<E> empty;
+    const auto& values = init ? init->args : empty;
+    if (values.size() == 1 && values[0]->form != Form::list && t.plain(typeOf(values.front())) == rec.type)
+        return construct(dest, type, values[0], at);
+
+    if (rec.constructors) {
+        Token name = at;
+        name.text = rec.type->name + "::" + rec.name.text;
+        std::vector<Value> args{{t.pointer(rec.type), dest}};
+        for (auto arg : values)
+            args.push_back(eval(arg));
+        direct(name, std::move(args));
+        return;
+    }
+    std::size_t i = 0;
+    bool designated =
+        !values.empty() && !values.front()->member.empty() && values.front()->form == Form::list;
+    for (auto& [var, position] : rec.fields) {
+        auto target = offset(dest, position);
+        E value = i < values.size() ? values[i] : nullptr;
+        if (value && designated) {
+            if (value->member != var.name.text)
+                value = nullptr;
+            else
+                value = value->args.front();
+        } else if (value && value->form == Form::list && !value->member.empty()) {
+            fail(value->token, "cannot mix designated and positional initializers");
+        }
+        if (!value) {
+            defaultMember(target, var, {rec.type, dest, true});
+            continue;
+        }
+        if (!accessible(type, var.flags.access)) fail(at, "inaccessible member '" + var.name.text + "'");
+        if (!designated && var.type->tag == Tag::Array && value->form != Form::list &&
+            value->token.kind != TokenKind::string) {
+            auto count = std::min<std::size_t>(values.size() - i, var.type->count);
+            auto begin = values.begin() + i;
+            value = unit.make(Form::list, value->token, {begin, begin + count});
+            i += count;
+        } else
+            ++i;
+        initialize(target, var.type, value, var.name);
+    }
+    if (i != values.size())
+        fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");
+}
+
+} // namespace advcc::cpp

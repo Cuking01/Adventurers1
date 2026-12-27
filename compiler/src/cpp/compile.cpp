@@ -20,10 +20,11 @@ void Generator::initializeGlobals() {
         auto index = tx.globals.at(global.name.text).address;
         if (auto value = staticValue(unit, global))
             module().globals[index - 1] = value->bits;
-        else if (global.init)
+        else if (global.init || global.type->object())
             initialize(address(index, true), global.type, global.init, global.name);
         else if (global.type->reference() || global.type->readOnly)
             fail(global.name, "object requires an initializer");
+        endExpression();
     }
     if (auto it = tx.functions.find("init"); it != tx.functions.end() && f.name != "init") {
         auto& group = it->second;
@@ -35,6 +36,7 @@ void Generator::initializeGlobals() {
             invoke(user.syntax->name, user.syntax->type, ir::Kind::call, user.id, {});
     }
     if (!f.blocks[0].code.empty() || f.blocks.size() != 1) {
+        prologue();
         f.ret(block);
         tx.result.initializer = Id(module().functions.size());
         module().functions.push_back(std::move(f));
