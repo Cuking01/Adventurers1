@@ -164,7 +164,9 @@ struct Deduction {
         if (cv && actual->reference()) return false;
         if (cv) actual = t.plain(actual);
         if (nested.empty()) {
-            if (forwarding && place && !cv && !pointer) actual = t.reference(actual);
+            // A constructor's T&& does not forward when T belongs to
+            // the class being deduced. A written guide has its own T.
+            if (forwarding && place && !cv && !pointer && !decl.implicitGuide) actual = t.reference(actual);
             return bind(head, {actual});
         }
         if (actual->tag != Tag::Record) return false;

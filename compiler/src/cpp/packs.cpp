@@ -139,6 +139,7 @@ bool Parser::expand(PackUse use, const std::function<void(Parser&)>& parse) {
         const auto& token = peek(length);
         const auto& op = token.text;
         if (token.kind == TokenKind::end || (!nesting && op == ";")) return false;
+        if (use == PackUse::base && !nesting && op == "{") return false;
         if (opens(op)) {
             ++nesting;
             continue;

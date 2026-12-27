@@ -10,7 +10,13 @@ void Generator::decompose(const Variable& var) {
     bool immutable = ref ? var.type->sub->readOnly : var.type->readOnly;
     if (ref && var.type->tag == Tag::Reference && !source.lvalue() && !immutable)
         fail(var.name, "cannot bind non-const reference to temporary");
-    auto type = t.qualified(source.type, immutable || (ref && source.type->readOnly));
+    // A built-in array binding keeps the element type even for a
+    // by-value copy. Only an ordinary copied record loses top-level cv.
+    auto type = source.type;
+    if (immutable)
+        type = t.qualified(type);
+    else if (!ref && type->tag == Tag::Record)
+        type = t.plain(type);
     Value object{type, source.id, true};
     if (!ref && source.place) {
         object.id = temporary(type, var.name);

@@ -53,11 +53,11 @@ void Parser::record(Ty enclosing) {
     if (owner.size) fail(name, "class redefinition");
     owner.final_ = eat("final");
     if (eat(":")) {
-        do {
-            auto visibility = access(initial);
-            if (at("virtual")) fail(peek(), "virtual base classes are not supported");
-            auto where = peek();
-            auto base = specifier();
+        auto addBase = [&](Parser& p) {
+            auto visibility = p.access(initial);
+            if (p.at("virtual")) fail(p.peek(), "virtual base classes are not supported");
+            auto where = p.peek();
+            auto base = p.specifier();
             if (base->tag != Tag::Record || base->readOnly) fail(where, "expected a class as base");
             auto& parent = unit.record(base);
             if (!parent.size) fail(where, "incomplete base class");
@@ -65,6 +65,9 @@ void Parser::record(Ty enclosing) {
             if (std::ranges::any_of(owner.bases, [&](auto& b) { return b.type == base; }))
                 fail(where, "duplicate direct base");
             owner.bases.push_back({base, 0, visibility});
+        };
+        do {
+            if (!expand(PackUse::base, addBase)) addBase(*this);
         } while (eat(","));
     }
     expect("{");
@@ -374,13 +377,21 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     for (auto& p : fn.parameters)
         names.back().locals.emplace(p.name.text, p.type);
     if (special == Special::constructor && eat(":")) {
-        do {
-            auto member = qualifiedName();
-            if (auto base = findType(member.text); base && base->tag == Tag::Record) member.text = base->name;
-            if (!at("(") && !at("{")) fail(member, "expected member initializer");
+        auto addInitializer = [&](Parser& p) {
+            auto member = p.peek();
+            if (p.startsType(0, TypeUse::expression)) {
+                auto base = p.specifier();
+                if (base->tag != Tag::Record) fail(member, "expected a class in base initializer");
+                member.text = base->name;
+            } else
+                member = p.qualifiedName();
+            if (!p.at("(") && !p.at("{")) fail(member, "expected member initializer");
             if (std::ranges::any_of(fn.members, [&](auto& m) { return m.first.text == member.text; }))
                 fail(member, "duplicate member initializer");
-            fn.members.emplace_back(member, initializer());
+            fn.members.emplace_back(member, p.initializer());
+        };
+        do {
+            if (!expand(PackUse::argument, addInitializer)) addInitializer(*this);
         } while (eat(","));
         if (!at("{")) fail(peek(), "expected constructor body");
     }

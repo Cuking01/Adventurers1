@@ -355,6 +355,7 @@ struct Pattern {
     std::vector<Pattern> partials;
     std::string deductionTarget; // guides never produce a runtime function
     bool guidesReady = false;
+    bool implicitGuide = false; // class template parameters are not forwarding references
     Ty owner{};
     Access access = Access::public_;
 };

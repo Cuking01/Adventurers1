@@ -97,6 +97,7 @@ void Parser::implicitGuides(Pattern& primary) {
         guide.context = primary.context;
         guide.space = primary.space;
         guide.parameters = primary.parameters;
+        guide.implicitGuide = true;
         params.push_back({TokenKind::end, {}, primary.name.location});
         Parser sub(unit, std::move(params));
         sub.templateFormals(guide);

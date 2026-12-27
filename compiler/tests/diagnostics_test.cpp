@@ -30,6 +30,12 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int main(){const int a[]={3,4}; auto [x,y]=a; ++x;}", "modifiable lvalue"},
+    {"int main(){const int a[]={3,4}; auto& [x,y]=a; y=0;}", "modifiable lvalue"},
+    {"int main(){const int a[2][2]={}; auto&& [x,y]=a; x[0]=9;}", "modifiable lvalue"},
+    {"struct A{}; template<class...T>struct B:T...{};int main(){B<A,A> b;}", "duplicate direct base"},
+    {"struct A final{}; template<class...T>struct B:T...{};int main(){B<A> b;}", "derive from final"},
+    {"template<class...T>struct B:T...{};int main(){B<int> b;}", "expected a class as base"},
     {"int main(){auto f=[...v=2]{};}", "requires a parameter pack"},
     {"template<class...T> int f(T...x){auto g=[...z]{};return 0;}int main(){return f(1);}",
      "expected a pack capture initializer"},

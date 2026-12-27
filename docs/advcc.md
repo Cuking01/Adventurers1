@@ -105,3 +105,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值支持普通与泛型 Lambda、简单捕获、可变闭包及嵌套调用。编译期和运行期复用闭包类型与捕获规则。独立 26 项 CTest、502 个三档程序通过，99 个专项程序和额外 96 个生成闭包通过 GCC 与 Clang UBSan 对照。常量求值仍限制 this、指针捕获和间接调用，引用捕获不得越过求值期。见 docs/advcc-constexpr.md。
 - 2026-12-28，脚本标准库增加 tuple、按类型或下标的 get、tie、apply、forward_as_tuple 和 make_from_tuple。运行期结构化绑定可拆开元组、引用元组和仅一个基类含字段的记录，保留元素 const、mutable 和引用类型。独立 26 项 CTest、526 个三档程序通过。另有 79 个 GCC 和 Clang UBSan 对照，含 67 个脚本头测试。边界见 docs/advcc-tuple.md。
 - 2026-12-28，C++20 参数包初始化捕获覆盖值与引用、移动转发、空包和多包，支持运行期与常量求值。独立 26 项 CTest、531 个三档程序通过，另有 102 个 GCC 和 Clang UBSan 对照通过。用法见 docs/advcc-lambda.md。
+- 2026-12-28，非虚基类列表和构造初始化器支持参数包展开，验证空包、模板基类、析构次序和多个虚接口。修正 CTAD 隐式指引中 T&& 的判断。内建数组按值与按引用解构都保留元素 const。独立 26 项 CTest、539 个三档程序通过，另有 74 个 GCC 和 Clang UBSan 对照通过。
