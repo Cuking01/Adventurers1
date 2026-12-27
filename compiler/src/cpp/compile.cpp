@@ -104,6 +104,7 @@ void Translation::build() {
     }
     setup.finishInitializer();
     result.passes = ir::optimize(m, options.optimization);
+    if (options.optimization > 1) pruneFunctions(result, functionCells);
 }
 } // namespace advcc::cpp
 

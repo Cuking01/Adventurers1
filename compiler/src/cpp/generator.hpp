@@ -32,6 +32,7 @@ struct Translation {
     unsigned generationDepth{};
     void define(Callable target);
     std::vector<Callable> work;
+    std::vector<Index> functionCells;
     std::size_t declared{}, allocated{};
     std::set<const Variable*> pending;
     std::map<E, Ty> globalClosures;

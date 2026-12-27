@@ -3,10 +3,12 @@
 #include "advcc/optimize.hpp"
 #include "advcc/source.hpp"
 
+#include <span>
+
 namespace advcc {
 
 struct CompileOptions {
-    std::string entry; // empty: prefer decide(), otherwise main()
+    std::string entry;         // empty: prefer decide(), otherwise main()
     unsigned optimization = 1; // 0: plain lowering, 1: scalar SSA, 2: additional transforms
     Include include;
     SourceLimits limits;
@@ -18,6 +20,10 @@ struct Compilation {
     ir::Id initializer = ir::none; // void(), called once per instance before its first decision
     std::vector<ir::PassReport> passes;
 };
+
+// Relink a closed compilation. Cells are zero-based offsets in module.globals
+// containing one-based function pointers, e.g. virtual table entries.
+void pruneFunctions(Compilation& result, std::span<const ir::Index> functionCells);
 
 Compilation compile(Source source, const CompileOptions& options = {});
 

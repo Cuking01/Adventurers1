@@ -124,6 +124,7 @@ void Translation::dispatchTables() {
                     if (id == none) fail(target->name, "missing virtual function definition");
                 }
                 if (data.size() + 2 > 1'000'000) fail(part.name, "excessive dispatch table storage");
+                functionCells.push_back(Index(data.size()));
                 data.push_back(id == none ? 0 : Word(id) + 1);
                 data.push_back(Word(position) - pos);
             }
