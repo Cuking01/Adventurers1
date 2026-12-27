@@ -23,6 +23,10 @@ struct Translation {
     };
     std::map<std::string, std::vector<Vptr>> tables;
     void dispatchTables();
+    void synchronize();
+    std::vector<Callable> work;
+    std::size_t declared{}, allocated{};
+    std::set<std::string> layoutDone;
 
     Translation(Unit& unit, const CompileOptions& options) : unit(unit), options(options) {}
     void declare(Function& f);
@@ -82,6 +86,7 @@ class Generator {
     };
     std::vector<Switch> switches;
     std::size_t depth{};
+    bool unevaluated = false;
 
     ir::Module& module() { return tx.result.module; }
     Id constant(Word value, Ty type) { return f.constant(block, value, wordType(type)); }
@@ -134,7 +139,9 @@ class Generator {
     Value call(E expr, Value destination = {});
     Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
                  Value destination = {});
-    Callable select(const Token& name, const std::vector<Value>& args);
+    Callable select(const Token& name, const std::vector<Value>& args, const std::vector<Callable>& group);
+    Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,
+                         bool dispatch);
     Value eval(E expr);
     Value evaluate(E expr);
     Ty typeOf(E expr);

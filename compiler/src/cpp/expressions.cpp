@@ -26,6 +26,7 @@ E Parser::expr(int minimum) {
     Depth guard(*this);
     auto lhs = prefix();
     for (;;) {
+        if (angle && (at(">") || at(">>"))) return lhs;
         int level = precedence(peek().text);
         if (level < minimum) return lhs;
         auto op = take();
@@ -92,7 +93,9 @@ E Parser::prefix() {
 
 E Parser::primary() {
     if (eat("(")) {
+        bool previous = std::exchange(angle, false);
         auto value = expr();
+        angle = previous;
         expect(")");
         return value;
     }
@@ -123,7 +126,12 @@ E Parser::primary() {
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());
     if (at("this")) return unit.make(Form::name, take());
-    if (token.kind == TokenKind::identifier || at("::")) return unit.make(Form::name, referenceName());
+    if (token.kind == TokenKind::identifier || at("::")) {
+        auto value = unit.make(Form::name, referenceName());
+        if (at("<") && unit.functionTemplates.contains(value->token.text))
+            value->arguments = templateArguments();
+        return value;
+    }
     fail(token, "expected an expression, got '" + token.text + "'");
 }
 
@@ -210,6 +218,7 @@ S Parser::statement() {
     if (eat("if") || eat("switch")) {
         Scope scope(*this);
         auto s = unit.make(token.text == "if" ? Stmt::test : Stmt::switch_, token);
+        if (s->kind == Stmt::test) s->compileTime = eat("constexpr");
         expect("(");
         if (startsDeclaration()) s->init = declarations(false);
         s->expr = expr();

@@ -1,0 +1,104 @@
+#include "advcc/image.hpp"
+
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace advcc;
+
+struct Invalid {
+    std::string_view source;
+    std::string_view message;
+    unsigned line = 1;
+    std::string_view file = "bad.cpp";
+};
+
+void reject(const CompileOptions& options, const Invalid& test) {
+    try {
+        (void)compile({"bad.cpp", std::string(test.source)}, options);
+    } catch (const Error& error) {
+        const auto& at = error.location;
+        if (at.file == test.file && at.line == test.line && at.column > 0 &&
+            std::string_view(error.what()).contains(test.message))
+            return;
+        throw std::runtime_error("unexpected diagnostic for " + std::string(test.source) + "\n" + at.file +
+                                 ":" + std::to_string(at.line) + ":" + std::to_string(at.column) + " " +
+                                 error.what());
+    }
+    throw std::runtime_error("expected a diagnostic for " + std::string(test.source));
+}
+
+// These inputs should fail in the front end, before IR verification or code generation.
+constexpr Invalid cases[] = {
+    {"#include <broken>\nint main(){}", "unterminated class", 2, "broken"},
+    {"#include <cycle>", "include depth", 1, "cycle"},
+    {"#define INC(x) ((x)+1)\r\nint main(){return INC(2;}", "unterminated", 2},
+    {"#if 1\r\n#else\r\n#else\r\n#endif", "after #else", 3},
+    {"int main(){\n return R\"tag(unclosed)\";}", "unterminated raw string", 2},
+    {"int main(){int x[]={1,2,", "expression"},
+    {"int main(){return sizeof(void);}", "incomplete"},
+    {"int main(){int a[65536][65536];}", "array size"},
+    {"int main(){int a[1][]={{1,2}};}", "array size"},
+    {"int main(){int a[2]={1,2,3};}", "array initializer"},
+    {"int main(){int a[1/0];}", "undefined arithmetic"},
+    {"int main(){switch(1){case 1: int x=1;\ncase 2:return x;}}", "crosses", 2},
+    {"int main(){switch(1){case 0: int x=1;\ndefault: break;}}", "crosses", 2},
+    {"int main(){switch(1){case 1: break; case 1: break;}}", "duplicate case"},
+    {"struct A; struct B : A {}; int main(){}", "incomplete base"},
+    {"struct A{}; struct B : A, A {}; int main(){}", "duplicate direct base"},
+    {"struct A{A items[2];}; int main(){}", "incomplete"},
+    {"struct A{int x; A():x(0),x(1){}}; int main(){}", "duplicate member initializer"},
+    {"struct A{int x; A():y(1){}}; int main(){}", "unknown member initializer"},
+    {"struct A{int& x;}; int main(){A a;}", "reference requires"},
+    {"struct A{int x[2];}; int main(){A a{{1,2,3}};}", "array initializer"},
+    {"struct A{int x,y;}; int main(){A a{.y=1,.x=2};}", "designator"},
+    {"struct A{int x,y;}; int main(){A a{.x=1,.x=2};}", "designator"},
+
+    // Unresolved placeholders and non-object construction used to reach wordType or the VM.
+    {"int f(auto x){return 1;} int main(){}", "auto"},
+    {"int f(auto& x){return x;} int main(){}", "auto"},
+    {"using T=auto; int f(T x){return 1;} int main(){}", "auto"},
+    {"int main(){const auto *p=nullptr; return *p;}", "auto"},
+    {"int main(){return auto{};}", "construction"},
+    {"using Fn=int(int); int main(){return Fn{}(2);}", "construction"},
+
+    // A required constant expression must diagnose invalid operations on evaluated paths.
+    {"int g; constexpr int f(){return ++g;} constexpr int n=f(); int main(){}", "modify"},
+    {"constexpr int f(){int n;return n;} constexpr int x=f(); int main(){}", "uninitialized"},
+    {"constexpr int f(){return f();} constexpr int n=f(); int main(){}", "too deep"},
+    {"constexpr int f(){for(;;)continue;return 1;} constexpr int n=f(); int main(){}", "step limit"},
+    {"int f(){return 1;} constexpr int x=f(); int main(){}", "constexpr"},
+    {"constexpr int n=static_cast<int>(1.0/0.0); int main(){}", "undefined arithmetic"},
+};
+} // namespace
+
+int main() {
+    for (auto level : {0u, 1u, 2u}) {
+        CompileOptions options;
+        options.optimization = level;
+        options.limits.maxIncludeDepth = 4;
+        options.include = [](auto name, auto, bool) -> std::optional<Source> {
+            if (name == "cycle") return Source{"cycle", "#include <cycle>\n"};
+            if (name == "broken") return Source{"broken", "#pragma once\nstruct Broken {\n"};
+            return std::nullopt;
+        };
+        for (const auto& test : cases)
+            reject(options, test);
+
+        // Nearby valid cases must still lower, including a void expression with no IR value.
+        auto program = compile({"ok.cpp", R"cpp(
+            void idle(){return void();}
+            int main(){
+                int value=3;
+                auto& ref=value;
+                switch(ref){
+                case 0: { int x=1; return x; }
+                default: ref ? idle() : void();
+                }
+                return value;
+            }
+        )cpp"}, options);
+        (void)buildImage(program, level != 0);
+    }
+    std::cout << "advcc diagnostic checks passed\n";
+}

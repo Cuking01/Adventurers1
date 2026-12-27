@@ -26,7 +26,7 @@ target_include_directories(advcc_source PUBLIC include)
 advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
-    src/cpp/types.cpp src/cpp/parser.cpp src/cpp/names.cpp src/cpp/classes.cpp src/cpp/expressions.cpp src/cpp/numeric.cpp src/cpp/constexpr.cpp
+    src/cpp/types.cpp src/cpp/parser.cpp src/cpp/names.cpp src/cpp/templates.cpp src/cpp/deduction.cpp src/cpp/classes.cpp src/cpp/expressions.cpp src/cpp/numeric.cpp src/cpp/constexpr.cpp
     src/cpp/inheritance.cpp src/cpp/objects.cpp src/cpp/lifetime.cpp src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
 target_link_libraries(advcc_cpp PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_cpp)
@@ -53,6 +53,7 @@ if(BUILD_TESTING)
 
     advcc_test(source advcc_source)
     advcc_test(cpp advcc_cpp)
+    advcc_test(diagnostics advcc_cpp)
     advcc_test(ir advcc_ir)
     advcc_test(simplify advcc_ir)
     advcc_test(image advcc_ir)
@@ -79,7 +80,8 @@ if(BUILD_TESTING)
                     --suite basic --suite numeric --suite chibicc --suite data --suite preprocessor
                     --suite objects --suite aggregates --suite construction --suite methods
                     --suite operators --suite lifetime --suite destruction
-                    --suite inheritance --suite dispatch --suite virtuals --suite constants --suite control)
+                    --suite inheritance --suite dispatch --suite virtuals --suite constants --suite control
+                    --suite function_templates --suite class_templates --suite stdlib)
             endif()
         endif()
     endif()

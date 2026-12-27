@@ -1,0 +1,152 @@
+#include "numeric.hpp"
+#include "parser.hpp"
+
+#include <algorithm>
+#include <span>
+
+namespace advcc::cpp {
+namespace {
+using Tokens = std::span<const Token>;
+
+struct Deduction {
+    Unit& unit;
+    const Pattern& decl;
+    std::vector<TemplateArgument> bindings;
+    std::size_t explicitCount;
+
+    bool bind(const std::string& name, TemplateArgument value) {
+        for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
+            const auto& param = decl.parameters[i];
+            if (param.name.text != name) continue;
+            if (i < explicitCount) return true; // allow ordinary conversions after explicit substitution
+            if (bool(param.valueType) != value.value.has_value()) return false;
+            if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
+            if (bindings[i].type) return bindings[i] == value;
+            bindings[i] = value;
+            return true;
+        }
+        return true; // a concrete type is checked later by normal overload resolution
+    }
+
+    bool match(Tokens pattern, Ty actual, bool place, bool top = true) {
+        // A concrete formal is checked by overload resolution, which may
+        // allow an implicit conversion such as nullptr to a pointer.
+        if (top) {
+            bool dependent = false;
+            for (std::size_t i = explicitCount; i < decl.parameters.size(); ++i)
+                dependent |= std::ranges::any_of(
+                    pattern, [&](auto& token) { return token.text == decl.parameters[i].name.text; });
+            if (!dependent) return true;
+        }
+        auto& t = unit.types;
+        bool ref = false, forwarding = false;
+        std::size_t angle = 0;
+        for (const auto& token : pattern) {
+            if (token.text == "<") ++angle;
+            if (angle) {
+                if (token.text == ">") --angle;
+                if (token.text == ">>") angle = angle > 1 ? angle - 2 : 0;
+                continue;
+            }
+            if (token.text == "&" || token.text == "&&") ref = true;
+            if (token.text == "&&") forwarding = true;
+        }
+        if (top && !ref) {
+            if (actual->tag == Tag::Array)
+                actual = t.pointer(actual->sub);
+            else if (actual->tag == Tag::Function)
+                actual = t.pointer(actual);
+            else
+                actual = t.plain(actual);
+        }
+        std::size_t pos = 0;
+        bool cv = false;
+        while (pos < pattern.size() && (pattern[pos].text == "const" || pattern[pos].text == "typename")) {
+            if (pattern[pos].text == "const") cv = true;
+            ++pos;
+        }
+        if (pos >= pattern.size()) return false;
+        auto head = pattern[pos++].text;
+        while (pos + 1 < pattern.size() && pattern[pos].text == "::") {
+            head += "::" + pattern[pos + 1].text;
+            pos += 2;
+        }
+        std::vector<Tokens> nested;
+        if (pos < pattern.size() && pattern[pos].text == "<") {
+            std::size_t start = ++pos;
+            unsigned depth = 1;
+            while (pos < pattern.size() && depth) {
+                auto& op = pattern[pos].text;
+                if (op == "<") ++depth;
+                if (op == ">") --depth;
+                if (op == ">>") depth = depth > 1 ? depth - 2 : 0;
+                if (!depth || (op == "," && depth == 1)) {
+                    nested.push_back(pattern.subspan(start, pos - start));
+                    start = pos + 1;
+                }
+                ++pos;
+            }
+        }
+        bool pointer = false;
+        for (std::size_t i = pos; i < pattern.size(); ++i) {
+            auto& op = pattern[i].text;
+            if (op == "const" && !pointer) cv = true;
+            if (op == "*") {
+                if (!actual->pointer()) return false;
+                pointer = true;
+                actual = actual->sub;
+            }
+            if (op == "[" && i + 2 < pattern.size() && pattern[i + 2].text == "]") {
+                if (actual->tag != Tag::Array) return false;
+                if (!bind(pattern[i + 1].text, {t.natural, actual->count})) return false;
+                actual = actual->sub;
+                i += 2;
+            }
+        }
+        if (cv) actual = t.plain(actual);
+        if (nested.empty()) {
+            if (forwarding && place && !cv && !pointer) actual = t.reference(actual);
+            return bind(head, {actual});
+        }
+        if (actual->tag != Tag::Record) return false;
+        auto& rec = unit.record(actual);
+        if (rec.primary != head && rec.primary != decl.space + head) return false;
+        if (nested.size() > rec.arguments.size()) return false;
+        for (std::size_t i = 0; i < nested.size(); ++i) {
+            auto args = nested[i];
+            if (args.empty()) return false;
+            if (rec.arguments[i].value) {
+                if (!bind(args[0].text, rec.arguments[i])) return false;
+            } else if (!match(args, rec.arguments[i].type, false, false))
+                return false;
+        }
+        return true;
+    }
+};
+} // namespace
+
+std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
+                                          const std::vector<TemplateArgument>& arguments,
+                                          const std::vector<std::pair<Ty, bool>>& actual) {
+    std::vector<Function*> matches;
+    for (auto& pattern : unit.functionTemplates.at(name.text)) {
+        if (pattern.required > actual.size() || pattern.formals.size() < actual.size() ||
+            arguments.size() > pattern.parameters.size())
+            continue;
+        Deduction deduce{unit, pattern, arguments, arguments.size()};
+        deduce.bindings.resize(pattern.parameters.size());
+        bool ok = true;
+        for (std::size_t i = 0; i < arguments.size(); ++i)
+            ok &= bool(pattern.parameters[i].valueType) == arguments[i].value.has_value();
+        for (std::size_t i = 0; ok && i < actual.size(); ++i)
+            ok = deduce.match(pattern.formals[i], actual[i].first, actual[i].second);
+        for (std::size_t i = 0; ok && i < pattern.parameters.size(); ++i)
+            ok = deduce.bindings[i].type || !pattern.parameters[i].fallback.empty();
+        if (!ok) continue;
+        auto& instance = instantiate(unit, pattern, std::move(deduce.bindings));
+        if (!instance.function) fail(name, "recursive incomplete function template");
+        matches.push_back(instance.function);
+    }
+    return matches;
+}
+} // namespace advcc::cpp

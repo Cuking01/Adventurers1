@@ -9,12 +9,9 @@ class Parser {
     std::vector<Token> tokens;
     std::size_t pos{};
     std::size_t depth{};
-    struct Names {
-        std::unordered_map<std::string, Ty> aliases;
-        std::unordered_map<std::string, std::string> imports;
-        std::vector<std::string> usingSpaces;
-        std::set<std::string> locals;
-    };
+    Pattern* pattern{};
+    Instance* instance{};
+    bool angle{};
     std::string space;
     std::vector<Names> names{1};
     struct Scope {
@@ -27,6 +24,13 @@ class Parser {
     Ty findType(const std::string& name) const;
     Token referenceName();
     void enumeration();
+    void templateDeclaration();
+    void closeAngle();
+    std::vector<TemplateArgument> templateArguments();
+    TemplateArgument templateArgument();
+    void bindParameters(const Pattern& decl, const Instance& args);
+    static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments);
+    Ty specializeClass(const Token& name);
     void namespaceBlock();
     struct Depth {
         Parser& parser;
@@ -92,6 +96,9 @@ class Parser {
     Parser(Unit& unit, std::vector<Token> tokens)
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
+    static std::vector<Function*> specialize(Unit& unit, const Token& name,
+                                             const std::vector<TemplateArgument>& arguments,
+                                             const std::vector<std::pair<Ty, bool>>& actual);
 };
 
 } // namespace advcc::cpp

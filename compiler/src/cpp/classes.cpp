@@ -36,10 +36,16 @@ void Parser::record() {
     Depth guard(*this);
     const auto initial = take().text == "class" ? Access::private_ : Access::public_;
     auto name = identifier();
-    auto type = types.get({Tag::Record, nullptr, false, 0, space + name.text});
+    auto type = types.get({Tag::Record, nullptr, false, 0, instance ? instance->name : space + name.text});
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
     auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
+    if (instance) {
+        instance->type = type;
+        owner.primary = pattern->name.text;
+        owner.arguments = instance->arguments;
+        names.back().aliases[name.text] = type;
+    }
     if (eat(";")) return;
     if (owner.size) fail(name, "class redefinition");
     owner.final_ = eat("final");
@@ -172,7 +178,10 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     auto& fn = unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
                                            std::move(d.parameters), nullptr, spec,
                                            owner ? owner->type : nullptr, special);
-    if (owner) owner->methods.push_back(&fn);
+    if (owner)
+        owner->methods.push_back(&fn);
+    else if (instance)
+        instance->function = &fn;
     if (eat("=")) {
         if (eat("default")) {
             fn.flags.defaulted = true;

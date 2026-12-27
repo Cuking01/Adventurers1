@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 
@@ -56,10 +57,11 @@ void Translation::declare(Function& f) {
     auto& fn =
         m.functions.emplace_back(f.name.text, f.type->sub->object() ? ir::Type::unit : wordType(f.type->sub));
     addParameters(fn, f.type);
+    work.push_back(*symbol);
 }
 
-Callable Generator::select(const Token& name, const std::vector<Value>& args) {
-    auto& group = tx.functions.at(name.text);
+Callable Generator::select(const Token& name, const std::vector<Value>& args,
+                           const std::vector<Callable>& group) {
     const Callable* best = nullptr;
     bool ambiguous = false;
     int bestCost = 0;
@@ -180,7 +182,12 @@ Value Generator::argument(E expr, Ty param) {
 }
 
 Value Generator::direct(Token name, std::vector<Value> args, Value destination, bool dispatch) {
-    auto target = select(name, args);
+    auto target = select(name, args, tx.functions.at(name.text));
+    return invokeSelected(target, name, std::move(args), destination, dispatch);
+}
+
+Value Generator::invokeSelected(Callable target, const Token& name, std::vector<Value> args,
+                                Value destination, bool dispatch) {
     const auto& fun = *target.syntax;
     if (args.size() < fun.parameters.size()) {
         // Default arguments are evaluated at the call but looked up in the
@@ -240,6 +247,24 @@ Value Generator::call(E e, Value destination) {
     auto local = [&](const auto& scope) { return scope.contains(name.text); };
     Value base{};
     bool named = callee->form == Form::name && (inDefaultMember || std::ranges::none_of(scopes, local));
+    if (named && unit.functionTemplates.contains(name.text)) {
+        std::vector<Value> args;
+        std::vector<std::pair<Ty, bool>> types;
+        for (std::size_t i = 1; i < e->args.size(); ++i) {
+            auto v = eval(e->args[i]);
+            args.push_back(v);
+            types.emplace_back(v.type, v.place);
+        }
+        auto instances = Parser::specialize(unit, name, callee->arguments, types);
+        tx.synchronize();
+        std::vector<Callable> candidates;
+        if (callee->arguments.empty() && tx.functions.contains(name.text))
+            candidates = tx.functions.at(name.text);
+        for (auto fn : instances)
+            candidates.push_back(tx.functions.at(fn->name.text).front());
+        auto target = select(name, args, candidates);
+        return invokeSelected(target, name, std::move(args), destination, false);
+    }
     if (named && name.text.starts_with("__adv_")) {
         if (e->args.size() != 2) fail(name, "expected a single numeric operand");
         Id x = convert(eval(e->args[1]), t.real, name).id;

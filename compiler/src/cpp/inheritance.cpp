@@ -93,6 +93,7 @@ void Unit::layout(Record& owner) {
 void Translation::dispatchTables() {
     auto& data = result.module.globals;
     for (auto& [name, mostDerived] : unit.records) {
+        if (!layoutDone.insert(name).second) continue;
         std::vector<std::pair<Record*, Index>> path;
         auto build = [&](auto& visit, Record& part, Index pos) -> void {
             path.emplace_back(&part, pos);

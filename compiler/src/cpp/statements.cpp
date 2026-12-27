@@ -113,6 +113,15 @@ void Generator::emit(S s) {
     case Stmt::test: {
         scopes.emplace_back();
         if (s->init) emit(s->init);
+        if (s->compileTime) {
+            bool yes = castConstant(t, s->token, evaluateConstant(unit, s->expr), t.boolean).bits;
+            if (yes)
+                scoped(s->body.front());
+            else if (s->body.size() > 1)
+                scoped(s->body.back());
+            endScope();
+            break;
+        }
         auto c = asBool(eval(s->expr), s->token);
         endExpression();
         auto yes = f.addBlock(), after = f.addBlock(), no = s->body.size() == 2 ? f.addBlock() : after;

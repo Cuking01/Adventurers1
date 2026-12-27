@@ -147,7 +147,8 @@ Ty Generator::typeOf(E e) {
     auto old = block;
     auto nodes = f.nodes.size(), slots = f.scalars.size();
     auto locals = f.locals;
-    auto temps = temporaries.size(), flags = guards.size(), globals = module().globals.size();
+    auto temps = temporaries.size(), flags = guards.size();
+    auto saved = std::exchange(unevaluated, true);
     auto first = f.addBlock();
     block = first;
     auto type = eval(e).type;
@@ -156,7 +157,7 @@ Ty Generator::typeOf(E e) {
     f.locals = locals;
     temporaries.resize(temps);
     guards.resize(flags);
-    module().globals.resize(globals);
+    unevaluated = saved;
     f.blocks.resize(first);
     block = old;
     return type;
@@ -179,6 +180,9 @@ Value Generator::evaluate(E e) {
     case Form::literal: {
         if (at.kind == TokenKind::string) {
             auto chars = characters(at);
+            if (unevaluated)
+                return {t.array(t.qualified(t.character), Index(chars.size() + 1)),
+                        constant(0, t.pointer(t.character)), true};
             auto& data = module().globals;
             auto start = data.size() + 1;
             if (start + chars.size() >= none) fail(at, "string literal does not fit");

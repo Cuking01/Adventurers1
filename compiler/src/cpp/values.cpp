@@ -314,7 +314,8 @@ void Generator::local(const Variable& var) {
 
 void Translation::allocate() {
     auto& data = result.module.globals;
-    for (auto& v : unit.globals) {
+    for (; allocated < unit.globals.size(); ++allocated) {
+        auto& v = unit.globals[allocated];
         if (v.flags.external) fail(v.name, "no external storage binding");
         v.type = arrayBound(unit.types, v);
         if (v.type->tag == Tag::Auto) {

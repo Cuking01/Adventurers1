@@ -75,7 +75,8 @@ bool Parser::startsType(std::size_t offset) const {
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
-    return findType(name) != nullptr;
+    return findType(name) != nullptr ||
+           (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name)));
 }
 
 bool Parser::startsDeclaration() const {
@@ -114,7 +115,10 @@ Ty Parser::specifier() {
     } else {
         if (at("struct") || at("class") || at("enum")) take();
         auto name = qualifiedName();
-        type = findType(name.text);
+        if (at("<") && unit.classTemplates.contains(resolveName(name.text)))
+            type = specializeClass(name);
+        else
+            type = findType(name.text);
         if (!type) fail(name, "unknown type '" + name.text + "'");
     }
     if (eat("const")) {
@@ -211,7 +215,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             }
             expect("]");
             result.push_back({Tag::Array, op, false, count});
-        } else if (at("(") && ((startsType(1) && peek(2).text != "{" && peek(2).text != "(") ||
+        } else if (at("(") && ((startsType(1) && peek(2).text != "{" &&
+                                (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}))) ||
                                peek(1).text == ")" || peek(1).text == "...")) {
             auto op = take();
             result.push_back({Tag::Function, op, false, 0, parameters()});
@@ -282,7 +287,7 @@ S Parser::declarations(bool globalScope) {
     do {
         auto d = declarator(base);
         if (globalScope) {
-            d.name.text = space + d.name.text;
+            d.name.text = instance ? instance->name : space + d.name.text;
             unit.names.insert(d.name.text);
         } else
             names.back().locals.insert(d.name.text);
@@ -322,6 +327,7 @@ void Parser::global() {
     if (eat(";")) return;
     if (at("using") || at("typedef")) return alias();
     if (at("namespace")) return namespaceBlock();
+    if (at("template")) return templateDeclaration();
     if (at("enum") && (peek(1).text == "class" || peek(1).text == "struct" || peek(1).text == "{" ||
                        peek(2).text == "{" || peek(2).text == ":"))
         return enumeration();

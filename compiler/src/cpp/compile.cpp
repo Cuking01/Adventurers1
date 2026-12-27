@@ -16,7 +16,8 @@ std::optional<Literal> staticValue(Unit& unit, const Variable& v) {
 void Generator::initializeGlobals() {
     // All data cells have already been allocated. Static values are installed
     // before executing any dynamic initializer, regardless of source order.
-    for (const auto& global : unit.globals) {
+    for (std::size_t i = 0; i < unit.globals.size(); ++i) {
+        const auto& global = unit.globals[i];
         auto index = tx.globals.at(global.name.text).address;
         if (auto value = staticValue(unit, global))
             module().globals[index - 1] = value->bits;
@@ -43,13 +44,17 @@ void Generator::initializeGlobals() {
     }
 }
 
+void Translation::synchronize() {
+    while (declared < unit.functions.size())
+        declare(unit.functions[declared++]);
+    allocate();
+    if (layoutDone.size() != unit.records.size()) dispatchTables();
+}
+
 void Translation::build() {
     auto& m = result.module;
     m.systems = options.systems;
-    for (auto& f : unit.functions)
-        declare(f);
-    allocate();
-    dispatchTables();
+    synchronize();
     const auto entry =
         options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
     auto found = functions.find(entry);
@@ -63,13 +68,14 @@ void Translation::build() {
     for (auto s : unit.assertions)
         setup.emit(s);
     setup.initializeGlobals();
-    for (auto& [name, group] : functions) {
-        for (auto& target : group) {
-            if (target.system || !target.syntax->body) continue;
-            auto& syntax = *target.syntax;
-            Generator emitter(*this, name, syntax.type->sub);
-            m.functions[target.id] = emitter.body(syntax);
-        }
+    // Parsing a specialization may introduce new functions. IDs remain stable,
+    // but references into the module and the work list do not survive growth.
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        auto target = work[i];
+        auto& syntax = *target.syntax;
+        Generator emitter(*this, syntax.name.text, syntax.type->sub);
+        auto body = emitter.body(syntax);
+        m.functions[target.id] = std::move(body);
     }
     result.passes = ir::optimize(m, options.optimization);
 }

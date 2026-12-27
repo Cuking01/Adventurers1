@@ -107,12 +107,19 @@ enum class Form {
     align
 };
 
+struct TemplateArgument {
+    Ty type = nullptr;
+    std::optional<Word> value{};
+    bool operator==(const TemplateArgument&) const = default;
+};
+
 struct Expr {
     Form form;
     Token token; // operator, literal or name
     std::vector<E> args{};
     Ty type{}; // explicit target type, when present
     std::string member{};
+    std::vector<TemplateArgument> arguments{};
 };
 
 enum class Access { public_, protected_, private_ };
@@ -162,6 +169,7 @@ struct Statement {
     S init = nullptr;
     std::vector<S> body{};
     std::vector<Variable> variables{};
+    bool compileTime = false;
 };
 
 enum class Special { ordinary, constructor, destructor };
@@ -202,11 +210,43 @@ struct Record {
     bool abstract = false;
     std::vector<Function*> virtuals{};
     Index depth = 1;
+    std::string primary{};
+    std::vector<TemplateArgument> arguments{};
 };
 
 struct Literal {
     Ty type;
     Word bits;
+};
+
+struct Names {
+    std::unordered_map<std::string, Ty> aliases;
+    std::unordered_map<std::string, std::string> imports;
+    std::vector<std::string> usingSpaces;
+    std::set<std::string> locals;
+};
+
+struct TemplateParameter {
+    Token name;
+    Ty valueType{}; // null for a type parameter
+    std::vector<Token> fallback{};
+};
+struct Instance {
+    std::vector<TemplateArgument> arguments;
+    std::string name;
+    Ty type{};
+    Function* function{};
+};
+struct Pattern {
+    Token name; // qualified primary name
+    std::string space;
+    std::vector<Names> context;
+    std::vector<TemplateParameter> parameters;
+    std::vector<Token> tokens;
+    std::vector<std::vector<Token>> formals;
+    std::deque<Instance> instances;
+    std::size_t required{};
+    bool record = false;
 };
 
 struct Unit {
@@ -217,6 +257,9 @@ struct Unit {
     std::deque<Variable> globals;
     std::vector<S> assertions;
     std::map<std::string, Record> records;
+    std::map<std::string, Pattern> classTemplates;
+    std::map<std::string, std::deque<Pattern>> functionTemplates;
+    std::size_t instanceCount{}, templateDepth{};
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }
 
