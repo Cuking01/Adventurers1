@@ -20,6 +20,10 @@ target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
 
+add_library(advcc_source STATIC src/source.cpp)
+target_include_directories(advcc_source PUBLIC include)
+advcc_target(advcc_source)
+
 if(BUILD_TESTING)
     function(advcc_test name library)
         set(target advcc_${name}_test)
@@ -29,6 +33,7 @@ if(BUILD_TESTING)
         add_test(NAME advcc_${name} COMMAND ${target})
     endfunction()
 
+    advcc_test(source advcc_source)
     advcc_test(ir advcc_ir)
     advcc_test(backend advcc_ir)
     advcc_test(promote advcc_ir)
