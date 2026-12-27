@@ -1,4 +1,6 @@
 #include "advcc/analysis.hpp"
+
+#include <random>
 #include <stdexcept>
 #include <string>
 
@@ -36,9 +38,82 @@ Module graph() {
     f.ret(5, y);
     return m;
 }
+
+// Independent oracle for small graphs. Blocking a vertex removes precisely
+// the reachable vertices it dominates, regardless of traversal order.
+Word reachableWithout(const Function& f, Id blocked) {
+    if (blocked == 0) return 0;
+    Word seen = 1;
+    std::vector<Id> pending{0};
+    auto visit = [&](Id b) {
+        if (b != blocked && !(seen & (Word(1) << b))) {
+            seen |= Word(1) << b;
+            pending.push_back(b);
+        }
+    };
+    while (!pending.empty()) {
+        const auto& end = f.blocks[pending.back()].end;
+        pending.pop_back();
+        if (end.kind == End::jump || end.kind == End::branch) visit(end.yes.block);
+        if (end.kind == End::branch) visit(end.no.block);
+    }
+    return seen;
+}
+
+void randomDominators() {
+    std::mt19937 random(0x1d04);
+    for (unsigned trial = 0; trial < 512; ++trial) {
+        const Id count = 2 + random() % 63;
+        Function f;
+        f.blocks.resize(count);
+        Id cond = f.parameter(0, Type::u64);
+        auto target = [&]() -> Id { return 1 + random() % (count - 1); };
+        for (Id b = 0; b < count; ++b) {
+            // Alternate long spines and sparse graphs with dead blocks.
+            // Include cycles, irreducible regions and duplicate edges.
+            if (trial % 2 && b + 1 < count) {
+                Edge first{b + 1}, second{target()};
+                if (random() % 2) std::swap(first, second);
+                f.branch(b, cond, first, second);
+            } else if (random() % 4 == 0) {
+                f.ret(b);
+            } else if (random() % 3 == 0) {
+                f.jump(b, target());
+            } else {
+                const Id first = target(), second = target();
+                f.branch(b, cond, {first}, {second});
+            }
+        }
+        const CFG cfg(f);
+        const Word reachable = reachableWithout(f, none);
+        std::vector<Word> dom(count);
+        for (Id a = 0; a < count; ++a) {
+            Word removed = reachable & ~reachableWithout(f, a);
+            for (Id b = 0; b < count; ++b) {
+                const bool dominates = removed & (Word(1) << b);
+                CHECK(cfg.dominates(a, b) == dominates);
+                if (dominates) dom[b] |= Word(1) << a;
+            }
+        }
+        CHECK(cfg.idom[0] == 0);
+        for (Id b = 0; b < count; ++b) {
+            if (!dom[b]) {
+                CHECK(cfg.position[b] == none && cfg.idom[b] == none);
+                continue;
+            }
+            CHECK(cfg.position[b] < cfg.order.size() && cfg.order[cfg.position[b]] == b);
+            if (b) {
+                const Id parent = cfg.idom[b];
+                CHECK(parent < count && parent != b);
+                CHECK(dom[b] == (dom[parent] | (Word(1) << b)));
+            }
+        }
+    }
+}
 } // namespace
 
 int main() {
+    randomDominators();
     const auto m = graph();
     verify(m);
     const CFG cfg(m.functions[0]);
@@ -78,4 +153,10 @@ int main() {
         d.jump(i, d.addBlock());
     d.ret(24000);
     verify(deep);
+    // Force compression across the entire chain, also without host recursion.
+    d.blocks.back().end = {End::branch, d.parameter(0, Type::u64), {1}, {2}};
+    verify(deep);
+    const CFG cycle(d);
+    for (Id b = 1; b < d.blocks.size(); ++b)
+        CHECK(cycle.idom[b] == b - 1);
 }

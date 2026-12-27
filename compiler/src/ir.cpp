@@ -68,6 +68,69 @@ void Function::ret(Id block, Id resultId) {
     finish(*this, block, {End::ret, resultId});
 }
 
+namespace {
+// Simple Lengauer-Tarjan dominators. During this step position is the DFS
+// preorder number, and idom still holds each vertex's DFS tree parent.
+// Keep the temporary arrays compact even for functions with many dead blocks.
+void buildDominators(CFG& cfg) {
+    struct Vertex {
+        Id block, parent, semi, label;
+        Id ancestor = none;
+        Id head = none, next = none;
+    };
+    std::vector<Vertex> dfs(cfg.order.size());
+    for (Id block : cfg.order) {
+        Id number = cfg.position[block];
+        dfs[number] = {block, cfg.position[cfg.idom[block]], number, number};
+    }
+    // Search the linked portion of the path towards the DFS root. The
+    // label names the minimum semidominator along the compressed segment.
+    // An explicit stack also handles long chains on a small host stack.
+    std::vector<Id> path;
+    auto eval = [&](Id v) {
+        Id at = v;
+        while (dfs[at].ancestor != none && dfs[dfs[at].ancestor].ancestor != none) {
+            path.push_back(at);
+            at = dfs[at].ancestor;
+        }
+        while (!path.empty()) {
+            auto& child = dfs[path.back()];
+            path.pop_back();
+            const auto& parent = dfs[child.ancestor];
+            if (dfs[parent.label].semi < dfs[child.label].semi) child.label = parent.label;
+            child.ancestor = parent.ancestor;
+        }
+        return dfs[v].label;
+    };
+
+    for (Id i = Id(dfs.size()) - 1; i; --i) {
+        auto& node = dfs[i];
+        for (Id pred : cfg.predecessors[node.block]) {
+            Id label = eval(cfg.position[pred]);
+            node.semi = std::min(node.semi, dfs[label].semi);
+        }
+
+        // Bucket each pending vertex by its semidominator. Once the child
+        // is linked, resolve the parent's bucket without scanning subtrees.
+        node.next = dfs[node.semi].head;
+        dfs[node.semi].head = i;
+        node.ancestor = node.parent;
+        auto& parent = dfs[node.parent];
+        for (Id v = parent.head; v != none; v = dfs[v].next) {
+            Id label = eval(v);
+            cfg.idom[dfs[v].block] = dfs[label].semi < dfs[v].semi ? dfs[label].block : parent.block;
+        }
+        parent.head = none;
+    }
+    // A provisional result is either the semidominator or a vertex with
+    // the same immediate dominator, already finalized in preorder.
+    for (const auto& v : dfs) {
+        Id& dom = cfg.idom[v.block];
+        if (dom != dfs[v.semi].block) dom = cfg.idom[dom];
+    }
+}
+} // namespace
+
 CFG::CFG(const Function& f)
     : position(f.blocks.size(), none), predecessors(f.blocks.size()), idom(f.blocks.size(), none),
       children(f.blocks.size()) {
@@ -80,7 +143,9 @@ CFG::CFG(const Function& f)
         unsigned next;
     };
     std::vector<Visit> stack{{0, 0}};
-    position[0] = 0;
+    Id discovered = 1;
+    bool hasJoin = false;
+    position[0] = idom[0] = 0;
     while (!stack.empty()) {
         auto& [from, next] = stack.back();
         const auto& end = f.blocks[from].end;
@@ -95,39 +160,18 @@ CFG::CFG(const Function& f)
             invalid(f, "invalid successor of block " + std::to_string(from));
         predecessors[to].push_back(from);
         if (position[to] == none) {
-            position[to] = 0;
+            position[to] = discovered++;
+            idom[to] = from;
             stack.push_back({to, 0});
+        } else {
+            hasJoin = true;
         }
     }
+    if (hasJoin) buildDominators(*this);
     std::reverse(order.begin(), order.end());
     for (Id i = 0; i < order.size(); ++i)
         position[order[i]] = i;
 
-    // Cooper-Harvey-Kennedy. In RPO each reachable non-entry block has
-    // at least one predecessor with a known dominator on the first pass.
-    idom[0] = 0;
-    bool changed;
-    do {
-        changed = false;
-        for (const Id block : order) {
-            if (!block) continue;
-            Id meet = none;
-            for (Id pred : predecessors[block]) {
-                if (idom[pred] == none) continue;
-                if (meet == none) meet = pred;
-                while (pred != meet) {
-                    if (position[pred] > position[meet])
-                        pred = idom[pred];
-                    else
-                        meet = idom[meet];
-                }
-            }
-            if (meet != idom[block]) {
-                idom[block] = meet;
-                changed = true;
-            }
-        }
-    } while (changed);
     for (const Id block : order)
         if (block) children[idom[block]].push_back(block);
 

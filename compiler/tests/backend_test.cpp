@@ -1,4 +1,4 @@
-#include "advcc/ir.hpp"
+#include "advcc/optimize.hpp"
 
 #include <algorithm>
 #include <array>
@@ -153,6 +153,112 @@ void recursive(bool optimize) {
     vm::Machine tiny(p, {.words = 45});
     tiny.entryFrame()[1] = 50;
     CHECK(tiny.execute().fault == vm::Fault::stack);
+}
+
+vm::Program lowerAtLevel(Module m, unsigned level) {
+    optimize(m, level);
+    return lower(m, level != 0);
+}
+
+// Many early returns share one exit. Flipping the branches reverses the
+// order in which the CFG discovers the thousands of incoming edges.
+void largeRecursive(bool reverse) {
+    using enum Type;
+    constexpr Id count = 8188;
+    Module m;
+    auto& f = m.functions.emplace_back("countdown", u64);
+    const Id x = f.parameter(0, u64);
+    const Id done = f.addBlock();
+    Id b = 0;
+    for (Id i = 0; i < count; ++i) {
+        Id next = f.addBlock();
+        Id test = f.compute(b, reverse ? Op::NE : Op::EQ, mask, {x, f.constant(b, i, u64)});
+        if (reverse)
+            f.branch(b, test, {next}, {done});
+        else
+            f.branch(b, test, {done}, {next});
+        b = next;
+    }
+    f.ret(done, x);
+    Id one = f.constant(b, 1, u64);
+    Id prior = f.compute(b, Op::SUB, u64, {x, one});
+    Id result = f.emit(b, {Kind::call, u64, 0, {prior}});
+    f.ret(b, f.compute(b, Op::ADD, u64, {result, one}));
+
+    for (unsigned level : {0, 1, 2}) {
+        const auto p = lowerAtLevel(m, level);
+        // The raw unoptimized variant is one instruction over the default
+        // static limit, even with more than enough memory for all frames.
+        vm::Options opts;
+        if (level == 0) {
+            opts.words = 65536;
+            CHECK(p.code.size() == opts.maxInstructions + 1);
+            bool rejected = false;
+            try {
+                vm::validate(p, opts, {});
+            } catch (const std::invalid_argument&) {
+                rejected = true;
+            }
+            CHECK(rejected);
+            ++opts.maxInstructions;
+        } else {
+            if (level == 1) CHECK(p.code.size() == opts.maxInstructions);
+            vm::Machine tiny(p, {.words = 64, .budget = 1000000});
+            tiny.entryFrame()[1] = count + 64;
+            CHECK(tiny.execute().fault == vm::Fault::stack);
+        }
+        vm::Machine machine(p, opts);
+        for (Word arg : {0u, count - 1, count, count + 2}) {
+            machine.entryFrame()[1] = arg;
+            CHECK(machine.execute() && machine.entryFrame()[0] == arg);
+        }
+        machine.entryFrame()[1] = count + 2;
+        CHECK(machine.invoke(p.entry, 30000).fault == vm::Fault::budget);
+    }
+}
+
+// A wide backedge contains 2300 disjoint copy cycles plus the loop counter.
+// Use an order-sensitive checksum so omitted swaps also affect the result.
+void wideLoop() {
+    using enum Type;
+    constexpr Id width = 4600;
+    Module m;
+    auto& f = m.functions.emplace_back("swap", u64);
+    const Id head = f.addBlock(), end = f.addBlock(), rounds = f.parameter(0, u64);
+    std::vector<Id> args, params;
+    for (Id i = 0; i < width; ++i) {
+        args.push_back(f.constant(0, i, u64));
+        params.push_back(f.parameter(head, u64));
+    }
+    std::vector<Id> next = params;
+    for (Id i = 1; i < width; i += 2)
+        std::swap(next[i - 1], next[i]);
+    const Id one = f.constant(0, 1, u64), steps = f.parameter(head, u64);
+    args.push_back(rounds);
+    next.push_back(f.compute(head, Op::SUB, u64, {steps, one}));
+    f.jump(0, head, std::move(args));
+    f.branch(head, steps, {head, std::move(next)}, {end});
+    constexpr Word multiplier = 1000003;
+    const Id factor = f.constant(end, multiplier, u64);
+    Id sum = params.front();
+    for (Id i = 1; i < width; ++i)
+        sum = f.compute(end, Op::IMAD, u64, {sum, factor, params[i]});
+    f.ret(end, sum);
+
+    for (unsigned level : {0, 1, 2}) {
+        const auto p = lowerAtLevel(m, level);
+        vm::Options opts;
+        if (level == 0) opts.words = 16384;
+        vm::Machine machine(p, opts);
+        for (Word n : {0, 1, 2, 7}) {
+            machine.entryFrame()[1] = n;
+            CHECK(machine.execute());
+            Word expected = 0;
+            for (Id i = 0; i < width; ++i)
+                expected = expected * multiplier + (i ^ (n & 1));
+            CHECK(machine.entryFrame()[0] == expected);
+        }
+    }
 }
 
 void memory(bool optimize) {
@@ -451,6 +557,9 @@ void randomLoops() {
 } // namespace
 
 int main() {
+    largeRecursive(false);
+    largeRecursive(true);
+    wideLoop();
     scan();
     rotatedLoop();
     frameOffsets();
