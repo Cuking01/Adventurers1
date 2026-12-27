@@ -30,6 +30,18 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T> int f(T){return 1;} template<class T> int f(const T&){return 2;} int main(){int "
+     "i=2;return f(i);}",
+     "ambiguous call"},
+    {"template<class T,class U> int f(T*,U){return 1;} template<class T,class U> int f(T,U*){return 2;} int "
+     "main(){int i=2;return f(&i,&i);}",
+     "ambiguous call"},
+    {"template<class T,class U> struct A{}; template<class T,class U> struct A<T*,U>{}; template<class "
+     "T,class U> struct A<T,U*>{}; int main(){A<int*,int*> v;}",
+     "ambiguous partial specialization"},
+    {"template<class T,class U> int f(T*,U){return 1;} template<class T,class U> int f(T,U*){return 2;} int "
+     "main(){int (*p)(int*,int*)=f;}",
+     "ambiguous function address"},
     {"int main(){using Missing=decltype(absent);}", "undeclared identifier 'absent'"},
     {"template<class T> struct A{}; int main(){auto x=1;using V=typename A<decltype(x)>::wrong;}",
      "unknown nested type 'wrong'"},

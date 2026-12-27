@@ -221,6 +221,7 @@ struct Function {
     Index virtualSlot = none;
     bool templateInstance{};
     bool userGuide{};
+    const Pattern* origin{};
     bool method() const { return owner && !flags.internal; }
 };
 

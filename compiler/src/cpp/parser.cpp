@@ -105,7 +105,10 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             if (op == ">") --depth;
             if (op == ">>") depth -= 2;
         }
-        if (depth < 0 || peek(offset).text != "::") return followsType(offset);
+        // The second half of ">>" closes an enclosing template-id.
+        // A following brace belongs to that outer construction.
+        if (depth < 0) return true;
+        if (peek(offset).text != "::") return followsType(offset);
         std::vector<Token> arguments(tokens.begin() + pos + first, tokens.begin() + pos + offset);
         arguments.push_back({TokenKind::end, {}, peek(offset).location});
         Parser probe(unit, std::move(arguments));

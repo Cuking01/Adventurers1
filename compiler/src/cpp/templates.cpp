@@ -1,4 +1,5 @@
 #include "numeric.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -7,6 +8,17 @@ namespace advcc::cpp {
 namespace {
 Token eof(const Token& last) {
     return {TokenKind::end, {}, last.location};
+}
+
+// Keep both nested terminators in deduction patterns. Unlike the full
+// declaration, a pattern is recursively split into independent token spans.
+void appendPattern(std::vector<Token>& pattern, Token token) {
+    if (token.text == ">>") {
+        token.text = ">";
+        pattern.push_back(token);
+        ++token.location.column;
+    }
+    pattern.push_back(std::move(token));
 }
 
 // Normalize explicit and deduced non-type arguments before looking up
@@ -80,7 +92,7 @@ std::vector<std::vector<Token>> Parser::specializationArguments() {
             if (at(">") || at(")") || at("]")) --nested;
             if (at(">>")) nested -= 2;
             if (nested < 0) fail(peek(), "unbalanced specialization pattern");
-            part.push_back(take());
+            appendPattern(part, take());
         }
         if (part.empty()) fail(peek(), "empty specialization pattern");
     } while (eat(","));
@@ -223,7 +235,7 @@ void Parser::templateFormals(Pattern& decl) {
                 if (at(">>")) nesting -= 2;
                 if (nesting < 0) fail(peek(), "unbalanced parameter declaration");
                 auto token = take();
-                if (!defaulted) formal.push_back(std::move(token));
+                if (!defaulted) appendPattern(formal, std::move(token));
             }
             if (formal.empty()) fail(peek(), "empty template function parameter");
             if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
@@ -453,13 +465,19 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     Pattern* selected = &decl;
     std::optional<Instance> bindings;
     if (!explicitMatch) {
+        std::vector<const Pattern*> viable;
         for (auto& candidate : decl.partials) {
             if (auto match = partialMatch(unit, candidate, result)) {
-                if (bindings) fail(decl.name, "ambiguous partial specialization");
-                bindings = std::move(match);
-                selected = &candidate;
+                viable.push_back(&candidate);
+                if (!bindings || orderPatterns(candidate, *selected, result.arguments.size(), false) < 0) {
+                    bindings = std::move(match);
+                    selected = &candidate;
+                }
             }
         }
+        for (auto other : viable)
+            if (other != selected && orderPatterns(*selected, *other, result.arguments.size(), false) >= 0)
+                fail(decl.name, "ambiguous partial specialization");
     }
     Parser parser(unit, explicitMatch ? it->definition : selected->tokens);
     parser.pattern = &decl;
@@ -482,6 +500,7 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     else
         parser.global();
     if (!parser.end()) fail(parser.peek(), "unexpected tokens in template definition");
+    if (result.function) result.function->origin = &decl;
     return result;
 }
 

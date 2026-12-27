@@ -66,3 +66,9 @@ int main() {
 例如，compiler/tests/corpus/decltype/query_variable.cpp 中的 `points<decltype(read())>` 与 `points<int>` 共用一个变量，即使 read 有副作用，作为 decltype 操作数时也不会增加调用次数。compiler/tests/corpus/decltype/nested_template.cpp 覆盖函数实参、别名、类型特征及嵌套的 typename。
 
 实例化仍有阶段限制。数组边界、非类型模板实参等必须在解析时计算的位置，不能依赖尚未推导的局部 auto 对象。需要通过这类值确定类型时，可以把逻辑放进以该对象为实参的函数模板，让函数体使用已确定的模板参数。
+
+## 模板偏序
+
+普通函数、成员函数、取重载函数地址和推导指引在参数转换等级相同时比较形参模式。类模板的多个偏特化也会经过双向匹配。例如 `f(T*)` 能用一个参数替代 `f(T)` 中的 T，反过来，任意 T 无法保证是指针，所以指针版本更具体。两个模式都出现同一个形参时，替换结果必须保持一致。选择的版本必须优于每个其他可行版本，声明顺序不能打破歧义。
+
+支持的模式包括常见具名类型、指针、引用、const、嵌套类模板和尾部包。复杂函数声明符、依赖表达式、任意别名展开和概念约束的排序没有实现。无法比较时保留歧义诊断。实现位于 compiler/src/cpp/template_order.cpp，用例位于 compiler/tests/corpus/ordering。

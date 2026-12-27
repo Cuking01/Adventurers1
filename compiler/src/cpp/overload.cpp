@@ -148,8 +148,7 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
         wins |= order < 0;
     }
     if (wins) return true;
-    if (a.fn->templateInstance != b.fn->templateInstance) return !a.fn->templateInstance;
-    return a.fn->userGuide && !b.fn->userGuide;
+    return preferredTemplate(*a.fn, *b.fn, a.ranks.size());
 }
 
 } // namespace

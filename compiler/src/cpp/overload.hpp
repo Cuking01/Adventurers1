@@ -14,6 +14,11 @@ struct ArgumentType {
     bool nullConstant{};
 };
 
+// Negative if a is strictly more specialized, positive if b is. Zero
+// includes both equivalent and incomparable patterns.
+int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call);
+bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
+
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target);

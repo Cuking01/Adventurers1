@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -39,7 +40,7 @@ Value Generator::contextual(E expr, Ty expected) {
         for (auto fn : instances)
             group.push_back(tx.functions.at(fn->name.text).front());
     }
-    Callable* match = nullptr;
+    std::vector<Callable*> viable;
     for (auto& candidate : group) {
         auto& fn = *candidate.syntax;
         if (fn.method() || signature->parameters != fn.type->parameters) continue;
@@ -49,14 +50,17 @@ Value Generator::contextual(E expr, Ty expected) {
             tx.define(candidate);
         }
         if (signature != fn.type) continue;
-        if (match) {
-            if (match->syntax->templateInstance == fn.templateInstance)
-                fail(at, "ambiguous function address");
-            if (fn.templateInstance) continue;
-        }
-        match = &candidate;
+        viable.push_back(&candidate);
     }
-    if (!match) fail(at, "no matching function address for '" + at.text + "'");
+    if (viable.empty()) fail(at, "no matching function address for '" + at.text + "'");
+    auto better = [&](auto a, auto b) {
+        return preferredTemplate(*a->syntax, *b->syntax, signature->parameters.size());
+    };
+    auto match = viable.front();
+    for (auto candidate : viable)
+        if (better(candidate, match)) match = candidate;
+    for (auto candidate : viable)
+        if (candidate != match && !better(match, candidate)) fail(at, "ambiguous function address");
     auto& fn = *match->syntax;
     if (fn.flags.deleted) fail(at, "address of deleted function");
     if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");

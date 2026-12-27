@@ -1,0 +1,168 @@
+#include "overload.hpp"
+
+#include <algorithm>
+#include <map>
+
+namespace advcc::cpp {
+namespace {
+
+// Compare patterns, not the concrete signatures obtained for this call.
+// Each template parameter in the candidate represents a distinct unknown.
+// Repeated occurrences in the other pattern must bind to the same tree.
+struct Shape {
+    std::string name;
+    bool parameter{};
+    bool qualified{};
+    std::vector<Shape> children{};
+    bool variadic{}; // the last nested argument is a pack expansion
+    bool operator==(const Shape&) const = default;
+
+    bool reference() const { return name == "&" || name == "&&"; }
+};
+
+// Deduction retains the declaration tokens. Restrict ordering to forms
+// whose structure is known. In particular a nested dependent name, a
+// function declarator or an expression cannot be scored by counting tokens.
+class Reader {
+    const Pattern& pattern;
+    std::size_t packPosition;
+    std::vector<std::string_view> tokens;
+    std::size_t pos{};
+    bool eat(std::string_view text) {
+        if (pos == tokens.size() || tokens[pos] != text) return false;
+        ++pos;
+        return true;
+    }
+    std::optional<Shape> shape(unsigned depth) {
+        if (depth > 64) return {};
+        bool cv = eat("const");
+        if (pos == tokens.size() || tokens[pos] == "typename" || tokens[pos] == "decltype") return {};
+        Shape result{std::string(tokens[pos++])};
+        while (eat("::")) {
+            if (pos == tokens.size()) return {};
+            result.name += "::";
+            result.name += tokens[pos++];
+        }
+        for (auto& param : pattern.parameters) {
+            if (param.name.text != result.name) continue;
+            result.parameter = true;
+            if (param.pack) result.name += "#" + std::to_string(packPosition);
+            break;
+        }
+        if (eat("<")) {
+            if (result.parameter) return {};
+            if (!eat(">")) {
+                do {
+                    auto nested = shape(depth + 1);
+                    if (!nested) return {};
+                    result.children.push_back(std::move(*nested));
+                    if (eat("...")) {
+                        result.variadic = true;
+                        break;
+                    }
+                } while (eat(","));
+                if (!eat(">")) return {};
+            }
+        }
+        result.qualified = cv || eat("const");
+        while (eat("*")) {
+            Shape pointer{"*", false, eat("const")};
+            pointer.children.push_back(std::move(result));
+            result = std::move(pointer);
+        }
+        if (eat("&") || eat("&&")) {
+            Shape reference{std::string(tokens[pos - 1])};
+            reference.children.push_back(std::move(result));
+            return reference;
+        }
+        return result;
+    }
+
+  public:
+    Reader(const Pattern& p, std::size_t i) : pattern(p), packPosition(i) {}
+    std::optional<Shape> formal(const std::vector<Token>& source, bool call) {
+        for (auto& token : source)
+            tokens.push_back(token.text);
+        auto result = shape(0);
+        if (pos == tokens.size()) return result;
+        // A function parameter can have a name after its type. Class
+        // specialization arguments have no declarator.
+        if (call && pos + 1 == tokens.size() && source.back().kind == TokenKind::identifier) return result;
+        return {};
+    }
+};
+
+struct Binding {
+    std::map<std::string, Shape> deduced;
+    bool accepts(const Shape& pattern, const Shape& actual, std::size_t position = 0) {
+        if (pattern.qualified && !actual.qualified) return false;
+        if (pattern.parameter) {
+            auto target = actual;
+            if (pattern.qualified) target.qualified = false;
+            auto key = pattern.name;
+            if (position && key.contains('#')) key += "." + std::to_string(position);
+            auto [it, added] = deduced.try_emplace(std::move(key), std::move(target));
+            return added || it->second == target;
+        }
+        if (pattern.qualified != actual.qualified || actual.parameter || pattern.name != actual.name)
+            return false;
+        const auto fixed = pattern.children.size() - pattern.variadic;
+        if (fixed > actual.children.size() - actual.variadic) return false;
+        if (!pattern.variadic && (actual.variadic || fixed != actual.children.size())) return false;
+        for (std::size_t i = 0; i < actual.children.size(); ++i) {
+            auto item = i >= fixed ? i - fixed + 1 : position;
+            if (!accepts(pattern.children[std::min(i, fixed)], actual.children[i], item)) return false;
+        }
+        return true;
+    }
+
+    bool functionArgument(Shape a, Shape b) {
+        const bool refs = a.reference() && b.reference();
+        if (refs && a.name == "&" && b.name == "&&" && b.children.front().parameter &&
+            !b.children.front().qualified)
+            return false;
+        Shape left = a.reference() ? std::move(a.children.front()) : std::move(a);
+        Shape right = b.reference() ? std::move(b.children.front()) : std::move(b);
+        if (!refs) left.qualified = right.qualified = false;
+        return accepts(left, right);
+    }
+};
+
+bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count, bool call) {
+    auto fixed = [](const Pattern& p) { return p.formals.size() - p.parameterPack; };
+    const auto a = fixed(general), b = fixed(candidate);
+    if (candidate.parameterPack && (a > b || (!general.parameterPack && a == b))) return false;
+    Binding match;
+    for (std::size_t i = 0; i < count; ++i) {
+        auto argument = [&](const Pattern& p, std::size_t n) -> std::optional<Shape> {
+            auto index = std::min(i, n);
+            if (index >= p.formals.size()) return {};
+            return Reader(p, i - index).formal(p.formals[index], call);
+        };
+        auto pattern = argument(general, a);
+        auto actual = argument(candidate, b);
+        if (!pattern || !actual) return false;
+        if (call ? !match.functionArgument(std::move(*pattern), std::move(*actual))
+                 : !match.accepts(*pattern, *actual))
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call) {
+    if (&a == &b) return 0;
+    const bool ab = accepts(a, b, count, call);
+    const bool ba = accepts(b, a, count, call);
+    return int(ab) - int(ba);
+}
+
+bool preferredTemplate(const Function& a, const Function& b, std::size_t count) {
+    if (a.templateInstance != b.templateInstance) return !a.templateInstance;
+    if (a.origin && b.origin && a.method() == b.method() && count >= a.method()) {
+        int order = orderPatterns(*a.origin, *b.origin, count - a.method(), true);
+        if (order != 0) return order < 0;
+    }
+    return a.userGuide && !b.userGuide;
+}
+} // namespace advcc::cpp
