@@ -46,6 +46,7 @@ void Generator::decompose(const Variable& var) {
 
 void Generator::range(S statement) {
     scopes.emplace_back();
+    if (statement->init) emit(statement->init);
     auto token = [&](const std::string& name) {
         return Token{TokenKind::identifier, name, statement->token.location};
     };
@@ -106,7 +107,7 @@ void Generator::range(S statement) {
     s->expr = expr(Form::binary, "!=", {first, last});
     s->update = expr(Form::unary, "++", {first});
     auto binding = unit.make(Stmt::declarations, statement->token);
-    binding->variables = statement->init->variables;
+    binding->variables = statement->variables;
     binding->variables.front().init = expr(Form::unary, "*", {first});
     auto body = unit.make(Stmt::block, statement->token);
     body->body = {binding, statement->body.front()};

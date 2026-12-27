@@ -69,8 +69,9 @@ class Parser {
         std::vector<Variable> parameters{};
     };
 
-    bool startsType(std::size_t offset = 0, bool expression = false) const;
-    bool startsDeclaration() const;
+    enum class TypeUse { ordinary, expression, controlHeader };
+    bool startsType(std::size_t offset = 0, TypeUse use = TypeUse::ordinary) const;
+    bool startsDeclaration(bool header) const;
     Ty specifier();
     Ty typeId();
     Flags flags();
@@ -79,7 +80,7 @@ class Parser {
     std::vector<Variable> parameters(bool generic = false);
     E lambda();
     void alias(bool local = false);
-    S declarations(bool global, bool range = false);
+    S declarations(bool global, bool terminate = true);
     void global();
     E initializer();
 
@@ -91,7 +92,8 @@ class Parser {
     std::vector<E> arguments(std::string_view close);
     S statement();
     S compound();
-    S simple();
+    S simple(bool terminate = true);
+    void condition(S control, S clause);
     S assertion();
 
   public:

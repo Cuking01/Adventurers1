@@ -98,6 +98,38 @@ void sequencing() {
           22);
 }
 
+void conditions() {
+    // The for update belongs inside the implicit while body. GCC 13 drops
+    // the condition object too soon, so test this ordering here separately.
+    check(R"cpp(
+        int live = 0;
+        struct Guard {
+            Guard() { ++live; }
+            ~Guard() { --live; }
+            explicit operator bool() const { return true; }
+        };
+        int main() {
+            int n = 0, seen = 0;
+            for (; Guard gate{}; seen = live) {
+                if (n++) break;
+                continue;
+            }
+            return seen * 10 + live;
+        }
+    )cpp",
+          10);
+    reject("int main(){if(int x) return 1;}", "requires");
+    reject("int main(){while(int x(1)) break;}", "requires");
+    reject("int main(){switch(int a=1,b=2){}}", "single condition variable");
+    reject("int main(){if(int a[1]={1}) return 1;}", "invalid condition");
+    reject("int main(){if(static int x=1) return x;}", "invalid condition");
+    reject("int main(){if(int i=1; int i=2) return i;}", "redeclaration");
+    reject("int main(){for(int i=1; int i=2; ) break;}", "redeclaration");
+    reject("int main(){while(int x=1){int x=2;}}", "redeclaration");
+    reject("int main(){int a[1]; for(int i=0; int i:a) {}}", "redeclaration");
+    reject("int main(){if(int i=1){} return i;}", "undeclared");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -155,6 +187,7 @@ void stateful(unsigned level) {
 
 int main() {
     sequencing();
+    conditions();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

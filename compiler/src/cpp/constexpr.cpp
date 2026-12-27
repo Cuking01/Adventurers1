@@ -678,6 +678,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
     case Stmt::switch_: {
         Frame::Scope scope{frame};
         if (s->init) statement(s->init, frame);
+        if (!s->variables.empty()) declare(s->variables.front(), frame);
         if (s->kind == Stmt::switch_) return switchBody(s->body.front(), frame, expr(s->expr, frame));
         if (s->ifConsteval || test()) return branch(s->body[0]);
         if (s->body.size() == 2) return branch(s->body[1]);
@@ -688,7 +689,10 @@ Flow Evaluator::statement(S s, Frame& frame) {
         Frame::Scope scope{frame};
         if (s->init) statement(s->init, frame);
         const bool post = s->kind == Stmt::doWhile;
-        while (post || test()) {
+        for (;;) {
+            Frame::Scope iteration{frame};
+            if (!s->variables.empty()) declare(s->variables.front(), frame);
+            if (!post && !test()) break;
             auto flow = branch(s->body.front());
             if (flow == Flow::ret) return flow;
             if (flow == Flow::stop) break;
@@ -701,9 +705,11 @@ Flow Evaluator::statement(S s, Frame& frame) {
         if (!test()) fail(s->token, "static assertion failed");
         break;
     case Stmt::range: {
+        Frame::Scope outer{frame};
+        if (s->init) statement(s->init, frame);
         auto source = address(s->expr, frame, true);
         if (source.type->tag != Tag::Array) fail(s->token, "expected an array in constexpr range loop");
-        const auto& var = s->init->variables.front();
+        const auto& var = s->variables.front();
         if (!var.bindings.empty()) fail(var.name, "unsupported constexpr structured binding");
         for (Index i = 0; i < source.type->count; ++i) {
             Frame::Scope scope{frame};

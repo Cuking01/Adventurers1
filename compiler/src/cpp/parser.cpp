@@ -64,10 +64,25 @@ Token Parser::qualifiedName() {
     return name;
 }
 
-bool Parser::startsType(std::size_t offset, bool expression) const {
+bool Parser::startsType(std::size_t offset, TypeUse use) const {
+    auto followsType = [&](std::size_t next) {
+        if (use == TypeUse::expression) return true;
+        if (peek(next).text == "{") return false;
+        if (use != TypeUse::controlHeader || peek(next).text != "(") return true;
+        // A functional cast such as bool(*p) is an expression. Parenthesized
+        // declarators instead continue into an initializer, suffix or range.
+        ++next;
+        int depth = 1;
+        while (depth && peek(next).kind != TokenKind::end) {
+            auto& op = peek(next++).text;
+            if (op == "(") ++depth;
+            if (op == ")") --depth;
+        }
+        return oneOf(peek(next).text, {"=", "{", "(", "[", ":"});
+    };
     auto& s = peek(offset).text;
-    if (s == "decltype" || builtin(s) ||
-        oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
+    if (builtin(s)) return use != TypeUse::controlHeader || followsType(offset + 1);
+    if (s == "decltype" || oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
     if (s == "::") ++offset;
     if (peek(offset).kind != TokenKind::identifier) return false;
@@ -77,7 +92,7 @@ bool Parser::startsType(std::size_t offset, bool expression) const {
         offset += 2;
     }
     if (peek(offset).text == "<" && unit.classTemplates.contains(resolveName(name))) {
-        if (expression) return true;
+        if (use == TypeUse::expression) return true;
         // A specialization can qualify a value rather than introduce a
         // declaration. Leave the tokens untouched during this lookahead.
         int depth = 1;
@@ -88,13 +103,13 @@ bool Parser::startsType(std::size_t offset, bool expression) const {
             if (op == ">") --depth;
             if (op == ">>") depth -= 2;
         }
-        return peek(offset).text != "::" && peek(offset).text != "{";
+        return peek(offset).text != "::" && followsType(offset);
     }
-    return findType(name) != nullptr && (expression || peek(offset).text != "{");
+    return findType(name) != nullptr && followsType(offset);
 }
 
-bool Parser::startsDeclaration() const {
-    return startsType() ||
+bool Parser::startsDeclaration(bool header) const {
+    return startsType(0, header ? TypeUse::controlHeader : TypeUse::ordinary) ||
            oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
 }
 
@@ -312,7 +327,7 @@ E Parser::initializer() {
     return nullptr;
 }
 
-S Parser::declarations(bool globalScope, bool range) {
+S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
     auto base = specifier();
@@ -331,7 +346,7 @@ S Parser::declarations(bool globalScope, bool range) {
         expect("]");
         var.init = initializer();
         locals->variables.push_back(std::move(var));
-        if (!range || !at(":")) expect(";");
+        if (terminate) expect(";");
         return locals;
     }
     do {
@@ -390,7 +405,7 @@ S Parser::declarations(bool globalScope, bool range) {
                 locals->variables.push_back(v);
         }
     } while (eat(","));
-    if (!range || !at(":")) expect(";");
+    if (terminate) expect(";");
     return locals;
 }
 

@@ -135,7 +135,7 @@ if(BUILD_TESTING)
                     --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
                     --suite decltype --suite move --suite forwarding
                     --suite elision --suite special_members --suite sequencing --suite algorithms --suite globals
-                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator --suite overloads)
+                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator --suite overloads --suite conditions)
             endif()
         endif()
     endif()

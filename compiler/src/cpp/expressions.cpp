@@ -20,6 +20,38 @@ int precedence(std::string_view op) {
     if (op == "*" || op == "/" || op == "%") return 13;
     return 0;
 }
+
+// The generated scopes for initialization, each test and the body can be
+// distinct for destruction purposes. They still share this name restriction.
+void checkControlScope(S control) {
+    if (control->variables.empty() && (!control->init || control->init->variables.empty())) return;
+    std::set<std::string_view> header;
+    auto inspect = [&](S statement, bool add) {
+        auto name = [&](const Token& token) {
+            if (add ? !header.insert(token.text).second : header.contains(token.text))
+                fail(token, "redeclaration of '" + token.text + "'");
+        };
+        for (const auto& var : statement->variables) {
+            if (var.bindings.empty()) name(var.name);
+            for (const auto& binding : var.bindings)
+                name(binding);
+        }
+    };
+    if (control->init) inspect(control->init, true);
+    inspect(control, true);
+    auto immediate = [&](S s) {
+        while (s->kind == Stmt::case_)
+            s = s->body.front();
+        if (s->kind == Stmt::declarations) inspect(s, false);
+    };
+    for (auto body : control->body) {
+        if (body->kind == Stmt::block) {
+            for (auto child : body->body)
+                immediate(child);
+        } else
+            immediate(body);
+    }
+}
 } // namespace
 
 E Parser::expr(int minimum) {
@@ -124,7 +156,7 @@ E Parser::primary() {
         take();
         return unit.make(Form::list, token, arguments("}"));
     }
-    if (startsType(0, true)) {
+    if (startsType(0, TypeUse::expression)) {
         auto type = specifier();
         if (type->tag == Tag::Record && eat("::")) {
             auto member = qualifiedName();
@@ -176,12 +208,31 @@ E Parser::postfix(E value) {
     }
 }
 
-S Parser::simple() {
-    if (startsDeclaration()) return declarations(false);
+// Leave the delimiter in place inside a control header. The same declaration
+// can be an init-statement, a condition, or a range binding depending on it.
+S Parser::simple(bool terminate) {
+    if (startsDeclaration(!terminate)) return declarations(false, terminate);
     auto s = unit.make(Stmt::expression, peek());
     if (!at(";")) s->expr = expr();
-    expect(";");
+    if (terminate) expect(";");
     return s;
+}
+
+void Parser::condition(S control, S clause) {
+    if (clause->kind == Stmt::expression) {
+        if (!clause->expr && control->token.text != "for") fail(clause->token, "expected condition");
+        control->expr = clause->expr;
+        return;
+    }
+    if (clause->variables.size() != 1) fail(clause->token, "expected a single condition variable");
+    const auto& var = clause->variables.front();
+    if (!var.init || (var.init->form == Form::list && var.init->token.text == "("))
+        fail(var.name, "condition variable requires '=' or a braced initializer");
+    if (!var.bindings.empty() || var.type->tag == Tag::Array || var.flags.internal || var.flags.external ||
+        var.flags.inlined)
+        fail(var.name, "invalid condition declaration");
+    control->expr = unit.make(Form::name, var.name);
+    control->variables = std::move(clause->variables);
 }
 
 S Parser::compound() {
@@ -210,6 +261,10 @@ S Parser::assertion() {
 S Parser::statement() {
     Depth guard(*this);
     auto token = peek();
+    auto substatement = [&] {
+        Scope scope(*this);
+        return statement();
+    };
     if (at("{")) return compound();
     if (at("static_assert")) return assertion();
     if (at("using") || at("typedef")) {
@@ -250,38 +305,44 @@ S Parser::statement() {
         }
         if (s->kind == Stmt::test) s->compileTime = eat("constexpr");
         expect("(");
-        if (startsDeclaration()) s->init = declarations(false);
-        s->expr = expr();
-        if (!s->init && eat(";")) {
-            s->init = unit.make(Stmt::expression, token);
-            s->init->expr = s->expr;
-            s->expr = expr();
+        auto clause = simple(false);
+        if (eat(";")) {
+            s->init = clause;
+            clause = simple(false);
         }
+        condition(s, clause);
         expect(")");
-        s->body.push_back(statement());
-        if (s->kind == Stmt::test && eat("else")) s->body.push_back(statement());
+        s->body.push_back(substatement());
+        if (s->kind == Stmt::test && eat("else")) s->body.push_back(substatement());
+        checkControlScope(s);
         return s;
     }
     if (eat("while") || eat("for")) {
         Scope scope(*this);
         auto s = unit.make(Stmt::loop, token);
         expect("(");
-        if (token.text == "for") {
-            s->init = startsDeclaration() ? declarations(false, true) : simple();
-            if (eat(":")) {
-                if (s->init->variables.size() != 1 || s->init->variables.front().init)
-                    fail(token, "expected a range declaration");
-                s->kind = Stmt::range;
-                s->expr = expr();
-            } else {
-                if (!at(";")) s->expr = expr();
+        auto clause = simple(false);
+        if (token.text == "for" && eat(";")) {
+            s->init = clause;
+            clause = simple(false);
+        }
+        if (token.text == "for" && eat(":")) {
+            if (clause->variables.size() != 1 || clause->variables.front().init)
+                fail(token, "expected a range declaration");
+            s->kind = Stmt::range;
+            s->variables = std::move(clause->variables);
+            s->expr = expr();
+        } else {
+            condition(s, clause);
+            if (token.text == "for") {
+                if (!s->init) fail(peek(), "expected ';' after for initializer");
                 expect(";");
                 if (!at(")")) s->update = expr();
             }
-        } else
-            s->expr = expr();
+        }
         expect(")");
-        s->body.push_back(statement());
+        s->body.push_back(substatement());
+        checkControlScope(s);
         return s;
     }
     if (eat("do")) {

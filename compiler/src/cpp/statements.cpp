@@ -68,10 +68,19 @@ void Generator::scoped(S s) {
 void Generator::loop(S s) {
     scopes.emplace_back();
     if (s->init) emit(s->init);
-    auto test = f.addBlock(), body = f.addBlock(), next = s->update ? f.addBlock() : test,
+    // A condition variable is constructed on every test, including the last
+    // failed one. It remains alive during the update expression on continue.
+    const bool declared = !s->variables.empty();
+    if (declared) scopes.emplace_back();
+    auto test = f.addBlock(), body = f.addBlock(), next = s->update || declared ? f.addBlock() : test,
          after = f.addBlock();
     go(s->kind == Stmt::doWhile ? body : test);
     block = test;
+    if (declared) {
+        local(s->variables.front());
+        // The initializer is a full-expression, separate from testing the new variable.
+        endExpression();
+    }
     if (s->expr) {
         auto c = asBool(eval(s->expr), s->token);
         endExpression();
@@ -85,19 +94,27 @@ void Generator::loop(S s) {
     continues.pop_back();
     breaks.pop_back();
     go(next);
-    if (s->update) {
+    if (next != test) {
         block = next;
-        eval(s->update);
-        endExpression();
+        if (s->update) {
+            eval(s->update);
+            endExpression();
+        }
+        if (declared) unwind(scopes.size() - 1);
         go(test);
     }
     block = after;
+    if (declared) endScope(); // false condition or break
     endScope();
 }
 
 void Generator::switchStatement(S s) {
     scopes.emplace_back();
     if (s->init) emit(s->init);
+    if (!s->variables.empty()) {
+        local(s->variables.front());
+        endExpression();
+    }
     auto input = rvalue(s->expr);
     endExpression();
     if (!input.type->integral() && input.type->tag != Tag::Enum)
@@ -150,13 +167,26 @@ void Generator::emit(S s) {
     case Stmt::test: {
         scopes.emplace_back();
         if (s->init) emit(s->init);
+        if (!s->variables.empty()) {
+            local(s->variables.front());
+            endExpression();
+        }
         if (s->ifConsteval) {
             scoped(s->body.back());
             endScope();
             break;
         }
         if (s->compileTime) {
-            bool yes = castConstant(t, s->token, evaluateConstant(unit, s->expr), t.boolean).bits;
+            auto decision = [&] {
+                if (!s->variables.empty()) {
+                    const auto& var = s->variables.front();
+                    const auto type = scopes.back().at(var.name.text).type;
+                    if (type->readOnly && type->integral() && !var.type->reference())
+                        return castConstant(t, var.name, evaluateConstant(unit, var.init), type);
+                }
+                return evaluateConstant(unit, s->expr);
+            };
+            bool yes = castConstant(t, s->token, decision(), t.boolean).bits;
             if (yes)
                 scoped(s->body.front());
             else if (s->body.size() > 1)
