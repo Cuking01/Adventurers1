@@ -66,6 +66,8 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     }
     to = t.plain(to);
     if (to == t.unit && explicitCast) return {t.unit, none};
+    if (to->tag == Tag::Record && !unit.base(value.type, to))
+        return convertObject(value, to, at, none, explicitCast);
     Value x = read(value, at);
     if (x.type == to || (to->tag == Tag::Record && t.plain(x.type) == to)) return x;
     if (auto b = unit.base(x.type, to)) return adjust(x, *b, at);
@@ -205,7 +207,10 @@ void Generator::define(const Token& name, Value value) {
 void Generator::assign(Value lhs, Value rhs, const Token& at) {
     if (!lhs.lvalue() || lhs.type->readOnly || lhs.type->tag == Tag::Array)
         fail(at, "expected a modifiable lvalue");
-    if (lhs.type->tag == Tag::Record) return copy(lhs.id, lhs.type, rhs, at, true);
+    if (lhs.type->tag == Tag::Record) {
+        if (!unit.base(rhs.type, lhs.type)) rhs = convertObject(rhs, lhs.type, at);
+        return copy(lhs.id, lhs.type, rhs, at, true);
+    }
     store(lhs.id, convert(rhs, lhs.type, at).id);
 }
 

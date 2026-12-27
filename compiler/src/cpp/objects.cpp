@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 
 #include <algorithm>
 
@@ -185,6 +186,30 @@ Value Generator::materialize(Ty type, E init, const Token& at) {
     return result;
 }
 
+Value Generator::convertObject(Value from, Ty target, const Token& at, Id destination, bool explicitCast) {
+    auto& rec = unit.record(target);
+    if (rec.abstract) fail(at, "cannot instantiate abstract class");
+    auto name = at;
+    name.text = rec.type->name + "::" + rec.name.text;
+    auto viable = conversionConstructors(unit, {from.type, from.lvalue(), from.nullConstant}, target);
+    if (viable.empty()) fail(at, "no converting constructor for '" + describe(target) + "'");
+    tx.synchronize();
+    std::vector<Callable> choices;
+    for (auto fn : viable) {
+        if (fn->flags.explicit_ && !explicitCast) continue;
+        for (auto choice : tx.functions.at(fn->name.text))
+            if (choice.syntax == fn) choices.push_back(choice);
+    }
+    if (choices.empty()) fail(at, "explicit constructor in copy initialization");
+    auto dest = destination == none ? temporary(rec.type, at) : destination;
+    std::vector<Value> args{{t.pointer(rec.type), dest}, from};
+    auto ctor = select(name, args, choices);
+    invokeSelected(ctor, name, std::move(args), {}, false);
+    Value result{rec.type, dest};
+    if (destination == none) schedule(result, at);
+    return result;
+}
+
 void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
     auto& rec = unit.record(type);
     if (!subobject && rec.abstract) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
@@ -201,16 +226,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
                                                    : eval(init);
         if (v.id == dest) return;
         if (unit.base(v.type, type)) return copy(dest, type, v, at);
-        if (!rec.constructors) fail(at, "no converting constructor for '" + describe(type) + "'");
-        Token name = at;
-        name.text = rec.type->name + "::" + rec.name.text;
-        std::vector<Value> args{{t.pointer(rec.type), dest}, v};
-        auto choices = unit.functionTemplates.contains(name.text)
-                           ? specialize(name, std::span(args).subspan(1))
-                           : tx.functions.at(name.text);
-        auto ctor = select(name, args, choices);
-        if (ctor.syntax->flags.explicit_) fail(at, "explicit constructor in copy initialization");
-        invokeSelected(ctor, name, std::move(args), {}, false);
+        convertObject(v, type, at, dest);
         return;
     }
     const std::vector<E> empty;

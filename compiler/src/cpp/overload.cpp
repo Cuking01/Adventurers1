@@ -1,4 +1,5 @@
 #include "overload.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 
@@ -20,7 +21,7 @@ struct Rank {
     bool addsConst{};
 };
 
-std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
+std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
     auto& t = unit.types;
     Ty from = arg.type, to = parameter;
     Rank result;
@@ -74,6 +75,17 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     return result;
 }
 
+std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
+    if (auto step = standardRank(unit, arg, parameter)) return step;
+    Ty target = parameter->reference() ? parameter->sub : parameter;
+    if (target->tag != Tag::Record || unit.base(arg.type, target) ||
+        (parameter->tag == Tag::Reference && !readOnly(target)))
+        return {};
+    auto ctors = conversionConstructors(unit, arg, target);
+    if (std::ranges::none_of(ctors, [](auto f) { return !f->flags.explicit_; })) return {};
+    return Rank{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
+}
+
 // Negative if a is better. A value and an otherwise identical reference
 // conversion tie; qualifiers break ties between two reference bindings.
 int compare(Unit& unit, const Rank& a, const Rank& b) {
@@ -115,6 +127,28 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
 }
 
 } // namespace
+
+std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target) {
+    std::vector<Function*> result;
+    const auto& rec = unit.record(target);
+    if (!rec.constructors) return result;
+    auto add = [&](Function* fn) {
+        if (fn->special != Special::constructor || fn->parameters.size() < 2) return;
+        for (std::size_t i = 2; i < fn->parameters.size(); ++i)
+            if (!defaultArgument(unit, *fn, i)) return;
+        auto step = standardRank(unit, arg, fn->parameters[1].type);
+        if (step && step->grade != Grade::user) result.push_back(fn);
+    };
+    for (auto fn : rec.methods)
+        add(fn);
+    auto name = rec.name;
+    name.text = rec.type->name + "::" + name.text;
+    if (unit.functionTemplates.contains(name.text)) {
+        for (auto fn : Parser::specialize(unit, name, {}, {{arg.type, arg.lvalue}}))
+            add(fn);
+    }
+    return result;
+}
 
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
     if (auto init = fn.parameters[index].init) return init;

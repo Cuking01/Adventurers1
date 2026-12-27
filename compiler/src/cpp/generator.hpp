@@ -183,6 +183,8 @@ class Generator {
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
     void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);
+    Value convertObject(Value from, Ty target, const Token& at, Id destination = none,
+                        bool explicitCast = false);
     void construct(Id dest, Ty type, E init, const Token& at, bool subobject = false);
     void members(const Function& fn);
     void defaultOperation(const Function& fn, const std::vector<Id>& params);

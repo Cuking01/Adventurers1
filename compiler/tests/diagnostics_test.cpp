@@ -89,6 +89,11 @@ constexpr Invalid cases[] = {
     {"struct A{template<class T>explicit A(T){}};int main(){A a=2;}", "explicit constructor"},
     {"struct A{explicit A(int){}};int main(){A a={1};}", "explicit constructor"},
 
+    {"struct A{explicit A(int){}};int f(A){return 1;}int main(){return f(2);}", "explicit constructor"},
+    {"struct A{A(int){}};struct B{B(A){}};int f(B){return 1;}int main(){return f(2);}",
+     "no converting constructor"},
+    {"struct A{A(int){}};int f(A&){return 1;}int main(){return f(2);}", "non-const reference"},
+
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.
     {"int f(auto x){return 1;} int main(){}", "auto"},
     {"int f(auto& x){return x;} int main(){}", "auto"},

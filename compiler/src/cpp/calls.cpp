@@ -129,7 +129,8 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
         if (param->tag == Tag::Record) {
             // The caller provides storage for the parameter. The callee owns
             // destruction, so prvalues can transfer their storage directly.
-            const auto& source = args[i];
+            auto source = args[i];
+            if (!unit.base(source.type, param)) source = convertObject(source, param, at);
             if (!source.place && t.plain(source.type) == t.plain(param)) {
                 std::erase_if(temporaries, [&](auto& item) { return item.object.id == source.id; });
                 inputs.push_back(source.id);
@@ -160,6 +161,12 @@ Value Generator::argument(E expr, Ty param) {
     }
     auto value = contextual(expr, param);
     if (!param) return value;
+    auto target = param->reference() ? param->sub : param;
+    if (target->tag == Tag::Record && !unit.base(value.type, target)) {
+        if (param->tag == Tag::Reference && !target->readOnly)
+            fail(expr->token, "cannot bind non-const reference to a converted temporary");
+        return convertObject(value, target, expr->token);
+    }
     if (param->reference()) {
         // Preserve an alias for a direct binding, but take a snapshot if a
         // conversion has to create a temporary for this argument.
