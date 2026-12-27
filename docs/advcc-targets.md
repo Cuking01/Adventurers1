@@ -4,7 +4,7 @@ tools/test-advcc-targets.py 在 Linux 主机上运行预先构建的程序。默
 
 ## 准备构建
 
-已有相应构建目录时，只需确保三套程序来自同一版源码。以下命令用于从仓库根目录首次配置，示例选择 MinGW-w64 静态链接和 Android NDK 29。交叉构建时关闭游戏客户端可省去 raylib。
+已有相应构建目录时，先确认各个目标程序来自同一版源码。以下命令用于从仓库根目录首次配置，示例选择 MinGW-w64 静态链接和 Android NDK 29。交叉构建时关闭游戏客户端可省去 raylib。
 
 ```bash
 cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -30,21 +30,34 @@ done
 python3 tools/test-advcc-targets.py
 python3 tools/test-advcc-targets.py --skip-android
 python3 tools/test-advcc-targets.py --skip-windows --tests cpp runtime
-python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --skip-windows
+python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-clang --skip-android --skip-windows --tests
 ```
 
 - 用 `--host-dir`、`--win-dir`、`--android-dir` 覆盖构建目录。支持从 compiler 单独构建，也会查找根工程的 compiler 子目录。
+- 可选的 `--peer-dir` 指向第二套 Linux 构建。例如用 GCC 和 Clang 各构建一份 advcc，将其中一份设为主机，另一份设为对照。两者会运行相同的测试。如果只构建了 advcc，可在命令末尾单写 `--tests`。
 - Windows 默认按环境变量 WINE、wine64、wine 的顺序查找。单独解包 Debian 或 Ubuntu 的 Wine 时可传 `--wine-tools DIR`，目录下需有 root/usr/lib/wine/wine64、root/usr/lib/wine/wineserver64、root/usr/lib/x86_64-linux-gnu/wine 和已初始化的 wine 前缀。
 - Android 可用 ADB 指定 adb 路径，多台设备时用 ANDROID_SERIAL 选定目标。脚本会固定设备序列号，在 /data/local/tmp 下新建随机目录，推送所选测试、程序和用例，结束时只清理本次创建的目录。请等脚本退出再断开设备。
 - 默认运行脚本 TESTS 清单内的独立测试及 CLI 验证。`--tests cpp runtime` 只选两组独立测试，仍会验证 CLI。单写 `--tests` 只验证 CLI，`--skip-cli` 可单独跳过 CLI。缺少所选目标或命令失败时脚本以非零状态退出。
 
 ## 验证范围
 
-三个平台各自用 -O0、-O1、-O2 编译四组带头文件的用例。第一组覆盖动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。第二组取自 compiler/tests/targets/library.cpp。它使用同一份脚本标准库，覆盖 std::array、std::span、模板成员、类型判断、Lambda 和固定池的普通及数组分配，要求三次决策依次返回 9、17、25，并且每次都归还完整的池容量。第三组使用 compiler/examples/team/team.advlink，重复链接同一策略两次，由团队入口仲裁，三次输出为 10802、10904、21106。第四组取自 compiler/tests/targets/templates.cpp，使用模板构造、下标序列、折叠表达式、显式模板 Lambda、optional 和 expected。三次输出为 4、1、-1，最后一次选择走错误分支。四组都关闭隐式头文件搜索，防止误用本地不同版本的脚本库。
+每套编译器分别以 -O0、-O1、-O2 编译五组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。每个实例传入参数 5，连续调用三次 decide，保留各次调用之间的状态。
 
-每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
+| 用例 | 主要覆盖范围 | 三次返回值 |
+| --- | --- | --- |
+| check | 动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、位运算及浮点换算 | -222、-217、-212 |
+| library | array、span、模板成员、类型判断、Lambda、固定池的普通和数组分配，每次决策后检查空闲容量 | 9、17、25 |
+| templates | 模板构造、下标序列、折叠表达式、显式模板 Lambda、optional 和 expected 的错误分支 | 4、1、-1 |
+| rotation | 常量求值中的 Lambda、类模板实参推导、可变参数基类、函数引用、tuple 解构、稳定排序及查找 | 2181、4122、3183 |
+| team | 重复链接同一策略两次，由团队入口仲裁 | 10802、10904、21106 |
 
-这里的映像一致性检查只覆盖这三组回归用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
+check 由测试脚本生成，team 使用 compiler/examples/team/team.advlink，其余源文件在 compiler/tests/targets 下。
+
+compiler/tests/targets/rotation.cpp 在打断蓄力和优先攻击低生命目标两种策略之间轮换。第一次决策时 2 号和 3 号目标评分相同，稳定排序保留 2 号领先。接下来两次都跳过已选中的 2 号，依次选择 4 号与 3 号。返回值为 `槽位编号 × 1000 + 评分 × 10 + 决策次数`。第三次回到打断策略，可以检出决策间误清空冷却记录的问题。
+
+主机编译器重新加载自己的映像。每个对照构建还要执行主机生成的映像，主机也执行对照构建生成的映像。对同一用例、同一优化档逐字节比较 ADVM，并打印 SHA256 便于核对日志。不同优化档只对照约定的输出。
+
+这里的映像一致性检查只覆盖上述五组用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
 
 ## 比较两份本地编译器
 

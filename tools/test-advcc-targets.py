@@ -51,10 +51,14 @@ int decide(int x) {
     return state - (int)(pattern & 255u);
 }
 """
-CASES = {
-    "check": ("check.cpp", "-222\n-217\n-212\n"),
+SCRIPT_CASES = {
     "library": ("library.cpp", "9\n17\n25\n"),
     "templates": ("templates.cpp", "4\n1\n-1\n"),
+    "rotation": ("rotation.cpp", "2181\n4122\n3183\n"),
+}
+CASES = {
+    "check": ("check.cpp", "-222\n-217\n-212\n"),
+    **SCRIPT_CASES,
     "team": ("team/team.advlink", "10802\n10904\n21106\n"),
 }
 Invoke = Callable[..., str]
@@ -78,6 +82,15 @@ def binaries(build: Path, names: list[str], suffix: str = "") -> dict[str, Path]
         if not path.is_file():
             raise RuntimeError(f"Missing binary: {path}. Build compiler targets first.")
     return paths
+
+
+def linux(build: Path, names: list[str], tmp: Path) -> Invoke:
+    paths = binaries(build, names)
+
+    def invoke(name, *args):
+        return run(paths[name], *args, cwd=tmp)
+
+    return invoke
 
 
 def windows(build: Path, names: list[str], tmp: Path, tools: Path | None) -> Invoke:
@@ -177,6 +190,7 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-dir", type=Path, default=ROOT / "build/advcc")
+    parser.add_argument("--peer-dir", type=Path, help="also test a second Linux build against the host")
     parser.add_argument("--win-dir", type=Path, default=ROOT / "build/win")
     parser.add_argument("--android-dir", type=Path, default=ROOT / "build/android/arm64-v8a")
     parser.add_argument("--wine-tools", type=Path, help="directory containing root/usr/lib and wine/")
@@ -192,26 +206,24 @@ def main() -> None:
     names = [command(name)[0] for name in options.tests]
     if not options.skip_cli:
         names.append("advcc")
-    paths = binaries(options.host_dir, names)
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
-
-        def host(name, *args):
-            return run(paths[name], *args, cwd=tmp)
-
+        host = linux(options.host_dir, names, tmp)
         fixtures = []
         if not options.skip_cli:
             (tmp / "check.cpp").write_text(SOURCE, encoding="ascii")
             (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
             shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
             fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "stdlib"]
-            for name in ("library.cpp", "templates.cpp"):
+            for name, _ in SCRIPT_CASES.values():
                 shutil.copyfile(ROOT / "compiler/tests/targets" / name, tmp / name)
                 fixtures.append(tmp / name)
             shutil.copytree(ROOT / "compiler/examples/team", tmp / "team")
             fixtures.append(tmp / "team")
             fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
+        if options.peer_dir:
+            check("peer", linux(options.peer_dir, names, tmp), host, tmp, options)
         if not options.skip_windows:
             wine = windows(options.win_dir, names, tmp, options.wine_tools)
             check("windows", wine, host, tmp, options)
