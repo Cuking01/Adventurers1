@@ -51,7 +51,7 @@ int decide(int x) {
     return state - (int)(pattern & 255u);
 }
 """
-EXPECTED = "-222\n-217\n-212\n"
+CASES = {"check": "-222\n-217\n-212\n", "library": "9\n17\n25\n"}
 Invoke = Callable[..., str]
 
 
@@ -144,28 +144,29 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
     if options.skip_cli:
         return
 
-    def execute(runner, *args):
+    def execute(runner, expected, *args):
         output = runner("advcc", "--run", "--arg", "5", "--repeat", "3", *args)
-        if output != EXPECTED:
-            raise RuntimeError(f"{label} {args}: expected {EXPECTED!r}, got {output!r}")
+        if output != expected:
+            raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
 
-    for level in LEVELS:
-        reference = f"linux{level}.advm"
-        image = f"{label}{level}.advm"
-        execute(invoke, f"-O{level}", "-o", image, "check.cpp")
-        if pull:
-            pull(image)
-        execute(invoke, reference)
-        if label != "linux":
-            execute(host, image)
-        expected, actual = (tmp / reference).read_bytes(), (tmp / image).read_bytes()
-        if actual != expected:
-            first = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
-                         min(len(expected), len(actual)))
-            raise RuntimeError(f"{label} -O{level}: ADVM differs at byte {first} "
-                               f"(Linux {len(expected)} bytes, target {len(actual)} bytes)")
-        print(f"{label}: -O{level} passed, ADVM SHA256 {hashlib.sha256(actual).hexdigest()}",
-              flush=True)
+    for stem, output in CASES.items():
+        for level in LEVELS:
+            reference = f"linux-{stem}-{level}.advm"
+            image = f"{label}-{stem}-{level}.advm"
+            execute(invoke, output, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, f"{stem}.cpp")
+            if pull:
+                pull(image)
+            execute(invoke, output, reference)
+            if label != "linux":
+                execute(host, output, image)
+            expected, actual = (tmp / reference).read_bytes(), (tmp / image).read_bytes()
+            if actual != expected:
+                first = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
+                             min(len(expected), len(actual)))
+                raise RuntimeError(f"{label} {stem} -O{level}: ADVM differs at byte {first} "
+                                   f"(Linux {len(expected)} bytes, target {len(actual)} bytes)")
+            print(f"{label}: {stem} -O{level} passed, ADVM SHA256 {hashlib.sha256(actual).hexdigest()}",
+                  flush=True)
 
 
 def main() -> None:
@@ -197,8 +198,10 @@ def main() -> None:
         if not options.skip_cli:
             (tmp / "check.cpp").write_text(SOURCE, encoding="ascii")
             (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
-            fixtures = [tmp / "check.cpp", tmp / "weights.hpp"]
-            fixtures.extend(tmp / f"linux{i}.advm" for i in LEVELS)
+            shutil.copyfile(ROOT / "compiler/tests/targets/library.cpp", tmp / "library.cpp")
+            shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
+            fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "library.cpp", tmp / "stdlib"]
+            fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
         if not options.skip_windows:
             wine = windows(options.win_dir, names, tmp, options.wine_tools)
