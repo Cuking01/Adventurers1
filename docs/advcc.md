@@ -192,3 +192,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，增加 invoke_result、is_invocable 和 is_invocable_r，成员指针探测检查对象类别与可访问路径，支持对自定义指针解引用。32 项 CTest、1115 个三档程序、147 个双编译器专项程序通过，143 个另测脚本头，Clang 的 expected 仅测脚本头。见 docs/advcc-functional.md。
 - 2026-12-28，命名空间可跨定义块延续，支持匿名与内联命名空间、别名、导入声明和按关联参数查找函数模板。32 项 CTest、1131 个三档程序通过。隔离基线的 1095 个原有程序在三档优化下的 ADVM 均未改变。见 docs/advcc-namespaces.md。
 - 2026-12-28，区分省略模板实参和显式空实参，覆盖成员调用、限定取址、导入和混合重载，修复成员字段与同名模板冲突。32 项 CTest、1139 个三档程序通过。合入字段修复前的 195 个双编译器专项用例通过，合入后另测含同名 count 的 CLI 回归。见 docs/advcc-templates.md。
+- 2026-12-28，隐含 this 与外层 Lambda 中的函数指针字段现在遮蔽外部同名模板。两份复现用例的结果从 308 和 109 修正为 115 和 27。32 项 CTest、1141 个三档程序通过。

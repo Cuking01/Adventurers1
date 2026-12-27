@@ -465,8 +465,22 @@ const Translation::LexicalBinding* Generator::lexicalBinding(const std::string& 
 bool Generator::localName(const std::string& name) const {
     if (!inDefaultMember && std::ranges::any_of(scopes, [&](auto& scope) { return scope.contains(name); }))
         return true;
-    return lexicalBinding(name) ||
-           (self.type && unit.record(self.type).lambda && memberOwner(self.type, name, false));
+    if (lexicalBinding(name)) return true;
+    if (!self.type || name.contains("::")) return false;
+    // An implicit data member, including a callable field, hides a free
+    // overload set. Inspect the capture type without emitting a load.
+    auto data = [&](Ty type) {
+        return unit.memberPath(type, name, false, active, staticContext).has_value();
+    };
+    if (data(self.type)) return true;
+    const auto& rec = unit.record(self.type);
+    if (rec.lambda)
+        for (const auto& field : rec.fields)
+            if (field.var.name.text == "$this") {
+                auto type = field.var.type;
+                return data(type->pointer() ? type->sub : type);
+            }
+    return false;
 }
 
 Ty Generator::closureType(E e) {
