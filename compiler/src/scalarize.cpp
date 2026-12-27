@@ -2,62 +2,138 @@
 #include "advcc/optimize.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <map>
 
 namespace advcc::ir {
 namespace {
 
+struct Address {
+    Index first = none;
+    Index second = none;
+    Id condition = none; // nonzero selects second
+
+    explicit operator bool() const { return first != none; }
+    bool conditional() const { return condition != none; }
+};
+
 // There are no aggregate extents in the IR. Before splitting *any* object,
 // establish that every reachable use of a local address can be rewritten to
-// a direct cell access. In particular, different local nodes need not refer
-// to different objects, and a dynamic index may reach a neighbouring cell.
+// direct cell accesses. Different local nodes may name the same cell.
 struct LocalAccesses {
     const Function& f;
-    std::vector<Index> offset;
+    std::vector<Address> addresses;
     std::vector<Id> derived;
+    std::vector<Id> readBlocks; // blocks containing two-way loads
+    std::size_t reads = 0;
     // Key by actual cell, not by the expression used to reach it. Space
     // depends on the number of accesses, even for large, sparse arrays.
     std::map<Index, Type> types;
 
-    explicit LocalAccesses(const Function& fn) : f(fn), offset(fn.nodes.size(), none) {}
+    explicit LocalAccesses(const Function& fn) : f(fn), addresses(fn.nodes.size()) {}
+
+    // An optional constant record stride times an index that is zero or
+    // a single positive value. Use the existing SSA condition only once.
+    bool indexed(Address& address, Id delta) const {
+        if (address.conditional()) return false;
+        Word stride = 1;
+        if (const Node& mul = f.nodes[delta]; mul.kind == Kind::compute && mul.op == Op::MUL) {
+            Id factor = mul.inputs[1];
+            delta = mul.inputs[0];
+            if (f.nodes[factor].kind != Kind::constant) std::swap(factor, delta);
+            if (f.nodes[factor].kind != Kind::constant) return false;
+            stride = f.nodes[factor].data;
+        }
+        const Node& choice = f.nodes[delta];
+        if (choice.kind != Kind::compute || !stride) return false;
+        Word step = 1;
+        if (choice.op == Op::AND) {
+            Id mask = choice.inputs[1];
+            if (f.nodes[mask].kind != Kind::constant) mask = choice.inputs[0];
+            if (f.nodes[mask].kind != Kind::constant || !std::has_single_bit(f.nodes[mask].data))
+                return false;
+            step = f.nodes[mask].data;
+        } else if (choice.op == Op::UREM) {
+            // Signed remainder may also be -1.
+            const Node& denominator = f.nodes[choice.inputs[1]];
+            if (denominator.kind != Kind::constant || denominator.data != 2) return false;
+        } else if (choice.op == Op::NEG) {
+            // A converted comparison is 0 or 1. A raw mask argument is
+            // untrusted, so require the actual comparison instruction.
+            delta = choice.inputs[0];
+            const Node& test = f.nodes[delta];
+            using enum Op;
+            if (test.kind != Kind::compute || (test.op != EQ && test.op != NE && test.op != SLT &&
+                                               test.op != SLE && test.op != ULT && test.op != ULE))
+                return false;
+        } else {
+            return false;
+        }
+        // Bound the product before multiplication, addition or narrowing.
+        if (step > (f.locals - 1 - address.first) / stride) return false;
+        address.second = address.first + Index(step * stride);
+        address.condition = delta;
+        return true;
+    }
 
     bool derive(Id id, std::size_t base) {
         const Node& n = f.nodes[id];
         if (n.type != Type::pointer) return false;
-        Word cell = offset[n.inputs[base]];
+        Address address = addresses[n.inputs[base]];
         if (n.op != Op::MOV) {
             if (n.op != Op::ADD && !(n.op == Op::SUB && base == 0)) return false;
-            const Node& delta = f.nodes[n.inputs[1 - base]];
-            if (delta.kind != Kind::constant || (delta.type != Type::i64 && delta.type != Type::u64))
+            const Id other = n.inputs[1 - base];
+            const Node& delta = f.nodes[other];
+            if (delta.type != Type::i64 && delta.type != Type::u64) return false;
+            if (delta.kind == Kind::constant) {
+                // Accept signed negative indices, checking before narrowing.
+                const bool negative = delta.type == Type::i64 && (delta.data >> 63);
+                const Word magnitude = negative ? -delta.data : delta.data;
+                if (magnitude >= f.locals) return false;
+                const Word shift = ((n.op == Op::SUB) != negative) ? -magnitude : magnitude;
+                if (address.first + shift >= f.locals) return false;
+                address.first = Index(address.first + shift);
+                if (address.conditional()) {
+                    if (address.second + shift >= f.locals) return false;
+                    address.second = Index(address.second + shift);
+                }
+            } else if (n.op != Op::ADD || !indexed(address, other)) {
                 return false;
-            // Accept signed negative indices, but not large unsigned offsets
-            // which would wrap back into the frame. Check before narrowing.
-            const bool negative = delta.type == Type::i64 && (delta.data >> 63);
-            const Word magnitude = negative ? -delta.data : delta.data;
-            if (magnitude >= f.locals) return false;
-            cell = ((n.op == Op::SUB) != negative) ? cell - magnitude : cell + magnitude;
-            if (cell >= f.locals) return false;
+            }
         }
-        offset[id] = Index(cell);
+        addresses[id] = address;
         derived.push_back(id);
         return true;
     }
 
+    void note(Index cell, Type type) {
+        auto [it, fresh] = types.emplace(cell, type);
+        if (!fresh && it->second != type) it->second = Type::unit; // mixed representation
+    }
+
     bool instruction(Id id) {
         const Node& n = f.nodes[id];
+        // Without callee or SYS summaries, an external operation may
+        // observe a cell through a raw address. Retry after inlining.
+        if (n.kind == Kind::call || n.kind == Kind::callIndirect || n.kind == Kind::system) return false;
         if (n.kind == Kind::local) {
-            offset[id] = Index(n.data);
+            addresses[id] = {Index(n.data)};
         } else if (n.kind == Kind::load || n.kind == Kind::store) {
             const bool store = n.kind == Kind::store;
-            if (store && offset[n.inputs[1]] != none) return false; // address escapes as data
-            const Id address = n.inputs[0];
-            if (offset[address] == none) return f.nodes[address].kind == Kind::global;
+            if (store && addresses[n.inputs[1]]) return false; // address escapes as data
+            const Id pointer = n.inputs[0];
+            const Address address = addresses[pointer];
+            if (!address) return f.nodes[pointer].kind == Kind::global;
             const Type type = store ? f.nodes[n.inputs[1]].type : n.type;
-            auto [it, fresh] = types.emplace(offset[address], type);
-            if (!fresh && it->second != type) it->second = Type::unit; // mixed representation
+            note(address.first, type);
+            if (address.conditional()) {
+                if (store) return false;
+                note(address.second, type);
+                ++reads;
+            }
         } else {
             for (std::size_t i = 0; i < n.inputs.size(); ++i)
-                if (offset[n.inputs[i]] != none) return n.kind == Kind::compute && derive(id, i);
+                if (addresses[n.inputs[i]]) return n.kind == Kind::compute && derive(id, i);
         }
         return true;
     }
@@ -68,15 +144,55 @@ struct LocalAccesses {
         const CFG cfg(f);
         for (Id b : cfg.order) {
             const Block& block = f.blocks[b];
+            const auto before = reads;
             for (Id id : block.code)
                 if (!instruction(id)) return false;
+            if (reads != before) readBlocks.push_back(b);
             const auto& t = block.end;
-            if (t.value != none && offset[t.value] != none) return false;
+            if (t.value != none && addresses[t.value]) return false;
             for (const Edge* e : {&t.yes, &t.no})
                 for (Id id : e->arguments)
-                    if (offset[id] != none) return false;
+                    if (addresses[id]) return false;
         }
-        return true;
+        if (!reads) return true;
+        // Each expanded load needs three new IDs. Keep the original
+        // all-fixed path for aggregates with conflicting cell types.
+        if (reads > (none - f.nodes.size()) / 3) return false;
+        return std::ranges::none_of(types, [](const auto& cell) { return cell.second == Type::unit; });
+    }
+
+    // Resolve both cells at the original load site. Neither direct access
+    // can fail, and promote() turns them into SSA uses of their latest values.
+    void rewrite(Function& fn) const {
+        // Reuse the old address ID for the first alternative. Every use
+        // of a conditional address is either rewritten here or in turn
+        // was a derived address with its own computed alternatives.
+        for (Id id : derived)
+            fn.nodes[id] = {Kind::local, Type::pointer, addresses[id].first};
+        for (Id b : readBlocks) {
+            auto& block = fn.blocks[b];
+            std::vector<Id> code;
+            auto emit = [&](Node node) {
+                code.push_back(Id(fn.nodes.size()));
+                fn.nodes.push_back(std::move(node));
+                return code.back();
+            };
+            for (Id id : block.code) {
+                if (fn.nodes[id].kind == Kind::load) {
+                    const Type type = fn.nodes[id].type;
+                    const Id p = fn.nodes[id].inputs[0];
+                    const Address a = addresses[p];
+                    if (a.conditional()) {
+                        Id q = emit({Kind::local, Type::pointer, a.second});
+                        Id first = emit({Kind::load, type, 0, {p}});
+                        Id second = emit({Kind::load, type, 0, {q}});
+                        fn.nodes[id] = {Kind::compute, type, 0, {a.condition, second, first}, Op::SEL};
+                    }
+                }
+                code.push_back(id);
+            }
+            block.code = std::move(code);
+        }
     }
 };
 } // namespace
@@ -88,8 +204,7 @@ bool scalarize(Function& f) {
 
     // Do not change offsets or storage here. All pointer arithmetic must be
     // gone before promote() is free to pack the remaining cells.
-    for (Id id : pass.derived)
-        f.nodes[id] = {Kind::local, Type::pointer, pass.offset[id]};
+    pass.rewrite(f);
     for (Index cell : f.scalars)
         pass.types.erase(cell);
     const auto old = f.scalars.size();
