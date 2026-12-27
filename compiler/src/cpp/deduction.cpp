@@ -196,6 +196,9 @@ struct Deduction {
         for (std::size_t i = pos; i < pattern.size(); ++i) {
             auto& op = pattern[i].text;
             if (op == "const" && !pointer) cv = true;
+            // T (&&)[N] binds an rvalue array. Its element T never becomes
+            // a reference even if the caller passed an lvalue array.
+            if (op == "[") forwarding = false;
             if (op == "(") ++depth;
             if (op == ")") {
                 if (!depth || !peel()) return false;
