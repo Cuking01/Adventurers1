@@ -362,7 +362,7 @@ struct Initialization {
 
     // Implicit copy and move need usable special members on every base
     // and field. A declared body owns its own initialization decisions.
-    bool copy(const Record& r, ArgumentType arg) const {
+    bool copy(const Record& r, ArgumentType arg, bool direct = false) const {
         bool declared = false, moveAssigned = false;
         bool suppressMove = r.destructor && !r.implicitDestructor;
         for (auto fn : r.methods) {
@@ -378,7 +378,7 @@ struct Initialization {
         }
         const Function* selected = nullptr;
         if (declared) {
-            selected = constructor(r, arg);
+            selected = constructor(r, arg, direct);
             if (!selected) return false;
             if (!selected->flags.defaulted) return true;
             auto p = selected->parameters[1].type;
@@ -406,9 +406,9 @@ struct Initialization {
         return true;
     }
 
-    const Function* constructor(const Record& rec, ArgumentType arg) const {
+    const Function* constructor(const Record& rec, ArgumentType arg, bool direct = false) const {
         auto candidates = conversionConstructors(unit, arg, rec.type);
-        std::erase_if(candidates, [](auto fn) { return fn->flags.explicit_; });
+        if (!direct) std::erase_if(candidates, [](auto fn) { return fn->flags.explicit_; });
         if (candidates.empty()) return nullptr;
         try {
             auto& chosen = chooseOverload(unit, rec.name, candidates, {&arg, 1}, {rec.type, true}, true);
@@ -423,7 +423,7 @@ struct Initialization {
 } // namespace
 
 bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, const Function* active,
-                   Ty context) {
+                   Ty context, bool directCopy) {
     auto step = rank(unit, arg, parameter);
     if (!step) return false;
     if (arg.elements) return true; // list shapes are handled during ranking
@@ -434,6 +434,8 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
         return check.usable(*fn) && check.path(arg.type, fn->owner) &&
                check.path(result->reference() ? result->sub : result, to);
     }
+    if (to->functionPointer() && arg.type->tag == Tag::Record && unit.record(arg.type).lambda)
+        return validClosureConversion(unit, arg.type, to, active, context);
     if (to->tag != Tag::Record) return check.path(arg.type, to);
     auto& rec = unit.record(to);
     bool direct = unit.base(arg.type, to).has_value();
@@ -443,7 +445,7 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
     if (!direct) return check.constructor(rec, arg) != nullptr;
     // Guaranteed elision is different from moving out of a T&&.
     if (prvalue && unit.types.plain(arg.type) == rec.type) return true;
-    return check.copy(rec, arg);
+    return check.copy(rec, arg, directCopy);
 }
 
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {

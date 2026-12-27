@@ -79,3 +79,15 @@ compiler/tests/corpus/stdlib、compiler/tests/corpus/numeric_library、compiler/
 
 
 差分程序默认与原生系统库比较。启用 `--check-headers` 会额外使用每个原生编译器单独编译直接引用脚本头的用例。涉及宿主分配运算符的 allocation、allocator 组单独验证。CMake 的 advcc_differential 已开启这项核对。
+
+## 构造能力探测
+
+`std::is_constructible<T, Args...>` 按直接初始化选择构造函数，保留 explicit、参数值类别、继承路径、访问控制、删除的构造和析构、默认参数与模板候选。可使用 `is_default_constructible`、`is_copy_constructible`、`is_move_constructible` 及对应的 `_v`。探测无需执行构造函数或成员初始值。聚合体按 C++20 括号初始化判断，数组必须有已知上限。选择用户定义的函数时只检查声明和参数转换，无法据此证明函数体或依赖的默认实参能通过编译。
+
+compiler/tests/trait_differential.py 默认检查 1918 组直接构造与特殊成员查询。可用以下命令同时比较原生和脚本头。
+
+```sh
+python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-headers
+```
+
+原始 1932 组有 14 组不适合作为共同判据。Clang 18 在一个聚合基类与私有继承组合上崩溃。GCC 13 和 Clang 18 对其余 13 组结论不同。涉及引用绑定时，当前方言在这三组显式转换上与 GCC 13 一致，另十组聚合临时对象与 Clang 18 一致，均未计入交叉验证。

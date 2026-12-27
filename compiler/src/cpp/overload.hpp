@@ -32,9 +32,12 @@ bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
 bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
+// Check the selected lambda call operator, including deduced results.
+bool validClosureConversion(Unit& unit, Ty closure, Ty target, const Function* active, Ty context);
+
 // After selecting an overload, check conversion access and deleted operations.
 bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, const Function* active,
-                   Ty context);
+                   Ty context, bool directCopy = false);
 
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.

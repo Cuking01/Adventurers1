@@ -144,6 +144,9 @@ if(BUILD_TESTING)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_test.py")
             if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+                add_test(NAME advcc_trait_differential COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/trait_differential.py"
+                    --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}" --check-headers)
                 add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"

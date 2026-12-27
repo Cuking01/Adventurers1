@@ -376,6 +376,18 @@ class Evaluator {
     explicit Evaluator(Unit& unit, bool substituting = false)
         : unit(unit), t(unit.types), substituting(substituting) {}
 
+    bool convertsClosure(Ty closure, Ty target, const Function* active, Ty context) {
+        Frame frame;
+        frame.staticContext = context;
+        frame.active = active;
+        try {
+            (void)closurePointer(closure, target, frame, unit.record(closure).name);
+            return true;
+        } catch (const SubstitutionFailure&) {
+            return false;
+        }
+    }
+
     Literal run(E e, Ty context = nullptr, const Function* active = nullptr, Ty target = nullptr,
                 bool allowExplicit = false) {
         Frame frame;
@@ -2076,10 +2088,6 @@ void Evaluator::checkArgument(const Argument& arg, Ty parameter, const Frame& fr
     if (!validArgument(unit, argumentType(arg), parameter, !arg.lvalue() && !arg.xvalue(), frame.active,
                        frame.context()))
         mismatch(at, "invalid argument initialization");
-    auto target = parameter->reference() ? parameter->sub : parameter;
-    if (target->functionPointer() && arg.type() && arg.type()->tag == Tag::Record &&
-        unit.record(arg.type()).lambda)
-        (void)closurePointer(arg.type(), target, frame, at);
 }
 
 Literal Evaluator::closurePointer(Ty closure, Ty target, const Frame& frame, const Token& at) {
@@ -3068,6 +3076,10 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
     return Flow::normal;
 }
 } // namespace
+
+bool validClosureConversion(Unit& unit, Ty closure, Ty target, const Function* active, Ty context) {
+    return Evaluator(unit, true).convertsClosure(closure, target, active, context);
+}
 
 Literal evaluateConstant(Unit& unit, E expr, Ty context, const Function* active, Ty target,
                          bool allowExplicit) {

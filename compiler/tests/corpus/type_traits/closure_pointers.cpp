@@ -16,6 +16,11 @@ int main() {
     static_assert(!std::is_convertible_v<G, int (*)(double)>);
     static_assert(!std::is_convertible_v<decltype(read), int (*)()>);
     static_assert(!std::is_convertible_v<decltype(implicit), int (*)(int)>);
+    static_assert(std::is_constructible_v<int (*)(int), F>);
+    static_assert(!std::is_constructible_v<int (*)(double), F>);
+    static_assert(std::is_constructible_v<double (*)(double), G>);
+    static_assert(!std::is_constructible_v<int (*)(double), G>);
+    static_assert(!std::is_constructible_v<int (*)(int), decltype(implicit)>);
     int (*fn)(int) = generic;
     return fn(f(read()));
 }
