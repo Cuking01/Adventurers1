@@ -108,7 +108,9 @@ Result Machine::execute() {
         }
     } reset{*this};
     detail::Environment environment;
-    Index pc = program_.functions[program_.entry].entry;
+    const auto& functions = program_.functions;
+    Index function = program_.entry;
+    Index pc = functions[function].entry;
     Index frame = base();
     Index remaining = options_.budget;
     Word trapCode = 0;
@@ -141,14 +143,31 @@ Result Machine::execute() {
             switch (ins.op) {
             case NOP: ++pc; break;
             case TRAP: trapCode = read(0); throw Fault::trap;
+            case GETPC: data[address(ins.mode(0), v[0])] = pc; ++pc; break;
             case JMP: pc = id; break;
+            case JMPR: {
+                const Word target = read(0);
+                const auto end = function + 1 < functions.size() ? functions[function + 1].entry
+                                                                 : program_.code.size();
+                if (target < functions[function].entry || target >= end) throw Fault::jumpTarget;
+                pc = Index(target);
+                break;
+            }
             case JZ:
             case JNZ: pc = ((read(0) == 0) == (ins.op == JZ)) ? id : pc + 1; break;
-            case CALL: {
-                const auto& fn = program_.functions[id];
-                const auto next = frame + v[0];
+            case CALL:
+            case CALLR: {
+                Index callee = id;
+                if (ins.op == CALLR) {
+                    const Word pointer = read(0);
+                    if (!pointer || pointer > functions.size()) throw Fault::functionPointer;
+                    callee = Index(pointer - 1);
+                }
+                const auto& fn = functions[callee];
+                const auto next = frame + v[ins.op == CALLR ? 1 : 0];
                 if (next + fn.slots > options_.words) throw Fault::stack;
-                stack_.push_back({pc + 1, frame});
+                stack_.push_back({pc + 1, frame, function});
+                function = callee;
                 frame = Index(next);
                 pc = fn.entry;
                 break;
@@ -157,6 +176,7 @@ Result Machine::execute() {
                 if (stack_.empty()) return {Fault::none, pc, remaining};
                 pc = stack_.back().pc;
                 frame = stack_.back().fp;
+                function = stack_.back().function;
                 stack_.pop_back();
                 break;
             case SYS: {

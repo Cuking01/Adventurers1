@@ -129,6 +129,41 @@ void calls() {
     CHECK(loop.execute().fault == Fault::budget);
 }
 
+void indirectControl() {
+    // A function pointer from a global table, with a nonzero frame offset.
+    // Both callee and caller branch dynamically after changing frames.
+    Program p{{I::callIndirect(absolute(1), 1), {JMPR, b}, {TRAP, imm(1)}, RET,
+               {GETPC, a}, {ADD, a, a, imm(3)}, {JMPR, a}, {MOV, a, imm(3)}, RET},
+              {{0, 2}, {4, 1}}, {2}};
+    Machine vm(p, {.words = 4, .budget = 8});
+    auto r = vm.execute();
+    CHECK(r && r.pc == 3 && !r.remaining && vm.entryFrame()[1] == 3);
+    p.functions[1].slots = 2;
+    CHECK(Machine(p, {.words = 4}).execute().fault == Fault::stack);
+
+    Machine pointer(make({I::callIndirect(a, 0), RET}), {.budget = 3, .debug = true});
+    for (Word value : {Word(0), Word(2), high + 1, ones}) {
+        pointer.entryFrame()[0] = value;
+        r = pointer.execute();
+        CHECK(r.fault == Fault::functionPointer && r.pc == 0 && r.remaining == 2 && r.returns.empty());
+    }
+    pointer.entryFrame()[0] = 1;
+    r = pointer.execute();
+    CHECK(r.fault == Fault::budget && r.returns.size() == 3);
+
+    Machine branch({{{JMPR, a}, RET, {JMPR, a}}, {{0, 1}, {2, 1}}, {}}, {.budget = 2});
+    for (Word target : {Word(2), Word(3), high + 1, ones}) {
+        branch.entryFrame()[0] = target;
+        CHECK(branch.execute().fault == Fault::jumpTarget);
+    }
+    CHECK(Machine({{RET, {JMPR, imm(0)}}, {{0, 0}, {1, 0}}, {}, 1}).execute().fault == Fault::jumpTarget);
+    Machine loop(make({{GETPC, a}, {JMPR, indirect(1)}}), {.budget = 4});
+    loop.entryFrame()[1] = 1;
+    CHECK(loop.execute().fault == Fault::budget);
+    CHECK(Machine(make({{GETPC, indirect(0)}, RET})).execute().fault == Fault::address);
+    CHECK(Machine(make({I::callIndirect(indirect(0), 0), RET})).execute().fault == Fault::address);
+}
+
 void decisions() {
     // Host stream persists across aborted decisions. The first decision traps
     // inside a helper after writing the output, the second returns normally.
@@ -214,6 +249,11 @@ void validation() {
 
     reject({});
     reject(make({NOP}));
+    reject(make({{GETPC, imm(0)}, RET}));
+    reject(make({{JMPR}}));
+    reject(make({{CALLR, a, b}, RET}));
+    reject(make({I::callIndirect(a, 5), RET}));
+    reject(make({I::callIndirect(a, 0)}));
     reject(make({{Op(255)}, RET}));
     reject(make({{MOV, imm(1), a}, RET}));
     reject(make({{MOV, a, {Mode(17), 1}}, RET}));
@@ -242,6 +282,7 @@ int main() {
     integers();
     addressing();
     calls();
+    indirectControl();
     decisions();
     std::cout << "VM checks passed\n";
 }

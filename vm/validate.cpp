@@ -16,6 +16,9 @@ Signature signature(Op op) {
     case RET:
     case NOP:
     case JMP: return {0, 0, false};
+    case GETPC: return {1};
+    case CALLR: return {2, 0, false};
+    case JMPR:
     case JZ:
     case JNZ:
     case TRAP:
@@ -138,6 +141,10 @@ void Machine::validate() const {
                     if (Word(sys.arguments) + sys.results > slots - offset) reject("invalid SYS frame");
                 }
                 break;
+            case CALLR:
+                if (id || ins.mode(1) != Mode::immediate || ins.value[1] > slots)
+                    reject("invalid indirect call");
+                break;
             case JMP:
             case JZ:
             case JNZ:
@@ -149,7 +156,7 @@ void Machine::validate() const {
             default:
                 if (id) reject("unexpected control field");
             }
-            if (pc + 1 == end && ins.op != RET && ins.op != TRAP && ins.op != JMP)
+            if (pc + 1 == end && ins.op != RET && ins.op != TRAP && ins.op != JMP && ins.op != JMPR)
                 reject("fallthrough past end of function");
         }
     }

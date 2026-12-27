@@ -69,7 +69,10 @@ enum class Op : std::uint8_t {
     FMAX,
     FABS,
     FTEST,
-    FSQRT
+    FSQRT,
+    GETPC,
+    JMPR,
+    CALLR
 };
 
 enum Extension : Index { compound = 1, numeric = 2, squareRoot = 4 };
@@ -110,6 +113,9 @@ struct Instruction {
     static constexpr Instruction call(Index id, Index offset) {
         return {Op::CALL, imm(offset), {}, {}, {}, id};
     }
+    static constexpr Instruction callIndirect(Operand pointer, Index offset) {
+        return {Op::CALLR, pointer, imm(offset)};
+    }
     static constexpr Instruction sys(Index id, Index offset) {
         return {Op::SYS, imm(offset), {}, {}, {}, id};
     }
@@ -146,7 +152,7 @@ struct SystemCall {
     std::function<bool(std::span<const Word>, std::span<Word>)> invoke;
 };
 
-enum class Fault { none, budget, address, stack, divideByZero, conversion, trap, system, reentry };
+enum class Fault { none, budget, address, stack, divideByZero, conversion, trap, system, reentry, jumpTarget, functionPointer };
 
 struct Result {
     Fault fault;
@@ -171,7 +177,7 @@ class Machine {
 
   private:
     struct Return {
-        Index pc, fp;
+        Index pc, fp, function;
     };
     Program program_;
     Options options_;
