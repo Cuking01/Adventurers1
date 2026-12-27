@@ -91,3 +91,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，泛型 Lambda 与普通模板共用实参推导和实例缓存。显式模板参数、参数包、捕获外层包、嵌套捕获、显式调用 operator() 和无捕获闭包转函数指针已对照。独立 26 项 CTest、394 个三档程序通过。泛型闭包的默认捕获仍依赖词法识别，边界见 docs/advcc-lambda.md。
 - 2026-12-28，常量求值器支持单层对象指针、数组位置与尾后指针，跟踪局部和临时对象的生命周期，指针仅在本次求值内有效。独立 26 项 CTest、413 个三档程序通过，102 例专项差分通过 GCC 与 Clang ASan/UBSan 两份 advcc 的映像比对及原生双编译器对照。示例与边界见 docs/advcc-constexpr.md。
 - 2026-12-28，5725a36 平台复测。GCC Release 与 Clang ASan/UBSan 各 26 项 CTest、394 个三档程序通过。另对 482 个程序逐档核对两份 advcc 映像及原生结果，包含 96 个生成样例、102 个脚本头对照。Windows x64 Wine、Android arm64 平板均通过 19 个工具链单测、宿主和基准检查。四组样例各三档映像与 Linux 字节一致，双向加载通过。新增样例见 compiler/tests/targets/templates.cpp。
+- 2026-12-28，类模板实参推导 CTAD，覆盖常用构造函数、简单聚合、用户推导指引、局部和全局对象、临时对象、constexpr 以及脚本库的 array、pair、span、optional、unexpected。独立 26 项 CTest、423 个三档程序通过。新测试包含禁用复制和移动的对象，验证推导阶段不会重复执行有副作用的实参。见 docs/advcc-templates.md。

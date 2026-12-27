@@ -37,3 +37,24 @@ int main() {
 支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 需解析为允许的整型或枚举。显式实参和推导结果均按 T 转换，再查找已缓存的特化。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
 
 utility 中的 std::integer_sequence 和 std::index_sequence 使用这些规则。make_integer_sequence、make_index_sequence 递归生成前半段，再复制并平移得到后半段，奇数长度再补最后一个下标。这样 256 项也能在模板深度限制内生成。index_sequence_for 以给定类型数为长度。
+
+## 类模板实参推导
+
+```cpp
+#include <array>
+#include <span>
+#include <utility>
+
+int main() {
+    std::array values{3, 5, 8};
+    std::span view{values};
+    std::pair best{2, view[2]};
+    return best.first * 10 + best.second;
+}
+```
+
+上例返回 28。支持变量声明、临时对象、同类型复制、普通构造函数、简单公开聚合和显式编写的推导指引。指引可以写成 `template<class T> Box(T) -> Box<T>;` 或 `Box(double) -> Box<int>;`，返回类型必须指向同一个主模板。脚本头为 array、pair、span、optional 和 unexpected 提供了常用指引。
+
+推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
+
+目前只从主模板的直接非模板构造函数、简单成员列表中收集隐式候选。带基类或复杂声明的聚合、构造函数模板、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序未覆盖。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。

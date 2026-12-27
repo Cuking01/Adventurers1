@@ -143,7 +143,9 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
         if (order > 0) return false;
         wins |= order < 0;
     }
-    return wins || (!a.fn->templateInstance && b.fn->templateInstance);
+    if (wins) return true;
+    if (a.fn->templateInstance != b.fn->templateInstance) return !a.fn->templateInstance;
+    return a.fn->userGuide && !b.fn->userGuide;
 }
 
 } // namespace

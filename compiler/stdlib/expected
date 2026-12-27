@@ -241,3 +241,8 @@ public:
     void emplace() { failure_.reset(); }
 };
 }
+
+namespace std {
+template<class E>
+unexpected(E) -> unexpected<E>;
+}

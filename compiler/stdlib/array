@@ -85,3 +85,13 @@ struct array<T, 0> {
     constexpr void swap(array&) {}
 };
 }
+
+namespace std {
+template<class T, class... U>
+struct __adv_array_length {
+    static_assert((is_same_v<T, U> && ...));
+    static constexpr size_t value = 1 + sizeof...(U);
+};
+template<class T, class... U>
+array(T, U...) -> array<T, __adv_array_length<T, U...>::value>;
+}

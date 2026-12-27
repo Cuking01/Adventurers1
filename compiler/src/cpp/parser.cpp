@@ -119,7 +119,9 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         }
         return findType(qualified) && followsType(offset);
     }
-    return findType(name) != nullptr && followsType(offset);
+    if (findType(name)) return followsType(offset);
+    auto it = unit.classTemplates.find(templateName(name));
+    return it != unit.classTemplates.end() && it->second.record && followsType(offset);
 }
 
 bool Parser::startsDeclaration(bool header) const {
@@ -127,7 +129,7 @@ bool Parser::startsDeclaration(bool header) const {
            oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
 }
 
-Ty Parser::specifier() {
+Ty Parser::specifier(bool deduction) {
     bool isConst = eat("const");
     Ty type = nullptr;
     if (eat("decltype")) {
@@ -172,6 +174,11 @@ Ty Parser::specifier() {
             type = specializeClass(name);
         else
             type = findType(name.text);
+        if (!type && deduction) {
+            auto it = unit.classTemplates.find(templateName(name.text));
+            if (it != unit.classTemplates.end() && it->second.record)
+                type = types.get({Tag::Auto, nullptr, false, 0, it->first});
+        }
         if (!type) fail(name, "unknown type '" + name.text + "'");
         while ((type->tag == Tag::Record || type->tag == Tag::Enum) && at("::") &&
                peek(1).kind == TokenKind::identifier) {
@@ -362,7 +369,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
     if (globalScope && qualifiedSpecial(spec)) return nullptr;
-    auto base = specifier();
+    auto base = specifier(true);
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     if (!globalScope && base->tag == Tag::Auto &&
         (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
@@ -390,6 +397,8 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (!classScope) unit.names.insert(d.name.text);
         } else
             names.back().locals.insert(d.name.text);
+        if (base->deducedClass() && !d.type->deducedClass())
+            fail(d.name, "invalid class deduction declarator");
         if (d.type->tag == Tag::Function) {
             if (!globalScope) fail(d.name, "function declaration in block scope");
             Record* owner = nullptr;
@@ -416,6 +425,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 member->second.defined = true;
             }
             Variable v{d.name, d.type, initializer(), spec};
+            if (d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
             if (spec.staticInit && v.init) {
@@ -465,6 +475,7 @@ void Parser::global() {
         unit.assertions.push_back(assertion());
         return;
     }
+    if (!instance && guideStart()) return guideDeclaration({});
     if (!instance && abbreviatedTemplate()) return templateDeclaration(nullptr, Access::public_, true);
     declarations(true);
 }

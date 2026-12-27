@@ -266,7 +266,7 @@ Ty Generator::storageType(const Variable& var, Ty pattern) {
     Ty type = resolveType(pattern, var.name);
     if (!type->undeduced()) return type;
     if (!var.init) fail(var.name, "auto requires an initializer");
-    if (type->tag == Tag::Auto && var.init->copyList)
+    if (type->tag == Tag::Auto && var.init->form == Form::list && var.init->copyList)
         return t.qualified(deduceList(var.init), type->readOnly);
     return deduce(type, var.init, inspect(var.init), var.name);
 }
@@ -319,7 +319,7 @@ void Generator::local(const Variable& var) {
     if (var.flags.external) fail(var.name, "unsupported local storage class");
     Ty type = resolveType(arrayBound(t, var), var.name);
     if (type->tag == Tag::Void || type->tag == Tag::Function) fail(var.name, "invalid object type");
-    if (type->tag == Tag::Auto && var.init && var.init->copyList)
+    if (type->tag == Tag::Auto && var.init && var.init->form == Form::list && var.init->copyList)
         type = t.qualified(deduceList(var.init), type->readOnly);
     if (var.flags.internal) return staticLocal(var, type);
     if (type->undeduced()) {

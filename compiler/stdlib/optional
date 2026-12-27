@@ -194,3 +194,8 @@ auto make_optional(Args&&... args) {
     return optional<U>(in_place, std::forward<Args>(args)...);
 }
 }
+
+namespace std {
+template<class T>
+optional(T) -> optional<T>;
+}

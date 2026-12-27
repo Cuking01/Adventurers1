@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "parser.hpp"
 
 namespace advcc::cpp {
 
@@ -210,10 +211,26 @@ Value Generator::inspect(E e) {
     return type;
 }
 
+Ty Generator::deducedClass(E e) {
+    std::vector<std::pair<Ty, bool>> args;
+    for (auto arg : e->args) {
+        if (arg->form == Form::list) fail(arg->token, "nested braced argument in class deduction");
+        auto shape = inspect(arg);
+        args.emplace_back(shape.type, shape.lvalue());
+    }
+    auto type = Parser::deduceClass(unit, e, args);
+    tx.synchronize();
+    return type;
+}
+
 Value Generator::eval(E e) {
     if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
     Value value;
-    if (e->type && e->type->needsLookup()) {
+    if (e->form == Form::construct && e->type->deducedClass()) {
+        Expr substitution = *e;
+        substitution.type = deducedClass(e);
+        value = evaluate(&substitution);
+    } else if (e->type && e->type->needsLookup()) {
         Expr substitution = *e;
         substitution.type = resolveType(e->type, e->token);
         value = evaluate(&substitution);

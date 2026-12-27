@@ -249,6 +249,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     bool special = !abbreviated && at(">");
     if (!special && !abbreviated) templateHead(decl);
     if (!abbreviated) closeAngle();
+    if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
     if (eat("using")) {
         if (owner) fail(start, "member alias templates are not supported yet");
@@ -470,7 +471,9 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         parser.names = it->context;
         parser.names.emplace_back();
     }
-    if (decl.alias)
+    if (!decl.deductionTarget.empty())
+        parser.instantiateGuide();
+    else if (decl.alias)
         result.type = parser.typeId();
     else if (decl.owner && unit.record(decl.owner).lambda)
         parser.instantiateLambda(unit.record(decl.owner));

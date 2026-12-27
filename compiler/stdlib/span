@@ -106,3 +106,16 @@ public:
     }
 };
 }
+
+namespace std {
+template<class T, size_t N>
+span(T (&)[N]) -> span<T, N>;
+template<class T, size_t N>
+span(array<T, N>&) -> span<T, N>;
+template<class T, size_t N>
+span(const array<T, N>&) -> span<const T, N>;
+template<class T>
+span(T*, size_t) -> span<T>;
+template<class T>
+span(T*, T*) -> span<T>;
+}

@@ -48,6 +48,7 @@ add_library(advcc_cpp STATIC
     src/cpp/classes.cpp
     src/cpp/compile.cpp
     src/cpp/constexpr.cpp
+    src/cpp/ctad.cpp
     src/cpp/decltype.cpp
     src/cpp/deduction.cpp
     src/cpp/eval.cpp

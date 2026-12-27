@@ -437,6 +437,17 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
     Step step(*this, at);
     if (at.kind == TokenKind::string) return string(e);
     if (dereferencesThis(e) && frame.self.type) return frame.self;
+    if (e->form == Form::construct && e->type->deducedClass()) {
+        std::vector<std::pair<Ty, bool>> args;
+        for (auto arg : e->args) {
+            if (arg->form == Form::list) fail(arg->token, "nested braced argument in class deduction");
+            auto shape = argument(arg, frame, false);
+            args.emplace_back(shape.type(), shape.lvalue());
+        }
+        Expr substitution = *e;
+        substitution.type = Parser::deduceClass(unit, e, args);
+        return address(&substitution, frame, execute);
+    }
     if (e->form == Form::construct && e->type->tag == Tag::Record) {
         Place temp{e->type};
         if (execute) {
@@ -821,7 +832,8 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute) {
         return value;
     }
     if (e->form == Form::name || e->form == Form::member || dereferencesThis(e) ||
-        e->token.kind == TokenKind::string || (e->form == Form::construct && e->type->tag == Tag::Record)) {
+        e->token.kind == TokenKind::string ||
+        (e->form == Form::construct && (e->type->tag == Tag::Record || e->type->deducedClass()))) {
         return capture(address(e, frame, execute), e->token, execute);
     }
     if (e->form == Form::binary || e->form == Form::unary || e->form == Form::postfix)

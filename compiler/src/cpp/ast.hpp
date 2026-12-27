@@ -47,6 +47,7 @@ struct Type {
     std::vector<Ty> parameters{};
     auto operator<=>(const Type&) const = default;
 
+    bool deducedClass() const { return tag == Tag::Auto && !name.empty() && name != "decltype(auto)"; }
     bool needsLookup() const {
         for (auto part = this; part; part = part->sub) {
             if (part->tag == Tag::Query) return true;
@@ -209,6 +210,7 @@ struct Function {
     std::vector<std::pair<Token, E>> members{};
     Index virtualSlot = none;
     bool templateInstance{};
+    bool userGuide{};
     bool method() const { return owner && !flags.internal; }
 };
 
@@ -327,6 +329,8 @@ struct Pattern {
         return i < fixed() ? parameters[i] : parameters.back();
     }
     std::vector<Pattern> partials;
+    std::string deductionTarget; // guides never produce a runtime function
+    bool guidesReady = false;
     Ty owner{};
     Access access = Access::public_;
 };
@@ -342,6 +346,7 @@ struct Unit {
     std::vector<E> queries;
     std::deque<Statement> statements;
     std::deque<Function> functions;
+    std::deque<Function> guides;
     std::deque<Lambda> lambdas;
     std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;

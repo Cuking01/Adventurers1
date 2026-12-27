@@ -79,3 +79,8 @@ using make_index_sequence = make_integer_sequence<size_t, N>;
 template<class... T>
 using index_sequence_for = make_index_sequence<sizeof...(T)>;
 }
+
+namespace std {
+template<class T, class U>
+pair(T, U) -> pair<T, U>;
+}

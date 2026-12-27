@@ -225,6 +225,11 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
 
 void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
     auto& rec = unit.record(type);
+    if (init && init->form == Form::construct && init->type->deducedClass()) {
+        Expr substitution = *init;
+        substitution.type = deducedClass(init);
+        return construct(dest, type, &substitution, at, subobject);
+    }
     if (!subobject && rec.abstract) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
     bool list = init && (init->form == Form::list ||
                          (init->form == Form::construct && t.plain(init->type) == rec.type));

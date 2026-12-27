@@ -234,6 +234,7 @@ class Generator {
     Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,
                          bool dispatch);
     Value eval(E expr);
+    Ty deducedClass(E e);
     Value evaluate(E expr);
     Ty typeOf(E expr);
     Value rvalue(E expr) { return read(eval(expr), expr->token); }

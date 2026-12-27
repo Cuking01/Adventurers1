@@ -164,7 +164,7 @@ E Parser::primary() {
         return unit.make(Form::list, token, arguments("}"));
     }
     if (startsType(0, TypeUse::expression)) {
-        auto type = specifier();
+        auto type = specifier(true);
         if (type->tag == Tag::Record && eat("::")) {
             eat("template");
             auto member = qualifiedName();
@@ -174,7 +174,7 @@ E Parser::primary() {
                 value->arguments = templateArguments();
             return value;
         }
-        if (type->undeduced() || type->tag == Tag::Function || type->reference())
+        if ((type->undeduced() && !type->deducedClass()) || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
         auto open = take();
         if (open.text != "(" && open.text != "{") fail(open, "expected initializer after type");
