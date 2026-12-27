@@ -311,7 +311,8 @@ struct Uses {
             if (formal.size() > 1 && formal.back().kind == TokenKind::identifier) bind(formal.back());
         }
         auto& tokens = decl.tokens;
-        std::vector<std::size_t> blocks;
+        std::vector<std::pair<std::size_t, std::size_t>> blocks;
+        std::size_t questions = 0;
         auto introduces = [&](std::size_t i) {
             while (i > 0 && (tokens[i - 1].text == "*" || tokens[i - 1].text == "&" ||
                              tokens[i - 1].text == "&&" || tokens[i - 1].text == "const"))
@@ -333,11 +334,16 @@ struct Uses {
         for (std::size_t i = lambda.bodyStart + 1; i + 1 < tokens.size(); ++i) {
             auto& item = tokens[i];
             auto& previous = tokens[i - 1].text;
-            if (item.text == "{") blocks.push_back(stack.size());
+            // In x ? (int)bonus : n the colon belongs to the conditional,
+            // not a label. Nested lambda bodies have their own labels.
+            if (item.text == "{") blocks.emplace_back(stack.size(), std::exchange(questions, 0));
             if (item.text == "}" && !blocks.empty()) {
-                leave(blocks.back());
+                leave(blocks.back().first);
+                questions = blocks.back().second;
                 blocks.pop_back();
             }
+            if (item.text == "?") ++questions;
+            if (item.text == ":" && questions) --questions;
             if (item.text == "(" && (previous == "sizeof" || previous == "decltype" || previous == "alignof"))
                 hidden.push_back(1);
             else if (!hidden.empty()) {
@@ -346,8 +352,9 @@ struct Uses {
             }
             if (item.kind != TokenKind::identifier || previous == "." || previous == "->" ||
                 previous == "goto" ||
-                (tokens[i + 1].text == ":" && (previous == "{" || previous == ";" || previous == "}" ||
-                                               previous == ")" || previous == "else" || previous == ":")) ||
+                (!questions && tokens[i + 1].text == ":" &&
+                 (previous == "{" || previous == ";" || previous == "}" || previous == ")" ||
+                  previous == "else" || previous == "do" || previous == ":")) ||
                 previous == "::" || tokens[i + 1].text == "::")
                 continue;
             if (bound.contains(item.text)) continue;
