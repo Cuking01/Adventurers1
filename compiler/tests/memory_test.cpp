@@ -1,5 +1,6 @@
 #include "advcc/optimize.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <random>
@@ -155,6 +156,159 @@ void unknownAddresses() {
     }
 }
 
+void joins() {
+    Module m;
+    m.globals = {0};
+    auto& f = m.functions.emplace_back("join", Type::u64);
+    f.locals = 3;
+    Id x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
+    Id base = local(f, 2), other = local(f, 1), state = global(f, 1);
+    Id offset = f.compute(0, Op::ADD, Type::pointer, {f.constant(0, ~Word(0)), base});
+    Id copy = f.compute(0, Op::MOV, Type::pointer, {offset});
+    Id a = f.addBlock(), b = f.addBlock(), join = f.addBlock();
+    store(f, state, x);
+    f.branch(0, x, {a}, {b});
+    for (Id side : {a, b}) {
+        // The same frame cell and SSA value on both paths, but two
+        // different address expressions. It does not alias global 1.
+        f.emit(side, {Kind::store, Type::unit, 0, {side == a ? copy : other, y}});
+        f.jump(side, join);
+    }
+    Id v = f.emit(join, {Kind::load, Type::u64, 0, {other}});
+    Id w = f.emit(join, {Kind::load, Type::u64, 0, {state}});
+    Id result = f.compute(join, Op::SUB, Type::u64, {v, w});
+    f.ret(join, result);
+    auto program = optimized(m);
+    CHECK(f.nodes[result].inputs == (std::vector<Id>{y, x}));
+    CHECK(!simplifyMemory(f));
+    vm::Machine machine(program);
+    for (Word n : {0, 3}) {
+        machine.entryFrame()[1] = n;
+        machine.entryFrame()[2] = 42;
+        CHECK(machine.execute() && machine.entryFrame()[0] == 42 - n);
+        CHECK(machine.memory()[1] == n && machine.entryFrame()[4] == 42);
+    }
+
+    Module sideExit;
+    sideExit.globals = {0};
+    auto& g = sideExit.functions.emplace_back("observe prior store");
+    Id p = global(g, 1), cond = g.parameter(0, Type::u64);
+    Id rewrite = g.addBlock(), finish = g.addBlock();
+    store(g, p, g.constant(0, 3));
+    g.branch(0, cond, {rewrite}, {finish});
+    g.emit(rewrite, {Kind::store, Type::unit, 0, {p, g.constant(rewrite, 7)}});
+    g.jump(rewrite, finish);
+    g.ret(finish);
+    vm::Machine observer(optimized(sideExit, false));
+    for (Word n : {1, 0}) {
+        observer.entryFrame()[0] = n;
+        CHECK(observer.execute() && observer.memory()[1] == (n ? 7 : 3));
+    }
+}
+
+void indirect() {
+    for (bool clobber : {false, true}) {
+        Module m;
+        m.globals = {3, 7};
+        auto& f = m.functions.emplace_back("checked pointer", Type::u64);
+        Id p = f.parameter(0, Type::pointer), x = f.parameter(0, Type::u64);
+        Id divisor = f.parameter(0, Type::u64), g = global(f, 1);
+        store(f, p, x);
+        // A possible fault makes the previous write observable. On normal
+        // continuation the loaded value still agrees with that write.
+        f.compute(0, Op::UDIV, Type::u64, {x, divisor});
+        Id change = f.addBlock(), join = f.addBlock();
+        f.branch(0, x, {change}, {join});
+        if (clobber) f.emit(change, {Kind::store, Type::unit, 0, {g, f.constant(change, 19)}});
+        f.jump(change, join);
+        f.ret(join, f.emit(join, {Kind::load, Type::u64, 0, {p}}));
+        vm::Machine machine(optimized(m, !clobber));
+        if (!clobber) CHECK(f.blocks[join].end.value == x);
+        auto frame = machine.entryFrame();
+        frame[2] = 29;
+        CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 3);
+        frame[1] = 1;
+        CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 29);
+        frame[3] = 2;
+        CHECK(machine.execute() && frame[0] == (clobber ? 19 : 29));
+        frame[1] = 2;
+        CHECK(machine.execute() && frame[0] == 29 && machine.memory()[2] == 29);
+    }
+    Module invalid;
+    auto& f = invalid.functions.emplace_back("large offset", Type::u64);
+    f.locals = 2;
+    Id cell = local(f, 1);
+    store(f, cell, f.constant(0, 7, Type::u64));
+    Id huge = f.compute(0, Op::ADD, Type::pointer, {cell, f.constant(0, Word(1) << 32)});
+    f.ret(0, load(f, huge));
+    CHECK(vm::Machine(optimized(invalid, false)).execute().fault == vm::Fault::address);
+}
+
+void loopHeader() {
+    Module m;
+    m.globals = {0};
+    auto& f = m.functions.emplace_back("loop", Type::u64);
+    Id start = f.parameter(0, Type::u64), p = global(f, 1);
+    Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    store(f, p, start);
+    f.jump(0, header);
+    Id n = f.emit(header, {Kind::load, Type::u64, 0, {p}});
+    f.branch(header, n, {body}, {done});
+    Id next = f.compute(body, Op::SUB, Type::u64, {n, f.constant(body, 1)});
+    f.emit(body, {Kind::store, Type::unit, 0, {p, next}});
+    f.jump(body, header);
+    f.ret(done, n);
+    vm::Machine machine(optimized(m, false));
+    machine.entryFrame()[1] = 71;
+    CHECK(machine.execute() && !machine.entryFrame()[0] && !machine.memory()[1]);
+}
+
+void knownCallback() {
+    Module m;
+    m.globals = {0};
+    auto& f = m.functions.emplace_back("install", Type::u64);
+    Id x = f.parameter(0, Type::u64);
+    Id p = global(f, 1), fn = f.emit(0, {Kind::function, Type::pointer, 1});
+    store(f, p, fn);
+    Id skip = f.addBlock(), invoke = f.addBlock();
+    f.branch(0, x, {invoke}, {skip});
+    f.ret(skip, x);
+    Id selected = f.emit(invoke, {Kind::load, Type::pointer, 0, {p}});
+    f.ret(invoke, f.emit(invoke, {Kind::callIndirect, Type::u64, 0, {selected, x}}));
+    auto& g = m.functions.emplace_back("double", Type::u64);
+    Id n = g.parameter(0, Type::u64);
+    g.ret(0, g.compute(0, Op::ADD, Type::u64, {n, n}));
+    auto original = lower(m);
+    optimize(m, 2);
+    auto program = lower(m);
+    CHECK(std::ranges::count(program.code, Op::CALLR, &vm::Instruction::op) == 0);
+    CHECK(std::ranges::count(program.code, Op::CALL, &vm::Instruction::op) == 0);
+    CHECK(program.code.size() < original.code.size());
+    vm::Machine machine(program);
+    for (Word value : {0, 21}) {
+        machine.entryFrame()[1] = value;
+        CHECK(machine.execute() && machine.entryFrame()[0] == value * 2 && machine.memory()[1] == 2);
+    }
+}
+
+void keepFoldedStore() {
+    Module m;
+    m.globals = {0};
+    auto& f = m.functions.emplace_back("update and return", Type::u64);
+    Id x = f.parameter(0, Type::u64), g = global(f, 1);
+    Id next = f.compute(0, Op::ADD, Type::u64, {x, f.constant(0, 1)});
+    store(f, g, next);
+    f.ret(0, load(f, g));
+    // Reusing next as the return value would force an extra temporary.
+    // Keep ADD writing directly to the global, then MOV and RET.
+    auto program = optimized(m, false);
+    CHECK(program.code.size() == 3 && program.code.front().op == Op::ADD);
+    CHECK(program.code.front().mode(0) == vm::Mode::absolute);
+    vm::Machine machine(program);
+    machine.entryFrame()[1] = 18;
+    CHECK(machine.execute() && machine.entryFrame()[0] == 19 && machine.memory()[1] == 19);
+}
+
 Module generate(std::mt19937_64& rng) {
     Module m;
     m.globals = {rng(), rng(), rng()};
@@ -218,6 +372,55 @@ Module generate(std::mt19937_64& rng) {
     return m;
 }
 
+// Split a straight-line fixture into diamonds. The two sides may overwrite
+// the same cell, call an observer, fault, or leave all incoming values intact.
+void addBranches(Function& f, std::mt19937_64& rng) {
+    auto code = std::move(f.blocks[0].code);
+    f.blocks[0].code.clear();
+    Id ret = f.blocks[0].end.value;
+    f.blocks[0].end = {};
+    Id x = f.blocks[0].parameters[0], y = f.blocks[0].parameters[1], p = f.blocks[0].parameters[2];
+    Id current = 0;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        // Keep the prefix's unconditional forwarding opportunity.
+        if (i >= 12 && rng() % 11 == 0) {
+            Id mask = f.constant(current, Word(1) << (rng() % 64), Type::u64);
+            Id cond = f.compute(current, Op::AND, Type::u64, {x, mask});
+            Id a = f.addBlock(), b = f.addBlock(), join = f.addBlock();
+            f.branch(current, cond, {a}, {b});
+            for (Id side : {a, b}) {
+                Id v = (rng() & 1) ? x : y;
+                switch (rng() % 10) {
+                case 0:
+                case 1: {
+                    Id g = f.emit(side, {Kind::global, Type::pointer, 1});
+                    f.emit(side, {Kind::store, Type::unit, 0, {g, v}});
+                    break;
+                }
+                case 2:
+                    f.emit(side, {Kind::store, Type::unit, 0, {p, v}});
+                    break;
+                case 3:
+                    f.emit(side, {Kind::system, Type::u64, 0, {v}});
+                    break;
+                case 4:
+                    f.emit(side, {Kind::call, Type::u64, 1, {v}});
+                    break;
+                case 5:
+                    f.compute(side, Op::UDIV, Type::u64, {v, f.constant(side, rng() & 1)});
+                    break;
+                default:
+                    break;
+                }
+                f.jump(side, join);
+            }
+            current = join;
+        }
+        f.blocks[current].code.push_back(code[i]);
+    }
+    f.ret(current, ret);
+}
+
 struct Observer {
     using Snapshot = std::array<Word, 5>;
     vm::Machine* machine = nullptr;
@@ -244,8 +447,9 @@ struct Observer {
 
 void differential() {
     std::mt19937_64 rng(5427);
-    for (int i = 0; i < 128; ++i) {
+    for (int i = 0; i < 256; ++i) {
         Module m = generate(rng);
+        if (i % 2) addBranches(m.functions[0], rng);
         Observer a, b;
         vm::Machine before(lower(m), {}, {a.binding()}), after(optimized(m), {}, {b.binding()});
         a.machine = &before;
@@ -275,6 +479,11 @@ int main() {
     mixedTypes();
     barriers();
     unknownAddresses();
+    joins();
+    indirect();
+    loopHeader();
+    knownCallback();
+    keepFoldedStore();
     differential();
-    std::cout << "Basic-block memory optimization checks passed\n";
+    std::cout << "Memory optimization checks passed\n";
 }
