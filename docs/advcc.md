@@ -137,3 +137,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 对链接完成的程序做跨函数常量实参传播，覆盖回调、全局地址、递归转发和冲突路径。未解析的间接调用保守退出。独立 29 项 CTest 与 755 个三档程序通过，另测 1024 组既有及 576 组专项有状态程序，每组 128 次决策。见 docs/advcc-propagate.md。
 - 2026-12-28，ac1be02 的 Linux GCC Release 与 Clang ASan/UBSan 全部通过 29 项 CTest、755 个三档程序。Windows x64 在 Wine、Android arm64 在平板各通过 20 个单测程序、宿主和基准自检。各 15 份映像与 Linux 逐字节一致，含 team.advlink。
 - 2026-12-28，脚本库提供 bitset，包括跨单元移位、可写位引用、空集合和越界/溢出故障。独立 29 项 CTest、763 个三档程序通过。额外对照 26 个容量各 128 轮混合运算。见 docs/advcc-bitset.md。
+- 2026-12-28，成员引用限定符接入普通调用、重载、虚表、转换函数、常量求值和成员模板。独立 29 项 CTest 与 776 个三档程序通过。另核对 60 种接收对象与重载组合，在 3cd5b92 的 750 例基线上，既有 2250 份 ADVM 未改变。见 docs/advcc-ref-qualifiers.md。

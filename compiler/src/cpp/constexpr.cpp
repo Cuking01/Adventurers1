@@ -870,7 +870,7 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
         if (type->object() || type->tag == Tag::Auto) return value;
     }
     Step step(*this, at);
-    auto fn = conversionOperator(unit, value.type(), target, allowExplicit, &at);
+    auto fn = conversionOperator(unit, argumentType(value), target, allowExplicit, &at);
     auto base = unit.base(value.type(), fn->owner);
     if (!base || base->offset == none ||
         !unit.accessibleBase(value.type(), *base, frame.active, frame.context()) ||
@@ -980,6 +980,8 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         suppressMove = true;
         declaredMove |= p->tag == Tag::RReference;
         if (ctor == assign) continue;
+        if (assign && fn->refQualifier == RefQualifier::rvalue)
+            fail(at, "unsupported constexpr rvalue-qualified copy or move assignment");
         if (p->tag == Tag::Reference && p->sub->readOnly && !copy)
             copy = fn;
         else if (p->tag == Tag::RReference && !p->sub->readOnly && !move)
@@ -1589,7 +1591,10 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
     auto slot = left.place;
-    if (at.text != "=" && (left.type()->tag == Tag::Record || value.type()->tag == Tag::Record)) {
+    // Scalar assignment operators are ordinary member calls. A class
+    // copy/move still goes through the checked special-member path below.
+    if ((at.text != "=" || value.type()->tag != Tag::Record) &&
+        (left.type()->tag == Tag::Record || value.type()->tag == Tag::Record)) {
         std::vector<Argument> rest;
         if (!increment) rest.push_back(value);
         if (e->form == Form::postfix) rest.push_back({{t.integer, 0}});
@@ -1771,7 +1776,8 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
         std::vector<ArgumentType> types;
         for (auto& arg : args)
             types.push_back(argumentType(arg));
-        auto [fn, base] = chooseImported(unit, self.type, name, types, callee->arguments);
+        auto [fn, base] = chooseImported(unit, {self.type, self.category == Category::lvalue}, name, types,
+                                         callee->arguments);
         // Check the using-declaration in its own class, then invoke on the
         // selected subobject even if the original base method is protected.
         if (!unit.accessible(self.type, base.access, frame.active, frame.context()))
@@ -1908,11 +1914,9 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
 const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,
                                   const std::vector<Argument>& args, Place self) {
     std::vector<ArgumentType> types;
-    if (self.type && !candidates.empty() && candidates.front()->method())
-        types.push_back({t.pointer(self.type)});
     for (auto& arg : args)
         types.push_back(argumentType(arg));
-    return chooseOverload(unit, name, candidates, types);
+    return chooseOverload(unit, name, candidates, types, {self.type, self.category == Category::lvalue});
 }
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
@@ -2181,7 +2185,7 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     }
     if (a.type()->tag == Tag::Record && t.plain(a.type()) == t.plain(b.type())) {
         auto chosen = yes ? a : b;
-        auto type = t.plain(a.type());
+        auto type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         Place value = execute ? byValue(type, chosen, e->token) : Place{type};
         value.category = Category::temporary;
         return {{}, value};

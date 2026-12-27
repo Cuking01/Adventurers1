@@ -93,7 +93,7 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     if (auto step = standardRank(unit, arg, parameter)) return step;
     Ty target = parameter->reference() ? parameter->sub : parameter;
     if (!target->object() && arg.type->tag == Tag::Record) {
-        auto fn = conversionOperator(unit, arg.type, parameter, false);
+        auto fn = conversionOperator(unit, arg, parameter, false);
         if (!fn) return {};
         auto type = fn->type->sub;
         auto step = standardRank(unit, {type->reference() ? type->sub : type, type->tag == Tag::Reference},
@@ -151,20 +151,43 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
     return 0;
 }
 
+// The implicit object can only bind directly. An unqualified method accepts
+// both categories even when non-const. A const & method binds rvalues too.
+struct ObjectRank {
+    bool addsConst;
+    RefQualifier ref;
+};
+
+std::optional<ObjectRank> bindObject(ArgumentType object, RefQualifier ref, bool isConst) {
+    if (object.type->readOnly && !isConst) return {};
+    if (ref == RefQualifier::lvalue && !object.lvalue && !isConst) return {};
+    if (ref == RefQualifier::rvalue && object.lvalue) return {};
+    return ObjectRank{isConst && !object.type->readOnly, ref};
+}
+
+int compare(ObjectRank a, ObjectRank b) {
+    // Prefer && to const & on a temporary, but never penalize a member
+    // without a ref-qualifier merely for binding an rvalue.
+    if (a.ref != b.ref && a.ref != RefQualifier::none && b.ref != RefQualifier::none)
+        return a.ref == RefQualifier::rvalue ? -1 : 1;
+    return int(a.addsConst) - int(b.addsConst);
+}
+
 struct Candidate {
     Function* fn;
     std::vector<Rank> ranks;
     // Static functions do not participate in implicit object ranking.
-    std::optional<bool> addsConst{};
+    std::optional<ObjectRank> object{};
 };
 
 // A lower sum is insufficient: a candidate must not lose on any argument.
 // If no argument distinguishes the functions, prefer a non-template.
 bool better(Unit& unit, const Candidate& a, const Candidate& b) {
     bool wins = false;
-    if (a.addsConst && b.addsConst) {
-        if (*a.addsConst && !*b.addsConst) return false;
-        wins = !*a.addsConst && *b.addsConst;
+    if (a.object && b.object) {
+        int order = compare(*a.object, *b.object);
+        if (order > 0) return false;
+        wins = order < 0;
     }
     for (std::size_t i = 0; i < a.ranks.size(); ++i) {
         int order = compare(unit, a.ranks[i], b.ranks[i]);
@@ -172,7 +195,7 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
         wins |= order < 0;
     }
     if (wins) return true;
-    if (a.addsConst || b.addsConst) {
+    if (a.object || b.object) {
         // A non-generic closure also uses lazy code generation, but it is
         // an ordinary overload. Its lack of captures can elide the VM 'this'.
         if (bool(a.fn->origin) != bool(b.fn->origin)) return !a.fn->origin;
@@ -183,12 +206,13 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
 
 } // namespace
 
-Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, const Token* at) {
+Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, const Token* at) {
+    Ty from = object.type;
     // A derived declaration hides conversions to the same type, but not
     // other inherited conversions. Process each inheritance path separately.
     struct Match {
         Function* function;
-        bool addsConst;
+        ObjectRank receiver;
         Rank trailing;
     };
     std::vector<Match> matches;
@@ -205,7 +229,8 @@ Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, con
                 continue;
             hidden.push_back(result);
             bool constant = fn->parameters.front().type->sub->readOnly;
-            if ((from->readOnly && !constant) || (!allowExplicit && fn->flags.explicit_)) continue;
+            auto receiver = bindObject(object, fn->refQualifier, constant);
+            if (!receiver || (!allowExplicit && fn->flags.explicit_)) continue;
             Rank after;
             if (to) {
                 auto step = standardRank(unit, {type, result->tag == Tag::Reference}, to);
@@ -213,7 +238,7 @@ Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, con
                 if (fn->flags.explicit_ && step->grade != Grade::exact) continue;
                 after = *step;
             }
-            matches.push_back({fn, !from->readOnly && constant, after});
+            matches.push_back({fn, *receiver, after});
         }
         for (auto b : record.bases)
             recurse(recurse, b.type);
@@ -221,7 +246,7 @@ Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, con
     };
     if (from->tag == Tag::Record) visit(visit, from);
     auto prefer = [&](const Match& a, const Match& b) {
-        if (a.addsConst != b.addsConst) return !a.addsConst;
+        if (int order = compare(a.receiver, b.receiver)) return order < 0;
         return to && compare(unit, a.trailing, b.trailing) < 0;
     };
     if (!matches.empty()) {
@@ -270,7 +295,8 @@ E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
     // During parsing the forward declaration and definition may not have
     // been merged yet.
     for (auto& decl : unit.functions)
-        if (decl.type == fn.type && decl.name.text == fn.name.text && decl.parameters[index].init)
+        if (decl.type == fn.type && decl.name.text == fn.name.text && decl.refQualifier == fn.refQualifier &&
+            decl.parameters[index].init)
             return decl.parameters[index].init;
     return nullptr;
 }
@@ -278,27 +304,28 @@ E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
 namespace {
 std::optional<bool> memberConst(Unit& unit, const Function& fn) {
     if (fn.method()) return fn.parameters[0].type->sub->readOnly;
-    if (auto lambda = unit.record(fn.owner).lambda) return !lambda->mutable_;
+    if (fn.owner)
+        if (auto lambda = unit.record(fn.owner).lambda) return !lambda->mutable_;
     return {};
 }
 
 Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                          std::span<const ArgumentType> args, Ty receiver) {
+                          std::span<const ArgumentType> args, ArgumentType receiver) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
-        const std::size_t skip = receiver && fn->method();
+        if (!receiver.type && fn->refQualifier != RefQualifier::none) continue;
+        const std::size_t skip = receiver.type && fn->method();
         if (fn->parameters.size() < args.size() + skip) continue;
         bool complete = true;
         for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
             if (!defaultArgument(unit, *fn, i)) complete = false;
         if (!complete) continue;
         Candidate candidate{fn, {}};
-        if (receiver) {
-            // using makes the object conversion refer to the derived class
-            // for every overload. Only its cv-qualification can distinguish them.
+        if (receiver.type) {
+            // using makes each imported overload bind to the derived object.
             if (auto isConst = memberConst(unit, *fn)) {
-                if (receiver->readOnly && !*isConst) continue;
-                candidate.addsConst = *isConst && !receiver->readOnly;
+                candidate.object = bindObject(receiver, fn->refQualifier, *isConst);
+                if (!candidate.object) continue;
             }
         }
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -307,8 +334,10 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
             candidate.ranks.push_back(*step);
         }
         if (candidate.ranks.size() != args.size()) continue;
-        auto prior = std::ranges::find_if(
-            viable, [&](auto& c) { return c.fn->name.text == fn->name.text && c.fn->type == fn->type; });
+        auto prior = std::ranges::find_if(viable, [&](auto& c) {
+            return c.fn->name.text == fn->name.text && c.fn->type == fn->type &&
+                   c.fn->refQualifier == fn->refQualifier;
+        });
         if (prior == viable.end())
             viable.push_back(std::move(candidate));
         else if (fn->body)
@@ -325,7 +354,8 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
 }
 
 bool hides(Unit& unit, const Function& derived, const Function& inherited) {
-    if (bool(derived.origin) != bool(inherited.origin)) return false;
+    if (bool(derived.origin) != bool(inherited.origin) || derived.refQualifier != inherited.refQualifier)
+        return false;
     auto a = std::span(derived.type->parameters).subspan(derived.method());
     auto b = std::span(inherited.type->parameters).subspan(inherited.method());
     return memberConst(unit, derived) == memberConst(unit, inherited) && std::ranges::equal(a, b);
@@ -333,11 +363,12 @@ bool hides(Unit& unit, const Function& derived, const Function& inherited) {
 } // namespace
 
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                         std::span<const ArgumentType> args) {
-    return resolveOverload(unit, name, candidates, args, nullptr);
+                         std::span<const ArgumentType> args, ArgumentType receiver) {
+    return resolveOverload(unit, name, candidates, args, receiver);
 }
 
-MemberChoice chooseImported(Unit& unit, Ty receiver, const Token& name, std::span<const ArgumentType> args,
+MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
+                            std::span<const ArgumentType> args,
                             const std::vector<TemplateArgument>& explicitArgs,
                             const std::function<void()>& synchronize) {
     std::vector<std::pair<Ty, bool>> actual;
@@ -350,7 +381,7 @@ MemberChoice chooseImported(Unit& unit, Ty receiver, const Token& name, std::spa
         key.text = type->name + "::" + name.text;
         auto start = group.size();
         auto add = [&](Function* fn) {
-            auto subobject = unit.base(receiver, type);
+            auto subobject = unit.base(receiver.type, type);
             if (!subobject || subobject->offset == none) fail(name, "ambiguous base class");
             subobject->access = visibility.value_or(fn->flags.access);
             group.push_back({fn, *subobject});
@@ -378,7 +409,7 @@ MemberChoice chooseImported(Unit& unit, Ty receiver, const Token& name, std::spa
         };
         group.erase(std::remove_if(group.begin() + end, group.end(), hidden), group.end());
     };
-    collect(collect, receiver, std::nullopt);
+    collect(collect, receiver.type, std::nullopt);
     if (synchronize) synchronize();
     std::vector<Function*> candidates;
     for (auto& item : group)

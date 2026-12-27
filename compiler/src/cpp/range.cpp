@@ -114,6 +114,10 @@ void Generator::range(S statement) {
         source = eval(init);
     extend(source, statement->token);
     endExpression();
+    // The hidden auto&& range variable is a named lvalue, including when
+    // its initializer was a temporary or an xvalue.
+    source.place = true;
+    source.expiring = false;
 
     // Evaluate the source, begin and end once. Reuse ordinary loop lowering
     // for update, break/continue targets and the iteration variable lifetime.

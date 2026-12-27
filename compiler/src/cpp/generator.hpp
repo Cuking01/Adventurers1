@@ -241,7 +241,7 @@ class Generator {
                     Value destination = {}, CallMode mode = CallMode::ordinary,
                     const std::vector<TemplateArgument>& explicitArgs = {}, E delayedReceiver = nullptr);
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
-                  std::vector<Value> prefix, Value destination = {}, CallMode mode = CallMode::ordinary,
+                  Value receiver, Value destination = {}, CallMode mode = CallMode::ordinary,
                   E delayedReceiver = nullptr);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
     std::vector<Callable> associated(const Token& name, std::span<const Value> args);
@@ -260,9 +260,10 @@ class Generator {
     Value call(E expr, Value destination = {});
     Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
                  Value destination = {});
-    Callable select(const Token& name, const std::vector<Value>& args, const std::vector<Callable>& group);
+    Callable select(const Token& name, std::span<const Value> args, const std::vector<Callable>& group,
+                    Value receiver = {});
     Callable requireSelected(const Token& name, Callable target, Ty owner, Access access);
-    std::pair<Callable, Base> importedTarget(Ty receiver, const Token& name, std::span<const Value> args,
+    std::pair<Callable, Base> importedTarget(Value receiver, const Token& name, std::span<const Value> args,
                                              const std::vector<TemplateArgument>& explicitArgs = {});
     Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,
                          bool dispatch);

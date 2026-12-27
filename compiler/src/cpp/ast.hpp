@@ -241,6 +241,7 @@ struct Statement {
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
+enum class RefQualifier { none, lvalue, rvalue };
 struct Function {
     Token name;
     Ty type; // function type
@@ -254,6 +255,9 @@ struct Function {
     bool templateInstance{};
     bool userGuide{};
     const Pattern* origin{};
+    // Ref-qualification distinguishes C++ overloads. At the VM boundary
+    // both forms still receive an ordinary pointer to the object.
+    RefQualifier refQualifier = RefQualifier::none;
     bool method() const { return owner && !flags.internal; }
 };
 
@@ -396,6 +400,7 @@ struct Pattern {
     std::string deductionTarget; // guides never produce a runtime function
     bool guidesReady = false;
     bool implicitGuide = false; // class template parameters are not forwarding references
+    bool refQualified = false;
     Ty owner{};
     Access access = Access::public_;
 };

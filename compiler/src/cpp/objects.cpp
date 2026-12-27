@@ -18,7 +18,9 @@ bool Unit::accessible(Ty owner, Access access, const Function* active, Ty contex
     // has the rights of its enclosing class, never the other way round.
     for (; active; active = active->owner ? record(active->owner).lexicalFunction : nullptr) {
         for (auto fn : target.friendFunctions)
-            if (fn == active || (fn->name.text == active->name.text && fn->type == active->type)) return true;
+            if (fn == active || (fn->name.text == active->name.text && fn->type == active->type &&
+                                 fn->refQualifier == active->refQualifier))
+                return true;
         for (Ty type = active->owner; type; type = record(type).enclosing) {
             if (type == target.type ||
                 std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
@@ -124,7 +126,10 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         if (ctor == assignment) continue;
         // Include deleted and explicitly defaulted declarations in overload
         // resolution. Only the selected defaulted body expands its members.
-        direct(fn->name, {{t.pointer(rec.type), dest}, from});
+        if (assignment)
+            method({rec.type, dest, true}, fn->name, {from});
+        else
+            direct(fn->name, {{t.pointer(rec.type), dest}, from});
         return;
     }
     if (declaredMove) fail(at, "use of implicitly deleted copy operation");
@@ -251,8 +256,11 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     }
     const std::vector<E> empty;
     const auto& values = init ? init->args : empty;
-    if (values.size() == 1 && values[0]->form != Form::list && t.plain(typeOf(values.front())) == rec.type)
-        return construct(dest, type, values[0], at);
+    if (values.size() == 1 && values[0]->form != Form::list) {
+        auto source = t.plain(typeOf(values.front()));
+        if (source == rec.type || (init->token.text == "static_cast" && unit.base(source, rec.type)))
+            return construct(dest, type, values[0], at);
+    }
 
     if (listType(type)) return this->list(dest, rec, init, at);
     if (rec.constructors) {

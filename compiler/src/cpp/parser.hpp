@@ -131,6 +131,7 @@ class Parser {
         std::vector<Variable> parameters;
     };
     void registerLiteral(const Decl& decl);
+    RefQualifier refQualifier();
     bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);
     struct Layer {
         Tag tag;

@@ -249,7 +249,7 @@ E Parser::prefix() {
         auto op = take();
         auto type = typeId();
         expect(")");
-        return unit.make(Form::convert, op, {prefix()}, type);
+        return unit.make(type->tag == Tag::Record ? Form::construct : Form::convert, op, {prefix()}, type);
     }
     return postfix(primary());
 }
@@ -302,7 +302,10 @@ E Parser::primary() {
         expect("(");
         auto value = expr();
         expect(")");
-        return unit.make(Form::convert, token, {value}, type);
+        // Casting to a class value creates a prvalue. A reference cast
+        // instead preserves the source object and changes its category.
+        auto form = token.text == "static_cast" && type->tag == Tag::Record ? Form::construct : Form::convert;
+        return unit.make(form, token, {value}, type);
     }
     if (at("{")) {
         take();

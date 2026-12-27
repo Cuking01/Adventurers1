@@ -1,6 +1,8 @@
 #include "generator.hpp"
 #include "overload.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 
 Id Generator::address(Index index, bool global) {
@@ -43,12 +45,17 @@ Value Generator::comparison(Id mask, bool invert) {
 }
 
 Value Generator::scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit) {
-    auto fn = conversionOperator(unit, value.type, to, allowExplicit, &at);
+    auto fn = conversionOperator(unit, {value.type, value.lvalue()}, to, allowExplicit, &at);
     auto receiver = adjust(value, *unit.base(value.type, fn->owner), at);
     Token name = at;
     name.text = fn->name.text;
     std::vector<Value> args{{t.pointer(receiver.type), receiver.id}};
-    auto choice = select(name, args, tx.functions.at(name.text));
+    // Re-running ordinary overload resolution could choose an explicit
+    // conversion that was excluded by the implicit conversion context.
+    auto& group = tx.functions.at(name.text);
+    auto match = std::ranges::find(group, fn, &Callable::syntax);
+    if (match == group.end()) fail(name, "missing conversion declaration");
+    auto choice = requireSelected(name, *match, fn->owner, fn->flags.access);
     auto result = invokeSelected(choice, name, std::move(args), {}, true);
     if (value.listSource)
         checkListConversion(unit, value.listSource, result.type, to, {}, staticContext, active);

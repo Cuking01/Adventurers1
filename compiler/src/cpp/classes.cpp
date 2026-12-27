@@ -405,6 +405,17 @@ void Parser::registerLiteral(const Decl& d) {
     unit.literalOperators.emplace(d.name.text, first->tag);
 }
 
+RefQualifier Parser::refQualifier() {
+    auto ref = RefQualifier::none;
+    if (eat("&"))
+        ref = RefQualifier::lvalue;
+    else if (eat("&&"))
+        ref = RefQualifier::rvalue;
+    if (at("volatile")) fail(peek(), "volatile member functions are not supported");
+    if (at("&") || at("&&") || at("const")) fail(peek(), "invalid member function qualifiers");
+    return ref;
+}
+
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if (d.name.text.contains("operator\"\"")) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
@@ -412,9 +423,11 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     }
     if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");
-    if (isConst &&
-        (!owner || spec.internal || special == Special::constructor || special == Special::destructor))
-        fail(d.name, "invalid const qualifier");
+    auto ref = refQualifier();
+    if (!owner || spec.internal || special == Special::constructor || special == Special::destructor) {
+        if (isConst) fail(d.name, "invalid const qualifier");
+        if (ref != RefQualifier::none) fail(d.name, "ref-qualifier requires a non-static member function");
+    }
     if (special != Special::ordinary && spec.internal) fail(d.name, "invalid static special member");
     eat("noexcept");
     Ty result = d.type->sub;
@@ -434,7 +447,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (spec.internal || spec.virtual_ || spec.explicit_) fail(d.name, "invalid out-of-class specifier");
         auto full = owner->type->name + "::" + d.name.text;
         for (auto fn : owner->methods) {
-            if (fn->name.text != full || fn->special != special) continue;
+            if (fn->name.text != full || fn->special != special || fn->refQualifier != ref) continue;
             auto skip = std::size_t(fn->method());
             if (fn->parameters.size() != skip + d.parameters.size()) continue;
             if (isConst != (fn->method() && fn->parameters.front().type->sub->readOnly)) continue;
@@ -489,6 +502,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         prior = &unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
                                              std::move(d.parameters), nullptr, spec,
                                              owner ? owner->type : nullptr, special);
+        prior->refQualifier = ref;
         if (instance) {
             instance->function = prior;
             prior->templateInstance = true;

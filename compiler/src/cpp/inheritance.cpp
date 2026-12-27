@@ -12,7 +12,7 @@ std::string_view unqualified(const Function& fn) {
 
 bool overrides(const Function& candidate, const Function& slot) {
     if (!candidate.method() || candidate.special == Special::constructor ||
-        unqualified(candidate) != unqualified(slot))
+        candidate.refQualifier != slot.refQualifier || unqualified(candidate) != unqualified(slot))
         return false;
     auto& a = candidate.type->parameters;
     auto& b = slot.type->parameters;
@@ -157,7 +157,7 @@ void Translation::dispatchTables() {
                     mostDerived.abstract = true;
                 else {
                     for (auto& choice : functions.at(target->name.text)) {
-                        if (choice.syntax->type == target->type) id = choice.id;
+                        if (choice.syntax == target) id = choice.id;
                     }
                     if (id == none) fail(target->name, "missing virtual function definition");
                 }

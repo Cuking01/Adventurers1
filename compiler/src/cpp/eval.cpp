@@ -107,6 +107,7 @@ Value Generator::conditional(E e, Value destination) {
         auto type = t.plain(lhs.type);
         if (type == t.plain(rhs.type) && !(lhs.place && rhs.place && lhs.expiring == rhs.expiring)) {
             const bool reuse = destination.type && t.plain(destination.type) == type;
+            type = t.qualified(type, lhs.type->readOnly || rhs.type->readOnly);
             Value value{type, reuse ? destination.id : temporary(type, at)};
             f.branch(block, condition.id, {left}, {right});
             block = left;
@@ -313,8 +314,10 @@ Value Generator::evaluate(E e) {
                     if (owner->offset == none) fail(at, "ambiguous base class");
                     auto type = t.qualified(owner->type, target->readOnly);
                     op.text = type->name + "::" + op.text;
-                    return callNamed(op, std::span(args).subspan(1), {type, none, true}, {},
-                                     CallMode::dynamic, {}, args[0]);
+                    auto receiver = inspect(args[0]);
+                    receiver.type = type;
+                    return callNamed(op, std::span(args).subspan(1), receiver, {}, CallMode::dynamic, {},
+                                     args[0]);
                 }
                 if (s == "=") {
                     auto rhs = args[1]->form == Form::list ? materialize(target, args[1], at) : eval(args[1]);
@@ -352,7 +355,8 @@ Value Generator::evaluate(E e) {
         return {t.natural, constant(e->form == Form::size ? cells : 1, t.natural)};
     }
     case Form::index: {
-        auto a = rvalue(args[0]);
+        auto baseValue = eval(args[0]);
+        auto a = read(baseValue, args[0]->token);
         if (a.type->tag == Tag::Record && hasMethod(a.type, "operator[]")) {
             Token method = at;
             method.text = "operator[]";
@@ -361,12 +365,15 @@ Value Generator::evaluate(E e) {
             return callNamed(method, std::span(args).subspan(1), base, {}, CallMode::dynamic);
         }
         if (args.size() != 2) fail(at, "built-in subscript requires exactly one index");
-        auto b = rvalue(args[1]);
+        auto indexValue = eval(args[1]);
+        auto b = read(indexValue, args[1]->token);
         auto add = at;
         add.text = "+";
         auto p = binary(add, a, b);
         if (!p.type->pointer()) fail(at, "subscript requires a pointer or array");
-        return {p.type->sub, p.id, true};
+        // Decay to a pointer must not erase the category of an array subobject.
+        auto expiring = [](Value v) { return v.type->tag == Tag::Array && !v.lvalue(); };
+        return {p.type->sub, p.id, true, expiring(baseValue) || expiring(indexValue)};
     }
     case Form::call:
         return call(e);

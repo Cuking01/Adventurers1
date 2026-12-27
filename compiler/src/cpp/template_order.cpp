@@ -26,6 +26,7 @@ struct Shape {
 class Reader {
     const Pattern& pattern;
     std::size_t packPosition;
+    bool positional;
     std::vector<std::string_view> tokens;
     std::size_t pos{};
     bool eat(std::string_view text) {
@@ -43,9 +44,11 @@ class Reader {
             result.name += "::";
             result.name += tokens[pos++];
         }
-        for (auto& param : pattern.parameters) {
+        for (std::size_t i = 0; i < pattern.parameters.size(); ++i) {
+            auto& param = pattern.parameters[i];
             if (param.name.text != result.name) continue;
             result.parameter = true;
+            if (positional) result.name = "$" + std::to_string(i);
             if (param.pack) result.name += "#" + std::to_string(packPosition);
             break;
         }
@@ -79,7 +82,8 @@ class Reader {
     }
 
   public:
-    Reader(const Pattern& p, std::size_t i) : pattern(p), packPosition(i) {}
+    Reader(const Pattern& p, std::size_t i, bool positional = false)
+        : pattern(p), packPosition(i), positional(positional) {}
     std::optional<Shape> formal(const std::vector<Token>& source, bool call) {
         for (auto& token : source)
             tokens.push_back(token.text);
@@ -149,6 +153,30 @@ bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count
     return true;
 }
 } // namespace
+
+// Compare the written parameter lists before instantiation. Two different
+// templates can produce the same concrete signature for just one call.
+// Unknown dependent forms must not cause a spurious redeclaration error.
+bool sameTemplateParameters(const Pattern& a, const Pattern& b) {
+    if (a.parameters.size() != b.parameters.size() || a.formals.size() != b.formals.size() ||
+        a.parameterPack != b.parameterPack)
+        return false;
+    for (std::size_t i = 0; i < a.parameters.size(); ++i) {
+        auto& x = a.parameters[i];
+        auto& y = b.parameters[i];
+        if (x.valueType != y.valueType || x.typeParameter != y.typeParameter || x.pack != y.pack ||
+            !x.dependentType.empty() || !y.dependentType.empty())
+            return false;
+    }
+    for (std::size_t i = 0; i < a.formals.size(); ++i) {
+        auto x = Reader(a, 0, true).formal(a.formals[i], true);
+        auto y = Reader(b, 0, true).formal(b.formals[i], true);
+        if (!x || !y) return false;
+        x->qualified = y->qualified = false; // top-level cv on a by-value parameter
+        if (*x != *y) return false;
+    }
+    return true;
+}
 
 int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call) {
     if (&a == &b) return 0;

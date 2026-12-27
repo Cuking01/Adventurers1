@@ -365,7 +365,18 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (decl.name.text == owner->name.text) owner->constructors = true;
             unit.memberTemplateNames.insert(decl.name.text);
         }
+        auto prefixEnd = pos;
         templateFormals(decl);
+        // Reject non-member and static qualifiers even on unused templates.
+        eat("const");
+        auto where = peek();
+        decl.refQualified = refQualifier() != RefQualifier::none;
+        if (decl.refQualified) {
+            auto prefix = Tokens(tokens).subspan(first, prefixEnd - first);
+            if (!owner || decl.name.text == owner->name.text ||
+                std::ranges::find(prefix, "static", &Token::text) != prefix.end())
+                fail(where, "ref-qualifier requires a non-static member function");
+        }
         // A constructor's braced member initializers precede the body.
         if (owner && decl.name.text == owner->name.text) {
             eat("noexcept");
@@ -442,7 +453,13 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             fail(start, "redefinition of class template");
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
-        unit.functionTemplates[key].push_back(std::move(decl));
+        auto& group = unit.functionTemplates[key];
+        if (owner) {
+            for (const auto& prior : group)
+                if (prior.refQualified != decl.refQualified && sameTemplateParameters(prior, decl))
+                    fail(decl.name, "cannot mix ref-qualified and unqualified member overloads");
+        }
+        group.push_back(std::move(decl));
     }
 }
 
@@ -477,9 +494,10 @@ void Parser::explicitFunction(const Token& start) {
     std::vector<Match> matches;
     auto suffix = [](Parser& p, Ty type) {
         bool constant = p.eat("const");
+        auto ref = p.refQualifier();
         p.eat("noexcept");
         if (p.eat("->")) type = p.typeId();
-        return std::pair{type, constant};
+        return std::tuple{type, constant, ref};
     };
     auto posAfterDecl = pos;
     auto result = suffix(*this, decl.type->sub);

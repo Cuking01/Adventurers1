@@ -31,9 +31,23 @@ void Translation::declare(Function& f) {
     auto& group = functions[f.name.text];
     Callable* symbol = nullptr;
     for (auto& c : group) {
+        if (c.syntax->refQualifier != f.refQualifier) {
+            // A ref-qualified declaration cannot coexist with an unqualified
+            // member of the same explicit parameter list, even across cv.
+            if (c.syntax->refQualifier == RefQualifier::none || f.refQualifier == RefQualifier::none) {
+                auto params = [](const Function& fn) {
+                    return std::span(fn.type->parameters).subspan(fn.method());
+                };
+                auto same = [&](Ty a, Ty b) { return unit.types.plain(a) == unit.types.plain(b); };
+                if (std::ranges::equal(params(*c.syntax), params(f), same))
+                    fail(f.name, "cannot mix ref-qualified and unqualified member overloads");
+            }
+            continue;
+        }
         if (c.syntax->type->parameters != f.type->parameters) continue;
         if (c.syntax->type != f.type) fail(f.name, "conflicting function return type");
         if (f.body && c.syntax->body) fail(f.name, "function redefinition");
+        if (f.refQualifier != RefQualifier::none) fail(f.name, "duplicate ref-qualified member declaration");
         f.flags.attributes = c.syntax->flags.attributes =
             unit.merge(c.syntax->flags.attributes, f.flags.attributes);
         for (std::size_t i = 0; i < f.parameters.size(); ++i) {
@@ -104,15 +118,15 @@ Callable Translation::require(Callable symbol) {
     throw std::logic_error("missing overload declaration");
 }
 
-Callable Generator::select(const Token& name, const std::vector<Value>& args,
-                           const std::vector<Callable>& group) {
+Callable Generator::select(const Token& name, std::span<const Value> args, const std::vector<Callable>& group,
+                           Value receiver) {
     std::vector<ArgumentType> types;
     for (auto& a : args)
         types.push_back({a.type, a.lvalue(), a.nullConstant});
     std::vector<Function*> candidates;
     for (auto& c : group)
         candidates.push_back(c.syntax);
-    auto& winner = chooseOverload(unit, name, candidates, types);
+    auto& winner = chooseOverload(unit, name, candidates, types, {receiver.type, receiver.lvalue()});
     auto best = std::ranges::find_if(group, [&](auto& c) { return c.syntax == &winner; });
     return requireSelected(name, *best, winner.owner, winner.flags.access);
 }
@@ -224,18 +238,18 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
     return candidates;
 }
 
-std::pair<Callable, Base> Generator::importedTarget(Ty receiver, const Token& name,
+std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token& name,
                                                     std::span<const Value> args,
                                                     const std::vector<TemplateArgument>& explicitArgs) {
     std::vector<ArgumentType> types;
     for (auto& arg : args)
         types.push_back({arg.type, arg.lvalue(), arg.nullConstant});
-    auto [fn, subobject] =
-        chooseImported(unit, receiver, name, types, explicitArgs, [&] { tx.synchronize(); });
+    auto [fn, subobject] = chooseImported(unit, {receiver.type, receiver.lvalue()}, name, types, explicitArgs,
+                                          [&] { tx.synchronize(); });
     auto& group = tx.functions.at(fn->name.text);
     auto match = std::ranges::find(group, fn, &Callable::syntax);
     if (match == group.end()) fail(name, "missing declaration for imported member");
-    auto target = requireSelected(name, *match, receiver, subobject.access);
+    auto target = requireSelected(name, *match, receiver.type, subobject.access);
     // Access was checked on the using-declaration. The original method
     // can be protected, or exposed through a privately inherited base.
     subobject.access = Access::public_;
@@ -252,7 +266,7 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
             std::vector<Value> shapes;
             for (auto e : expressions)
                 shapes.push_back(e->form == Form::list ? Value{deduceList(e)} : inspect(e));
-            auto [target, subobject] = importedTarget(receiver.type, member, shapes, explicitArgs);
+            auto [target, subobject] = importedTarget(receiver, member, shapes, explicitArgs);
             std::vector<Value> args;
             if (target.syntax->method())
                 args.push_back({t.pointer(t.qualified(subobject.type, receiver.type->readOnly)), none});
@@ -272,18 +286,23 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
     } else if (!explicitArgs.empty())
         fail(name, "expected a member template");
     const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
-    std::vector<Value> prefix;
-    if (receiver.type && choices.front().syntax->method())
-        prefix.push_back({t.pointer(receiver.type), receiver.id});
-    return callSet(name, choices, expressions, std::move(prefix), destination, mode, delayedReceiver);
+    return callSet(name, choices, expressions, receiver, destination, mode, delayedReceiver);
 }
 
 // Determine the signature without emitting effects. A by-value argument must
 // be read or constructed before any later argument gets to change its source.
 Value Generator::callSet(const Token& name, const std::vector<Callable>& choices,
-                         std::span<const E> expressions, std::vector<Value> prefix, Value destination,
-                         CallMode mode, E delayedReceiver) {
+                         std::span<const E> expressions, Value receiver, Value destination, CallMode mode,
+                         E delayedReceiver) {
+    // Keep the category of the original object separate from the hidden
+    // pointer. Static overloads in the same set need no pointer at all.
+    auto implicit = [&](Callable fn) -> std::size_t { return receiver.type && fn.syntax->method(); };
     auto call = [&](Callable target) {
+        std::vector<Value> prefix;
+        if (implicit(target)) prefix.push_back({t.pointer(receiver.type), receiver.id});
+        arguments(prefix, expressions, target.syntax->type);
+        if (choices.size() == 1)
+            target = select(name, std::span(prefix).subspan(implicit(target)), choices, receiver);
         // Operator notation evaluates the RHS of assignment before its
         // receiver. The signature already tells us whether to preserve
         // the RHS as a reference or copy it before evaluating the LHS.
@@ -298,28 +317,23 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
             fail(name, "explicit constructor in copy-list initialization");
         return invokeSelected(target, name, std::move(prefix), destination, mode == CallMode::dynamic);
     };
-    if (choices.size() == 1) {
-        auto signature = choices.front().syntax->type;
-        arguments(prefix, expressions, signature);
-        return call(select(name, prefix, choices));
-    }
-    auto shapes = prefix;
+    if (choices.size() == 1) return call(choices.front());
+    std::vector<Value> shapes;
     for (E e : expressions) {
         Ty list = nullptr;
         if (e->form == Form::list) {
             for (auto& target : choices) {
                 const auto& params = target.syntax->parameters;
-                if (params.size() <= shapes.size() || !listType(params[shapes.size()].type)) continue;
-                list = params[shapes.size()].type;
+                auto index = shapes.size() + implicit(target);
+                if (params.size() <= index || !listType(params[index].type)) continue;
+                list = params[index].type;
                 if (list->reference()) list = list->sub;
                 break;
             }
         }
         shapes.push_back(list ? Value{list} : inspect(e));
     }
-    auto target = select(name, shapes, choices);
-    arguments(prefix, expressions, target.syntax->type);
-    return call(target);
+    return call(select(name, shapes, choices, receiver));
 }
 
 Value Generator::direct(Token name, std::vector<Value> args, Value destination, bool dispatch) {
@@ -375,7 +389,7 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
     bool dispatch = name.text.find("::") == std::string::npos;
     base = resolve(base, name, true);
     if (unit.record(base.type).usingMethods.contains(name.text)) {
-        auto [target, subobject] = importedTarget(base.type, name, args);
+        auto [target, subobject] = importedTarget(base, name, args);
         if (target.syntax->method()) {
             base = adjust(base, subobject, name);
             args.insert(args.begin(), {t.pointer(base.type), base.id});
@@ -383,16 +397,15 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
         return invokeSelected(target, name, std::move(args), destination, dispatch);
     }
     name.text = base.type->name + "::" + name.text;
+    std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
-        auto choices = specialize(name, args);
-        if (choices.empty()) fail(name, "no matching member function");
-        if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
-        auto selected = select(name, args, choices);
-        return invokeSelected(selected, name, std::move(args), destination, dispatch);
+        specialized = specialize(name, args);
+        if (specialized.empty()) fail(name, "no matching member function");
     }
-    const auto& choices = tx.functions.at(name.text);
-    if (choices.front().syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
-    return direct(name, std::move(args), destination, dispatch);
+    const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
+    auto selected = select(name, args, choices, base);
+    if (selected.syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
+    return invokeSelected(selected, name, std::move(args), destination, dispatch);
 }
 
 std::vector<Callable> Generator::associated(const Token& name, std::span<const Value> args) {
