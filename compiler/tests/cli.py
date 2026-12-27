@@ -170,8 +170,17 @@ int decide(int n) {
         "inconsistent deduced return types", "variant does not accept references",
     ), 1):
         run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
+    results = Path(__file__).resolve().parent / "corpus" / "expected" / "requirements.cpp"
+    for case, message in enumerate((
+        "and_then must return an optional", "or_else must return the same optional type",
+        "same error type", "same value type",
+    ), 1):
+        run("--check", f"-DREJECT_CASE={case}", results, fails=True, contains=message)
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        run(opt, "--entry", "checked_value", "-o", file, results)
+        for mode, code in ((1, 3), (2, 4), (3, 4)):
+            run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
         run(opt, "--entry", "inspect", "-o", file, variant)
         for mode in (1, 2):
             run("--run", "--arg", mode, file, fails=True, contains="(trap) code 7")

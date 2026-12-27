@@ -1,5 +1,5 @@
 #pragma once
-#include <utility>
+#include <functional>
 
 #ifndef __ADVCC__
 // For native -nostdinc++ checks. This private tag leaves the standard
@@ -20,6 +20,7 @@ struct in_place_t {
 inline constexpr in_place_t in_place{};
 
 template<class T> struct __adv_is_optional : false_type {};
+struct __adv_transform_t {};
 
 template<class T>
 class optional {
@@ -50,6 +51,20 @@ class optional {
 #endif
     }
 
+    template<class Self, class F>
+    static auto map(Self&& self, F&& fn) {
+        using U = remove_cv_t<decltype(std::invoke(std::forward<F>(fn), *std::forward<Self>(self)))>;
+        if (!self.has_value()) return optional<U>();
+        return optional<U>(__adv_transform_t{}, std::forward<F>(fn), *std::forward<Self>(self));
+    }
+    template<class Self, class F>
+    static auto bind(Self&& self, F&& fn) {
+        using R = remove_cvref_t<decltype(std::invoke(std::forward<F>(fn), *std::forward<Self>(self)))>;
+        static_assert(__adv_is_optional<R>::value, "and_then must return an optional");
+        if (!self.has_value()) return R();
+        return std::invoke(std::forward<F>(fn), *std::forward<Self>(self));
+    }
+
 public:
     using value_type = T;
     optional() = default;
@@ -59,14 +74,18 @@ public:
         using Source = remove_cvref_t<U>;
         if constexpr (__adv_is_optional<Source>::value && !is_same_v<Source, remove_cv_t<T>>) {
             if (value.has_value()) {
-                if constexpr (is_rvalue_reference_v<U&&>) emplace(std::move(*value));
-                else emplace(*value);
+                // Converting optionals expose either const optional<U>&
+                // or optional<U>&&, never a mutable lvalue or const rvalue.
+                if constexpr (is_rvalue_reference_v<U&&> && !is_const_v<remove_reference_t<U>>)
+                    emplace(*std::move(value));
+                else emplace(*static_cast<const Source&>(value));
             }
         } else {
             emplace(std::forward<U>(value));
         }
     }
     optional(optional& other) : optional(static_cast<const optional&>(other)) {}
+    optional(const optional&& other) : optional(static_cast<const optional&>(other)) {}
     optional(const optional& other) {
         if (other.engaged_) emplace(*other.ptr());
     }
@@ -104,22 +123,70 @@ public:
     explicit operator bool() const { return engaged_; }
     T* operator->() { return ptr(); }
     const T* operator->() const { return ptr(); }
-    T& operator*() { return *ptr(); }
-    const T& operator*() const { return *ptr(); }
+    T& operator*() & { return *ptr(); }
+    const T& operator*() const& { return *ptr(); }
+    T&& operator*() && { return std::move(*ptr()); }
+    const T&& operator*() const&& { return std::move(*ptr()); }
 
-    T& value() {
+    T& value() & {
         require_value();
         return *ptr();
     }
-    const T& value() const {
+    const T& value() const& {
         require_value();
         return *ptr();
+    }
+    T&& value() && {
+        require_value();
+        return std::move(*ptr());
+    }
+    const T&& value() const&& {
+        require_value();
+        return std::move(*ptr());
     }
 
     template<class U>
-    T value_or(U&& fallback) const {
+    T value_or(U&& fallback) const& {
         if (engaged_) return *ptr();
         return std::forward<U>(fallback);
+    }
+    template<class U>
+    T value_or(U&& fallback) && {
+        if (engaged_) return std::move(*ptr());
+        return std::forward<U>(fallback);
+    }
+
+    // Construct the invocation result in the destination, even if it
+    // cannot be copied or moved into a separate optional.
+    template<class F, class... Args>
+    explicit optional(__adv_transform_t, F&& fn, Args&&... args) {
+        new (slot()) T(std::invoke(std::forward<F>(fn), std::forward<Args>(args)...));
+        engaged_ = true;
+    }
+
+    template<class F> auto transform(F&& f) & { return map(*this, std::forward<F>(f)); }
+    template<class F> auto transform(F&& f) const& { return map(*this, std::forward<F>(f)); }
+    template<class F> auto transform(F&& f) && { return map(std::move(*this), std::forward<F>(f)); }
+    template<class F> auto transform(F&& f) const&& { return map(std::move(*this), std::forward<F>(f)); }
+
+    template<class F> auto and_then(F&& f) & { return bind(*this, std::forward<F>(f)); }
+    template<class F> auto and_then(F&& f) const& { return bind(*this, std::forward<F>(f)); }
+    template<class F> auto and_then(F&& f) && { return bind(std::move(*this), std::forward<F>(f)); }
+    template<class F> auto and_then(F&& f) const&& { return bind(std::move(*this), std::forward<F>(f)); }
+
+    template<class F>
+    optional or_else(F&& f) const& {
+        using R = remove_cvref_t<decltype(std::invoke(std::forward<F>(f)))>;
+        static_assert(is_same_v<R, optional>, "or_else must return the same optional type");
+        if (engaged_) return *this;
+        return std::invoke(std::forward<F>(f));
+    }
+    template<class F>
+    optional or_else(F&& f) && {
+        using R = remove_cvref_t<decltype(std::invoke(std::forward<F>(f)))>;
+        static_assert(is_same_v<R, optional>, "or_else must return the same optional type");
+        if (engaged_) return std::move(*this);
+        return std::invoke(std::forward<F>(f));
     }
 
     void reset() {

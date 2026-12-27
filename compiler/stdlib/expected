@@ -29,8 +29,10 @@ public:
     template<class... Args>
     explicit unexpected(in_place_t, Args&&... args) : error_(std::forward<Args>(args)...) {}
 
-    E& error() { return error_; }
-    const E& error() const { return error_; }
+    E& error() & { return error_; }
+    const E& error() const& { return error_; }
+    E&& error() && { return std::move(error_); }
+    const E&& error() const&& { return std::move(error_); }
     void swap(unexpected& other) { std::swap(error_, other.error_); }
 };
 
@@ -44,6 +46,81 @@ inline void __adv_expected_check(bool has_value) {
     __builtin_trap();
 #endif
 }
+
+template<class T, class E> class expected;
+template<class R, class E> struct __adv_expected_error : false_type {};
+template<class R, class T> struct __adv_expected_value : false_type {};
+struct __adv_transform_error_t {};
+
+// A successful expected<void, E> passes no argument. Preserve the value
+// category of both the callable and the active alternative in every path.
+template<class Self, class F>
+decltype(auto) __adv_success_call([[maybe_unused]] Self&& self, F&& fn) {
+    using Source = remove_cvref_t<Self>;
+    if constexpr (is_void_v<typename Source::value_type>) {
+        return std::invoke(std::forward<F>(fn));
+    } else {
+        return std::invoke(std::forward<F>(fn), *std::forward<Self>(self));
+    }
+}
+
+template<class Result, class Self>
+Result __adv_keep_success([[maybe_unused]] Self&& self) {
+    if constexpr (is_void_v<typename Result::value_type>) return Result();
+    else return Result(in_place, *std::forward<Self>(self));
+}
+
+template<class Self, class F>
+auto __adv_expected_bind(Self&& self, F&& fn) {
+    using Source = remove_cvref_t<Self>;
+    using R = remove_cvref_t<decltype(std::__adv_success_call(std::forward<Self>(self), std::forward<F>(fn)))>;
+    static_assert(__adv_expected_error<R, typename Source::error_type>::value,
+                  "and_then must return an expected with the same error type");
+    if (!self.has_value()) return R(unexpect, std::forward<Self>(self).error());
+    return std::__adv_success_call(std::forward<Self>(self), std::forward<F>(fn));
+}
+
+template<class Self, class F>
+auto __adv_expected_recover(Self&& self, F&& fn) {
+    using Source = remove_cvref_t<Self>;
+    using R = remove_cvref_t<decltype(std::invoke(std::forward<F>(fn), std::forward<Self>(self).error()))>;
+    static_assert(__adv_expected_value<R, typename Source::value_type>::value,
+                  "or_else must return an expected with the same value type");
+    if (self.has_value()) return std::__adv_keep_success<R>(std::forward<Self>(self));
+    return std::invoke(std::forward<F>(fn), std::forward<Self>(self).error());
+}
+
+template<class Self, class F>
+auto __adv_expected_map(Self&& self, F&& fn) {
+    using Source = remove_cvref_t<Self>;
+    using U = remove_cv_t<decltype(std::__adv_success_call(std::forward<Self>(self), std::forward<F>(fn)))>;
+    using R = expected<U, typename Source::error_type>;
+    if (!self.has_value()) return R(unexpect, std::forward<Self>(self).error());
+    if constexpr (is_void_v<U>) {
+        std::__adv_success_call(std::forward<Self>(self), std::forward<F>(fn));
+        return R();
+    } else if constexpr (is_void_v<typename Source::value_type>) {
+        return R(__adv_transform_t{}, std::forward<F>(fn));
+    } else {
+        return R(__adv_transform_t{}, std::forward<F>(fn), *std::forward<Self>(self));
+    }
+}
+
+template<class Self, class F>
+auto __adv_expected_map_error(Self&& self, F&& fn) {
+    using Source = remove_cvref_t<Self>;
+    using G = remove_cv_t<decltype(std::invoke(std::forward<F>(fn), std::forward<Self>(self).error()))>;
+    using R = expected<typename Source::value_type, G>;
+    if (self.has_value()) return std::__adv_keep_success<R>(std::forward<Self>(self));
+    return R(__adv_transform_error_t{}, std::forward<F>(fn), std::forward<Self>(self).error());
+}
+
+// The same forwarding surface is shared by the value and void specializations.
+#define __ADV_EXPECTED_METHOD(Name, Helper)                                              \
+    template<class F> auto Name(F&& fn) & { return std::Helper(*this, std::forward<F>(fn)); } \
+    template<class F> auto Name(F&& fn) const& { return std::Helper(*this, std::forward<F>(fn)); } \
+    template<class F> auto Name(F&& fn) && { return std::Helper(std::move(*this), std::forward<F>(fn)); } \
+    template<class F> auto Name(F&& fn) const&& { return std::Helper(std::move(*this), std::forward<F>(fn)); }
 
 template<class T, class E>
 class expected {
@@ -109,13 +186,32 @@ public:
     using error_type = E;
     using unexpected_type = unexpected<E>;
 
+    // Construct a transformed value or error in its final slot so the
+    // callback may return a non-movable object.
+    template<class F, class... Args>
+    explicit expected(__adv_transform_t, F&& fn, Args&&... args) {
+        new (slot()) T(std::invoke(std::forward<F>(fn), std::forward<Args>(args)...));
+        success_ = true;
+    }
+    template<class F, class Arg>
+    explicit expected(__adv_transform_error_t, F&& fn, Arg&& arg) {
+        new (slot()) E(std::invoke(std::forward<F>(fn), std::forward<Arg>(arg)));
+        success_ = false;
+    }
+
+    __ADV_EXPECTED_METHOD(and_then, __adv_expected_bind)
+    __ADV_EXPECTED_METHOD(or_else, __adv_expected_recover)
+    __ADV_EXPECTED_METHOD(transform, __adv_expected_map)
+    __ADV_EXPECTED_METHOD(transform_error, __adv_expected_map_error)
+
     expected() { create_value(); }
     template<class U>
     expected(U&& object) {
         using Source = remove_cvref_t<U>;
         if constexpr (__adv_is_unexpected<Source>::value) {
-            if constexpr (is_rvalue_reference_v<U&&>) create_error(std::move(object.error()));
-            else create_error(object.error());
+            if constexpr (is_rvalue_reference_v<U&&> && !is_const_v<remove_reference_t<U>>)
+                create_error(std::move(object).error());
+            else create_error(static_cast<const Source&>(object).error());
         } else {
             create_value(std::forward<U>(object));
         }
@@ -152,7 +248,7 @@ public:
         return *this;
     }
     expected& operator=(unexpected<E>&& failure) {
-        assign_error(std::move(failure.error()));
+        assign_error(std::move(failure).error());
         return *this;
     }
     expected& operator=(const expected& other) {
@@ -170,22 +266,49 @@ public:
     explicit operator bool() const { return success_; }
     T* operator->() { return value_ptr(); }
     const T* operator->() const { return value_ptr(); }
-    T& operator*() { return *value_ptr(); }
-    const T& operator*() const { return *value_ptr(); }
-    T& value() {
+    T& operator*() & { return *value_ptr(); }
+    const T& operator*() const& { return *value_ptr(); }
+    T&& operator*() && { return std::move(*value_ptr()); }
+    const T&& operator*() const&& { return std::move(*value_ptr()); }
+    T& value() & {
         __adv_expected_check(success_);
         return *value_ptr();
     }
-    const T& value() const {
+    const T& value() const& {
         __adv_expected_check(success_);
         return *value_ptr();
     }
-    E& error() { return *error_ptr(); }
-    const E& error() const { return *error_ptr(); }
+    T&& value() && {
+        __adv_expected_check(success_);
+        return std::move(*value_ptr());
+    }
+    const T&& value() const&& {
+        __adv_expected_check(success_);
+        return std::move(*value_ptr());
+    }
+    E& error() & { return *error_ptr(); }
+    const E& error() const& { return *error_ptr(); }
+    E&& error() && { return std::move(*error_ptr()); }
+    const E&& error() const&& { return std::move(*error_ptr()); }
 
     template<class U>
-    T value_or(U&& fallback) const {
+    T value_or(U&& fallback) const& {
         if (success_) return *value_ptr();
+        return std::forward<U>(fallback);
+    }
+    template<class U>
+    T value_or(U&& fallback) && {
+        if (success_) return std::move(*value_ptr());
+        return std::forward<U>(fallback);
+    }
+    template<class U>
+    E error_or(U&& fallback) const& {
+        if (!success_) return *error_ptr();
+        return std::forward<U>(fallback);
+    }
+    template<class U>
+    E error_or(U&& fallback) && {
+        if (!success_) return std::move(*error_ptr());
         return std::forward<U>(fallback);
     }
     template<class... Args>
@@ -207,12 +330,23 @@ public:
     using error_type = E;
     using unexpected_type = unexpected<E>;
 
+    template<class F, class Arg>
+    explicit expected(__adv_transform_error_t, F&& fn, Arg&& arg)
+        : failure_(__adv_transform_t{}, std::forward<F>(fn), std::forward<Arg>(arg)) {}
+
+    __ADV_EXPECTED_METHOD(and_then, __adv_expected_bind)
+    __ADV_EXPECTED_METHOD(or_else, __adv_expected_recover)
+    __ADV_EXPECTED_METHOD(transform, __adv_expected_map)
+    __ADV_EXPECTED_METHOD(transform_error, __adv_expected_map_error)
+
     expected() = default;
     expected(const expected& other) : failure_(other.failure_) {}
     expected(expected&& other) : failure_(std::move(other.failure_)) {}
     explicit expected(in_place_t) {}
-    expected(const unexpected<E>& failure) : failure_(in_place, failure.error()) {}
-    expected(unexpected<E>&& failure) : failure_(in_place, std::move(failure.error())) {}
+    template<class G>
+    expected(const unexpected<G>& failure) : failure_(in_place, failure.error()) {}
+    template<class G>
+    expected(unexpected<G>&& failure) : failure_(in_place, std::move(failure).error()) {}
     template<class... Args>
     explicit expected(unexpect_t, Args&&... args) : failure_(in_place, std::forward<Args>(args)...) {}
 
@@ -229,17 +363,33 @@ public:
         return *this;
     }
     expected& operator=(unexpected<E>&& failure) {
-        failure_ = std::move(failure.error());
+        failure_ = std::move(failure).error();
         return *this;
     }
     bool has_value() const { return !failure_.has_value(); }
     explicit operator bool() const { return has_value(); }
     void operator*() const {}
-    void value() const { __adv_expected_check(has_value()); }
-    E& error() { return *failure_; }
-    const E& error() const { return *failure_; }
+    void value() const& { __adv_expected_check(has_value()); }
+    void value() && { __adv_expected_check(has_value()); }
+    E& error() & { return *failure_; }
+    const E& error() const& { return *failure_; }
+    E&& error() && { return *std::move(failure_); }
+    const E&& error() const&& { return *std::move(failure_); }
+    template<class U>
+    E error_or(U&& fallback) const& {
+        return failure_.value_or(std::forward<U>(fallback));
+    }
+    template<class U>
+    E error_or(U&& fallback) && {
+        return std::move(failure_).value_or(std::forward<U>(fallback));
+    }
     void emplace() { failure_.reset(); }
 };
+
+#undef __ADV_EXPECTED_METHOD
+
+template<class T, class E> struct __adv_expected_error<expected<T, E>, E> : true_type {};
+template<class T, class E> struct __adv_expected_value<expected<T, E>, T> : true_type {};
 }
 
 namespace std {

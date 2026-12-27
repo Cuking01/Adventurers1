@@ -33,6 +33,29 @@ VM 内一个 optional 占用 `1 + sizeof(T)` 个单元，分别保存有值标�
 
 `*x` 和 `x->member` 要求 x 有值。`x.value()` 访问空值会触发 VM trap 3 并终止本次执行。需要默认值时使用 `x.value_or(fallback)`，调用前会求值 fallback。脚本库不抛出 C++ 异常。
 
-两个同类型的 optional 可以比较相等或不等。与 std::nullopt 或同类型的值比较时，左右两种顺序均可，若值类型有同名成员运算符，优先使用 optional 在左的写法。给已有对象赋其他类型的值时，建议显式构造 T 或使用 `emplace`。未完整实现标准库的条件显式构造、约束和右值限定访问重载。取出仅可移动的值时，可先检查是否有值，再用 `std::move(*x)`。
+`*x` 和 `x.value()` 都保留 x 的 const 属性和左右值类别。对非 const 的 x，`auto item = std::move(x).value()` 从已有对象移动构造 item，`std::move(x).value_or(backup)` 在有值时也可以移动。左值或 const 对象调用 `value_or` 时复制已有值。取出右值引用本身不销毁或清空 x。不要在临时 optional 销毁后继续使用指向其内部的引用。
 
-实现位于 compiler/stdlib/optional，C++17 差分用例位于 compiler/tests/corpus/optional。原生脚本头检查使用与 T 对齐的字节存储及私有的定位构造参数，独立于宿主标准库的实现。
+两个同类型的 optional 可以比较相等或不等。与 std::nullopt 或同类型的值比较时，左右两种顺序均可，若值类型有同名成员运算符，优先使用 optional 在左的写法。给已有对象赋其他类型的值时，建议显式构造 T 或使用 `emplace`。未完整实现标准库的条件显式构造和全部重载约束。
+
+## 按需调用与组合
+
+可以串联三种 C++23 操作。它们通过 `std::invoke` 调用函数对象、Lambda 或成员函数指针。只执行命中分支的回调，回调实参保留原值的 const 属性和左右值类别。
+
+| 操作 | 有值 | 空值 |
+| --- | --- | --- |
+| `transform(f)` | 用 `f(value)` 直接构造新 optional 中的对象 | 保持为空 |
+| `and_then(f)` | 直接返回 `f(value)` 得到的 optional | 返回同类型的空 optional |
+| `or_else(f)` | 复制或移动现有 optional | 无参数调用 f，返回类型必须与原 optional 一致 |
+
+假设 `find_slot()` 和 `reserve()` 都返回 `std::optional<int>`。下面的代码只在找到位置时尝试预留，仅在查找或预留失败时尝试备用站位。
+
+~~~cpp
+auto chosen = find_slot()
+    .and_then([](int slot) { return reserve(slot); })
+    .or_else([] { return reserve(0); });
+auto displayed = chosen.transform([](int slot) { return slot + 1; });
+~~~
+
+`transform` 的输出必须可作为 optional 的值，不能是 void 或引用。回调返回 optional 时，`transform` 会保留嵌套层次，`and_then` 直接采用该结果。仅可移动的值参与 `or_else` 时，应对非 const 右值调用，以便成功分支移动已有对象。
+
+实现位于 compiler/stdlib/optional，C++17 差分用例位于 compiler/tests/corpus/optional，链式用例位于 compiler/tests/corpus/cpp23/optional_*.cpp。原生脚本头检查使用与 T 对齐的字节存储及私有的定位构造参数，独立于宿主标准库的实现。
