@@ -100,6 +100,52 @@ void nestedFields() {
     }
 }
 
+void selectedAddresses() {
+    for (bool writing : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("selected local", Type::i64);
+        f.locals = 2;
+        auto cond = f.parameter(0, Type::i64), x = f.parameter(0, Type::i64);
+        auto a = local(f, 0), b = local(f, 1);
+        store(f, a, f.constant(0, 5));
+        store(f, b, f.constant(0, 7));
+        auto join = f.addBlock();
+        f.branch(0, cond, {join, {a}}, {join, {b}});
+        auto choice = f.parameter(join, Type::pointer);
+        // A selected read must see the writes at the load site, not
+        // just the contents of the alternatives at selection time.
+        store(f, writing ? choice : a, x, join);
+        f.ret(join, load(f, writing ? a : choice, Type::i64, join));
+        auto p = lower(m, false);
+        optimize(m, 2);
+        CHECK(f.locals == (writing ? 2u : 0u));
+        vm::Machine before(p), after(lower(m));
+        for (Word flag : {0ull, 1ull, 1ull << 63}) {
+            Word expected = flag ? 23 : (writing ? 5 : 7);
+            CHECK(execute(before, {flag, 23}) == expected);
+            CHECK(execute(after, {flag, 23}) == expected);
+        }
+    }
+    for (bool reverse : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("opaque alternative", Type::i64);
+        f.locals = 1;
+        auto cond = f.parameter(0, Type::i64), unknown = f.parameter(0, Type::pointer);
+        auto p = local(f, 0);
+        store(f, p, f.constant(0, 17));
+        auto choice =
+            f.compute(0, Op::SEL, Type::pointer, {cond, reverse ? unknown : p, reverse ? p : unknown});
+        f.ret(0, load(f, choice));
+        verify(m);
+        CHECK(!scalarize(f));
+        optimize(m, 2);
+        vm::Machine machine(lower(m));
+        CHECK(execute(machine, {Word(!reverse), ~Word(0)}) == 17);
+        machine.entryFrame()[1] = reverse;
+        CHECK(machine.execute().fault == vm::Fault::address);
+    }
+}
+
 void mixedTypes() {
     Module m;
     m.globals = {0};
@@ -547,6 +593,7 @@ void escapes() {
 
 int main() {
     nestedFields();
+    selectedAddresses();
     mixedTypes();
     indexedRecords();
     selectorEffects();

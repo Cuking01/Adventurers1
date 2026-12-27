@@ -203,6 +203,34 @@ void floating() {
     CHECK(run(p, {0x7ff8000000000012}) == 0x7ff8000000000000);
 }
 
+void symmetricFloats() {
+    constexpr Word samples[]{0,
+                             Word(1) << 63,
+                             1,
+                             0x7fefffffffffffffull,
+                             0x7ff0000000000000ull,
+                             0xfff0000000000000ull,
+                             0x7ff0000000000001ull,
+                             0xfff8000000007654ull};
+    for (Op op : {Op::FADD, Op::FEQ, Op::FMIN, Op::FMAX, Op::FSUB, Op::FDIV}) {
+        Module m;
+        auto type = op == Op::FEQ ? Type::mask : Type::f64;
+        auto& f = m.functions.emplace_back("symmetric", type);
+        auto a = f.parameter(0, Type::f64), b = f.parameter(0, Type::f64), choose = f.parameter(0, Type::u64);
+        auto x = f.compute(0, op, type, {a, b});
+        auto y = f.compute(0, op, type, {b, a});
+        f.ret(0, f.compute(0, Op::SEL, type, {choose, x, y}));
+        auto original = lower(m, false);
+        simplifyChecked(m);
+        const auto code = lower(m);
+        CHECK(count(f, Kind::compute) == ((op == Op::FSUB || op == Op::FDIV) ? 3u : 1u));
+        for (Word u : samples)
+            for (Word v : samples)
+                for (Word c : {0, 1})
+                    CHECK(run(code, {u, v, c}) == run(original, {u, v, c}));
+    }
+}
+
 // Programs drawn from a defined unsigned subset. Compare the original IR,
 // promoted IR and optimized IR against the same operations on native words.
 void differential() {
@@ -259,6 +287,7 @@ int main() {
     stableQueries();
     valueScopes();
     floating();
+    symmetricFloats();
     differential();
     std::cout << "SSA simplification checks passed\n";
 }

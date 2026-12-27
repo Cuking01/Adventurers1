@@ -58,6 +58,76 @@ void combineSum(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) 
     }
 }
 
+// (x +/- bias) * scale = x * scale +/- bias * scale modulo 2^64.
+// Reuse the old single-use offset node for the folded immediate. This
+// saves a VM instruction even when the IR node count remains unchanged.
+bool combineScale(Function& f, const Uses& uses, Id id) {
+    auto& mul = f.nodes[id];
+    auto scaled = mul.inputs[0], factor = mul.inputs[1];
+    if (f.nodes[factor].kind != Kind::constant) std::swap(scaled, factor);
+    if (f.nodes[factor].kind != Kind::constant || !uses.canFold(scaled, id)) return false;
+    auto& sum = f.nodes[scaled];
+    if (sum.op != Op::ADD && sum.op != Op::SUB) return false;
+    auto value = sum.inputs[0], bias = sum.inputs[1];
+    if (sum.op == Op::ADD && f.nodes[bias].kind != Kind::constant) std::swap(value, bias);
+    if (f.nodes[bias].kind != Kind::constant) return false;
+    Word offset = f.nodes[bias].data * f.nodes[factor].data;
+    sum = {Kind::constant, sum.type, sum.op == Op::SUB ? -offset : offset};
+    mul.op = Op::IMAD;
+    mul.inputs = {value, factor, scaled};
+    return true;
+}
+
+// VM shifts already mask their count to six bits. Keep the original
+// computation of the count, including any observable faults.
+void combineShift(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) {
+    auto& amount = f.nodes[id].inputs[1];
+    const auto& mask = f.nodes[amount];
+    if (mask.op != Op::AND || !uses.canFold(amount, id)) return;
+    for (unsigned j = 0; j < 2; ++j) {
+        const auto& bits = f.nodes[mask.inputs[j]];
+        if (bits.kind != Kind::constant || (bits.data & 63) != 63) continue;
+        erase[amount] = true;
+        amount = mask.inputs[1 - j];
+        return;
+    }
+}
+
+// A shared product is normally retained. Two neighboring sums can both
+// absorb it for one less VM instruction. Skip single-use loads because
+// their value can otherwise be folded into the product by the backend.
+void combinePair(Function& f, const Uses& uses, const Block& block, std::vector<bool>& erase) {
+    Id product = none, first = none;
+    for (Id id : block.code) {
+        const Node& n = f.nodes[id];
+        if (erase[id] || n.kind == Kind::constant || n.kind == Kind::global || n.kind == Kind::function)
+            continue;
+        if (product != none && uses.count[product] == 2) {
+            const auto& p = f.nodes[product];
+            const bool fp = p.op == Op::FMUL;
+            auto sum = [&](const Node& s) {
+                return s.op == (fp ? Op::FADD : Op::ADD) &&
+                       (s.inputs[0] == product || s.inputs[1] == product);
+            };
+            auto memory = [&](Id input) {
+                return f.nodes[input].kind == Kind::load && uses.count[input] == 1;
+            };
+            if ((fp || p.op == Op::MUL) && sum(f.nodes[first]) && sum(n) && !memory(p.inputs[0]) &&
+                !memory(p.inputs[1])) {
+                for (Id dest : {first, id}) {
+                    auto& s = f.nodes[dest];
+                    Id extra = s.inputs[0] == product ? s.inputs[1] : s.inputs[0];
+                    s.inputs = {p.inputs[0], p.inputs[1], extra};
+                    s.op = fp ? Op::FMAD : Op::IMAD;
+                }
+                erase[product] = true;
+            }
+        }
+        product = first;
+        first = id;
+    }
+}
+
 bool bitwise(Op op) {
     return op == Op::AND || op == Op::OR || op == Op::XOR || op == Op::NOT;
 }
@@ -159,6 +229,7 @@ void combine(Module& m, std::vector<PassReport>& reports) {
         const Uses uses(f, cfg);
         std::vector<bool> erase(f.nodes.size());
         std::size_t before = cfg.order.size(), removed = 0;
+        bool scaled = false;
         for (Id b : cfg.order) {
             auto& code = f.blocks[b].code;
             before += code.size();
@@ -169,12 +240,17 @@ void combine(Module& m, std::vector<PassReport>& reports) {
                 const auto op = f.nodes[id].op;
                 if (op == Op::ADD || op == Op::FADD)
                     combineSum(f, uses, id, erase);
+                else if (op == Op::MUL)
+                    scaled |= combineScale(f, uses, id);
+                else if (op == Op::SHL || op == Op::SHR || op == Op::SAR)
+                    combineShift(f, uses, id, erase);
                 else if (bitwise(op))
                     combineLogic(f, uses, id, erase);
             }
+            combinePair(f, uses, f.blocks[b], erase);
             removed += std::erase_if(code, [&](Id id) { return erase[id]; });
         }
-        if (removed) reports.push_back({f.name, "combine", before, before - removed});
+        if (removed || scaled) reports.push_back({f.name, "combine", before, before - removed});
     }
 }
 

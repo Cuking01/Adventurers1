@@ -219,6 +219,13 @@ bool commutative(Op op) {
     case SMAX:
     case UMIN:
     case UMAX:
+    // NaNs from FADD are canonical. FMIN/FMAX use a symmetric tie rule
+    // for signed zeros. Preserve FMUL order here so independent products
+    // can still feed separate FMAD instructions.
+    case FADD:
+    case FEQ:
+    case FMIN:
+    case FMAX:
         return true;
     default:
         return false;
@@ -249,6 +256,19 @@ Id algebra(Function& f, Id id) {
     if (n.op == SEL) {
         if (constant(x)) return use(args[f.nodes[x].data ? 1 : 2]);
         if (args[1] == args[2]) return use(args[1]);
+        // Comparisons on integers can only tie on identical bits. Keep
+        // floating selections bit-exact for signed zeros and NaNs.
+        const auto& condition = f.nodes[x];
+        const bool sign = condition.op == SLT || condition.op == SLE;
+        if (condition.kind == Kind::compute && (sign || condition.op == ULT || condition.op == ULE)) {
+            const bool minimum = condition.inputs[0] == args[1] && condition.inputs[1] == args[2];
+            const bool maximum = condition.inputs[0] == args[2] && condition.inputs[1] == args[1];
+            if (minimum || maximum) {
+                n.op = sign ? (minimum ? SMIN : SMAX) : (minimum ? UMIN : UMAX);
+                args.erase(args.begin());
+                return id;
+            }
+        }
     }
     if (args.size() != 2) return id;
     const Id y = args[1];
@@ -373,8 +393,9 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
             for (auto& v : n.inputs)
                 v = replace[v];
             if (n.kind == Kind::compute) {
+                auto op = n.op;
                 replace[id] = algebra(f, id);
-                if (n.kind == Kind::constant) changed = true;
+                if (n.kind == Kind::constant || n.op != op) changed = true;
             }
             const bool reusable =
                 n.kind == Kind::constant || n.kind == Kind::compute || n.kind == Kind::global ||

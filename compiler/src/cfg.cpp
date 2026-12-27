@@ -196,4 +196,59 @@ bool simplifyCFG(Function& f) {
     }
     return changed;
 }
+
+// Convert a branch carrying one choice between values already computed
+// before it. Never speculate a load, arithmetic, call or side effect from
+// either arm. Restrict joins to the two edges being replaced so the
+// selected value needs no extra copy at a shared destination.
+bool selectValues(Function& f) {
+    if (f.blocks.size() == 1) return false;
+    std::vector<Id> order;
+    refreshOrder(f, order);
+    std::vector<std::size_t> incoming(f.blocks.size());
+    for (Id b : order) {
+        const auto& end = f.blocks[b].end;
+        for (Id to : {end.yes.block, end.no.block})
+            if (to != none) ++incoming[to];
+    }
+    auto result = [&](Id arm) {
+        const auto& block = f.blocks[arm];
+        if (incoming[arm] != 1 || !block.parameters.empty() || !block.code.empty() ||
+            block.end.kind != End::ret)
+            return none;
+        return block.end.value;
+    };
+    bool changed = false;
+    for (Id b : order) {
+        auto& end = f.blocks[b].end;
+        if (end.kind != End::branch) continue;
+        const Id condition = end.value;
+        auto choose = [&](Id x, Id y) { return f.compute(b, Op::SEL, f.nodes[x].type, {condition, x, y}); };
+        if (end.yes.block != end.no.block) {
+            Id x = result(end.yes.block), y = result(end.no.block);
+            if (x == none || y == none) continue;
+            end = {};
+            f.ret(b, choose(x, y));
+        } else {
+            if (incoming[end.yes.block] != 2) continue;
+            const auto& yes = end.yes.arguments;
+            auto [x, y] = std::ranges::mismatch(yes, end.no.arguments);
+            // A second SEL would also be charged on paths where a
+            // branch can fall through with no copies at all.
+            if (x == yes.end() || !std::equal(x + 1, yes.end(), y + 1)) continue;
+            const auto index = x - yes.begin();
+            const Id other = *y;
+            auto dest = std::move(end.yes);
+            end = {};
+            dest.arguments[index] = choose(dest.arguments[index], other);
+            end = {End::jump, none, std::move(dest)};
+        }
+        changed = true;
+    }
+    if (changed) {
+        refreshOrder(f, order);
+        mergeChains(f, order);
+    }
+    return changed;
+}
 } // namespace advcc::ir

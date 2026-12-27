@@ -83,7 +83,14 @@ struct LocalAccesses {
         const Node& n = f.nodes[id];
         if (n.type != Type::pointer) return false;
         Address address = addresses[n.inputs[base]];
-        if (n.op != Op::MOV) {
+        if (n.op == Op::SEL) {
+            // Only two fixed locals, with no local address used as the
+            // condition. As for an indexed choice, stores are ineligible.
+            if (base != 1 || address.conditional()) return false;
+            auto other = addresses[n.inputs[2]];
+            if (!other || other.conditional()) return false;
+            address = {other.first, address.first, n.inputs[0]};
+        } else if (n.op != Op::MOV) {
             if (n.op != Op::ADD && !(n.op == Op::SUB && base == 0)) return false;
             const Id other = n.inputs[1 - base];
             const Node& delta = f.nodes[other];

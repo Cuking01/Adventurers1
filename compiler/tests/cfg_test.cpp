@@ -298,6 +298,60 @@ void mergedParameterInSuccessor() {
     });
 }
 
+void valueChoices() {
+    for (Op op : {Op::SLT, Op::SLE, Op::ULT, Op::ULE, Op::FLT, Op::FLE}) {
+        const bool sign = op == Op::SLT || op == Op::SLE;
+        const bool fp = op == Op::FLT || op == Op::FLE;
+        auto type = fp ? Type::f64 : sign ? Type::i64 : Type::u64;
+        for (bool reverse : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("choice", type);
+            Id a = f.parameter(0, type), b = f.parameter(0, type);
+            Id cmp = f.compute(0, op, Type::mask, {a, b});
+            Id yes = f.addBlock();
+            if (reverse) {
+                auto no = f.addBlock();
+                f.branch(0, cmp, {yes}, {no});
+                f.ret(yes, b);
+                f.ret(no, a);
+            } else {
+                f.branch(0, cmp, {yes, {a}}, {yes, {b}});
+                f.ret(yes, f.parameter(yes, type));
+            }
+            auto original = lower(m, false);
+            optimize(m, 2);
+            auto code = lower(m);
+            CHECK(code.code.size() == (fp ? 3u : 2u));
+            CHECK(code.code[0].op == (fp     ? op
+                                      : sign ? (reverse ? Op::SMAX : Op::SMIN)
+                                             : (reverse ? Op::UMAX : Op::UMIN)));
+            if (fp) CHECK(code.code[1].op == Op::SEL);
+            constexpr Word values[]{0,
+                                    1,
+                                    ~Word(0),
+                                    Word(1) << 63,
+                                    0x7fffffffffffffffull,
+                                    0x7ff0000000000000ull,
+                                    0xfff0000000000000ull,
+                                    0x7ff0000000001234ull,
+                                    0xfff8000000001234ull};
+            for (auto x : values)
+                for (auto y : values)
+                    CHECK(run(original, {x, y}) == run(code, {x, y}));
+        }
+    }
+    Module m;
+    auto& f = m.functions.emplace_back("guarded divide", Type::i64);
+    auto y = f.parameter(0, Type::i64), x = f.constant(0, 42);
+    auto yes = f.addBlock(), no = f.addBlock();
+    f.branch(0, y, {yes}, {no});
+    f.ret(yes, f.compute(yes, Op::SDIV, Type::i64, {x, y}));
+    f.ret(no, x);
+    CHECK(!selectValues(f));
+    optimize(m, 2);
+    CHECK(run(lower(m), {0}) == 42 && run(lower(m), {3}) == 14);
+}
+
 // Two Boolean cells give each block only four input states. The budget
 // comfortably exceeds every terminating path, even with unoptimized copies.
 void randomGraphs() {
@@ -336,6 +390,7 @@ void randomGraphs() {
         }
         auto original = lower(m, false);
         simplifyCFG(f);
+        selectValues(f);
         verify(m);
         auto optimized = lower(m);
         for (Word x : {0, 1})
@@ -392,6 +447,7 @@ int main() {
     partialShortcut();
     retainedTests();
     mergedParameterInSuccessor();
+    valueChoices();
     randomGraphs();
     longChains();
     repeatedTests();

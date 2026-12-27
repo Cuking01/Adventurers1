@@ -32,7 +32,9 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
     cleanup();
     if (level > 1) {
         auto aggregates = [&] {
-            if (local("scalarize", detail::AggregatePass(m))) cleanup();
+            if (!local("scalarize", detail::AggregatePass(m))) return false;
+            cleanup();
+            return true;
         };
         aggregates();
         const auto count = reports.size();
@@ -48,6 +50,9 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
             fold();
             local("cfg", simplifyCFG);
         }
+        // A conditional lvalue can now be a selection between two known
+        // local cells. Fold the resulting value selection to MIN/MAX.
+        if (local("select", selectValues) && !aggregates()) fold();
         combine(m, reports);
         verify(m);
         local("licm", hoistInvariants);

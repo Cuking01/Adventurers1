@@ -22,6 +22,7 @@ void optimizeCalls(Module& m, std::vector<PassReport>& reports);
 void combine(Module& m, std::vector<PassReport>& reports);
 bool scalarize(Function& f);
 bool simplifyCFG(Function& f);
+bool selectValues(Function& f);
 bool hoistInvariants(Function& f);
 bool simplifyMemory(Function& f);
 bool simplifyRanges(Function& f);

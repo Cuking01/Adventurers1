@@ -40,6 +40,18 @@ vm::Program fused(Module& m, const vm::Program& original, Op expected, unsigned 
     return p;
 }
 
+constexpr Word samples[]{0,
+                         1,
+                         ~Word(0),
+                         0x8000000000000000ull,
+                         0x8000000000000001ull,
+                         0x3ff0000000000000ull,
+                         0x7fefffffffffffffull,
+                         0x7ff0000000000000ull,
+                         0xfff0000000000000ull,
+                         0x7ff0000000000001ull,
+                         0xfff8000000001234ull};
+
 void arithmetic() {
     for (Op inner : {Op::MUL, Op::ADD, Op::FMUL}) {
         for (bool reverse : {false, true}) {
@@ -61,17 +73,6 @@ void arithmetic() {
                 CHECK(execute(after, {x, y, z}) == result);
                 if (!fp) CHECK(result == (inner == Op::MUL ? x * y : x + y) + z);
             };
-            constexpr Word samples[]{0,
-                                     1,
-                                     ~Word(0),
-                                     0x8000000000000000ull,
-                                     0x8000000000000001ull,
-                                     0x3ff0000000000000ull,
-                                     0x7fefffffffffffffull,
-                                     0x7ff0000000000000ull,
-                                     0xfff0000000000000ull,
-                                     0x7ff0000000000001ull,
-                                     0xfff8000000001234ull};
             for (Word a : samples)
                 for (Word b : samples)
                     for (Word c : samples)
@@ -86,6 +87,86 @@ void arithmetic() {
                 const auto a = std::bit_cast<Word>(1.0 + 0x1p-27), b = std::bit_cast<Word>(1.0 - 0x1p-27);
                 CHECK(execute(after, {a, b, std::bit_cast<Word>(-1.)}) == 0);
             }
+        }
+    }
+}
+
+void offsetAndShift() {
+    std::mt19937_64 rng(5915);
+    for (Type type : {Type::i64, Type::u64}) {
+        for (Op offset : {Op::ADD, Op::SUB}) {
+            Module m;
+            auto& f = m.functions.emplace_back("scale", type);
+            auto x = f.parameter(0, type);
+            constexpr Word bias = 0x8000000000000001ull, k = 0xfffffffffffffffbull;
+            auto b = f.constant(0, bias, type), factor = f.constant(0, k, type);
+            auto sum =
+                f.compute(0, offset, type, offset == Op::ADD ? std::vector<Id>{b, x} : std::vector<Id>{x, b});
+            f.ret(0, f.compute(0, Op::MUL, type, {factor, sum}));
+            auto original = lower(m);
+            std::vector<PassReport> reports;
+            combine(m, reports);
+            verify(m);
+            auto code = lower(m);
+            CHECK(code.code.size() + 1 == original.code.size() && code.code.front().op == Op::IMAD);
+            vm::Machine a(original), bvm(code);
+            for (unsigned i = 0; i < 1024; ++i) {
+                Word v = rng(), expected = (offset == Op::ADD ? v + bias : v - bias) * k;
+                CHECK(execute(a, {v}) == expected && execute(bvm, {v}) == expected);
+            }
+        }
+    }
+    for (Op op : {Op::SHL, Op::SHR, Op::SAR}) {
+        for (Word mask : {31ull, 63ull, 0x80000000000000ffull}) {
+            Module m;
+            auto& f = m.functions.emplace_back("shift", Type::u64);
+            auto x = f.parameter(0, Type::u64), divisor = f.parameter(0, Type::u64);
+            auto n = f.compute(0, Op::UDIV, Type::u64, {x, divisor});
+            auto amount = f.compute(0, Op::AND, Type::u64, {f.constant(0, mask), n});
+            f.ret(0, f.compute(0, op, Type::u64, {x, amount}));
+            auto original = lower(m);
+            std::vector<PassReport> reports;
+            combine(m, reports);
+            verify(m);
+            auto code = lower(m);
+            CHECK(code.code.size() + (mask != 31) == original.code.size());
+            vm::Machine a(original), b(code);
+            for (unsigned i = 0; i < 256; ++i) {
+                Word v = rng();
+                CHECK(execute(a, {v, 1}) == execute(b, {v, 1}));
+            }
+            b.entryFrame()[2] = 0;
+            CHECK(b.execute().fault == vm::Fault::divideByZero);
+        }
+    }
+}
+
+void pairedSums() {
+    for (bool fp : {false, true}) {
+        Module m;
+        auto type = fp ? Type::f64 : Type::u64;
+        auto& f = m.functions.emplace_back("pair", type);
+        auto x = f.parameter(0, type), y = f.parameter(0, type), z = f.parameter(0, type);
+        auto product = f.compute(0, fp ? Op::FMUL : Op::MUL, type, {x, y});
+        auto a = f.compute(0, fp ? Op::FADD : Op::ADD, type, {z, product});
+        auto b = f.compute(0, fp ? Op::FADD : Op::ADD, type, {product, y});
+        f.ret(0, f.compute(0, fp ? Op::FSUB : Op::SUB, type, {a, b}));
+        auto original = lower(m);
+        std::vector<PassReport> reports;
+        combine(m, reports);
+        verify(m);
+        auto p = lower(m);
+        CHECK(p.code.size() + 1 == original.code.size());
+        CHECK(std::ranges::count(p.code, fp ? Op::FMAD : Op::IMAD, &vm::Instruction::op) == 2);
+        vm::Machine before(original), after(p);
+        for (Word u : samples)
+            for (Word v : samples)
+                for (Word w : samples)
+                    CHECK(execute(before, {u, v, w}) == execute(after, {u, v, w}));
+        std::mt19937_64 rng(9072);
+        for (unsigned i = 0; i < 4096; ++i) {
+            Word u = rng(), v = rng(), w = rng();
+            CHECK(execute(before, {u, v, w}) == execute(after, {u, v, w}));
         }
     }
 }
@@ -142,6 +223,44 @@ void logicTrees() {
     }
 }
 
+void costDecisions() {
+    // Early CSE of the reversed product breaks two independent FMADs.
+    Module m;
+    auto& f = m.functions.emplace_back("separate products", Type::f64);
+    auto x = f.parameter(0, Type::f64), y = f.parameter(0, Type::f64);
+    auto ratio = [&](Id a, Id b) {
+        auto p = f.compute(0, Op::FMUL, Type::f64, {a, b});
+        auto sum = f.compute(0, Op::FADD, Type::f64, {p, a});
+        return f.compute(0, Op::FDIV, Type::f64, {sum, b});
+    };
+    auto left = ratio(x, y), right = ratio(y, x);
+    f.ret(0, f.compute(0, Op::FADD, Type::f64, {left, right}));
+    vm::Machine before(lower(m, false));
+    optimize(m, 2);
+    auto code = lower(m);
+    CHECK(std::ranges::count(code.code, Op::FMAD, &vm::Instruction::op) == 2);
+    vm::Machine after(code);
+    for (Word a : samples)
+        for (Word b : samples)
+            CHECK(execute(before, {a, b}) == execute(after, {a, b}));
+
+    // Duplicating this product would lose the folded read of the global.
+    Module memory;
+    memory.globals = {41};
+    auto& g = memory.functions.emplace_back("memory operand", Type::u64);
+    auto value = g.parameter(0, Type::u64);
+    auto address = g.emit(0, {Kind::global, Type::pointer, 1});
+    auto load = g.emit(0, {Kind::load, Type::u64, 0, {address}});
+    auto product = g.compute(0, Op::MUL, Type::u64, {load, value});
+    auto a = g.compute(0, Op::ADD, Type::u64, {product, value});
+    auto b = g.compute(0, Op::ADD, Type::u64, {product, g.constant(0, 5)});
+    g.ret(0, g.compute(0, Op::XOR, Type::u64, {a, b}));
+    std::vector<PassReport> reports;
+    combine(memory, reports);
+    verify(memory);
+    CHECK(reports.empty());
+}
+
 void protectedValues() {
     Module m;
     auto& f = m.functions.emplace_back("shared", Type::u64);
@@ -177,6 +296,9 @@ void protectedValues() {
 
 int main() {
     arithmetic();
+    offsetAndShift();
+    pairedSums();
+    costDecisions();
     bitSelection();
     logicTrees();
     protectedValues();
