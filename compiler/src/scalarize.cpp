@@ -1,3 +1,4 @@
+#include "scalarize.hpp"
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
 
@@ -22,6 +23,7 @@ struct Address {
 // direct cell accesses. Different local nodes may name the same cell.
 struct LocalAccesses {
     const Function& f;
+    detail::AggregatePass& access;
     std::vector<Address> addresses;
     std::vector<Id> derived;
     std::vector<Id> readBlocks; // blocks containing two-way loads
@@ -30,7 +32,8 @@ struct LocalAccesses {
     // depends on the number of accesses, even for large, sparse arrays.
     std::map<Index, Type> types;
 
-    explicit LocalAccesses(const Function& fn) : f(fn), addresses(fn.nodes.size()) {}
+    LocalAccesses(const Function& fn, detail::AggregatePass& pass)
+        : f(fn), access(pass), addresses(fn.nodes.size()) {}
 
     // An optional constant record stride times an index that is zero or
     // a single positive value. Use the existing SSA condition only once.
@@ -113,9 +116,6 @@ struct LocalAccesses {
 
     bool instruction(Id id) {
         const Node& n = f.nodes[id];
-        // Without callee or SYS summaries, an external operation may
-        // observe a cell through a raw address. Retry after inlining.
-        if (n.kind == Kind::call || n.kind == Kind::callIndirect || n.kind == Kind::system) return false;
         if (n.kind == Kind::local) {
             addresses[id] = {Index(n.data)};
         } else if (n.kind == Kind::load || n.kind == Kind::store) {
@@ -134,6 +134,7 @@ struct LocalAccesses {
         } else {
             for (std::size_t i = 0; i < n.inputs.size(); ++i)
                 if (addresses[n.inputs[i]]) return n.kind == Kind::compute && derive(id, i);
+            if (access.barrier(n)) return false;
         }
         return true;
     }
@@ -197,9 +198,61 @@ struct LocalAccesses {
 };
 } // namespace
 
+// Build the summary lazily. A direct access to an argument or an
+// arbitrary pointer may observe caller storage even if the address is not
+// passed directly. A direct global or callee-local access cannot do so.
+void detail::AggregatePass::analyzeCalls() {
+    const Module& m = *module;
+    mayAccessCaller.resize(m.functions.size());
+    std::vector<std::vector<Id>> callers(m.functions.size());
+    std::vector<Id> queue;
+    auto mark = [&](Id i) {
+        if (!mayAccessCaller[i]) {
+            mayAccessCaller[i] = true;
+            queue.push_back(i);
+        }
+    };
+    for (Id i = 0; i < m.functions.size(); ++i) {
+        const Function& f = m.functions[i];
+        for (Id b : CFG(f).order) {
+            if (mayAccessCaller[i]) break;
+            for (Id id : f.blocks[b].code) {
+                const auto& n = f.nodes[id];
+                if (n.kind == Kind::call) {
+                    callers[n.data].push_back(i);
+                } else if (n.kind == Kind::load || n.kind == Kind::store) {
+                    Kind address = f.nodes[n.inputs[0]].kind;
+                    if (address != Kind::local && address != Kind::global) mark(i);
+                } else if (barrier(n)) {
+                    mark(i);
+                }
+            }
+        }
+    }
+    // A whole recursive component remains private if none of its members
+    // or callees can observe their caller's frame.
+    for (std::size_t p = 0; p < queue.size(); ++p)
+        for (Id caller : callers[queue[p]])
+            mark(caller);
+}
+
+bool detail::AggregatePass::barrier(const Node& n) {
+    if (n.kind == Kind::call) {
+        if (!module) return true;
+        if (mayAccessCaller.empty()) analyzeCalls();
+        return mayAccessCaller[n.data];
+    }
+    if (n.kind == Kind::system) return !module || !module->systems[n.data].stable;
+    return n.kind == Kind::callIndirect;
+}
+
 bool scalarize(Function& f) {
+    return detail::AggregatePass{}(f);
+}
+
+bool detail::AggregatePass::operator()(Function& f) {
     if (!f.locals) return false;
-    LocalAccesses pass(f);
+    LocalAccesses pass(f, *this);
     if (!pass.analyze()) return false;
 
     // Do not change offsets or storage here. All pointer arithmetic must be

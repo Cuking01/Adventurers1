@@ -1,5 +1,6 @@
 #include "advcc/optimize.hpp"
 #include "advcc/analysis.hpp"
+#include "scalarize.hpp"
 
 #include <stdexcept>
 
@@ -31,7 +32,7 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
     cleanup();
     if (level > 1) {
         auto aggregates = [&] {
-            if (local("scalarize", scalarize)) cleanup();
+            if (local("scalarize", detail::AggregatePass(m))) cleanup();
         };
         aggregates();
         const auto count = reports.size();

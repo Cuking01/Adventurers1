@@ -380,6 +380,138 @@ void systemObservesMemory() {
     CHECK(execute(machine, {1}) == 21 && observed == 13);
 }
 
+void passedAddresses() {
+    using enum Type;
+    for (bool indexed : {false, true}) {
+        for (bool indirect : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("caller", i64);
+            f.locals = 2;
+            const Id x = f.parameter(0, i64);
+            const Id a = local(f, 0);
+            store(f, a, f.constant(0, 11));
+            store(f, local(f, 1), f.constant(0, 12));
+            // Pass an actual object address through an integer round trip.
+            const Id bits = f.compute(0, Op::MOV, u64, {a});
+            const Id destination = f.compute(0, Op::MOV, pointer, {bits});
+            if (indirect) {
+                const Id target = f.emit(0, {Kind::function, pointer, 1});
+                f.emit(0, {Kind::callIndirect, unit, 0, {target, destination}});
+            } else {
+                f.emit(0, {Kind::call, unit, 1, {destination}});
+            }
+            Id selected = a;
+            if (indexed) {
+                Id index = f.compute(0, Op::AND, i64, {x, f.constant(0, 1)});
+                selected = f.compute(0, Op::ADD, pointer, {a, index});
+            }
+            f.ret(0, load(f, selected));
+            auto& write = m.functions.emplace_back("write");
+            store(write, write.parameter(0, pointer), write.constant(0, 42));
+            write.ret(0);
+            unchanged(m);
+            vm::Machine plain(lower(m));
+            optimize(m, 2);
+            vm::Machine optimized(lower(m));
+            for (Word index : {0, 1}) {
+                const Word expected = indexed && index ? 12 : 42;
+                CHECK(execute(plain, {index}) == expected);
+                CHECK(execute(optimized, {index}) == expected);
+            }
+        }
+    }
+}
+
+void systemReceivesAddress() {
+    using enum Type;
+    Module m;
+    m.globals = {0};
+    m.systems.push_back({"observe", {pointer}});
+    auto& f = m.functions.emplace_back("observer", i64);
+    f.locals = 3;
+    f.scalars = {0};
+    const Id x = f.parameter(0, i64), tmp = local(f, 0), base = local(f, 1);
+    const Id global = f.emit(0, {Kind::global, pointer, 1});
+    store(f, tmp, x);
+    store(f, base, f.constant(0, 13));
+    store(f, offset(f, base, 1), f.constant(0, 21));
+    store(f, global, f.constant(0, 7));
+    f.emit(0, {Kind::system, unit, 0, {base}});
+    store(f, global, f.constant(0, 9));
+    const Id index = f.compute(0, Op::AND, i64, {load(f, tmp), f.constant(0, 1)});
+    f.ret(0, load(f, f.compute(0, Op::ADD, pointer, {base, index})));
+    for (unsigned level : {0, 1, 2}) {
+        auto copy = m;
+        optimize(copy, level);
+        CHECK(copy.functions[0].locals == (level ? 2u : 3u));
+        bool accept = true;
+        unsigned calls = 0;
+        vm::Machine machine(lower(copy, level != 0), {},
+                            {{1, 0, 1, [&](auto input, auto) {
+                                  // Read through the supplied address, even after packing the frame.
+                                  CHECK(input[0] && input[0] < machine.memory().size());
+                                  CHECK(machine.memory()[input[0]] == 13 && machine.memory()[1] == 7);
+                                  ++calls;
+                                  return accept;
+                              }}});
+        CHECK(execute(machine, {1}) == 21 && machine.memory()[1] == 9);
+        accept = false;
+        CHECK(machine.execute().fault == vm::Fault::system && machine.memory()[1] == 7);
+        CHECK(calls == 2);
+    }
+}
+
+// The caller must consider the effects of both the recursive relay and
+// its leaf. All variants produce the same value for these valid inputs.
+void callGraph() {
+    using enum Type;
+    enum class Leaf { directGlobal, pointerArgument, stableQuery, unknownQuery };
+    for (auto kind : {Leaf::directGlobal, Leaf::pointerArgument, Leaf::stableQuery, Leaf::unknownQuery}) {
+        Module m;
+        m.globals = {5};
+        m.systems.push_back({"query", {}, i64, kind == Leaf::stableQuery});
+        auto& f = m.functions.emplace_back("caller", i64);
+        f.locals = 2;
+        Id arg = f.parameter(0, pointer), index = f.parameter(0, i64);
+        Id base = local(f, 0);
+        store(f, base, f.constant(0, 12));
+        store(f, local(f, 1), f.constant(0, 32));
+        Id score = f.emit(0, {Kind::call, i64, 1, {arg, f.constant(0, 3)}});
+        Id bit = f.compute(0, Op::AND, i64, {index, f.constant(0, 1)});
+        Id p = f.compute(0, Op::ADD, pointer, {base, bit});
+        f.ret(0, f.compute(0, Op::ADD, i64, {score, load(f, p)}));
+
+        auto& relay = m.functions.emplace_back("relay", i64);
+        Id address = relay.parameter(0, pointer), depth = relay.parameter(0, i64);
+        Id again = relay.addBlock(), done = relay.addBlock();
+        Id one = relay.constant(0, 1);
+        relay.branch(0, depth, {again}, {done});
+        Id prior = relay.compute(again, Op::SUB, i64, {depth, one});
+        Id value = relay.emit(again, {Kind::call, i64, 1, {address, prior}});
+        relay.ret(again, relay.compute(again, Op::ADD, i64, {value, one}));
+        relay.ret(done, relay.emit(done, {Kind::call, i64, 2, {address}}));
+
+        auto& leaf = m.functions.emplace_back("leaf", i64);
+        Id q = leaf.parameter(0, pointer);
+        if (kind == Leaf::directGlobal || kind == Leaf::pointerArgument) {
+            if (kind == Leaf::directGlobal) q = leaf.emit(0, {Kind::global, pointer, 1});
+            leaf.ret(0, load(leaf, q));
+        } else {
+            leaf.ret(0, leaf.emit(0, {Kind::system, i64, 0}));
+        }
+        unchanged(m); // No information about callees when run in isolation.
+        optimize(m, 2);
+        bool safe = kind == Leaf::directGlobal || kind == Leaf::stableQuery;
+        CHECK(m.functions[0].locals == (safe ? 0u : 2u));
+        vm::Machine machine(lower(m), {}, {{0, 1, 1, [](auto, auto output) {
+                                                output[0] = 5;
+                                                return true;
+                                            }}});
+        CHECK(execute(machine, {1, 0}) == 20);
+        CHECK(execute(machine, {1, 1}) == 40);
+    }
+}
+
 void escapes() {
     auto reject = [](auto use) {
         Module m;
@@ -422,6 +554,9 @@ int main() {
     rejectUses();
     aliasing();
     calleeAliases();
+    passedAddresses();
+    callGraph();
+    systemReceivesAddress();
     systemObservesMemory();
     escapes();
     std::cout << "Local aggregate scalarization checks passed\n";
