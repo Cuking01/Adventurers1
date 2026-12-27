@@ -46,6 +46,7 @@ bool Generator::staticArray(Index index, Ty type, E init, const Token& at) {
         return false;
     }
     std::copy(image.begin(), image.end(), module().globals.begin() + (index - 1));
+    if (leaf->memberFunction()) tx.materializeMethods(index - 1, type, at);
     return true;
 }
 

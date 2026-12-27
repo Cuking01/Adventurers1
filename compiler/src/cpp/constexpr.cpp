@@ -308,6 +308,9 @@ class Evaluator {
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute);
     Argument operation(E e, Frame& frame, bool execute);
+    std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
+    Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
+    Argument probeValue(Ty result);
     Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
     Argument invoke(Target target, const Frame& frame, const Token& name, const std::vector<Argument>& args,
@@ -889,6 +892,9 @@ Literal Evaluator::operand(E e, Frame& frame, bool execute, Ty target, bool allo
         allowExplicit = !e->copyList;
         e = e->args.front();
     }
+    if (target && target->memberFunction() && e->form == Form::unary && e->token.text == "&") {
+        if (auto method = methodAddress(e->args[0], frame, target)) return *method;
+    }
     auto value = argument(e, frame, execute);
     auto x = scalar(converted(value, frame, e->token, execute, target, allowExplicit), e->token, execute);
     if (execute) checkListConversion(unit, e, x.type, target, x.bits, frame.context(), frame.active);
@@ -1289,7 +1295,8 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
     Expression init{*this};
     if (var.flags.internal || var.flags.external)
         fail(var.name, "expected an automatic variable in constant expression");
-    if (auto it = unit.constantObjects.find(var.name.text); it != unit.constantObjects.end()) {
+    if (auto it = unit.constantObjects.find(var.name.text);
+        var.flags.constant && it != unit.constantObjects.end()) {
         frame.locals.push_back({var.name.text, {it->second.type, none, it->second.cells}});
         return;
     }
@@ -1625,6 +1632,65 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
 
+std::optional<Literal> Evaluator::methodAddress(E source, Frame& frame, Ty expected) {
+    if (source->form != Form::name) return {};
+    std::optional<Expr> copy;
+    if (pending(source)) {
+        copy = resolved(source, frame);
+        source = &*copy;
+    }
+    return selectMethodAddress(unit, source, expected, frame.active, frame.context(), [&](Function& fn) {
+        Parser::completeBody(unit, fn);
+        return probeResult(fn);
+    });
+}
+
+Argument Evaluator::probeValue(Ty result) {
+    if (result->tag == Tag::Record) return {{}, {result, none, {}, Category::temporary}};
+    if (result->reference())
+        return {
+            {},
+            {result->sub, none, {}, result->tag == Tag::RReference ? Category::xvalue : Category::lvalue}};
+    return {{result, 0}};
+}
+
+Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
+    auto& at = e->token;
+    auto& op = at.text;
+    auto access = e->args[0];
+    auto input = argument(access, frame, execute);
+    auto object = op == ".*" ? input.place : dereference(scalar(input, at, execute), at, execute);
+    if (!object.type) fail(at, "expected an object for data member access");
+    auto member = scalar(argument(e->args[1], frame, execute), at, execute);
+    auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context());
+    auto type = member.type->sub;
+    if (member.type->memberFunction()) {
+        if (!target) fail(at, "member function access requires a call");
+        checkMethodObject(type, object.type, object.category == Category::lvalue, at);
+        if (!execute) return {{type, 0}};
+        if (!member.bits) fail(at, "null member function pointer in constant expression");
+        auto& fn = unit.symbolicMethod(member.bits, at);
+        if (fn.virtualSlot != none) fail(at, "virtual member pointer call in constant expression");
+        auto adjustment = static_cast<Signed>(member.bits) >> 32;
+        Signed offset = Signed(path.offset) + adjustment;
+        if (offset < 0 || offset >= none) fail(at, "invalid member function receiver offset");
+        auto self = part(object, t.qualified(fn.owner, type->constMethod), Index(offset), at);
+        // Access was checked at address formation, not at the call site.
+        *target = Target{&fn, self, true};
+        return {{type, member.bits}};
+    }
+    if (object.type->readOnly) type = t.qualified(type);
+    if (!execute) {
+        Place result{type};
+        if (object.category != Category::lvalue) result.category = Category::xvalue;
+        return {{}, result};
+    }
+    if (!member.bits) fail(at, "null data member pointer in constant expression");
+    Word offset = member.bits - memberBias + path.offset;
+    if (offset >= none) fail(at, "invalid data member offset");
+    return capture(part(object, type, Index(offset), at), at, true);
+}
+
 Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     const auto& at = e->token;
     const auto& op = at.text;
@@ -1637,27 +1703,10 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute) {
     // usual overload path when a class can define its own operator&.
     auto access = e->args[0];
     if (op == "&" && e->form == Form::unary) {
+        if (auto fn = methodAddress(access, frame)) return {*fn};
         if (auto member = unit.memberAddress(access, frame.active, frame.context())) return {*member};
     }
-    if (op == ".*" || op == "->*") {
-        auto input = argument(access, frame, execute);
-        auto object = op == ".*" ? input.place : dereference(scalar(input, at, execute), at, execute);
-        if (!object.type) fail(at, "expected an object for data member access");
-        auto member = scalar(argument(e->args[1], frame, execute), at, execute);
-        if (member.type->memberFunction()) fail(at, "member function call in constant expression");
-        auto path = unit.memberBase(object.type, member.type, at, frame.active, frame.context());
-        auto type = member.type->sub;
-        if (object.type->readOnly) type = t.qualified(type);
-        if (!execute) {
-            Place result{type};
-            if (object.category != Category::lvalue) result.category = Category::xvalue;
-            return {{}, result};
-        }
-        if (!member.bits) fail(at, "null data member pointer in constant expression");
-        Word offset = member.bits - memberBias + path.offset;
-        if (offset >= none) fail(at, "invalid data member offset");
-        return capture(part(object, type, Index(offset), at), at, true);
-    }
+    if (op == ".*" || op == "->*") return projected(e, frame, execute);
     if (execute && op == "&" && e->form == Form::unary &&
         ((access->form == Form::index && access->args.size() == 2) ||
          (access->form == Form::unary && access->token.text == "*"))) {
@@ -1978,7 +2027,20 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         return value;
     }
     Place self, object;
-    if (callee->form == Form::member) {
+    if (callee->form == Form::binary && (name.text == ".*" || name.text == "->*")) {
+        Target target;
+        auto value = projected(callee, frame, execute, &target);
+        if (value.type()->tag == Tag::Function) {
+            auto rest = std::span(e->args).subspan(1);
+            if (rest.size() != value.type()->parameters.size()) fail(name, "wrong number of arguments");
+            if (!execute) return probeValue(value.type()->sub);
+            auto fn = target.fn;
+            auto args = arguments(rest, frame, true, fn, [&](const auto&) -> const Function& { return *fn; });
+            return invoke(target, frame, name, args, true);
+        }
+        object = value.place;
+        if (!object.type) fail(name, "expected a callable in constant expression");
+    } else if (callee->form == Form::member) {
         auto base = receiver(callee, frame, execute);
         if (unit.record(base.type).lambda && callee->member != "operator()")
             fail(name, "cannot access a lambda capture as a member");
@@ -2084,16 +2146,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     if (execute || fn.type->sub->undeduced()) Parser::completeBody(unit, fn);
     Ty result = execute && !fn.type->sub->needsLookup() ? fn.type->sub : probeResult(fn);
     if (result->tag != Tag::Record) result = t.plain(result);
-    if (!execute) {
-        if (result->tag == Tag::Record) return {{}, {result, none, {}, Category::temporary}};
-        if (result->reference())
-            return {{},
-                    {result->sub,
-                     none,
-                     {},
-                     result->tag == Tag::RReference ? Category::xvalue : Category::lvalue}};
-        return {{result, 0}};
-    }
+    if (!execute) return probeValue(result);
     if (!result->numeric() && result->tag != Tag::Enum && result->tag != Tag::Record && result != t.unit &&
         result != t.deduced && result != t.exact && !result->pointer() && !result->memberPointer() &&
         !result->reference())

@@ -465,6 +465,11 @@ struct Unit {
     std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
+    // Compile-time method identity is independent of the order in which
+    // functions acquire an IR slot. The high half remains the adjustment.
+    std::vector<Function*> methodSymbols;
+    std::unordered_map<Function*, Index> methodNumbers;
+    Function& symbolicMethod(Word value, const Token& at) const;
     std::deque<LocalBinding> bindings;
     std::set<Ty> fixedEnums;
     bool probingListConstant = false;

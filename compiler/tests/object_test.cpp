@@ -355,6 +355,42 @@ void methodPointers() {
     rejects([&] { advcc::link(plan, {"team", "decide"}); });
 }
 
+void constantMethods() {
+    auto source = object(R"(
+        int discarded(){return 3;}
+        int state;
+        struct Value {
+            int x;
+            constexpr int inc(int n) const {return x+n;}
+            constexpr int mul(int n) const {return x*n;}
+            int tick(int n) const {return x+n+ ++state;}
+        };
+        using Rule = int(Value::*)(int) const;
+        struct Row{int arg; Rule f;};
+        constexpr Row rules[] = {{2,&Value::mul},{1,&Value::inc},{3,&Value::tick},{4,nullptr}};
+        constexpr Value item{5};
+        static_assert((item.*rules[0].f)(rules[1].arg)==5);
+        int run(){
+            int n=0;
+            for(int i=0;i<4;++i)
+                if(rules[i].f) n+=(item.*rules[i].f)(rules[i].arg);
+            return n;
+        }
+    )",
+                         {"run"});
+    CHECK(source.initializer == ir::none && source.functionCells.size() == 3);
+    auto team = object("extern int a();extern int b();int decide(){return a()*100+b();}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"left", "run"}}, {"b", {"right", "run"}}}},
+                    LinkInstance{"left", &source}, LinkInstance{"right", &source}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none && linked.functionCells.size() == 6);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 2525);
+        CHECK(vm.run({}) && vm.result() == 2626);
+    }
+}
+
 void adjustedMethods() {
     auto source = object(R"(
         int dead() {return 7;}
@@ -454,6 +490,7 @@ int main() {
     memberPointers();
     methodPointers();
     adjustedMethods();
+    constantMethods();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

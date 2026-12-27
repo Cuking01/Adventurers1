@@ -38,6 +38,9 @@ struct MemberChoice {
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
                                            const std::vector<TemplateArgument>& explicitArgs, bool deduce);
+void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at);
+std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, const Function* active,
+                                           Ty context, const std::function<Ty(Function&)>& deduce);
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
                             std::span<const ArgumentType> args,
                             const std::vector<TemplateArgument>& explicitArgs,

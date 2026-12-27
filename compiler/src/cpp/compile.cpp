@@ -1,5 +1,5 @@
-#include "generator.hpp"
 #include "../closed.hpp"
+#include "generator.hpp"
 
 #include <algorithm>
 
@@ -23,9 +23,10 @@ void Generator::initializeGlobal(const Variable& global) {
     auto index = tx.globals.at(global.name.text).address;
     if (staticArray(index, global.type, global.init, global.name))
         return;
-    else if (auto value = staticValue(unit, global, staticContext))
+    else if (auto value = staticValue(unit, global, staticContext)) {
         module().globals[index - 1] = value->bits;
-    else if (global.type->reference()) {
+        if (global.type->memberFunction()) tx.materializeMethods(index - 1, global.type, global.name);
+    } else if (global.type->reference()) {
         auto source = staticReference(global.init, global.type, global.name);
         store(address(index, true), source);
     } else if (global.init || global.type->object())

@@ -99,7 +99,19 @@ int main() {
 
 成员函数指针的低 32 位为从 1 开始的 VM 函数编号，高 32 位为有符号的接收对象偏移，空指针仍为全零。虚函数取址会按需产生一个共享的转发函数。转发函数从接收对象的虚表读取实际被调函数和第二次 this 调整量，沿用普通虚调用的参数、返回值和析构约定。引用或按值对象参数只传递原有存储，不在转发函数中复制或析构。
 
-这一阶段支持运行时调用，不支持在常量求值中使用非空成员函数指针。和普通函数类型一致，`noexcept` 不参与签名区分。静态成员函数沿用普通函数指针。
+成员函数指针可存入 constexpr 变量、数组和记录，可用作模板非类型实参。常量求值可通过指针调用符合要求的非虚成员函数，保留 const、引用限定和基类调整。可以取虚函数地址并存入常量，调用则在运行期派发。
+
+```cpp
+struct Unit {
+    int hp;
+    constexpr int after(int loss) const { return hp - loss; }
+};
+template<auto Op>
+constexpr int estimate(const Unit& u) { return (u.*Op)(10); }
+static_assert(estimate<&Unit::after>(Unit{55}) == 45);
+```
+
+编译期按声明身份区分各个方法。生成代码或静态数据时，再把声明映射到本模块的函数编号。链接器只重定位声明类型为函数指针或成员函数指针的单元，普通整数和空指针不受影响。和普通函数类型一致，`noexcept` 不参与签名区分。静态成员函数沿用普通函数指针。
 
 回归见 compiler/tests/corpus/method_pointers 与 compiler/tests/object_test.cpp。
 

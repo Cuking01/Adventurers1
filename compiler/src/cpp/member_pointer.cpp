@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 namespace advcc::cpp {
@@ -111,7 +112,8 @@ Word Unit::memberAdjustment(Ty from, Ty to, const Token& at, bool explicitCast, 
                                       : "unrelated or invalid data member pointer conversion");
     if (path->offset == none) fail(at, "ambiguous base class");
     if (!accessibleBase(reverse ? x : y, *path, active, context)) fail(at, "inaccessible base class");
-    return reverse ? Word(0) - path->offset : path->offset;
+    Word delta = reverse ? Word(0) - path->offset : path->offset;
+    return to->memberFunction() ? delta << 32 : delta;
 }
 
 Base Unit::memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context) const {
@@ -130,12 +132,19 @@ Value Generator::convertMember(Value x, Ty to, const Token& at, bool explicitCas
     auto delta = unit.memberAdjustment(x.type, to, at, explicitCast, active,
                                        inDefaultMember ? self.type : staticContext);
     if (!delta) return {to, x.id};
-    if (to->memberFunction()) delta <<= 32;
     auto adjusted = op(Op::ADD, to, {x.id, constant(delta, t.natural)});
     // An address of a named method is always non-null. Keep this
     // relocation visible to the static initializer recognizer.
     if (f.nodes[x.id].kind == ir::Kind::function) return {to, adjusted};
     return {to, op(Op::SEL, to, {x.id, adjusted, x.id})};
+}
+
+void checkMethodObject(Ty method, Ty object, bool lvalue, const Token& at) {
+    if (!method->constMethod && object->readOnly) fail(at, "non-const member function on a const object");
+    if (method->refQualifier == RefQualifier::lvalue && !lvalue && !method->constMethod)
+        fail(at, "member function requires an lvalue");
+    if (method->refQualifier == RefQualifier::rvalue && lvalue)
+        fail(at, "member function requires an rvalue");
 }
 
 Value Generator::memberAccess(E expr, Value* receiver) {
@@ -152,12 +161,7 @@ Value Generator::memberAccess(E expr, Value* receiver) {
     if (member.type->memberFunction()) {
         if (!receiver) fail(at, "member function access requires a call");
         auto method = member.type->sub;
-        if (!method->constMethod && object.type->readOnly)
-            fail(at, "non-const member function on a const object");
-        if (method->refQualifier == RefQualifier::lvalue && !object.lvalue() && !method->constMethod)
-            fail(at, "member function requires an lvalue");
-        if (method->refQualifier == RefQualifier::rvalue && object.lvalue())
-            fail(at, "member function requires an rvalue");
+        checkMethodObject(method, object.type, object.lvalue(), at);
         auto self = t.pointer(t.qualified(path.type, method->constMethod));
         auto adjusted = offset(object.id, path.offset);
         auto code = member.id;

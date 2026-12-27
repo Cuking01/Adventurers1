@@ -30,6 +30,13 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{};constexpr int(A::*p)()=nullptr;static_assert((A{}.*p)());int main(){}",
+     "null member function pointer"},
+    {"struct A{constexpr int f(int n=3){return n;}};static_assert((A{}.*&A::f)());int main(){}",
+     "wrong number of arguments"},
+    {"struct A{constexpr int f(){return 1;}};constexpr A a{};static_assert((a.*&A::f)());int main(){}",
+     "non-const member function"},
+    {"class A{constexpr int f(){return 1;}};constexpr auto p=&A::f;int main(){}", "inaccessible function"},
     {"struct A{int f(){return 1;}};int main(){auto p=A::f;}", "expected '&Class::member'"},
     {"struct A{int f(){return 1;}};int main(){auto p=&(A::f);}", "expected '&Class::member'"},
     {"struct A{int f(){return 1;}};int main(){int(*p)(A*)=&A::f;}", "no matching function address"},
