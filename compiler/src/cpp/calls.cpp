@@ -63,13 +63,34 @@ void Translation::declare(Function& f) {
         symbol->system = true;
         return;
     }
-    if (!f.body || f.flags.immediate) return;
-    symbol->id = Id(m.functions.size());
+    bool classMember = f.owner && !unit.record(f.owner).primary.empty() && f.virtualSlot == none;
+    if (!f.body || f.flags.immediate || f.templateInstance || classMember) return;
+    schedule(*symbol);
+}
+
+void Translation::schedule(Callable& symbol) {
+    auto& m = result.module;
+    auto& f = *symbol.syntax;
+    symbol.id = Id(m.functions.size());
     auto& fn = m.functions.emplace_back(f.name.text, f.type->sub->object() || f.type->sub->undeduced()
                                                          ? ir::Type::unit
                                                          : wordType(f.type->sub));
     addParameters(fn, f.type);
-    work.push_back(*symbol);
+    work.push_back(symbol);
+}
+
+// Overload candidates can be well-formed declarations whose bodies would
+// be ill-formed for these arguments. Only the selected specialization needs
+// a function slot. All copies of a Callable share its canonical declaration.
+Callable Translation::require(Callable symbol) {
+    auto& fn = *symbol.syntax;
+    if (symbol.id != none || !fn.body || fn.flags.immediate) return symbol;
+    for (auto& canonical : functions.at(fn.name.text)) {
+        if (canonical.syntax != &fn) continue;
+        if (canonical.id == none) schedule(canonical);
+        return canonical;
+    }
+    throw std::logic_error("missing overload declaration");
 }
 
 Callable Generator::select(const Token& name, const std::vector<Value>& args,
@@ -85,9 +106,10 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args,
     if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
     if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
         fail(name, "inaccessible function '" + name.text + "'");
-    if (best->id == none && !best->syntax->flags.pure && !unevaluated)
+    auto selected = !unevaluated || winner.type->sub->undeduced() ? tx.require(*best) : *best;
+    if (selected.id == none && !winner.flags.pure && !unevaluated)
         fail(name, "no definition for function '" + name.text + "'");
-    return *best;
+    return selected;
 }
 
 Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
@@ -176,7 +198,7 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
 }
 
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
-                           Value destination, bool dispatch,
+                           Value destination, CallMode mode,
                            const std::vector<TemplateArgument>& explicitArgs) {
     std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
@@ -191,18 +213,23 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
     std::vector<Value> prefix;
     if (receiver.type && choices.front().syntax->method())
         prefix.push_back({t.pointer(receiver.type), receiver.id});
-    return callSet(name, choices, expressions, std::move(prefix), destination, dispatch);
+    return callSet(name, choices, expressions, std::move(prefix), destination, mode);
 }
 
 // Determine the signature without emitting effects. A by-value argument must
 // be read or constructed before any later argument gets to change its source.
 Value Generator::callSet(const Token& name, const std::vector<Callable>& choices,
                          std::span<const E> expressions, std::vector<Value> prefix, Value destination,
-                         bool dispatch) {
+                         CallMode mode) {
+    auto call = [&](Callable target) {
+        if (mode == CallMode::copyList && target.syntax->flags.explicit_)
+            fail(name, "explicit constructor in copy-list initialization");
+        return invokeSelected(target, name, std::move(prefix), destination, mode == CallMode::dynamic);
+    };
     if (choices.size() == 1) {
         auto signature = choices.front().syntax->type;
         arguments(prefix, expressions, signature);
-        return invokeSelected(select(name, prefix, choices), name, prefix, destination, dispatch);
+        return call(select(name, prefix, choices));
     }
     auto shapes = prefix;
     for (E e : expressions) {
@@ -220,7 +247,7 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
     }
     auto target = select(name, shapes, choices);
     arguments(prefix, expressions, target.syntax->type);
-    return invokeSelected(target, name, std::move(prefix), destination, dispatch);
+    return call(target);
 }
 
 Value Generator::direct(Token name, std::vector<Value> args, Value destination, bool dispatch) {
@@ -378,14 +405,15 @@ Value Generator::call(E e, Value destination) {
         name.text = active->owner->name + "::" + name.text;
     }
     if (named && !base.type && unit.functionTemplates.contains(name.text))
-        return callNamed(name, std::span(e->args).subspan(1), {}, destination, false, callee->arguments);
+        return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,
+                         callee->arguments);
     if (named && !base.type && unit.adlNames.contains(name.text) && !tx.globals.contains(name.text)) {
         auto expressions = std::span(e->args).subspan(1);
         std::vector<Ty> types;
         for (auto arg : expressions)
             if (arg->form != Form::list && !functionName(arg)) types.push_back(typeOf(arg));
         auto group = associated(name, std::move(types));
-        if (!group.empty()) return callSet(name, group, expressions, {}, destination, false);
+        if (!group.empty()) return callSet(name, group, expressions, {}, destination);
     }
     Ty signature = nullptr;
     Id pointer = none;
@@ -421,7 +449,8 @@ Value Generator::call(E e, Value destination) {
         base = resolve(base, name, true);
         name.text = base.type->name + "::" + name.text;
     }
-    return callNamed(name, expressions, base, destination, dispatch, callee->arguments);
+    return callNamed(name, expressions, base, destination, dispatch ? CallMode::dynamic : CallMode::ordinary,
+                     callee->arguments);
 }
 
 ir::Function Generator::body(Function& fun) {

@@ -186,7 +186,7 @@ Value Generator::lookup(const Token& token) {
     }
     if (auto it = tx.functions.find(name); it != tx.functions.end()) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
-        const auto& decl = it->second.front();
+        auto decl = tx.require(it->second.front());
         if (decl.syntax->owner && !accessible(decl.syntax->owner, decl.syntax->flags.access))
             fail(token, "inaccessible static function");
         if (decl.system || decl.id == none)

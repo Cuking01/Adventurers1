@@ -30,6 +30,8 @@ struct Translation {
     std::map<Id, unsigned> generation;
     std::map<const Function*, const Function*> delegates;
     unsigned generationDepth{};
+    void schedule(Callable& symbol);
+    Callable require(Callable symbol);
     void define(Callable target);
     std::vector<Callable> work;
     std::vector<Index> functionCells;
@@ -195,11 +197,12 @@ class Generator {
     Value argument(E expr, Ty param);
     std::vector<Callable> specialize(const Token& name, std::span<const Value> args,
                                      const std::vector<TemplateArgument>& explicitArgs = {});
+    enum class CallMode { ordinary, dynamic, copyList };
     Value callNamed(const Token& name, std::span<const E> expressions, Value receiver = {},
-                    Value destination = {}, bool dispatch = false,
+                    Value destination = {}, CallMode mode = CallMode::ordinary,
                     const std::vector<TemplateArgument>& explicitArgs = {});
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
-                  std::vector<Value> prefix, Value destination = {}, bool dispatch = false);
+                  std::vector<Value> prefix, Value destination = {}, CallMode mode = CallMode::ordinary);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
     std::vector<Callable> associated(const Token& name, std::vector<Ty> types) const;
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);

@@ -83,7 +83,7 @@ void Translation::build() {
     const auto& fn = *choices.front().syntax;
     if (choices.size() != 1 || !fn.body || choices.front().system || fn.flags.immediate)
         fail(fn.name, "entry must have a single definition");
-    m.entry = choices.front().id;
+    m.entry = require(choices.front()).id;
     Generator setup(*this, "$initialize", unit.types.unit);
     // Instantiating a function or an initializer can add functions, assertions
     // and static members. Drain all three lists before terminating the setup

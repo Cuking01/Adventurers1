@@ -234,11 +234,15 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             if (preferred && !(values.empty() && hasDefault)) {
                 std::vector<Value> args{{t.pointer(rec.type), dest}};
                 args.push_back(argument(init, preferred));
-                direct(name, std::move(args));
+                auto ctor = select(name, args, tx.functions.at(name.text));
+                if (init->copyList && ctor.syntax->flags.explicit_)
+                    fail(at, "explicit constructor in copy-list initialization");
+                invokeSelected(ctor, name, std::move(args), {}, false);
                 return;
             }
         }
-        callNamed(name, values, {rec.type, dest, true});
+        callNamed(name, values, {rec.type, dest, true}, {},
+                  init && init->copyList ? CallMode::copyList : CallMode::ordinary);
         return;
     }
     std::size_t i = 0;

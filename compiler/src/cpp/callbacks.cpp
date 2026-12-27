@@ -38,7 +38,11 @@ Value Generator::contextual(E expr, Ty expected) {
     for (auto& candidate : group) {
         auto& fn = *candidate.syntax;
         if (fn.method() || signature->parameters != fn.type->parameters) continue;
-        if (fn.type->sub->undeduced()) tx.define(candidate);
+        if (fn.type->sub->undeduced()) {
+            candidate = tx.require(candidate);
+            if (candidate.id == none) fail(at, "cannot deduce callback return type");
+            tx.define(candidate);
+        }
         if (signature != fn.type) continue;
         if (match) {
             if (match->syntax->templateInstance == fn.templateInstance)
@@ -51,6 +55,7 @@ Value Generator::contextual(E expr, Ty expected) {
     auto& fn = *match->syntax;
     if (fn.flags.deleted) fail(at, "address of deleted function");
     if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");
+    *match = tx.require(*match);
     if (match->system || match->id == none) fail(at, "cannot take address of external function");
     return {t.plain(expected), f.emit(block, {ir::Kind::function, ir::Type::pointer, match->id})};
 }

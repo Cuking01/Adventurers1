@@ -82,6 +82,13 @@ constexpr Invalid cases[] = {
     {"class A{int n; friend int f(A&);}; int f(const A& a){return a.n;} int main(){}", "inaccessible"},
     {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
 
+    {"struct A{template<class U>void f(U){}}; int main(){A x;x.f();}", "no matching function"},
+    {"struct A{template<class T>A(T x){}};int main(){A a;}", "no matching function"},
+    {"class A{template<class T> int f(T x){return x;}};int main(){A a;return a.f(1);}", "inaccessible"},
+    {"struct A{template<class T>virtual int f(T){return 1;}};int main(){A a;return a.f(1);}", "virtual"},
+    {"struct A{template<class T>explicit A(T){}};int main(){A a=2;}", "explicit constructor"},
+    {"struct A{explicit A(int){}};int main(){A a={1};}", "explicit constructor"},
+
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.
     {"int f(auto x){return 1;} int main(){}", "auto"},
     {"int f(auto& x){return x;} int main(){}", "auto"},
