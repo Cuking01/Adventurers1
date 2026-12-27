@@ -588,6 +588,13 @@ void constantPointers() {
            "past-the-end");
     reject("constexpr int data[]={1,2};constexpr auto p=&data[0];constexpr auto q=p-1;int main(){}",
            "pointer arithmetic out of bounds");
+    reject("int a[]={1,2};constexpr auto p=a+1;static_assert(*p==2);int main(){}",
+           "read of non-constant global");
+    reject("int a[3],b[3];constexpr auto p=a+1;constexpr auto n=p-b;int main(){}", "same array");
+    reject("struct S{int x[2],y[2];};S s;constexpr auto p=s.x;constexpr auto n=p-s.y;int main(){}",
+           "same array");
+    reject("int n;constexpr auto ptr=&n;constexpr int f(){return ++*ptr;}constexpr int x=f();int main(){}",
+           "may only modify local variables");
     reject("int main(){constexpr int n=3;constexpr auto p=&n;return *p;}",
            "pointer cannot escape constant evaluation");
     reject(R"cpp(

@@ -40,6 +40,7 @@ struct Place {
     E literal{};
     const ConstantObject* image{};
     Index frozenOffset{};
+    const Variable* declaration{};
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -245,6 +246,8 @@ class Evaluator {
     Place storage(Ty type, const Token& at);
     Place string(E e);
     Place immutable(const std::string& key);
+    Place namedStorage(const Variable& var);
+    Place global(const std::string& name, Frame& frame, const Token& at, bool execute);
     ConstantPointer freeze(Index slot, Word handle, const Token& at);
     Cell frozenCell(const Place& source, Index index, const Token& at);
     Index thaw(const ConstantPointer& address, const Token& at);
@@ -437,21 +440,24 @@ ConstantPointer Evaluator::freeze(Index slot, Word handle, const Token& at) {
     const auto& object = value.owner;
     // A lexical constexpr local may have a frozen value but still has
     // automatic storage. Only a static object can be named in the image.
-    if (!object.literal && (!object.symbol || object.symbol->starts_with("$constant") ||
-                            std::ranges::none_of(unit.globals, [&](const auto& var) {
-                                return var.name.text == *object.symbol;
-                            })))
+    if (!object.literal && !object.declaration &&
+        (!object.symbol || object.symbol->starts_with("$constant") ||
+         std::ranges::none_of(unit.globals,
+                              [&](const auto& var) { return var.name.text == *object.symbol; })))
         fail(at, "non-null pointer cannot escape constant evaluation");
     auto range = [](const Cursor& cursor) -> ConstantRange {
         return {cursor.owner.type, cursor.owner.frozenOffset, cursor.index, cursor.elements};
     };
     ConstantPointer result{slot, object.symbol, object.literal, range(value)};
+    result.declaration = object.declaration;
     if (object.complete) result.complete = range(cursor(object.complete, at));
     return result;
 }
 
 Index Evaluator::thaw(const ConstantPointer& address, const Token& at) {
-    auto root = address.literal ? string(address.literal) : immutable(*address.name);
+    auto root = address.literal       ? string(address.literal)
+                : address.declaration ? namedStorage(*address.declaration)
+                                      : immutable(*address.name);
     auto range = [&](const ConstantRange& r) -> Cursor {
         return {part(root, r.type, r.offset, at), r.index, r.elements};
     };
@@ -493,8 +499,9 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     Place result{type};
     if (base.first != none)
         result.first = base.first + offset;
-    else if (!base.frozen.empty()) {
-        result.frozen = base.frozen.subspan(offset, width);
+    else if (!base.frozen.empty() || base.declaration) {
+        if (!base.frozen.empty()) result.frozen = base.frozen.subspan(offset, width);
+        result.declaration = base.declaration;
         result.symbol = base.symbol;
         result.literal = base.literal;
         result.image = base.image;
@@ -524,7 +531,7 @@ Place Evaluator::baseView(Place object, Ty type, Signed adjustment, const Token&
         object.type = type;
         return object;
     }
-    if (object.first == none && object.frozen.empty()) {
+    if (object.first == none && object.frozen.empty() && !object.declaration) {
         Place view{type};
         view.category = object.category;
         return view; // type probe
@@ -563,7 +570,7 @@ Place Evaluator::element(Place base, Word index, const Token& at, bool addressab
 }
 
 Index Evaluator::remember(Cursor value, const Token& at) {
-    if (value.owner.lifetime == none && value.owner.frozen.empty())
+    if (value.owner.lifetime == none && value.owner.frozen.empty() && !value.owner.declaration)
         fail(at, "address of non-constant object in constant expression");
     charge(at);
     if (value.owner.lifetime != none) {
@@ -691,7 +698,8 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
     auto& x = cursor(a, at);
     auto& y = cursor(b, at);
     bool same = x.elements == y.elements && x.owner.first == y.owner.first &&
-                x.owner.frozen.data() == y.owner.frozen.data() && x.count() == y.count();
+                x.owner.frozen.data() == y.owner.frozen.data() && x.count() == y.count() &&
+                x.owner.symbol == y.owner.symbol && x.owner.frozenOffset == y.owner.frozenOffset;
     if (!same) {
         if (equality && x.index < x.count() && y.index < y.count()) return {t.boolean, op == "!="};
         fail(at, "constant pointer operation requires positions in the same array");
@@ -899,6 +907,34 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
     return result;
 }
 
+Place Evaluator::namedStorage(const Variable& var) {
+    auto type = bound(var);
+    // A reference denotes its referent, never the hidden pointer cell.
+    if (type->reference()) return {type->sub};
+    Place place{type};
+    place.constObject = readOnly(type);
+    place.symbol = &var.name.text;
+    place.declaration = &var;
+    return place;
+}
+
+Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, bool execute) {
+    if (auto it = unit.staticMembers.find(name);
+        it != unit.staticMembers.end() &&
+        !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
+        mismatch(at, "inaccessible static data member");
+    if (unit.constants.contains(name) || unit.constantObjects.contains(name)) return immutable(name);
+    for (const auto& var : unit.globals) {
+        if (var.name.text != name) continue;
+        if (!execute) {
+            auto type = bound(var);
+            return {type->reference() ? type->sub : type};
+        }
+        return namedStorage(var);
+    }
+    return {};
+}
+
 Place Evaluator::address(E e, Frame& frame, bool execute) {
     const auto& at = e->token;
     Step step(*this, at);
@@ -967,26 +1003,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
                 fail(at, "non-constant local variable '" + name + "' in constant expression");
             return {local->type, none, {&*local->integer, 1}};
         }
-        if (auto it = unit.staticMembers.find(name);
-            it != unit.staticMembers.end() &&
-            !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
-            mismatch(at, "inaccessible static data member");
-        if (unit.constants.contains(name) || unit.constantObjects.contains(name)) return immutable(name);
-        for (const auto& global : unit.globals) {
-            if (global.name.text != name) continue;
-            auto type = bound(global);
-            if (execute && type->readOnly && type->integral() && global.init) {
-                // Repeated reads denote the same object, including when
-                // a local pointer keeps its address across statements.
-                auto it = integralGlobals.find(name);
-                if (it == integralGlobals.end()) {
-                    auto value = cast(at, run(global.init, nullptr, nullptr, type), type);
-                    it = integralGlobals.emplace(name, value).first;
-                }
-                return {type, none, {&it->second.bits, 1}};
-            }
-            return {type};
-        }
+        if (auto place = global(name, frame, at, execute); place.type) return place;
     }
     if (substituting && e->form == Form::name && !at.text.contains("::"))
         fail(at, "undeclared identifier '" + at.text + "'");
@@ -998,6 +1015,16 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) {
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
     if (!src.frozen.empty()) return {t.plain(src.type), frozenCell(src, 0, at).bits};
+    // Taking the address never reads an initializer. Even a dynamically
+    // initialized const integral object has a constant address.
+    if (auto* var = src.declaration; var && var->type->readOnly && var->type->integral() && var->init) {
+        auto it = integralGlobals.find(var->name.text);
+        if (it == integralGlobals.end()) {
+            auto value = cast(at, run(var->init, nullptr, nullptr, var->type), var->type);
+            it = integralGlobals.emplace(var->name.text, value).first;
+        }
+        return {t.plain(src.type), it->second.bits};
+    }
     if (src.first == none) fail(at, "read of non-constant global in constant expression");
     const auto& cell = cells[src.first];
     if (!cell.initialized) fail(at, "read of uninitialized variable in constant expression");
@@ -1701,6 +1728,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     if (pattern == t.exact && param.init) pattern = expressionType(param.init, arg);
     auto init = &frame == &caller ? param.init : arg.listSource;
     arg = converted(arg, caller, param.name, true, pattern);
+    if (!pattern->reference() && !arg.value.type && arg.place.declaration && !arg.place.type->object())
+        arg.value = read(arg.place, param.name, true);
     if (init && arg.value.type)
         checkListConversion(unit, init, arg.value.type, pattern, arg.value.bits, caller.context(),
                             caller.active);
@@ -1744,8 +1773,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     }
     if (!type->numeric() && !type->pointer() && !type->memberPointer() && type->tag != Tag::Enum)
         fail(param.name, "unsupported constexpr parameter type");
-    if (!arg.value.type) fail(param.name, "expected an initialized constant scalar argument");
-    auto x = cast(param.name, arg.value, type, &caller);
+    if (!arg.type()) fail(param.name, "expected an initialized constant scalar argument");
+    auto x = cast(param.name, scalar(arg, param.name, true), type, &caller);
     if (&frame != &caller && frame.canReturnAddress() && x.type->dataPointer() && x.bits)
         frame.borrowed.push_back(cursor(x, param.name).owner);
     auto slot = storage(type, param.name);
@@ -2575,7 +2604,7 @@ Argument Evaluator::returnedReference(const Frame& frame, Ty result, const Token
         fail(name, "invalid constexpr reference return");
     source.type = type;
     source.category = rvalue ? Category::xvalue : Category::lvalue;
-    if (!source.frozen.empty()) return capture(source, name, true);
+    if (!source.frozen.empty() || source.declaration) return capture(source, name, true);
     // A reference element can point outside its enclosing object. Preserve
     // that provenance through nested get<I> calls, while rejecting both
     // local storage and by-value arguments owned by the current function.

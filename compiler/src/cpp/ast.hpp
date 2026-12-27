@@ -450,7 +450,7 @@ struct Pattern {
     Access access = Access::public_;
 };
 
-// A constant data address is relative to immutable storage in this unit.
+// A constant address identifies static storage even if its value can change.
 // It retains its arithmetic range across evaluations. Only the back end
 // turns it into a VM cell address.
 struct ConstantRange {
@@ -461,10 +461,11 @@ struct ConstantRange {
 };
 struct ConstantPointer {
     Index slot{};
-    const std::string* name{}; // stable key in Unit::constants or constantObjects
+    const std::string* name{}; // stable key or declaration name in this unit
     E literal{};
     ConstantRange range{};
-    ConstantRange complete{}; // before conversion to a base subobject
+    ConstantRange complete{};      // before conversion to a base subobject
+    const Variable* declaration{}; // storage without a constexpr image
 };
 
 struct ConstantObject {

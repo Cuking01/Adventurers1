@@ -346,6 +346,27 @@ void constantPointers() {
     }
 }
 
+void mutablePointers() {
+    auto bank = object("int cells[3]={11,20,31};", {"cells"});
+    auto client = object(R"(
+        extern int cells[3];
+        struct View { int* middle; int* end; };
+        constexpr View span{cells + 1, cells + 3};
+        static_assert(span.end - span.middle == 2);
+        int decide() { return ++*span.middle + span.end[-1]; }
+    )",
+                         {"decide"});
+    CHECK(client.initializer == ir::none);
+    CHECK(client.globalCells.size() == 1 && client.pastEndCells.size() == 1);
+    const std::array plan{LinkInstance{"client", &client, {{"cells", {"bank", "cells"}}}},
+                          LinkInstance{"bank", &bank}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"client", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 52);
+        CHECK(vm.run({}) && vm.result() == 53);
+    }
+}
+
 void memberPointers() {
     auto provider = object(contract + R"(
         int Bid::*key = &Bid::score;
@@ -589,6 +610,7 @@ int main() {
     staticBindings();
     initializationPhases();
     constantPointers();
+    mutablePointers();
     memberPointers();
     methodPointers();
     adjustedMethods();
