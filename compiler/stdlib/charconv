@@ -1,0 +1,111 @@
+#pragma once
+#include <cstdint>
+#include <system_error>
+#include <type_traits>
+
+namespace std {
+struct from_chars_result {
+    const char* ptr;
+    errc ec;
+    constexpr bool operator==(const from_chars_result& other) const {
+        return ptr == other.ptr && ec == other.ec;
+    }
+    constexpr bool operator!=(const from_chars_result& other) const { return !(*this == other); }
+};
+
+struct to_chars_result {
+    char* ptr;
+    errc ec;
+    constexpr bool operator==(const to_chars_result& other) const {
+        return ptr == other.ptr && ec == other.ec;
+    }
+    constexpr bool operator!=(const to_chars_result& other) const { return !(*this == other); }
+};
+
+constexpr unsigned __adv_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return 36;
+}
+
+template<class T>
+constexpr uint64_t __adv_magnitude_limit([[maybe_unused]] bool negative) {
+    uint64_t limit = static_cast<uint64_t>(-1);
+#ifndef __ADVCC__
+    // Native header checks also exercise ordinary 32-bit int arguments.
+    static_assert(sizeof(T) <= sizeof(uint64_t));
+    limit >>= (sizeof(uint64_t) - sizeof(T)) * 8;
+#endif
+    if constexpr (is_signed_v<T>) return (limit >> 1) + negative;
+    else return limit;
+}
+
+template<class T>
+constexpr from_chars_result from_chars(const char* first, const char* last, T& value, int base = 10) {
+    static_assert(is_integral_v<T> && !is_same_v<T, bool> && !is_same_v<T, char> && !is_const_v<T>,
+                  "from_chars requires a writable signed or unsigned integer");
+    if (first == last || base < 2 || base > 36) return {first, errc::invalid_argument};
+    bool negative = is_signed_v<T> && *first == '-';
+    const char* digits = negative ? first + 1 : first;
+    const char* p = digits;
+    uint64_t radix = static_cast<uint64_t>(base);
+    uint64_t limit = std::__adv_magnitude_limit<T>(negative);
+    uint64_t cutoff = limit / radix;
+    uint64_t remainder = limit % radix;
+    uint64_t magnitude = 0;
+    while (p != last) {
+        unsigned digit = std::__adv_digit(*p);
+        if (digit >= radix) break;
+        ++p;
+        // Do not overflow even transiently. Consume the rest of the matching
+        // token so callers can resume at the first non-digit after an error.
+        if (magnitude > cutoff || (magnitude == cutoff && digit > remainder)) {
+            while (p != last && std::__adv_digit(*p) < radix) ++p;
+            return {p, errc::result_out_of_range};
+        }
+        magnitude = magnitude * radix + digit;
+    }
+    if (p == digits) return {first, errc::invalid_argument};
+    // Even the magnitude of the most negative integer fits after subtracting 1.
+    if (negative && magnitude != 0) value = -static_cast<T>(magnitude - 1) - 1;
+    else value = static_cast<T>(magnitude);
+    return {p, errc{}};
+}
+
+template<class T>
+constexpr to_chars_result to_chars(char* first, char* last, T value, int base = 10) {
+    static_assert(is_integral_v<T> && !is_same_v<T, bool> && !is_same_v<T, char>,
+                  "to_chars requires a signed or unsigned integer");
+    if (base < 2 || base > 36) return {first, errc::invalid_argument};
+    uint64_t magnitude = static_cast<uint64_t>(value);
+    if constexpr (is_signed_v<T>) {
+        if (value < 0) {
+            if (first == last) return {last, errc::value_too_large};
+            *first = '-';
+            ++first;
+            magnitude = static_cast<uint64_t>(0) - magnitude;
+        }
+    }
+    uint64_t radix = static_cast<uint64_t>(base);
+    char* out = first;
+    do {
+        if (out == last) return {last, errc::value_too_large};
+        unsigned digit = static_cast<unsigned>(magnitude % radix);
+        *out = static_cast<char>(digit < 10 ? '0' + digit : 'a' + (digit - 10));
+        ++out;
+        magnitude /= radix;
+    } while (magnitude != 0);
+    // Reverse only the digits already written, leaving the sign in place.
+    char* right = out;
+    while (first != right) {
+        --right;
+        if (first == right) break;
+        char saved = *first;
+        *first = *right;
+        *right = saved;
+        ++first;
+    }
+    return {out, errc{}};
+}
+}

@@ -102,13 +102,16 @@ public:
     constexpr size_type find(string_view target, size_type pos = 0) const {
         if (pos > length_ || target.length_ > length_ - pos) return npos;
         if (!target.length_) return pos;
+        if (target.length_ == 1) return this->find(target.text_[0], pos);
         for (size_t i = pos; i <= length_ - target.length_; ++i)
-            if (matches(i, target)) return i;
+            if (text_[i] == target.text_[0] && matches(i, target, 1)) return i;
         return npos;
     }
     constexpr size_type find(const char* str, size_type pos, size_type n) const {
         return this->find(string_view(str, n), pos);
     }
+    constexpr bool contains(char c) const { return this->find(c) != npos; }
+    constexpr bool contains(string_view target) const { return this->find(target) != npos; }
 
     constexpr size_type rfind(char c, size_type pos = npos) const {
         if (!length_) return npos;
@@ -121,9 +124,11 @@ public:
     }
     constexpr size_type rfind(string_view target, size_type pos = npos) const {
         if (target.length_ > length_) return npos;
+        if (target.length_ == 1) return this->rfind(target.text_[0], pos);
         size_t i = pos < length_ - target.length_ ? pos : length_ - target.length_;
+        if (!target.length_) return i;
         for (;;) {
-            if (matches(i, target)) return i;
+            if (text_[i] == target.text_[0] && matches(i, target, 1)) return i;
             if (!i) return npos;
             --i;
         }
@@ -147,10 +152,18 @@ public:
     constexpr size_type find_first_of(char c, size_type pos = 0) const { return this->find(c, pos); }
     constexpr size_type find_last_of(char c, size_type pos = npos) const { return this->rfind(c, pos); }
     constexpr size_type find_first_not_of(char c, size_type pos = 0) const {
-        return find_first_not_of(string_view(&c, 1), pos);
+        for (size_t i = pos; i < length_; ++i)
+            if (text_[i] != c) return i;
+        return npos;
     }
     constexpr size_type find_last_not_of(char c, size_type pos = npos) const {
-        return find_last_not_of(string_view(&c, 1), pos);
+        if (!length_) return npos;
+        size_t i = pos < length_ ? pos : length_ - 1;
+        for (;;) {
+            if (text_[i] != c) return i;
+            if (!i) return npos;
+            --i;
+        }
     }
     constexpr size_type find_first_of(const char* str, size_type pos, size_type n) const {
         return find_first_of(string_view(str, n), pos);
@@ -168,9 +181,9 @@ public:
 private:
     constexpr const char* shifted(size_type n) const { return n ? text_ + n : text_; }
 
-    // The caller has already checked that the whole target fits.
-    constexpr bool matches(size_type pos, const string_view& target) const {
-        for (size_t i = 0; i < target.length_; ++i)
+    // The caller checked that the target fits and may have matched its first character.
+    constexpr bool matches(size_type pos, const string_view& target, size_type start = 0) const {
+        for (size_t i = start; i < target.length_; ++i)
             if (text_[pos + i] != target.text_[i]) return false;
         return true;
     }
@@ -178,6 +191,13 @@ private:
     constexpr size_type scan(const string_view& set, size_type pos, bool reverse, bool invert) const {
         if (!length_) return npos;
         if (reverse && pos >= length_) pos = length_ - 1;
+        if (pos >= length_) return npos;
+        if (!set.length_) return invert ? pos : npos;
+        if (set.length_ == 1) {
+            char c = set.text_[0];
+            if (reverse) return invert ? find_last_not_of(c, pos) : this->rfind(c, pos);
+            return invert ? find_first_not_of(c, pos) : this->find(c, pos);
+        }
         while (pos < length_) {
             if ((set.find(text_[pos]) != npos) != invert) return pos;
             if (reverse) {

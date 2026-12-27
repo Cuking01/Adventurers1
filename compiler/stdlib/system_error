@@ -1,0 +1,10 @@
+#pragma once
+
+namespace std {
+// Only the portable error names used by <charconv>. errc{} denotes success.
+enum class errc {
+    invalid_argument = 1,
+    result_out_of_range = 2,
+    value_too_large = 3
+};
+}
