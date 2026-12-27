@@ -1,5 +1,7 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "closed.hpp"
+#include "opcodes.hpp"
 
 #include <algorithm>
 #include <compare>
@@ -178,6 +180,163 @@ bool simplifyMemory(Function& f) {
             out.reserve(cells.size());
             for (const auto& [address, cell] : cells)
                 out.emplace_back(address, cell.value);
+        }
+    }
+    return changed;
+}
+
+namespace {
+// Symbolic cells include writable function pointers as well as dispatch
+// tables. A table entry is followed by an integer receiver adjustment.
+// Adjacency is only a profitability filter: each cell needs its own proof.
+struct Dispatch {
+    enum class CellKind : std::uint8_t { other, function, adjustment };
+    const Module& m;
+    std::vector<CellKind> cells; // one-based, as in Kind::global
+
+    explicit Dispatch(const Module& module) : m(module), cells(m.globals.size() + 1) {}
+
+    bool analyze(std::span<const Index> symbols) {
+        for (std::size_t i : symbols) {
+            if (i >= m.globals.size()) return false;
+            cells[i + 1] = CellKind::function;
+            if (i + 2 < cells.size() && cells[i + 2] == CellKind::other) cells[i + 2] = CellKind::adjustment;
+        }
+        // Inspect all potential callees, including indirect targets and
+        // initialization. Frame-relative writes are private to their
+        // invocation. Any unresolved destination invalidates the proof.
+        for (const auto& f : m.functions) {
+            Addresses addresses(f);
+            for (Id b : CFG(f).order) {
+                for (Id id : f.blocks[b].code) {
+                    const auto& n = f.nodes[id];
+                    if (n.kind == Kind::system && !m.systems[n.data].stable) return false;
+                    if (n.kind == Kind::store) {
+                        auto a = addresses.locate(f, n.inputs[0]);
+                        if (a.space == Space::indirect) return false;
+                        if (a.space == Space::global) cells[a.index] = CellKind::other;
+                    }
+                    addresses.note(f, id);
+                }
+            }
+        }
+        return true;
+    }
+
+    // Packed member pointers retain their high half on relocation. Only
+    // materialize the two projections, never an unrelocatable numeric ID.
+    bool unpack(const Function& f, Node& n) const {
+        if (n.op != Op::AND && n.op != Op::SAR && n.op != Op::SHR) return false;
+        const auto& value = f.nodes[n.inputs[0]];
+        const auto& arg = f.nodes[n.inputs[1]];
+        if (value.kind != Kind::load || value.type != Type::pointer || arg.kind != Kind::constant)
+            return false;
+        const auto& ptr = f.nodes[value.inputs[0]];
+        if (ptr.kind != Kind::global || cells[ptr.data] != CellKind::function) return false;
+        Word bits = m.globals[ptr.data - 1];
+        Index index = functionNumber(bits);
+        if (!index || index > m.functions.size()) return false;
+        if (n.op == Op::AND) {
+            if (arg.data != none || n.type != Type::pointer) return false;
+            n = {Kind::function, n.type, index - 1};
+        } else {
+            if (arg.data != 32) return false;
+            n = {Kind::constant, n.type, *adventure::vm::evaluate(n.op, bits, arg.data)};
+        }
+        return true;
+    }
+
+    bool load(Node& n, Word address) const {
+        Word bits = m.globals[address - 1];
+        if (cells[address] == CellKind::function && n.type == Type::pointer && bits &&
+            bits <= m.functions.size())
+            n = {Kind::function, n.type, bits - 1};
+        else if (cells[address] == CellKind::adjustment && n.type == Type::i64)
+            n = {Kind::constant, n.type, bits};
+        else
+            return false;
+        return true;
+    }
+
+    bool rewrite(Function& f) const {
+        const CFG cfg(f);
+        struct Definition {
+            Id block = none;
+            Id store = none;
+            Word table = 0;
+        };
+        std::map<Word, Definition> local;
+        Addresses addresses(f);
+        // Count writes to the actual stack offset, including aliases. A
+        // sole store of a global address can supply later iterations if
+        // it dominates the read. Check the global's contents separately.
+        for (Id b : cfg.order)
+            for (Id id : f.blocks[b].code) {
+                const auto& n = f.nodes[id];
+                addresses.note(f, id);
+                if (n.kind != Kind::store) continue;
+                auto a = addresses.locate(f, n.inputs[0]);
+                if (a.space != Space::local) continue;
+                const auto& value = f.nodes[n.inputs[1]];
+                auto [it, first] = local.try_emplace(a.index);
+                if (first && value.kind == Kind::global && cells[value.data] == CellKind::function)
+                    it->second = {b, id, value.data};
+                else
+                    it->second = {};
+            }
+
+        bool changed = false;
+        std::vector<bool> seen(f.nodes.size());
+        for (Id b : cfg.order)
+            for (Id id : f.blocks[b].code) {
+                auto& n = f.nodes[id];
+                seen[id] = true;
+                if (n.kind == Kind::compute) {
+                    if (n.op == Op::ADD && n.type == Type::pointer) {
+                        const auto& base = f.nodes[n.inputs[0]];
+                        const auto& delta = f.nodes[n.inputs[1]];
+                        if (base.kind == Kind::global && delta.kind == Kind::constant &&
+                            delta.data <= m.globals.size() - base.data) {
+                            n = {Kind::global, n.type, base.data + delta.data};
+                            changed = true;
+                        }
+                    } else
+                        changed |= unpack(f, n);
+                } else if (n.kind == Kind::load) {
+                    auto a = addresses.locate(f, n.inputs[0]);
+                    if (a.space == Space::global)
+                        changed |= load(n, a.index);
+                    else if (a.space == Space::local && n.type == Type::pointer) {
+                        auto it = local.find(a.index);
+                        if (it == local.end()) continue;
+                        const auto& source = it->second;
+                        if (source.store == none || !seen[source.store] || !cfg.dominates(source.block, b))
+                            continue;
+                        n = {Kind::global, n.type, source.table};
+                        changed = true;
+                    }
+                }
+            }
+        return changed;
+    }
+};
+} // namespace
+
+bool detail::foldDispatch(Module& m, std::span<const Index> symbols, std::vector<PassReport>& reports) {
+    if (symbols.empty()) return false;
+    Dispatch pass(m);
+    if (!pass.analyze(symbols)) return false;
+    bool changed = false;
+    for (auto& f : m.functions) {
+        if (std::ranges::find(f.nodes, Kind::callIndirect, &Node::kind) == f.nodes.end()) continue;
+        // A derived constructor often overwrites its base's table pointer
+        // before the first call. Let ordinary forwarding remove that store.
+        auto before = size(f);
+        if (simplifyMemory(f)) reports.push_back({f.name, "memory", before, size(f)});
+        if (pass.rewrite(f)) {
+            const auto count = size(f);
+            reports.push_back({f.name, "dispatch", count, count});
+            changed = true;
         }
     }
     return changed;

@@ -7,7 +7,7 @@
 
 namespace advcc::ir {
 
-std::vector<PassReport> optimize(Module& m, unsigned level) {
+static std::vector<PassReport> optimizePipeline(Module& m, unsigned level, std::span<const Index> cells) {
     if (level > 2) throw std::invalid_argument("expected optimization level 0, 1 or 2");
     verify(m);
     std::vector<PassReport> reports;
@@ -39,7 +39,7 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         };
         aggregates();
         const auto count = reports.size();
-        optimizeCalls(m, reports);
+        detail::optimizeCalls(m, reports, cells);
         verify(m);
         if (reports.size() != count) {
             cleanup();
@@ -63,5 +63,12 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         local("licm", hoistInvariants);
     }
     return reports;
+}
+std::vector<PassReport> optimize(Module& m, unsigned level) {
+    return optimizePipeline(m, level, {});
+}
+void detail::optimizeProgram(Compilation& result, unsigned level) {
+    result.passes = optimizePipeline(result.module, level, result.functionCells);
+    if (level > 1) finishProgram(result);
 }
 } // namespace advcc::ir

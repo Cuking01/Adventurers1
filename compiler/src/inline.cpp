@@ -75,6 +75,12 @@ bool hasCallbacks(const Function& f) {
            std::ranges::find(f.nodes, Kind::function, &Node::kind) != f.nodes.end();
 }
 
+bool mayDispatch(const Module& m) {
+    return std::ranges::any_of(m.functions, [](const Function& f) {
+        return std::ranges::find(f.nodes, Kind::callIndirect, &Node::kind) != f.nodes.end();
+    });
+}
+
 bool resolve(Module& m, std::vector<PassReport>& reports, Sites* sites = nullptr) {
     bool resolved = false;
     for (Id i = 0; i < m.functions.size(); ++i) {
@@ -235,6 +241,8 @@ struct Body {
     std::size_t instructions = 0;
     std::size_t work = 0;
     std::size_t returns = 0;
+    bool retained = false;
+    std::size_t immediates = 0;
 };
 
 // Kosaraju with explicit stacks. Finishing order is also a bottom-up order
@@ -353,8 +361,12 @@ void summarize(const Function& f, Body& body) {
         if (block.end.kind == End::ret) ++body.returns;
         body.work += block.parameters.size() + 1;
         body.work += block.end.yes.arguments.size() + block.end.no.arguments.size();
-        for (Id id : block.code)
+        for (Id id : block.code) {
             body.work += 1 + f.nodes[id].inputs.size();
+            const auto& n = f.nodes[id];
+            if (n.kind == Kind::constant || n.kind == Kind::function || n.kind == Kind::global)
+                ++body.immediates;
+        }
     }
     // Avoid expanding an infinite loop or an unconditional trap into a site
     // with no reachable continuation. Count large calls/phis even if cheap by
@@ -367,7 +379,8 @@ struct Budget {
     std::size_t work;
     Index locals = 64;
 
-    bool select(const Node& site, const Function& callee, const Body& body, Budget& module, bool leafOnly) {
+    bool select(const Node& site, const Function& callee, const Body& body, Budget& module, bool leafOnly,
+                bool indirect) {
         if (!body.eligible || body.work > work || body.work > module.work || callee.locals > locals)
             return false;
         // A call saves argument moves, CALL/RET and (usually) a result move.
@@ -375,6 +388,17 @@ struct Budget {
         // function later can recover almost the full cost.
         const auto overhead = site.inputs.size() + 2 + (callee.result != Type::unit);
         const auto extra = body.instructions > overhead ? body.instructions - overhead : 0;
+        // A function table keeps the original body even for a single
+        // call. Limit newly exposed sites to the call cost, excluding
+        // immediates. Allow one receiver adjustment, or three operations
+        // for a forwarding wrapper that also unpacks a member pointer.
+        if (body.retained && indirect) {
+            auto allowance = body.immediates;
+            if (!site.inputs.empty() &&
+                callee.nodes[callee.blocks[0].parameters.front()].type == Type::pointer)
+                allowance += body.callSites == 1 ? 3 : 1;
+            if (extra > allowance) return false;
+        }
         if ((body.references != 1 && extra > (leafOnly ? 0u : 8u)) || extra > growth || extra > module.growth)
             return false;
         // A simple callback may read a reference to the caller's current
@@ -471,6 +495,8 @@ struct Clone {
 // rounds to the original per-function and whole-module expansion budgets.
 struct Inliner {
     Budget module{};
+    std::span<const Index> retained{};
+    Sites resolved{};
     std::vector<Budget> budgets;
     void run(Module& m, std::vector<PassReport>& reports, const Sites* sites = nullptr,
              const Compilation* closed = nullptr);
@@ -480,6 +506,10 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
                   const Compilation* closed) {
     std::vector<Body> bodies(m.functions.size());
     auto order = bottomUp(m, bodies);
+    for (auto i : retained) {
+        auto j = functionNumber(m.globals.at(i));
+        if (j && j <= m.functions.size()) bodies[j - 1].retained = true;
+    }
     if (!sites) {
         std::size_t total = 0;
         for (const Body& body : bodies)
@@ -528,10 +558,12 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
                 const auto& n = f.nodes[id];
                 if (n.kind == Kind::call && (!sites || (*sites)[i][id])) {
                     const Id target = Id(n.data);
+                    bool indirect =
+                        sites || (!resolved.empty() && id < resolved[i].size() && resolved[i][id]);
                     const auto& callee = m.functions[target];
                     const auto& body = bodies[target];
                     if ((wrapper || body.instructions <= smallBody) && callee.locals <= none - f.locals &&
-                        budget.select(n, callee, body, module, closed != nullptr)) {
+                        budget.select(n, callee, body, module, closed != nullptr, indirect)) {
                         current = clone.expand(f, current, id, callee, body);
                         changed = true;
                         continue;
@@ -583,18 +615,26 @@ void inlineCalls(Module& m, std::vector<PassReport>& reports) {
 }
 
 void optimizeCalls(Module& m, std::vector<PassReport>& reports) {
+    detail::optimizeCalls(m, reports, {});
+}
+
+void detail::optimizeCalls(Module& m, std::vector<PassReport>& reports, std::span<const Index> cells) {
+    if (!cells.empty() && mayDispatch(m) && foldDispatch(m, cells, reports)) simplify(m, reports);
     // Remove orphaned function addresses before computing reference counts.
-    if (resolve(m, reports)) simplify(m, reports);
-    tailCalls(m, reports);
     Inliner pass;
+    pass.retained = cells;
+    if (resolve(m, reports, cells.empty() ? nullptr : &pass.resolved)) simplify(m, reports);
+    tailCalls(m, reports);
     const auto start = reports.size();
     pass.run(m, reports);
-    if (reports.size() == start || std::ranges::none_of(m.functions, hasCallbacks)) return;
+    if (reports.size() == start) return;
+    if (cells.empty() ? std::ranges::none_of(m.functions, hasCallbacks) : !mayDispatch(m)) return;
 
     // Inlining apply(callback, ...) can expose a callback in the caller.
     // A constant argument may also select just one branch of a dispatcher.
     // Retry only newly-direct sites, without iterative unrolling.
     simplify(m, reports);
+    if (foldDispatch(m, cells, reports)) simplify(m, reports);
     Sites sites;
     if (resolve(m, reports, &sites)) {
         simplify(m, reports);

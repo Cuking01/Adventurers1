@@ -340,8 +340,7 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
     if (symbol.kind != SymbolKind::function) invalid("entry must be an exported function");
     m.entry = layouts[root].functions[symbol.index];
     result.initializer = initialize(layouts, m);
-    result.passes = optimize(m, optimization);
-    if (optimization > 1) ir::detail::finishProgram(result);
+    ir::detail::optimizeProgram(result, optimization);
     return result;
 }
 

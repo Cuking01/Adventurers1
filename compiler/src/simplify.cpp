@@ -298,6 +298,12 @@ Id algebra(const Module& m, Function& f, Id id) {
     }
     if (!constant(y)) return id;
     const Word rhs = f.nodes[y].data;
+    // A symbolic code address is one-based and fits in the low 32 bits.
+    // Preserve the symbol until link-time renumbering is complete.
+    if (f.nodes[x].kind == Kind::function) {
+        if (n.op == AND && rhs == none) return use(x);
+        if ((n.op == SHR || n.op == SAR) && (rhs & 63) >= 32) return literal(0);
+    }
     // A fixed field address can use a direct global operand. Preserve
     // the load itself and never infer a value from initial memory.
     if (n.op == ADD && n.type == Type::pointer && f.nodes[x].kind == Kind::global &&

@@ -8,6 +8,12 @@ namespace advcc::ir::detail {
 // Public IR optimization preserves every standalone function's signature.
 void finishProgram(Compilation& result);
 
+// Only a completed object graph has a definitive function-cell list.
+// Public IR optimization passes an empty span and infers no global values.
+void optimizeProgram(Compilation& result, unsigned level);
+bool foldDispatch(Module& m, std::span<const Index> cells, std::vector<PassReport>& reports);
+void optimizeCalls(Module& m, std::vector<PassReport>& reports, std::span<const Index> cells);
+
 // Clean up specialized arguments and inline newly resolved leaf callbacks.
 void optimizeSpecializedCalls(Compilation& result, bool callbacks);
 

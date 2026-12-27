@@ -130,8 +130,7 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
     setup.finishInitializer();
     if (object) return finishObject(*object, exports);
     result.functionCells = std::move(functionCells);
-    result.passes = ir::optimize(m, options.optimization);
-    if (options.optimization > 1) ir::detail::finishProgram(result);
+    ir::detail::optimizeProgram(result, options.optimization);
 }
 } // namespace advcc::cpp
 
