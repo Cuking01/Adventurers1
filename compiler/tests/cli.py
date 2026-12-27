@@ -163,8 +163,15 @@ int decide(int n) {
         run("--check", f"-DREJECT_CASE={case}", lifetime, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
+    bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        run(opt, "--entry", "inspect", "-o", file, bits)
+        for mode in range(6):
+            pos = (1 << 64) - 1 if mode == 4 else 65
+            run("--run", "--arg", mode, "--arg", pos, file, fails=True, contains="(trap) code 5")
+        run("--run", "--arg", 6, "--arg", 0, file, fails=True, contains="(trap) code 5")
+        run("--run", "--arg", 7, "--arg", 64, file, fails=True, contains="(trap) code 6")
         for branch in (0, 1):
             run(opt, "--run", "--arg", branch, failed, fails=True, contains="(trap) code 4")
         run(opt, "--run", empty, fails=True, contains="(trap) code 3")
