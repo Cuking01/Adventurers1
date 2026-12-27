@@ -655,6 +655,94 @@ void constantLambdas() {
            "unsupported constexpr capture type");
 }
 
+void constantBindings() {
+    reject(R"cpp(
+        struct Cycle {
+            constexpr Cycle() : Cycle(1) {}
+            constexpr Cycle(int) : Cycle() {}
+        };
+        constexpr Cycle value{};
+        int main() {}
+    )cpp",
+           "recursive constexpr constructor delegation");
+    reject(R"cpp(
+        constexpr int run() { int a[]{1, 2}; auto [x] = a; return x; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "array binding count mismatch");
+    reject(R"cpp(
+        constexpr int run() { int a[]{1, 2}; auto [x, x] = a; return x; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "duplicate structured binding name");
+    reject(R"cpp(
+        constexpr int run() { const int a[]{1, 2}; auto [x, y] = a; return ++x; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "modification of const variable");
+    reject(R"cpp(
+        struct S { int x; };
+        constexpr int run() { auto& [value] = S{2}; return value; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "cannot bind non-const reference to temporary");
+    reject(R"cpp(
+        struct S { int x; };
+        constexpr int& extract(S& item) { auto [value] = item; return value; }
+        constexpr int run() { S item{4}; return extract(item); }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "dangling constexpr reference return");
+    reject(R"cpp(
+        struct S { int x; };
+        constexpr int run() {
+            S items[1] = {{2}};
+            int* saved = nullptr;
+            for (auto [value] : items) saved = &value;
+            return *saved;
+        }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct A { int x; };
+        struct B { int y; };
+        struct Both : A, B {};
+        constexpr int run() { Both pair{}; auto [x, y] = pair; return x + y; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "members must come from one subobject");
+    reject(R"cpp(
+        class Entry {
+            int hidden;
+        public:
+            constexpr Entry(int value) : hidden(value) {}
+        };
+        constexpr int run() { Entry item(3); auto& [x] = item; return x; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "inaccessible data member");
+    reject(R"cpp(
+        struct Entry {
+            int x;
+            constexpr Entry(int n) : x(n) {}
+            constexpr Entry(const Entry& source) : x(source.x + 1) {}
+        };
+        constexpr int run() { Entry item(3); auto [x] = item; return x; }
+        constexpr int result = run();
+        int main() {}
+    )cpp",
+           "unsupported constexpr copy operation");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -720,6 +808,7 @@ int main() {
     constantPointers();
     constantMove();
     constantLambdas();
+    constantBindings();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

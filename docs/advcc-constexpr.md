@@ -27,11 +27,37 @@ int main() { return total(1); }
 - 标量运算沿用 VM 的整数、浮点数和转换规则。支持分支、短路、循环、switch、break、continue、递归、重载、默认参数，以及函数模板的推导和显式实参。
 - 局部内建数组可读写，可用引用传给函数。下标只求值一次。范围 for 可按值读取标量和记录，也可用引用访问元素。多维数组逐层写花括号，可以省略最外层长度。
 - constexpr 数组和类对象可以作全局查表数据。全局对象在编译时生成单元序列，按运行期的实际使用需求写入程序初始映像。字符串末尾有一个零单元。sizeof 按 VM 单元计数，类型查询本身不会执行操作数。字符约定见 docs/advcc-literals.md。
-- 支持简单聚合、显式类型的构造表达式、constexpr 构造函数、成员默认值和返回标量、记录或 void 的 constexpr 成员函数。成员按声明顺序初始化。类模板实例和成员模板也可以使用这些能力。
+- 支持简单聚合、显式类型的构造表达式、constexpr 构造函数、成员默认值和返回标量、记录或 void 的 constexpr 成员函数。成员按声明顺序初始化。构造函数可以先委托给同类的另一个构造函数，再执行自身的函数体。委托循环会触发诊断。类模板实例和成员模板也可以使用这些能力。
 - 普通局部变量只在这次求值中生效。编译器会拒绝未初始化的读取、越界访问、修改常量或外部对象、读取可变全局数据，以及在常量求值时调用普通函数。未执行的短路分支不会读取数据或产生副作用。
 - 函数可按值接收和返回记录，也能以引用参数读取或修改本次求值创建的对象。支持同类型局部拷贝、记录赋值语句、嵌套调用、递归、条件选择、直接读取返回值的字段，以及在成员函数中复制 `*this`。
 - `constexpr auto` 可以从记录、函数调用和标量推导类型。类内的 `static constexpr auto` 同样支持。普通函数内的 `auto` 按值创建独立对象，`auto&` 引用现有对象。
 - 常量记录或表格按只读数据保存。值参数可以拿到可修改的副本，引用参数仍遵守原对象的 const 限定。
+
+## 结构化绑定与范围循环
+
+常量求值和运行期都支持用结构化绑定访问内建数组、普通记录、std::array、std::pair 和 std::tuple。下面的例子按引用修改每一项，再按值读取结果。
+
+~~~cpp
+#include <array>
+#include <utility>
+
+constexpr int score(int step) {
+    std::array<std::pair<int, int>, 3> turns{{{1, 2}, {3, 4}, {5, 6}}};
+    for (auto& [cost, count] : turns) count += step * cost;
+    int total = 0;
+    for (auto [cost, count] : turns) total += cost * count;
+    return total;
+}
+
+static_assert(score(2) == 114);
+int main() { return score(1); }
+~~~
+
+声明只求值一次初始化表达式。`auto [x, y]` 从已有对象创建副本，`auto& [x, y]` 直接绑定原对象。即使使用 `auto&&` 绑定临时对象，两个名字本身仍是左值。按值分解内建数组时保留元素的 const，按值分解普通记录时移除最外层 const。记录若含纯数据公有基类，所有参与绑定的字段必须在同一个可访问的子对象中。
+
+std::pair 和 std::tuple 可以有左值引用元素。比如 `auto [hp, mp] = std::tie(health, mana)` 中的 hp 仍然引用 health。引用经过复制和 std::get 转发后仍遵守原存储的生命周期。不能把含引用元素的对象写入全局常量。解构 std::tuple 时会沿脚本头的 head 和 tail 逐层取值，复制前仍须由重载选择确认具体构造函数可按成员复制。
+
+范围循环支持内建数组、元素同类型的非空花括号列表、std::array，以及提供 constexpr begin 和 end 的记录。两者可以是成员或自由函数，需要返回指针。范围表达式、begin 和 end 各求值一次。直接返回的临时范围存活到循环结束，按值创建的每次迭代副本在该轮结束时失效。循环支持提前退出和跳过当前元素。
 
 ## 转换运算符
 
@@ -90,7 +116,7 @@ static_assert(choose(initial, 4) == 0);
 int main() { return choose(initial, 1); }
 ~~~
 
-支持返回标量、记录和内建数组的左值引用，包括 `auto&` 和 `const auto&`。返回值必须引用只读常量表、调用该成员的对象、引用形参，或这些对象的子对象。引用始终指向原存储。通过 `std::array` 的下标、front 或 back 得到可写引用时，修改会写回原元素。记录中的引用字段仍不支持。
+支持返回标量、记录和内建数组的左值引用，包括 `auto&` 和 `const auto&`。返回值必须引用只读常量表、调用该成员的对象、从调用方借用的存储，或这些对象的子对象。引用始终指向原存储。通过 `std::array` 的下标、front 或 back 得到可写引用时，修改会写回原元素。用户记录中的引用字段仍不支持。
 
 函数的局部变量和按值形参不能通过返回引用离开函数，即使该形参直接使用调用前创建的临时对象存储。像 `std::min(3, 5)` 这样从临时实参获得的引用，可以在当前表达式中立即读取或传给另一个函数。把这个结果绑定到存活更久的局部引用会报错。
 
@@ -186,8 +212,8 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 ## 边界与诊断
 
-常量求值暂不支持动态分配，以及涉及数据继承、虚函数、析构、mutable 字段、指针或引用字段的用户记录。只查询表达式类型时，返回类型尚未确定的转发函数需使用单条 return 语句。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
+常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段、指针或引用字段的用户记录。含数据基类的支持限于无成员函数的公有聚合。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。编译期的引用仅在求值期间有效，不能把引用地址写入程序初始映像。记录的普通赋值只支持丢弃结果的场景。需要把其他类型转换成记录时，建议写出目标类型的构造表达式。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
 每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
-compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
+compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
