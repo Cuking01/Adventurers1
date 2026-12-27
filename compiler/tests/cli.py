@@ -161,6 +161,15 @@ int decide(int n) {
     for case in range(1, 11):
         message = "modifiable lvalue" if case in (6, 7, 8) else "deleted function"
         run("--check", f"-DREJECT_CASE={case}", lifetime, fails=True, contains=message)
+    utility = root / "bad_utility.cpp"
+    for expression, message in (
+        ("std::as_const(3)", "deleted function"),
+        ("std::cmp_equal(true, 1)", "integer comparison excludes"),
+        ("std::cmp_less(1, 2.5)", "integer comparison excludes"),
+        ("std::in_range<char>(3)", "in_range excludes"),
+    ):
+        utility.write_text(f"#include <utility>\nint main(){{return {expression};}}\n")
+        run("--check", utility, fails=True, contains=message)
     declval = Path(__file__).resolve().parent / "corpus" / "sfinae" / "declval.cpp"
     for case in range(1, 4):
         run("--check", f"-DREJECT_CASE={case}", declval, fails=True,

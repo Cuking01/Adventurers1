@@ -25,11 +25,68 @@ constexpr T&& forward(U&& value) {
     return static_cast<T&&>(value);
 }
 
+template<class T, class U = T>
+constexpr T exchange(T& object, U&& replacement) {
+    T previous = std::move(object);
+    object = std::forward<U>(replacement);
+    return previous;
+}
+
+template<class T>
+constexpr add_const_t<T>& as_const(T& value) { return value; }
+template<class T>
+void as_const(const T&&) = delete;
+
+template<class T>
+inline constexpr bool __adv_comparable_integer =
+    is_integral_v<T> && !is_same_v<remove_cv_t<T>, bool> && !is_same_v<remove_cv_t<T>, char>;
+
+// Both hosts and the VM have an unsigned type wide enough for all supported
+// nonnegative integers. Test the sign before converting into that domain.
+template<class T, class U>
+constexpr bool cmp_equal(T a, U b) {
+    static_assert(__adv_comparable_integer<T> && __adv_comparable_integer<U>,
+                  "integer comparison excludes bool, char and non-integers");
+    if constexpr (is_signed_v<T> == is_signed_v<U>) return a == b;
+    else if constexpr (is_signed_v<T>) return a >= 0 && static_cast<unsigned long long>(a) == b;
+    else return b >= 0 && a == static_cast<unsigned long long>(b);
+}
+
+template<class T, class U>
+constexpr bool cmp_less(T a, U b) {
+    static_assert(__adv_comparable_integer<T> && __adv_comparable_integer<U>,
+                  "integer comparison excludes bool, char and non-integers");
+    if constexpr (is_signed_v<T> == is_signed_v<U>) return a < b;
+    else if constexpr (is_signed_v<T>) return a < 0 || static_cast<unsigned long long>(a) < b;
+    else return b >= 0 && a < static_cast<unsigned long long>(b);
+}
+
+template<class T, class U>
+constexpr bool cmp_not_equal(T a, U b) { return !std::cmp_equal(a, b); }
+template<class T, class U>
+constexpr bool cmp_greater(T a, U b) { return std::cmp_less(b, a); }
+template<class T, class U>
+constexpr bool cmp_less_equal(T a, U b) { return !std::cmp_less(b, a); }
+template<class T, class U>
+constexpr bool cmp_greater_equal(T a, U b) { return !std::cmp_less(a, b); }
+
+template<class R, class T>
+constexpr bool in_range(T value) {
+    static_assert(__adv_comparable_integer<R> && __adv_comparable_integer<T>,
+                  "in_range excludes bool, char and non-integers");
+    return std::cmp_equal(static_cast<R>(value), value);
+}
+
 template<class T>
 constexpr void swap(T& a, T& b) {
     T saved = std::move(a);
     a = std::move(b);
     b = std::move(saved);
+}
+
+template<class T, size_t N>
+constexpr void swap(T (&a)[N], T (&b)[N]) {
+    for (size_t i = 0; i < N; ++i) swap(a[i], b[i]);
 }
 
 template<class T, class U>

@@ -209,3 +209,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，团队差分加入五人动态占位样例。共享资源队伍与五人提案队伍各连续决定 128 次，GCC、Clang UBSan 的单文件和多文件结果与 advcc 三档单文件、内存链接和 ADVM 重载一致。见 docs/advcc-modules.md。
 - 2026-12-28，静态成员经 using 引入后，限定调用与取址按引入处检查访问权限，保留原函数身份。探测显式成员模板时能排除普通函数。33 项独立测试、1171 个三档程序、Linux 全仓 42 项测试通过。额外 64 组探测中，56 组原生编译器共同接受并同判，这 56 组均匹配。见 docs/advcc-sfinae.md。
 - 2026-12-28，内存模块接口增加枚举项、固定底层类型与字段访问权限检查，绑定失败时同时指出导入端和提供端。33 项独立测试、1171 个三档程序通过，CLI 验证行动编号冲突会保留原 ADVM，修复编号后可链接并重载。见 docs/advcc-modules.md。
+- 2026-12-28，98778d2 的 GCC Release 与 Clang 18 ASan、UBSan 构建各通过 33 项测试和 1171 个三档程序，扩大到 1547 个程序时所有优化档的映像在两个构建之间逐字节一致，440 个程序另测脚本头。Windows x64 经 Wine、Android arm64 真机各核对 7 个脚本的三档映像和双向执行。Clang 的原生库缺少 expected。
+- 2026-12-28，utility 增加带符号和无符号整数比较、in_range、exchange、as_const 和数组交换。33 项独立测试、1174 个三档程序和 152 个双编译器专项程序通过。跨平台验证新增选择槽位的第八组样例。见 docs/advcc-stdlib.md 与 docs/advcc-targets.md。

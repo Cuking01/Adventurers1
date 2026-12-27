@@ -17,7 +17,7 @@
 | functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn 和透明运算对象 | 绑定器按值保存对象，见 docs/advcc-functional.md |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
 | iterator | begin、end、size、data、empty、distance、advance、next、prev | 支持内建数组、std::array、std::span 和 std::initializer_list。自定义容器可直接调用成员函数 |
-| utility | pair、make_pair、swap、move、forward、integer_sequence 和 index_sequence 系列 | 支持按类型转发、仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
+| utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range 和整数序列 | 支持按类型转发、仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | algorithm | min、max、列表版 minmax、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。列表版要求非空，见 docs/advcc-list-deduction.md。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
 | numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
 | limits | numeric_limits 的 min、max、lowest、epsilon、infinity、quiet_NaN，以及 digits、is_signed、is_integer、is_exact | 仅提供 int64_t、uint64_t、bool 和 double 四个特化，不处理 const 和 volatile 限定 |
@@ -97,3 +97,11 @@ python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++
 `is_assignable<T, U>`、`is_copy_assignable<T>`、`is_move_assignable<T>` 和 `is_destructible<T>` 都可通过 `_v` 直接取布尔值。赋值运算的左操作数保留类型和值类别，通常查询 `is_assignable_v<Item&, Source>`。默认赋值会检查成员数组、引用和只读字段。隐式析构在所属类的访问上下文中检查子对象，引用本身不销毁所指对象。
 
 compiler/tests/trait_differential.py 还检查 1890 组赋值和析构类型组合，连同构造检查共 3808 组。正例见 compiler/tests/corpus/type_traits/assignable.cpp、compiler/tests/corpus/type_traits/destructible.cpp。复杂的转换链及隐式特殊成员与自定义模板同时竞争时的完整排序尚未覆盖。
+
+## 更新状态与整数边界
+
+用 `int old = std::exchange(cursor.slot, next);` 既能更新当前槽位，也能保留上一次的值。对仅可移动的记录，会移动旧值并转发新值。用 `std::as_const(cursor)` 取得只读视图，不能传入临时对象。内建数组可以用 `std::swap` 逐元素交换，元素类型的自定义交换函数参与查找。
+
+当 `slot` 用 -1 表示没有目标而 `count` 是无符号数时，可以写 `std::in_range<unsigned>(slot) && std::cmp_less(slot, count)`。第一项排除负数，第二项检查上界。单用 `cmp_less` 时 -1 确实小于任何无符号值。六个 cmp 比较函数和 in_range 只接收脚本的有符号或无符号整数，不接受 bool、char、浮点或枚举。枚举可以先通过 `std::to_underlying` 转换。
+
+用例见 compiler/tests/corpus/modern/comparisons.cpp、exchange.cpp、swap_arrays.cpp 和 compiler/tests/targets/selection.cpp。
