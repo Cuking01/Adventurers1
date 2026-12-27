@@ -139,6 +139,100 @@ bool Parser::abbreviatedTemplate() const {
     return false;
 }
 
+void Parser::templateHead(Pattern& decl) {
+    auto start = peek();
+    do {
+        Ty type = nullptr;
+        std::optional<std::size_t> dependent;
+        if (!eat("class") && !eat("typename")) {
+            for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
+                const auto& prior = decl.parameters[i];
+                if (!prior.valueType && at(prior.name.text)) {
+                    dependent = i;
+                    take();
+                    break;
+                }
+            }
+            type = dependent ? types.deduced : specifier();
+            if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
+                fail(start, "only integral template parameters are supported");
+        }
+        if (decl.variadic()) fail(peek(), "template parameter pack must be last");
+        bool pack = eat("...");
+        auto param = peek();
+        if (at(",") || at(">") || at(">>") || at("=")) {
+            param.kind = TokenKind::identifier;
+            param.text = "$unnamed" + std::to_string(unit.uniqueName++);
+        } else
+            param = identifier();
+        if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
+            fail(param, "duplicate template parameter");
+        auto& slot = decl.parameters.emplace_back(param, type);
+        slot.pack = pack;
+        slot.typeParameter = dependent;
+        if (eat("=")) {
+            if (pack) fail(param, "a parameter pack cannot have a default");
+            int nesting = 0;
+            while (nesting || (!at(",") && !at(">") && !at(">>"))) {
+                if (at(">>") && nesting == 1) {
+                    auto token = peek();
+                    token.text = ">";
+                    slot.fallback.push_back(token);
+                    closeAngle();
+                    --nesting;
+                    break;
+                }
+                if (at("<") || at("(")) ++nesting;
+                if (at(">") || at(")")) --nesting;
+                if (at(">>")) nesting -= 2;
+                if (nesting < 0) fail(peek(), "unbalanced template default");
+                slot.fallback.push_back(take());
+            }
+            slot.fallback.push_back(eof(param));
+        }
+    } while (eat(","));
+}
+
+void Parser::templateFormals(Pattern& decl) {
+    expect("(");
+    if (!eat(")")) {
+        do {
+            if (decl.parameterPack) fail(peek(), "function parameter pack must be last");
+            int nesting = 0;
+            bool defaulted = false, invented = false;
+            auto& formal = decl.formals.emplace_back();
+            while (nesting || (!at(")") && !at(","))) {
+                if (!nesting && at("=")) defaulted = true;
+                if (!nesting && !defaulted && at("auto")) {
+                    // Both the deduction pattern and the stored body
+                    // must refer to the same invented type parameter.
+                    tokens[pos].text = "$auto" + std::to_string(unit.uniqueName++);
+                    if (decl.variadic()) fail(peek(), "template parameter pack must be last");
+                    decl.parameters.emplace_back(peek());
+                    invented = true;
+                }
+                if (!nesting && !defaulted && at("...")) {
+                    if (invented) decl.parameters.back().pack = true;
+                    if (!decl.variadic()) fail(peek(), "missing template parameter pack");
+                    decl.parameterPack = true;
+                    take();
+                    continue;
+                }
+                if (at("(") || at("[") || at("<") || at("{")) ++nesting;
+                if (at(")") || at("]") || at(">") || at("}")) --nesting;
+                if (at(">>")) nesting -= 2;
+                if (nesting < 0) fail(peek(), "unbalanced parameter declaration");
+                auto token = take();
+                if (!defaulted) formal.push_back(std::move(token));
+            }
+            if (formal.empty()) fail(peek(), "empty template function parameter");
+            if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
+            if (!defaulted && !decl.parameterPack) decl.required = decl.formals.size();
+        } while (eat(","));
+        expect(")");
+    }
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
 void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated) {
@@ -153,56 +247,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     decl.owner = owner ? owner->type : nullptr;
     decl.access = visibility;
     bool special = !abbreviated && at(">");
-    if (!special && !abbreviated) do {
-            Ty type = nullptr;
-            std::optional<std::size_t> dependent;
-            if (!eat("class") && !eat("typename")) {
-                for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
-                    const auto& prior = decl.parameters[i];
-                    if (!prior.valueType && at(prior.name.text)) {
-                        dependent = i;
-                        take();
-                        break;
-                    }
-                }
-                type = dependent ? types.deduced : specifier();
-                if (!type->integral() && type->tag != Tag::Auto && type->tag != Tag::Enum)
-                    fail(start, "only integral template parameters are supported");
-            }
-            if (decl.variadic()) fail(peek(), "template parameter pack must be last");
-            bool pack = eat("...");
-            auto param = peek();
-            if (at(",") || at(">") || at(">>") || at("=")) {
-                param.kind = TokenKind::identifier;
-                param.text = "$unnamed" + std::to_string(unit.uniqueName++);
-            } else
-                param = identifier();
-            if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == param.text; }))
-                fail(param, "duplicate template parameter");
-            auto& slot = decl.parameters.emplace_back(param, type);
-            slot.pack = pack;
-            slot.typeParameter = dependent;
-            if (eat("=")) {
-                if (pack) fail(param, "a parameter pack cannot have a default");
-                int nesting = 0;
-                while (nesting || (!at(",") && !at(">") && !at(">>"))) {
-                    if (at(">>") && nesting == 1) {
-                        auto token = peek();
-                        token.text = ">";
-                        slot.fallback.push_back(token);
-                        closeAngle();
-                        --nesting;
-                        break;
-                    }
-                    if (at("<") || at("(")) ++nesting;
-                    if (at(">") || at(")")) --nesting;
-                    if (at(">>")) nesting -= 2;
-                    if (nesting < 0) fail(peek(), "unbalanced template default");
-                    slot.fallback.push_back(take());
-                }
-                slot.fallback.push_back(eof(param));
-            }
-        } while (eat(","));
+    if (!special && !abbreviated) templateHead(decl);
     if (!abbreviated) closeAngle();
     auto first = pos;
     if (eat("using")) {
@@ -270,43 +315,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (decl.name.text == owner->name.text) owner->constructors = true;
             unit.memberTemplateNames.insert(decl.name.text);
         }
-        expect("(");
-        if (!eat(")")) {
-            do {
-                if (decl.parameterPack) fail(peek(), "function parameter pack must be last");
-                int nesting = 0;
-                bool defaulted = false, invented = false;
-                auto& formal = decl.formals.emplace_back();
-                while (nesting || (!at(")") && !at(","))) {
-                    if (!nesting && at("=")) defaulted = true;
-                    if (!nesting && !defaulted && at("auto")) {
-                        // Both the deduction pattern and the stored body
-                        // must refer to the same invented type parameter.
-                        tokens[pos].text = "$auto" + std::to_string(unit.uniqueName++);
-                        if (decl.variadic()) fail(peek(), "template parameter pack must be last");
-                        decl.parameters.emplace_back(peek());
-                        invented = true;
-                    }
-                    if (!nesting && !defaulted && at("...")) {
-                        if (invented) decl.parameters.back().pack = true;
-                        if (!decl.variadic()) fail(peek(), "missing template parameter pack");
-                        decl.parameterPack = true;
-                        take();
-                        continue;
-                    }
-                    if (at("(") || at("[") || at("<") || at("{")) ++nesting;
-                    if (at(")") || at("]") || at(">") || at("}")) --nesting;
-                    if (at(">>")) nesting -= 2;
-                    if (nesting < 0) fail(peek(), "unbalanced parameter declaration");
-                    auto token = take();
-                    if (!defaulted) formal.push_back(std::move(token));
-                }
-                if (formal.empty()) fail(peek(), "empty template function parameter");
-                if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
-                if (!defaulted && !decl.parameterPack) decl.required = decl.formals.size();
-            } while (eat(","));
-            expect(")");
-        }
+        templateFormals(decl);
         // A constructor's braced member initializers precede the body.
         if (owner && decl.name.text == owner->name.text) {
             eat("noexcept");
@@ -463,6 +472,8 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     }
     if (decl.alias)
         result.type = parser.typeId();
+    else if (decl.owner && unit.record(decl.owner).lambda)
+        parser.instantiateLambda(unit.record(decl.owner));
     else if (decl.owner)
         parser.member(unit.record(decl.owner), decl.access);
     else

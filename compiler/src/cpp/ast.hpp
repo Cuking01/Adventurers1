@@ -98,6 +98,7 @@ std::string describe(Ty type);
 struct Expr;
 struct Statement;
 struct Lambda;
+struct Pattern;
 using E = Expr*;
 using S = Statement*;
 
@@ -225,6 +226,8 @@ struct Lambda {
     std::vector<Variable> parameters{};
     S body{};
     bool mutable_ = false;
+    Pattern* generic{}; // delayed generic call operator
+    std::size_t bodyStart{};
 };
 
 struct Field {
@@ -340,6 +343,7 @@ struct Unit {
     std::deque<Statement> statements;
     std::deque<Function> functions;
     std::deque<Lambda> lambdas;
+    std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;
     std::vector<S> assertions;
     std::map<std::string, Record> records;

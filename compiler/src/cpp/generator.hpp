@@ -147,7 +147,8 @@ class Generator {
     const Translation::LexicalBinding* lexicalBinding(const std::string& name) const;
     bool localName(const std::string& name) const;
     Value captureThis(const Token& at);
-    Callable closureFunction(Record& record, const std::vector<Value>& args, const Token& at);
+    Callable closureFunction(Record& record, const std::vector<Value>& args, const Token& at,
+                             const std::vector<TemplateArgument>& explicitArgs = {});
     Value callClosure(Value closure, E call, Value destination);
     Value closurePointer(Value closure, Ty target, const Token& at);
 

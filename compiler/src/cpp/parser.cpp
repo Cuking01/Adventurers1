@@ -225,18 +225,18 @@ Flags Parser::flags() {
     return f;
 }
 
-Variable Parser::parameter(bool generic) {
+Variable Parser::parameter() {
     if (at("...")) fail(peek(), "C variadic functions are not supported");
     auto d = declarator(specifier(), true);
     if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
     if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
     if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
-    if (d.type->undeduced() && !generic) fail(d.name, "auto parameter requires a generic function");
+    if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
     E init = eat("=") ? expr(2) : nullptr;
     return {std::move(d.name), d.type, init};
 }
 
-std::vector<Variable> Parser::parameters(bool generic) {
+std::vector<Variable> Parser::parameters() {
     std::vector<Variable> args;
     if (eat(")")) return args;
     if (at("void") && peek(1).text == ")") {
@@ -244,8 +244,8 @@ std::vector<Variable> Parser::parameters(bool generic) {
         return args;
     }
     do {
-        if (!expand(PackUse::parameter, [&](Parser& item) { args.push_back(item.parameter(generic)); }))
-            args.push_back(parameter(generic));
+        if (!expand(PackUse::parameter, [&](Parser& item) { args.push_back(item.parameter()); }))
+            args.push_back(parameter());
     } while (eat(","));
     expect(")");
     return args;

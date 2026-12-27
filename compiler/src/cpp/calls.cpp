@@ -422,6 +422,8 @@ Value Generator::call(E e, Value destination) {
         name.text = callee->member;
         bool destructor = name.text.starts_with("~");
         base = object(callee, destructor);
+        if (name.text == "operator()" && base.type->tag == Tag::Record && unit.record(base.type).lambda)
+            return callClosure(base, e, destination);
         if (destructor) {
             bool record = base.type->tag == Tag::Record;
             bool matching = callee->type ? t.plain(callee->type) == t.plain(base.type)

@@ -82,6 +82,11 @@ constexpr Invalid cases[] = {
     {"class A{int n; friend int f(A&);}; int f(const A& a){return a.n;} int main(){}", "inaccessible"},
     {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
 
+    {"int main(){auto f=[]<class T>(T a,T b){return a+b;};return f(1,2.5);}", "no matching call"},
+    {"int main(){auto f=[]<int N>(){return N;};return f();}", "no matching call"},
+    {"int main(){int y=3;auto f=[]<class T>(T a){return a+y;};return f(2);}", "was not captured"},
+    {"int main(){int y=3;auto f=[y]<class T>(T y){return y;};return f(2);}", "parameter conflicts"},
+    {"int main(){int y=3;auto f=[y...](){return y;};return f();}", "expected a parameter pack"},
     {"template<class... T, class U> struct A {};", "pack must be last"},
     {"template<class T, T n> struct A {}; A<double,3> a;",
      "dependent template parameter requires integral type"},

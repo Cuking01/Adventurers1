@@ -53,7 +53,7 @@ int main() {
 
 ## 初始化顺序
 
-advcc 先按书写顺序处理显式捕获，再按语法树中首次可能求值的使用顺序处理隐式捕获。每个字段完成初始化后才处理下一个字段。同一变量被反复读取时只生成一次捕获。需要析构的字段按逆序销毁。
+advcc 先按书写顺序处理显式捕获，再按首次可能求值的使用顺序处理隐式捕获。每个字段完成初始化后才处理下一个字段。同一变量被反复读取时只生成一次捕获。需要析构的字段按逆序销毁。
 
 例如 v.n 起初为 3，`[v, saved = ++v.n]` 先复制 v 再执行自增。闭包中的 v.n 为 3，saved 和原来的 v.n 都为 4。若脚本还需由其他 C++17 工具链编译，建议把会相互影响的操作拆成独立语句。[C++17 工作草案的捕获规则](https://timsong-cpp.github.io/cppwp/n4659/expr.prim.lambda.capture)未规定闭包字段之间的声明顺序。
 
@@ -61,4 +61,22 @@ advcc 先按书写顺序处理显式捕获，再按语法树中首次可能求�
 
 compiler/src/cpp/lambda.cpp 负责捕获分析、闭包布局和调用运算符实例化。布局阶段只探查类型。运行时将初始化式的结果直接写到目标字段，返回闭包时也可以直接使用调用方的结果槽。只有显式复制闭包或捕获已有对象等实际需要副本的路径才要求可用的复制构造。
 
-compiler/tests/corpus/captures 与 compiler/tests/corpus/lambda 用 GCC、Clang 对照 advcc 各优化档。compiler/tests/cpp_test.cpp 单独验证字段顺序、析构顺序和错误诊断。当前覆盖常用 auto 参数、嵌套捕获与函数指针转换，未覆盖参数包捕获、显式模板参数列表或常量求值期间执行闭包。泛型闭包的函数体会在调用或按目标签名转换时实例化，部分错误可能到此时才报告。
+## 泛型调用
+
+```cpp
+int main() {
+    int total = 0;
+    auto score = [&total]<int weight = 1>(auto... parts) {
+        total += weight * (0 + ... + parts);
+        return total;
+    };
+    score(1, 2);
+    return score.operator()<3>(4, 5);
+}
+```
+
+示例返回 30。显式模板形参、auto 形参和尾部参数包复用函数模板的推导、替换与实例缓存。写出 `f.operator()<int>(x)` 可以显式指定类型。在依赖对象上可写 `f.template operator()<int>(x)`。无捕获的模板 Lambda 也能通过目标签名推导实例并转换成函数指针。外层函数的参数包可以用 `[xs...]` 复制或用 `[&xs...]` 引用。
+
+普通 Lambda 在解析时已有完整语法树。泛型闭包在初始化时先按词法作用域识别捕获候选，调用或按目标签名转换时才解析具体函数体，部分错误到这一步才报告。依赖类型的复杂局部声明、嵌套泛型闭包的同名遮挡和未求值表达式仍可能影响隐式捕获。复制有副作用的对象时建议明确写出要捕获的对象。暂不支持包的初始化捕获和在常量求值期间执行闭包。
+
+compiler/tests/corpus/captures、compiler/tests/corpus/lambda、compiler/tests/corpus/packs 和 compiler/tests/corpus/modern 使用 GCC、Clang 对照 advcc 各优化档。compiler/tests/cpp_test.cpp 与 compiler/tests/diagnostics_test.cpp 单独验证字段顺序、析构顺序和错误诊断。

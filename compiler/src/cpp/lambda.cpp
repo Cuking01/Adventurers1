@@ -30,14 +30,26 @@ E Parser::lambda() {
                 auto resolved = resolveName(name.text);
                 if (resolved.starts_with("$constant")) name.text = std::move(resolved);
             }
-            lambda.captures.push_back({name, init, ref, copySelf});
+            if (eat("...")) {
+                auto items = pack(name.text);
+                if (!items || init || copySelf) fail(name, "expected a parameter pack in capture");
+                for (auto& item : *items) {
+                    name.text = item;
+                    lambda.captures.push_back({name, nullptr, ref, false});
+                }
+            } else
+                lambda.captures.push_back({name, init, ref, copySelf});
         } while (eat(","));
         expect("]");
     }
     Scope scope(*this);
     for (auto& capture : lambda.captures)
         names.back().locals.insert(capture.name.text);
-    if (eat("(")) lambda.parameters = parameters(true);
+    if (genericLambda()) {
+        lambdaTemplate(lambda);
+        return result;
+    }
+    if (eat("(")) lambda.parameters = parameters();
     names.back().packs = std::exchange(pendingPacks, {});
     for (auto& param : lambda.parameters)
         if (!param.name.text.empty() &&
@@ -51,6 +63,99 @@ E Parser::lambda() {
     return result;
 }
 
+// All generic lambdas share the function-template deduction engine.
+// The other closures are parsed immediately, including parameters that
+// expand a pack from an enclosing specialization.
+bool Parser::genericLambda() const {
+    if (at("<")) return true;
+    if (!at("(")) return false;
+    unsigned nesting = 0;
+    bool defaulted = false;
+    for (std::size_t i = 1; peek(i).kind != TokenKind::end; ++i) {
+        auto& op = peek(i).text;
+        if (op == "(" || op == "[" || op == "{") ++nesting;
+        if (op == ")" || op == "]" || op == "}") {
+            if (!nesting) break;
+            --nesting;
+        }
+        if (nesting) continue;
+        if (op == "=") defaulted = true;
+        if (op == ",") defaulted = false;
+        if (!defaulted && op == "auto") return true;
+    }
+    return false;
+}
+
+void Parser::lambdaTemplate(Lambda& lambda) {
+    auto& decl = unit.lambdaTemplates.emplace_back();
+    lambda.generic = &decl;
+    decl.name = peek();
+    decl.name.text = "operator()";
+    decl.context = names;
+    decl.space = space;
+    if (eat("<")) {
+        if (at(">")) fail(peek(), "empty lambda template parameter list");
+        templateHead(decl);
+        closeAngle();
+    }
+    auto first = pos;
+    templateFormals(decl);
+    lambda.mutable_ = eat("mutable");
+    eat("constexpr");
+    eat("noexcept");
+    if (eat("->")) {
+        while (!at("{")) {
+            if (at(";")) fail(peek(), "expected lambda body");
+            take();
+        }
+    }
+    lambda.bodyStart = pos - first;
+    expect("{");
+    unsigned nesting = 1;
+    while (nesting) {
+        auto token = take();
+        if (token.text == "{") ++nesting;
+        if (token.text == "}") --nesting;
+    }
+    decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
+    decl.tokens.push_back({TokenKind::end, {}, peek().location});
+}
+
+void Parser::instantiateLambda(Record& closure) {
+    expect("(");
+    auto params = parameters();
+    Scope scope(*this);
+    names.back().packs = std::exchange(pendingPacks, {});
+    for (auto& param : params) {
+        auto& name = param.name.text;
+        if (name.empty()) continue;
+        if (!names.back().locals.insert(name).second ||
+            std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
+            fail(param.name, "lambda parameter conflicts with another parameter or capture");
+    }
+    bool mutable_ = eat("mutable");
+    Flags flags;
+    flags.constant = eat("constexpr");
+    flags.internal = closure.fields.empty();
+    eat("noexcept");
+    auto result = eat("->") ? typeId() : types.deduced;
+    auto token = pattern->name;
+    token.text = instance->name;
+    if (!flags.internal) {
+        Token self = token;
+        self.text = "this";
+        params.insert(params.begin(), {self, types.pointer(types.qualified(closure.type, !mutable_))});
+    }
+    std::vector<Ty> signature;
+    for (auto& p : params)
+        signature.push_back(types.plain(p.type));
+    auto& fn = unit.functions.emplace_back(token, types.function(result, signature), std::move(params),
+                                           nullptr, flags, closure.type);
+    fn.templateInstance = true;
+    instance->function = &fn;
+    fn.body = compound();
+}
+
 namespace {
 // Collect free names before laying out the closure. Nested capture initializers
 // belong to the enclosing scope, but the new bindings belong to the nested body.
@@ -59,21 +164,23 @@ namespace {
 struct Uses {
     Unit& unit;
     std::vector<const Token*> evaluated;
+    std::deque<Token> generated;
     std::map<std::string_view, const Token*> other;
     std::set<std::string_view> bound;
     std::vector<std::string_view> stack;
     std::size_t depth = 0;
     explicit Uses(Unit& unit) : unit(unit) {}
 
+    void leave(std::size_t mark) {
+        while (stack.size() > mark) {
+            bound.erase(stack.back());
+            stack.pop_back();
+        }
+    }
     struct Scope {
         Uses& uses;
         std::size_t mark = uses.stack.size();
-        ~Scope() {
-            while (uses.stack.size() > mark) {
-                uses.bound.erase(uses.stack.back());
-                uses.stack.pop_back();
-            }
-        }
+        ~Scope() { uses.leave(mark); }
     };
     void bind(const Token& name) {
         if (bound.insert(name.text).second) stack.push_back(name.text);
@@ -146,30 +253,92 @@ struct Uses {
                 bind(item);
         }
     }
+    // The closure is initialized before any particular specialization
+    // exists. Collect candidate names in lexical order. observe() then
+    // filters them to actual locals, enclosing fields and this.
+    void deferred(const Lambda& lambda, bool needed) {
+        auto& decl = *lambda.generic;
+        for (auto& parameter : decl.parameters)
+            bind(parameter.name);
+        for (auto& formal : decl.formals) {
+            if (formal.size() > 1 && formal.back().kind == TokenKind::identifier) bind(formal.back());
+        }
+        auto& tokens = decl.tokens;
+        std::vector<std::size_t> blocks;
+        auto introduces = [&](std::size_t i) {
+            while (i > 0 && (tokens[i - 1].text == "*" || tokens[i - 1].text == "&" ||
+                             tokens[i - 1].text == "&&" || tokens[i - 1].text == "const"))
+                --i;
+            if (!i) return false;
+            const auto& prev = tokens[i - 1].text;
+            if (prev == "auto" || prev == "bool" || prev == "char" || prev == "int" || prev == "double" ||
+                prev == "unsigned" || prev == "signed" || prev == "long")
+                return true;
+            if (std::ranges::any_of(decl.parameters,
+                                    [&](auto& p) { return !p.valueType && p.name.text == prev; }))
+                return true;
+            if (unit.aliases.contains(prev) || unit.aliases.contains(decl.space + prev)) return true;
+            for (auto& scope : decl.context)
+                if (scope.aliases.contains(prev)) return true;
+            return false;
+        };
+        std::vector<std::size_t> hidden;
+        for (std::size_t i = lambda.bodyStart + 1; i + 1 < tokens.size(); ++i) {
+            auto& item = tokens[i];
+            auto& previous = tokens[i - 1].text;
+            if (item.text == "{") blocks.push_back(stack.size());
+            if (item.text == "}" && !blocks.empty()) {
+                leave(blocks.back());
+                blocks.pop_back();
+            }
+            if (item.text == "(" && (previous == "sizeof" || previous == "decltype" || previous == "alignof"))
+                hidden.push_back(1);
+            else if (!hidden.empty()) {
+                if (item.text == "(") ++hidden.back();
+                if (item.text == ")" && !--hidden.back()) hidden.pop_back();
+            }
+            if (item.kind != TokenKind::identifier || previous == "." || previous == "->" ||
+                previous == "::" || tokens[i + 1].text == "::")
+                continue;
+            if (bound.contains(item.text)) continue;
+            if (introduces(i)) {
+                bind(item);
+                continue;
+            }
+            bool evaluated = needed && hidden.empty() && previous != "sizeof";
+            // An enclosing pack is represented by individual parameter names
+            // in the defining frame. Only evaluated uses require storage.
+            bool expanded = false;
+            for (auto scope = decl.context.rbegin(); scope != decl.context.rend(); ++scope) {
+                auto found = scope->packs.find(item.text);
+                if (found == scope->packs.end()) continue;
+                if (scope->typePack != item.text && previous != "...") {
+                    for (const auto& member : found->second) {
+                        auto& name = generated.emplace_back(item);
+                        name.text = member;
+                        use(name, evaluated);
+                    }
+                }
+                expanded = true;
+                break;
+            }
+            if (!expanded) use(item, evaluated);
+        }
+    }
     void body(const Lambda& lambda, bool needed) {
         Scope scope{*this};
         for (auto& capture : lambda.captures)
             bind(capture.name);
+        if (lambda.generic) {
+            deferred(lambda, needed && lambda.captureDefault);
+            return;
+        }
         variables(lambda.parameters, false);
         type(lambda.result);
         statement(lambda.body, needed && lambda.captureDefault);
     }
 };
 
-Ty parameterType(Types& types, Ty pattern, Ty actual, bool place, const Token& at) {
-    if (!pattern->undeduced()) return pattern;
-    if (pattern->reference()) {
-        Ty target = pattern->sub->readOnly ? types.qualified(actual) : actual;
-        return types.reference(target, pattern->tag == Tag::RReference && !place);
-    }
-    if (actual->tag == Tag::Array) actual = types.pointer(actual->sub);
-    if (actual->tag == Tag::Function) actual = types.pointer(actual);
-    if (pattern->pointer()) {
-        if (!actual->pointer()) fail(at, "auto pointer parameter requires pointer argument");
-        if (pattern->sub->readOnly) actual = types.pointer(types.qualified(actual->sub));
-    }
-    return types.qualified(actual, pattern->readOnly);
-}
 } // namespace
 
 Value Generator::captureThis(const Token& at) {
@@ -276,6 +445,13 @@ Ty Generator::closureType(E e) {
         rec.fields.push_back({{name, fieldType, item.init}, 0});
     }
     unit.layout(rec);
+    if (lambda.generic) {
+        // Each concrete closure has its own receiver layout and instance cache.
+        auto name = type->name + "::operator()";
+        auto& call = unit.functionTemplates[name].emplace_back(*lambda.generic);
+        call.name.text = name;
+        call.owner = type;
+    }
     if (!bindings.empty()) tx.closureBindings.emplace(type, std::move(bindings));
     cache.emplace(e, type);
     return type;
@@ -306,8 +482,18 @@ Value Generator::lambda(E e, Value destination) {
     return {type, dest};
 }
 
-Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args, const Token& at) {
+Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args, const Token& at,
+                                    const std::vector<TemplateArgument>& explicitArgs) {
     auto& lambda = *rec.lambda;
+    if (lambda.generic) {
+        auto key = at;
+        key.text = rec.type->name + "::operator()";
+        auto choices = specialize(key, args, explicitArgs);
+        auto shapes = args;
+        if (!rec.fields.empty()) shapes.insert(shapes.begin(), {t.pointer(rec.type), none});
+        return select(at, shapes, choices);
+    }
+    if (!explicitArgs.empty()) fail(at, "expected a template lambda");
     if (args.size() != lambda.parameters.size()) fail(at, "wrong number of lambda arguments");
     std::vector<Variable> params;
     std::vector<Ty> signature;
@@ -320,7 +506,6 @@ Callable Generator::closureFunction(Record& rec, const std::vector<Value>& args,
     }
     for (std::size_t i = 0; i < args.size(); ++i) {
         auto param = lambda.parameters[i];
-        param.type = parameterType(t, param.type, args[i].type, args[i].lvalue(), at);
         signature.push_back(t.plain(param.type));
         params.push_back(param);
     }
@@ -344,7 +529,7 @@ Value Generator::callClosure(Value closure, E call, Value destination) {
     std::vector<Value> args;
     for (std::size_t i = 1; i < call->args.size(); ++i)
         args.push_back(inspect(call->args[i]));
-    auto target = closureFunction(rec, args, call->token);
+    auto target = closureFunction(rec, args, call->token, call->args.front()->arguments);
     args.clear();
     if (target.syntax->method()) args.push_back({t.pointer(closure.type), closure.id});
     arguments(args, std::span(call->args).subspan(1), target.syntax->type);
@@ -358,7 +543,7 @@ Value Generator::closurePointer(Value closure, Ty target, const Token& at) {
     std::vector<Value> args;
     for (auto param : target->sub->parameters)
         args.push_back(param->reference() ? Value{param->sub, none, true} : Value{param, none});
-    auto fn = closureFunction(rec, args, at);
+    auto fn = tx.require(closureFunction(rec, args, at));
     if (fn.syntax->type->sub->undeduced()) tx.define(fn);
     if (fn.syntax->type != target->sub) fail(at, "lambda signature does not match function pointer");
     return {target, f.emit(block, {ir::Kind::function, ir::Type::pointer, fn.id})};

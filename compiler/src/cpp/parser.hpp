@@ -31,6 +31,11 @@ class Parser {
     Token referenceName();
     void enumeration();
     bool abbreviatedTemplate() const;
+    void templateHead(Pattern& decl);
+    void templateFormals(Pattern& decl);
+    bool genericLambda() const;
+    void lambdaTemplate(Lambda& lambda);
+    void instantiateLambda(Record& closure);
     void templateDeclaration(Record* owner = nullptr, Access visibility = Access::public_,
                              bool abbreviated = false);
     bool memberArguments();
@@ -108,8 +113,8 @@ class Parser {
     Flags flags();
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
     std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
-    Variable parameter(bool generic);
-    std::vector<Variable> parameters(bool generic = false);
+    Variable parameter();
+    std::vector<Variable> parameters();
     E lambda();
     void alias(bool local = false);
     S declarations(bool global, bool terminate = true);
