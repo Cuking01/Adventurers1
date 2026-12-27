@@ -231,10 +231,232 @@ void faults(bool optimize) {
     auto r = vm::Machine(lower(m, optimize)).execute();
     CHECK(r.fault == vm::Fault::trap && r.trapCode == ~Word(0));
 }
+
+void rotatedLoop() {
+    for (bool invert : {false, true}) {
+        Module m;
+        m.globals = {999};
+        auto& f = m.functions.emplace_back("guarded loop", Type::u64);
+        Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        Id n = f.parameter(0, Type::u64), divisor = f.parameter(0, Type::u64);
+        Id one = f.constant(0, 1, Type::u64), zero = f.constant(0, 0, Type::u64);
+        Id trace = f.emit(0, {Kind::global, Type::pointer, 1});
+        f.jump(0, header, {n, zero});
+        Id i = f.parameter(header, Type::u64), sum = f.parameter(header, Type::u64);
+        if (invert)
+            f.branch(header, f.compute(header, Op::EQ, Type::mask, {i, zero}), {done}, {body});
+        else
+            f.branch(header, i, {body}, {done});
+        f.emit(body, {Kind::store, Type::unit, 0, {trace, i}});
+        Id term = f.compute(body, Op::UDIV, Type::u64, {i, divisor});
+        Id total = f.compute(body, Op::ADD, Type::u64, {sum, term});
+        Id next = f.compute(body, Op::SUB, Type::u64, {i, one});
+        f.jump(body, header, {next, total});
+        f.ret(done, sum);
+        auto plain = lower(m, false), optimized = lower(m);
+        // One forward jump on entry. No unconditional jump or edge copies
+        // on each iteration. The test still guards the first division.
+        CHECK(std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 1);
+        auto jump = std::ranges::find(optimized.code, Op::JMP, &vm::Instruction::op);
+        CHECK(jump->extra > std::size_t(jump - optimized.code.begin()));
+        CHECK(optimized.code.size() < plain.code.size());
+        for (auto* program : {&plain, &optimized}) {
+            vm::Machine machine(*program);
+            auto frame = machine.entryFrame();
+            CHECK(machine.execute() && frame[0] == 0 && machine.memory()[1] == 999);
+            frame[1] = 6;
+            CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 6);
+            frame[2] = 2;
+            CHECK(machine.execute() && frame[0] == 9 && machine.memory()[1] == 1);
+        }
+    }
+}
+
+void frameOffsets() {
+    Module m;
+    auto& f = m.functions.emplace_back("aliased fields", Type::u64);
+    f.locals = 4;
+    Id x = f.parameter(0, Type::u64);
+    Id base = f.emit(0, {Kind::local, Type::pointer, 2});
+    Id last = f.compute(0, Op::ADD, Type::pointer, {f.constant(0, 1), base});
+    Id copy = f.compute(0, Op::MOV, Type::pointer, {last});
+    Id ptr = f.compute(0, Op::SUB, Type::pointer, {copy, f.constant(0, 2)});
+    Id alias = f.compute(0, Op::ADD, Type::pointer, {last, f.constant(0, -Word(2))});
+    f.emit(0, {Kind::store, Type::unit, 0, {ptr, x}});
+    // The callee needs the actual address. Direct loads using the other
+    // equivalent expression must observe its write.
+    f.emit(0, {Kind::call, Type::unit, 1, {alias}});
+    f.ret(0, f.emit(0, {Kind::load, Type::u64, 0, {ptr}}));
+    auto& g = m.functions.emplace_back("increment");
+    Id p = g.parameter(0, Type::pointer), one = g.constant(0, 1);
+    Id v = g.emit(0, {Kind::load, Type::u64, 0, {p}});
+    Id incremented = g.compute(0, Op::ADD, Type::u64, {v, one});
+    g.emit(0, {Kind::store, Type::unit, 0, {p, incremented}});
+    g.ret(0);
+    for (bool optimize : {false, true}) {
+        auto program = lower(m, optimize);
+        if (optimize) {
+            CHECK(std::ranges::count(program.code, Op::LEA, &vm::Instruction::op) == 1);
+            CHECK(std::ranges::count(program.code, Op::ADD, &vm::Instruction::op) == 1);
+            CHECK(std::ranges::count(program.code, Op::SUB, &vm::Instruction::op) == 0);
+        }
+        vm::Machine machine(program);
+        machine.entryFrame()[1] = 62;
+        CHECK(machine.execute() && machine.entryFrame()[0] == 63 && machine.entryFrame()[3] == 63);
+    }
+    Module invalid;
+    auto& bad = invalid.functions.emplace_back("offset too large", Type::u64);
+    bad.locals = 2;
+    Id start = bad.emit(0, {Kind::local, Type::pointer, 0});
+    Id invalidPointer = bad.compute(0, Op::ADD, Type::pointer, {start, bad.constant(0, Word(1) << 32)});
+    bad.ret(0, bad.emit(0, {Kind::load, Type::u64, 0, {invalidPointer}}));
+    CHECK(vm::Machine(lower(invalid)).execute().fault == vm::Fault::address);
+}
+
+void fusedAccesses() {
+    for (bool direct : {false, true}) {
+        Module m;
+        m.globals = {77};
+        auto& f = m.functions.emplace_back("fault order");
+        Id read = f.parameter(0, Type::pointer), divisor = f.parameter(0, Type::u64);
+        Id write = f.parameter(0, Type::pointer);
+        Id address = f.emit(0, {Kind::global, Type::pointer, 1});
+        Id value = f.emit(0, {Kind::load, Type::u64, 0, {read}});
+        Id quotient = f.compute(0, Op::UDIV, Type::u64, {value, divisor});
+        f.emit(0, {Kind::store, Type::unit, 0, {direct ? address : write, quotient}});
+        f.ret(0);
+        for (bool optimize : {false, true}) {
+            auto program = lower(m, optimize);
+            if (optimize) {
+                CHECK(program.code.front().op == Op::UDIV);
+                CHECK(program.code.front().mode(1) == vm::Mode::indirect);
+                CHECK(program.code.size() == (direct ? 2u : 3u));
+            }
+            vm::Machine machine(program);
+            auto frame = machine.entryFrame();
+            CHECK(machine.execute().fault == vm::Fault::address);
+            frame[0] = 1;
+            CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 77);
+            frame[1] = 7;
+            if (!direct) CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 77);
+            frame[2] = 1;
+            CHECK(machine.execute() && machine.memory()[1] == 11);
+        }
+    }
+
+    // Both SEL sources must be checked. Its false value is an invalid
+    // constant dereference, even when the condition is true.
+    Module m;
+    auto& f = m.functions.emplace_back("unselected read", Type::u64);
+    Id yes = f.constant(0, 7, Type::u64), bad = f.constant(0, 0, Type::pointer);
+    Id value = f.emit(0, {Kind::load, Type::u64, 0, {bad}});
+    f.ret(0, f.compute(0, Op::SEL, Type::u64, {yes, yes, value}));
+    CHECK(vm::Machine(lower(m)).execute().fault == vm::Fault::address);
+}
+
+void callResults() {
+    Module m;
+    m.globals = {5, 7};
+    m.systems = {{"test", {Type::u64}, Type::u64}};
+    auto& f = m.functions.emplace_back("call and commit");
+    Id callback = f.parameter(0, Type::pointer), x = f.parameter(0, Type::u64);
+    Id a = f.emit(0, {Kind::callIndirect, Type::u64, 0, {callback, x}});
+    Id first = f.emit(0, {Kind::global, Type::pointer, 1});
+    f.emit(0, {Kind::store, Type::unit, 0, {first, a}});
+    Id b = f.emit(0, {Kind::system, Type::u64, 0, {x}});
+    Id second = f.emit(0, {Kind::global, Type::pointer, 2});
+    f.emit(0, {Kind::store, Type::unit, 0, {second, b}});
+    f.ret(0);
+    auto& g = m.functions.emplace_back("double", Type::u64);
+    Id y = g.parameter(0, Type::u64);
+    g.ret(0, g.compute(0, Op::ADD, Type::u64, {y, y}));
+    for (bool optimize : {false, true}) {
+        unsigned calls = 0;
+        vm::Machine machine(lower(m, optimize), {}, {{1, 1, 11, [&](auto in, auto out) {
+                                                          ++calls;
+                                                          out[0] = in[0] + 3;
+                                                          return in[0] != 0;
+                                                      }}});
+        auto frame = machine.entryFrame();
+        CHECK(machine.execute().fault == vm::Fault::functionPointer && !calls);
+        CHECK(machine.memory()[1] == 5 && machine.memory()[2] == 7);
+        frame[0] = 2;
+        CHECK(machine.execute().fault == vm::Fault::system && calls == 1);
+        CHECK(machine.memory()[1] == 0 && machine.memory()[2] == 7);
+        frame[1] = 8;
+        CHECK(machine.execute() && calls == 2);
+        CHECK(machine.memory()[1] == 16 && machine.memory()[2] == 11);
+    }
+}
+
+// Vary the copy graph on both incoming edges, the aliasing of a pointer
+// argument with globals and local fields, and the state carried by the loop.
+void randomLoops() {
+    std::mt19937_64 rng(0xade1);
+    for (int trial = 0; trial < 256; ++trial) {
+        Module m;
+        m.globals = {rng(), rng()};
+        auto& f = m.functions.emplace_back("generated loop", Type::u64);
+        f.locals = 2;
+        Id header = f.addBlock(), body = f.addBlock(), join = f.addBlock(), done = f.addBlock();
+        Id steps = f.parameter(0, Type::u64), seed = f.parameter(0, Type::u64);
+        Id ptr = f.parameter(0, Type::pointer), one = f.constant(0, 1, Type::u64);
+        Id a = f.emit(0, {Kind::local, Type::pointer, 0});
+        Id b = f.compute(0, Op::ADD, Type::pointer, {a, one});
+        Id addresses[]{a, b, ptr, f.emit(0, {Kind::global, Type::pointer, 1}),
+                       f.emit(0, {Kind::global, Type::pointer, 2})};
+        auto choose = [&](const auto& values) { return values[rng() % std::size(values)]; };
+        auto store = [&](Id block, Id address, Id v) {
+            f.emit(block, {Kind::store, Type::unit, 0, {address, v}});
+        };
+        auto load = [&](Id block, Id address) {
+            return f.emit(block, {Kind::load, Type::u64, 0, {address}});
+        };
+        store(0, a, seed);
+        store(0, b, steps);
+        f.jump(0, header, {steps, seed, one, steps});
+        Id i = f.parameter(header, Type::u64), x = f.parameter(header, Type::u64),
+           y = f.parameter(header, Type::u64), z = f.parameter(header, Type::u64);
+        f.branch(header, i, {body}, {done});
+        Id old = load(body, choose(addresses));
+        constexpr Op operations[]{Op::XOR, Op::SUB, Op::ADD, Op::SHL, Op::MUL, Op::UDIV};
+        Id result = f.compute(body, choose(operations), Type::u64, {old, y});
+        store(body, choose(addresses), result);
+        Id values[]{x, y, z, seed, one, result, old, i};
+        auto side = [&] { return Edge{join, {choose(values), choose(values), choose(values)}}; };
+        auto yes = side(), no = side();
+        Id condition = trial % 2 ? load(body, choose(addresses)) : choose(values);
+        f.branch(body, condition, std::move(yes), std::move(no));
+        Id p = f.parameter(join, Type::u64), q = f.parameter(join, Type::u64),
+           r = f.parameter(join, Type::u64);
+        Id next = f.compute(join, Op::SUB, Type::u64, {i, one});
+        f.jump(join, header, {next, q, r, p});
+        f.ret(done, f.compute(done, Op::IADD3, Type::u64, {x, y, z}));
+
+        vm::Machine plain(lower(m, false)), optimized(lower(m));
+        // Globals at 1..2, ABI at 3..6 and the two local objects at 7..8.
+        constexpr Word pointers[]{0, 1, 2, 7, 8, ~Word(0)};
+        for (unsigned n = 0; n < 24; ++n) {
+            std::array<Word, 3> input{rng() % 20, n % 6 ? rng() : 0, pointers[n % 6]};
+            for (auto* machine : {&plain, &optimized})
+                std::ranges::copy(input, machine->entryFrame().begin() + 1);
+            auto before = plain.execute(), after = optimized.execute();
+            CHECK(before.fault == after.fault && before.fault != vm::Fault::budget);
+            if (before) CHECK(plain.entryFrame()[0] == optimized.entryFrame()[0]);
+            for (Index cell : {1, 2, 7, 8})
+                CHECK(plain.memory()[cell] == optimized.memory()[cell]);
+        }
+    }
+}
 } // namespace
 
 int main() {
     scan();
+    rotatedLoop();
+    frameOffsets();
+    fusedAccesses();
+    callResults();
+    randomLoops();
     for (bool optimize : {false, true}) {
         carried(optimize);
         permutations(optimize);

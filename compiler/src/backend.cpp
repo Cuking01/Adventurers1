@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <queue>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -25,12 +26,15 @@ Index checked(Word n) {
 // parallel copy cycles, and instructions dereferencing a pointer literal.
 struct Frame {
     std::vector<Operand> value;
+    std::vector<std::uint8_t> uses; // saturated at two, for adjacent instruction selection
+    std::vector<Index> offsets;
     Index objects;
     Index scratch;
     Index slots;
 
     Frame(const Function& fn, const CFG& cfg, bool optimize)
-        : value(fn.nodes.size()),
+        : value(fn.nodes.size()), uses(optimize ? fn.nodes.size() : 0),
+          offsets(fn.locals ? fn.nodes.size() : 0, none),
           objects(checked((fn.result != Type::unit) + fn.blocks[0].parameters.size())),
           scratch(checked(Word(objects) + fn.locals)), slots(0) {
         allocate(fn, cfg, optimize);
@@ -38,44 +42,108 @@ struct Frame {
     }
 
     void reserve(Word count) { slots = std::max(slots, checked(scratch + count)); }
+    Index local(Id id) const { return offsets.empty() ? none : offsets[id]; }
 
   private:
     using Position = std::size_t;
 
+    // Fold address arithmetic without moving an object or making any
+    // no-alias assumption. The VM's ADD/SUB operate modulo 2^64. Only an
+    // offset inside this frame's local objects permits direct addressing.
+    Index offset(const Function& fn, const Node& n, bool optimize) const {
+        if (n.kind == Kind::local) return Index(n.data);
+        if (!optimize || n.kind != Kind::compute || n.type != Type::pointer) return none;
+        Id base = n.inputs[0];
+        if (n.op == Op::MOV) return local(base);
+        if (n.op != Op::ADD && n.op != Op::SUB) return none;
+        Id delta = n.inputs[1];
+        if (n.op == Op::ADD && local(base) == none) std::swap(base, delta);
+        if (local(base) == none || fn.nodes[delta].kind != Kind::constant) return none;
+        Word amount = fn.nodes[delta].data;
+        Word index = local(base) + (n.op == Op::ADD ? amount : -amount);
+        return index < fn.locals ? Index(index) : none;
+    }
+
     void allocate(const Function& fn, const CFG& cfg, bool optimize) {
         std::vector<Position> last(fn.nodes.size()), end(fn.blocks.size());
+        // A forward edge suggests using its argument's slot for the
+        // parameter. On a backedge the parameter was allocated first, so
+        // suggest the reverse. Prefer the loop-carried copy when both apply.
+        struct Hint {
+            Id back = none, forward = none;
+        };
+        std::vector<Hint> hints;
         Position position = 0;
+        auto read = [&](Id id) {
+            if (optimize && uses[id] < 2) ++uses[id];
+            last[id] = position;
+        };
         for (Id b : cfg.order) {
             const auto& block = fn.blocks[b];
             ++position; // simultaneous parameter definitions
             for (Id id : block.code) {
                 const auto& n = fn.nodes[id];
                 ++position; // read inputs before assigning the result
+                if (!offsets.empty()) offsets[id] = offset(fn, n, optimize);
+                if (local(id) != none) {
+                    ++position;
+                    continue; // an LEA needs no intermediate address
+                }
                 for (std::size_t i = 0; i < n.inputs.size(); ++i) {
                     const auto input = n.inputs[i];
-                    if (i == 0 && (n.kind == Kind::load || n.kind == Kind::store) &&
-                        fn.nodes[input].kind == Kind::local)
+                    if (i == 0 && (n.kind == Kind::load || n.kind == Kind::store) && local(input) != none)
                         continue; // direct frame access needs no address materialization
-                    last[input] = position;
+                    read(input);
                 }
                 ++position;
             }
             end[b] = ++position;
-            if (block.end.value != none) last[block.end.value] = position;
-            for (Id input : block.end.yes.arguments)
-                last[input] = position;
-            for (Id input : block.end.no.arguments)
-                last[input] = position;
+            if (block.end.value != none) read(block.end.value);
+            for (const Edge* edge : {&block.end.yes, &block.end.no}) {
+                for (std::size_t i = 0; i < edge->arguments.size(); ++i) {
+                    Id input = edge->arguments[i];
+                    read(input);
+                    if (!optimize) continue;
+                    if (hints.empty()) hints.resize(fn.nodes.size());
+                    Id param = fn.blocks[edge->block].parameters[i];
+                    if (cfg.position[b] < cfg.position[edge->block])
+                        hints[param].forward = input;
+                    else
+                        hints[input].back = param;
+                }
+            }
         }
 
         using Interval = std::pair<Position, Index>;
         std::priority_queue<Interval, std::vector<Interval>, std::greater<>> active;
         std::vector<Index> free;
+        const Index first = scratch;
+        std::vector<Index> available(hints.size(), none);
         auto expire = [&] {
             while (!active.empty() && active.top().first < position) {
-                free.push_back(active.top().second);
+                const auto slot = active.top().second;
+                if (!available.empty()) available[slot - first] = Index(free.size());
+                free.push_back(slot);
                 active.pop();
             }
+        };
+        auto reuse = [&](Id id) {
+            if (!hints.empty()) {
+                for (Id other : {hints[id].back, hints[id].forward}) {
+                    if (other == none) continue;
+                    const auto source = value[other];
+                    if (source.mode != vm::Mode::local || source.value < first) continue;
+                    Index i = available[source.value - first];
+                    if (i == none) continue; // still live, including across backedges
+                    std::swap(free[i], free.back());
+                    available[free[i] - first] = i;
+                    break;
+                }
+                available[free.back() - first] = none;
+            }
+            Index slot = free.back();
+            free.pop_back();
+            return slot;
         };
         auto allocateValue = [&](Id id) {
             const auto& n = fn.nodes[id];
@@ -84,15 +152,13 @@ struct Frame {
                 value[id] = vm::imm(n.data);
             } else if (n.kind == Kind::function) {
                 value[id] = vm::imm(n.data + 1);
-            } else if (n.kind != Kind::local || last[id]) {
+            } else if (local(id) == none || last[id]) {
                 Index slot;
                 if (free.empty()) {
                     slot = scratch;
                     scratch = checked(Word(scratch) + 1);
-                } else {
-                    slot = free.back();
-                    free.pop_back();
-                }
+                } else
+                    slot = reuse(id);
                 value[id] = vm::local(slot);
                 if (optimize) active.emplace(std::max(position, last[id]), slot);
             }
@@ -139,6 +205,7 @@ struct Frame {
 class Emitter {
     const Function& fn;
     vm::Program& p;
+    bool optimize;
     CFG cfg;
     Frame frame;
 
@@ -157,7 +224,7 @@ class Emitter {
 
     Operand dereference(Id id) {
         const auto& n = fn.nodes[id];
-        if (n.kind == Kind::local) return vm::local(frame.objects + n.data);
+        if (frame.local(id) != none) return vm::local(frame.objects + frame.local(id));
         if (n.kind == Kind::global) return vm::absolute(n.data);
         const auto pointer = frame.value[id];
         if (pointer.mode == vm::Mode::local) return vm::indirect(pointer.value);
@@ -184,9 +251,8 @@ class Emitter {
         if (returns) move(dest, vm::local(base));
     }
 
-    void instruction(Id id) {
+    void instruction(Id id, Operand dest) {
         const auto& n = fn.nodes[id];
-        const auto dest = frame.value[id];
         switch (n.kind) {
         case Kind::parameter:
         case Kind::constant:
@@ -194,9 +260,11 @@ class Emitter {
         case Kind::function:
             break;
         case Kind::local:
-            if (dest.mode != vm::Mode::unused) emit({Op::LEA, dest, vm::local(frame.objects + n.data)});
-            break;
         case Kind::compute: {
+            if (frame.local(id) != none) {
+                if (dest.mode != vm::Mode::unused) emit({Op::LEA, dest, dereference(id)});
+                break;
+            }
             p.extensions |= vm::signature(n.op).feature;
             Operand operands[3]{};
             for (std::size_t i = 0; i < n.inputs.size(); ++i)
@@ -221,18 +289,56 @@ class Emitter {
         }
     }
 
+    void instructions(const Block& block) {
+        for (std::size_t i = 0; i < block.code.size(); ++i) {
+            const Id id = block.code[i];
+            auto dest = frame.value[id];
+            if (optimize && dest.mode == vm::Mode::local && frame.uses[id] == 1) {
+                const auto& n = fn.nodes[id];
+                // Immediates have no emitted instruction and occupy no slot.
+                std::size_t j = i + 1;
+                while (j < block.code.size() && frame.value[block.code[j]].mode == vm::Mode::immediate)
+                    ++j;
+                const Node* next = j < block.code.size() ? &fn.nodes[block.code[j]] : nullptr;
+                // The VM reads every source before writing the result. No
+                // intervening operation may change the address or its contents.
+                if (n.kind == Kind::load &&
+                    ((next && next->kind == Kind::compute &&
+                      std::ranges::find(next->inputs, id) != next->inputs.end()) ||
+                     (!next && block.end.kind == End::branch && block.end.value == id))) {
+                    frame.value[id] = dereference(n.inputs[0]);
+                    continue;
+                }
+                // Destination addresses are checked *before* source addresses
+                // and arithmetic, so only fuse a statically valid destination.
+                if (next && next->kind == Kind::store && next->inputs[1] == id) {
+                    const Id address = next->inputs[0];
+                    if (frame.local(address) != none || fn.nodes[address].kind == Kind::global) {
+                        dest = dereference(address);
+                        i = j;
+                    }
+                }
+            }
+            instruction(id, dest);
+        }
+    }
+
     // Edge arguments are simultaneous assignments. Emit an assignment only
     // after all reads of its destination have completed. If all remaining
     // destinations are needed, only cycles remain. Save one source to break
     // a cycle; finish it before reusing the scratch cell.
     void copies(const Edge& edge) {
         if (edge.arguments.empty()) return;
+        const auto& params = fn.blocks[edge.block].parameters;
+        if (params.size() == 1) {
+            move(frame.value[params[0]], frame.value[edge.arguments[0]]);
+            return;
+        }
         struct Copy {
             Operand source;
             std::size_t readers = 0;
         };
         std::map<Index, Copy> pending;
-        const auto& params = fn.blocks[edge.block].parameters;
         for (std::size_t i = 0; i < edge.arguments.size(); ++i) {
             const auto dest = Index(frame.value[params[i]].value);
             const auto source = frame.value[edge.arguments[i]];
@@ -273,15 +379,28 @@ class Emitter {
         }
     }
 
+    bool needsCopies(const Edge& edge) const {
+        if (edge.arguments.empty()) return false;
+        if (!optimize) return true;
+        const auto& params = fn.blocks[edge.block].parameters;
+        for (std::size_t i = 0; i < edge.arguments.size(); ++i) {
+            const auto source = frame.value[edge.arguments[i]];
+            if (source.mode != vm::Mode::local || source.value != frame.value[params[i]].value) return true;
+        }
+        return false;
+    }
+
     void branch(const Terminator& t, Id next) {
         const auto condition = frame.value[t.value];
         // Prefer a fallthrough. Copies must execute only on their own edge,
         // after the condition has been read (it may share a parameter slot).
-        const bool fallYes = t.yes.block == next || (t.no.block != next && t.no.arguments.empty());
+        const bool fallYes = optimize && t.yes.block == t.no.block
+                                 ? !needsCopies(t.no)
+                                 : t.yes.block == next || (t.no.block != next && !needsCopies(t.no));
         const Edge& fall = fallYes ? t.yes : t.no;
         const Edge& taken = fallYes ? t.no : t.yes;
         const auto at = pc();
-        if (taken.arguments.empty()) {
+        if (!needsCopies(taken)) {
             fixups.emplace_back(at, taken.block);
             emit(I::branch(fallYes ? Op::JZ : Op::JNZ, condition, 0));
         } else {
@@ -292,19 +411,63 @@ class Emitter {
         jump(fall, next);
     }
 
+    // Put a short, contiguous loop body immediately before its header.
+    // The initial entry jumps to the test, subsequent iterations fall
+    // through from the latch. Keep the exit adjacent to the test. Slot
+    // allocation still uses the original RPO, only physical PCs change.
+    std::span<const Id> loopBody(Id b) const {
+        const auto& t = fn.blocks[b].end;
+        const auto& preds = cfg.predecessors[b];
+        if (t.kind != End::branch || preds.size() != 2 || t.yes.block == t.no.block) return {};
+        const Id latch = cfg.position[preds[0]] > cfg.position[preds[1]] ? preds[0] : preds[1];
+        if (fn.blocks[latch].end.kind != End::jump || !cfg.dominates(b, latch)) return {};
+
+        const bool enterOnTrue = cfg.dominates(t.yes.block, latch);
+        const auto& body = enterOnTrue ? t.yes : t.no;
+        const auto& exit = enterOnTrue ? t.no : t.yes;
+        const Id head = cfg.position[b], first = cfg.position[body.block], last = cfg.position[latch];
+        const Id after = cfg.position[exit.block];
+        if (head >= first || first > last || last - first >= 32) return {};
+        if (after != head + 1 && !(first == head + 1 && after == last + 1)) return {};
+        if (cfg.predecessors[body.block].size() != 1 || needsCopies(body)) return {};
+        auto blocks = std::span(cfg.order).subspan(first, last - first + 1);
+        for (Id n : blocks)
+            if (!cfg.dominates(body.block, n)) return {};
+        return blocks;
+    }
+
+    std::vector<Id> layout() const {
+        if (!optimize || cfg.order.size() < 4) return cfg.order;
+        std::vector<Id> order;
+        order.reserve(cfg.order.size());
+        std::vector<bool> moved(fn.blocks.size());
+        for (Id b : cfg.order) {
+            if (moved[b]) continue;
+            auto body = loopBody(b);
+            if (std::ranges::none_of(body, [&](Id n) { return moved[n]; })) {
+                for (Id n : body) {
+                    order.push_back(n);
+                    moved[n] = true;
+                }
+            }
+            order.push_back(b);
+        }
+        return order;
+    }
+
   public:
     Emitter(const Function& f, vm::Program& p, bool optimize)
-        : fn(f), p(p), cfg(f), frame(f, cfg, optimize), labels(fn.blocks.size(), none) {}
+        : fn(f), p(p), optimize(optimize), cfg(f), frame(f, cfg, optimize), labels(fn.blocks.size(), none) {}
 
     void run() {
         const Index entry = pc();
-        for (std::size_t i = 0; i < cfg.order.size(); ++i) {
-            const auto b = cfg.order[i];
-            const auto next = i + 1 < cfg.order.size() ? cfg.order[i + 1] : none;
+        const auto order = layout();
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto b = order[i];
+            const auto next = i + 1 < order.size() ? order[i + 1] : none;
             labels[b] = pc();
             const auto& block = fn.blocks[b];
-            for (Id id : block.code)
-                instruction(id);
+            instructions(block);
             const auto& t = block.end;
             switch (t.kind) {
             case End::missing:
