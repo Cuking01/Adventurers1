@@ -53,7 +53,7 @@ void Generator::exit(E expr, const Token& at) {
         f.ret(block);
         return;
     }
-    auto x = eval(expr);
+    auto x = contextual(expr, result);
     auto value = result->reference() ? bind(x, result, at) : convert(x, result, at).id;
     epilogue();
     f.ret(block, value);

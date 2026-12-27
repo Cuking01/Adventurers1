@@ -206,6 +206,7 @@ struct Function {
     Special special = Special::ordinary;
     std::vector<std::pair<Token, E>> members{};
     Index virtualSlot = none;
+    bool templateInstance{};
     bool method() const { return owner && !flags.internal; }
 };
 

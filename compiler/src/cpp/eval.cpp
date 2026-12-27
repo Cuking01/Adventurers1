@@ -191,8 +191,6 @@ Value Generator::inspect(E e) {
     auto first = f.addBlock();
     block = first;
     auto type = eval(e);
-    type.nullConstant = !type.place && type.type->integral() && type.id != none &&
-                        f.nodes[type.id].kind == ir::Kind::constant && !f.nodes[type.id].data;
     type.id = none;
     f.nodes.resize(nodes);
     listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
@@ -250,7 +248,9 @@ Value Generator::evaluate(E e) {
                     true};
         }
         auto [type, bits] = literal(t, at);
-        return {type, constant(bits, type)};
+        return {type,    constant(bits, type),
+                false,   false,
+                nullptr, at.kind == TokenKind::number && type->integral() && !bits};
     }
     case Form::unary:
     case Form::postfix:
@@ -264,7 +264,8 @@ Value Generator::evaluate(E e) {
         }
         if (s == "&&" || s == "||") return logical(e);
         if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
-            auto rhs = rvalue(args[1]);
+            auto rhs = s == "=" && functionName(args[1]) ? read(contextual(args[1], typeOf(args[0])), at)
+                                                         : rvalue(args[1]);
             auto lhs = eval(args[0]);
             if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
             if (s != "=") {
@@ -299,12 +300,12 @@ Value Generator::evaluate(E e) {
     case Form::call:
         return call(e);
     case Form::convert:
-        return convert(eval(args[0]), e->type, at, true);
+        return convert(contextual(args[0], e->type), e->type, at, true);
     case Form::construct:
         if (e->type->object()) return materialize(e->type, e, at);
         if (e->type == t.unit && args.empty()) return {t.unit, none};
         if (args.empty()) return {e->type, constant(0, e->type)};
-        if (args.size() == 1) return convert(eval(args[0]), e->type, at, true);
+        if (args.size() == 1) return convert(contextual(args[0], e->type), e->type, at, true);
         fail(at, "too many arguments to scalar conversion");
     case Form::list:
         if (args.size() == 1) return eval(args[0]);

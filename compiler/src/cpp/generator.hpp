@@ -176,6 +176,8 @@ class Generator {
     bool listType(Ty type) const;
     Ty deduceList(E expr);
     void list(Id dest, const Record& rec, E init, const Token& at);
+    E functionName(E expr) const;
+    Value contextual(E expr, Ty expected);
     Value argument(E expr, Ty param);
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
                   std::vector<Value> prefix, Value destination = {}, bool dispatch = false);

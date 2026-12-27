@@ -184,8 +184,10 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
                                            owner ? owner->type : nullptr, special);
     if (owner)
         owner->methods.push_back(&fn);
-    else if (instance)
+    else if (instance) {
         instance->function = &fn;
+        fn.templateInstance = true;
+    }
     if (eat("=")) {
         if (eat("default")) {
             if (!owner || (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&

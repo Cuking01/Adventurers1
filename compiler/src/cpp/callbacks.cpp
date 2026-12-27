@@ -1,0 +1,58 @@
+#include "generator.hpp"
+#include "parser.hpp"
+
+#include <algorithm>
+
+namespace advcc::cpp {
+
+E Generator::functionName(E expr) const {
+    if (expr->form == Form::unary && expr->token.text == "&") expr = expr->args[0];
+    if (expr->form != Form::name) return nullptr;
+    auto& name = expr->token.text;
+    if (!tx.functions.contains(name) && !unit.functionTemplates.contains(name)) return nullptr;
+    if (!inDefaultMember && std::ranges::any_of(scopes, [&](auto& scope) { return scope.contains(name); }))
+        return nullptr;
+    return expr;
+}
+
+// Taking the address of an overload set uses the target signature exactly.
+// Unlike calling an overload, this cannot apply a numeric conversion or a
+// default argument. Template parameters can be deduced from that signature.
+Value Generator::contextual(E expr, Ty expected) {
+    if (!expected || !expected->pointer() || expected->sub->tag != Tag::Function) return eval(expr);
+    E source = functionName(expr);
+    if (!source) return eval(expr);
+    auto& at = source->token;
+    auto signature = expected->sub;
+    std::vector<Callable> group;
+    if (source->arguments.empty() && tx.functions.contains(at.text)) group = tx.functions.at(at.text);
+    if (unit.functionTemplates.contains(at.text)) {
+        std::vector<std::pair<Ty, bool>> types;
+        for (Ty p : signature->parameters)
+            types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);
+        auto instances = Parser::specialize(unit, at, source->arguments, types);
+        tx.synchronize();
+        for (auto fn : instances)
+            group.push_back(tx.functions.at(fn->name.text).front());
+    }
+    Callable* match = nullptr;
+    for (auto& candidate : group) {
+        auto& fn = *candidate.syntax;
+        if (fn.method() || signature->parameters != fn.type->parameters) continue;
+        if (fn.type->sub->undeduced()) tx.define(candidate);
+        if (signature != fn.type) continue;
+        if (match) {
+            if (match->syntax->templateInstance == fn.templateInstance)
+                fail(at, "ambiguous function address");
+            if (fn.templateInstance) continue;
+        }
+        match = &candidate;
+    }
+    if (!match) fail(at, "no matching function address for '" + at.text + "'");
+    auto& fn = *match->syntax;
+    if (fn.flags.deleted) fail(at, "address of deleted function");
+    if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");
+    if (match->system || match->id == none) fail(at, "cannot take address of external function");
+    return {t.plain(expected), f.emit(block, {ir::Kind::function, ir::Type::pointer, match->id})};
+}
+} // namespace advcc::cpp

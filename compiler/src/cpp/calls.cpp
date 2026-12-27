@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -73,72 +74,14 @@ void Translation::declare(Function& f) {
 
 Callable Generator::select(const Token& name, const std::vector<Value>& args,
                            const std::vector<Callable>& group) {
-    const Callable* best = nullptr;
-    bool ambiguous = false;
-    int bestCost = 0;
-    for (auto& target : group) {
-        const auto& params = target.syntax->parameters;
-        if (params.size() < args.size()) continue;
-        bool ok = true;
-        for (auto i = args.size(); i < params.size(); ++i)
-            if (!params[i].init) ok = false;
-        int cost = 0;
-        for (std::size_t i = 0; ok && i < args.size(); ++i) {
-            auto from = args[i].type;
-            auto to = params[i].type;
-            if (to->reference()) {
-                if (to->tag == Tag::RReference && args[i].lvalue()) ok = false;
-                if (to->tag == Tag::RReference && from->readOnly && !to->sub->readOnly) ok = false;
-                if (to->tag == Tag::Reference && !args[i].lvalue()) ++cost;
-                if (to->tag == Tag::Reference && !to->sub->readOnly && t.plain(from) != t.plain(to->sub) &&
-                    !unit.base(from, to->sub))
-                    ok = false;
-                if (to->tag == Tag::Reference && !to->sub->readOnly && (!args[i].lvalue() || from->readOnly))
-                    ok = false;
-                to = to->sub;
-                if (to->readOnly && !from->readOnly) ++cost;
-            } else {
-                if (from->tag == Tag::Array) from = t.pointer(from->sub);
-                if (from->tag == Tag::Function) from = t.pointer(from);
-            }
-            if (t.plain(from) == t.plain(to)) continue;
-            if (unit.base(from, to))
-                cost += 3;
-            else if (from->numeric() && to->numeric())
-                cost += (from == t.boolean || from == t.character) && to == t.integer ? 2 : 3;
-            else if (to->pointer() && to->sub->tag == Tag::Function && from->tag == Tag::Record &&
-                     unit.record(from).lambda && unit.record(from).fields.empty())
-                cost += 2;
-            else if (to->pointer() && from->pointer()) {
-                if (from->sub->readOnly && !to->sub->readOnly) ok = false;
-                if (t.plain(from->sub) == t.plain(to->sub))
-                    ++cost;
-                else if (unit.base(from->sub, to->sub))
-                    cost += 2;
-                else if (t.plain(to->sub) == t.unit)
-                    cost += 3;
-                else
-                    ok = false;
-            } else if (to->pointer() &&
-                       (from == t.null || args[i].nullConstant ||
-                        (from->integral() && !args[i].place && args[i].id != none &&
-                         f.nodes[args[i].id].kind == ir::Kind::constant && !f.nodes[args[i].id].data)))
-                cost += 3;
-            else if (to == t.boolean && from->pointer())
-                cost += 3;
-            else
-                ok = false;
-        }
-        if (!ok) continue;
-        if (!best || cost < bestCost) {
-            best = &target;
-            bestCost = cost;
-            ambiguous = false;
-        } else if (cost == bestCost)
-            ambiguous = true;
-    }
-    if (!best || ambiguous)
-        fail(name, (ambiguous ? "ambiguous call to '" : "no matching call to '") + name.text + "'");
+    std::vector<ArgumentType> types;
+    for (auto& a : args)
+        types.push_back({a.type, a.lvalue(), a.nullConstant});
+    std::vector<Function*> candidates;
+    for (auto& c : group)
+        candidates.push_back(c.syntax);
+    auto& winner = chooseOverload(unit, name, candidates, types);
+    auto best = std::ranges::find_if(group, [&](auto& c) { return c.syntax == &winner; });
     if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
     if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
         fail(name, "inaccessible function '" + name.text + "'");
@@ -193,7 +136,7 @@ Value Generator::argument(E expr, Ty param) {
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};
     }
-    auto value = eval(expr);
+    auto value = contextual(expr, param);
     if (!param) return value;
     if (param->reference()) {
         // Preserve an alias for a direct binding, but take a snapshot if a

@@ -1,6 +1,7 @@
 #include "numeric.hpp"
 #include "opcodes.hpp"
 #include "parser.hpp"
+#include "overload.hpp"
 
 #include <algorithm>
 #include <span>
@@ -101,7 +102,6 @@ class Evaluator {
     Literal binary(const Token& at, Literal a, Literal b, bool execute) const;
     Literal modify(E e, Frame& frame);
     Literal call(E e, Frame& frame, bool execute);
-    E defaultArg(const Function& fn, std::size_t i) const;
     const Function& select(E callee, const std::vector<Argument>& args, Place self);
     const Function& choose(const Token& at, const std::vector<Function*>& candidates,
                            const std::vector<Argument>& args, Place self);
@@ -477,16 +477,6 @@ Literal Evaluator::modify(E e, Frame& frame) {
     return e->form == Form::postfix ? before : after;
 }
 
-// Initializers can run while parsing, before Translation::declare has merged
-// defaults from forward declarations into the definition.
-E Evaluator::defaultArg(const Function& fn, std::size_t i) const {
-    if (auto init = fn.parameters[i].init) return init;
-    for (auto& decl : unit.functions)
-        if (decl.type == fn.type && decl.name.text == fn.name.text && decl.parameters[i].init)
-            return decl.parameters[i].init;
-    return nullptr;
-}
-
 // Resolve the same overloads as the generator, then check whether the selected
 // definition is constexpr. Template arguments and deduction share Parser's cache.
 const Function& Evaluator::select(E callee, const std::vector<Argument>& args, Place self) {
@@ -520,59 +510,13 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
 
 const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,
                                   const std::vector<Argument>& args, Place self) {
-    const Function* best = nullptr;
-    unsigned bestCost = 0;
-    bool ambiguous = false;
-    for (auto ptr : candidates) {
-        auto& fn = *ptr;
-        const auto skip = std::size_t(fn.method());
-        if (fn.parameters.size() < args.size() + skip) continue;
-        unsigned cost = 0;
-        if (fn.method()) {
-            if (!self.type) continue;
-            bool isConst = fn.parameters.front().type->sub->readOnly;
-            if (self.type->readOnly && !isConst) continue;
-            if (!self.type->readOnly && isConst) ++cost;
-        }
-        bool ok = true;
-        for (std::size_t i = 0; ok && i + skip < fn.parameters.size(); ++i) {
-            const auto& param = fn.parameters[i + skip];
-            if (i >= args.size()) {
-                ok = defaultArg(fn, i + skip) != nullptr;
-                continue;
-            }
-            auto from = args[i].type();
-            auto to = param.type;
-            if (to->reference()) {
-                if (to->tag == Tag::RReference && args[i].place.type) ok = false;
-                if (!readOnly(to->sub) &&
-                    (readOnly(from) || !args[i].place.type || t.plain(from) != t.plain(to->sub)))
-                    ok = false;
-                if (!args[i].place.type) ++cost;
-                to = to->sub;
-                if (readOnly(to) && !readOnly(from)) ++cost;
-            }
-            if (t.plain(from) == t.plain(to)) continue;
-            if (from->numeric() && to->numeric())
-                cost += (from == t.boolean || from == t.character) && to == t.integer ? 2 : 3;
-            else
-                ok = false;
-        }
-        if (!ok) continue;
-        if (!best || cost < bestCost) {
-            best = &fn;
-            bestCost = cost;
-            ambiguous = false;
-        } else if (cost == bestCost) {
-            if (best->type != fn.type || best->name.text != fn.name.text)
-                ambiguous = true;
-            else if (fn.body)
-                best = &fn;
-        }
-    }
-    if (!best || ambiguous)
-        fail(name, (ambiguous ? "ambiguous call to '" : "no matching call to '") + name.text + "'");
-    return *best;
+    std::vector<ArgumentType> types;
+    if (self.type && !candidates.empty() && candidates.front()->method())
+        types.push_back({t.pointer(self.type)});
+    for (auto& arg : args)
+        types.push_back({arg.type(), arg.place.type != nullptr,
+                         !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits});
+    return chooseOverload(unit, name, candidates, types);
 }
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
@@ -587,7 +531,7 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
     if (fn.method()) child.self.type = fn.parameters.front().type->sub;
     for (std::size_t i = 0; i + skip < fn.parameters.size(); ++i) {
         auto& p = fn.parameters[i + skip];
-        auto arg = i < args.size() ? args[i] : Argument{run(defaultArg(fn, i + skip))};
+        auto arg = i < args.size() ? args[i] : Argument{run(defaultArgument(unit, fn, i + skip))};
         bind(child, p, arg);
     }
 }

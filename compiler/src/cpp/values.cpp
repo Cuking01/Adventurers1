@@ -33,7 +33,7 @@ Value Generator::read(Value v, const Token& at) {
     if (v.type->tag == Tag::Function) return {t.pointer(v.type), v.id};
     if (v.type->tag == Tag::Record) return v;
     if (v.type->tag == Tag::Void) fail(at, "expression does not produce a value");
-    return {t.plain(v.type), v.place ? load(v.id, v.type) : v.id};
+    return {t.plain(v.type), v.place ? load(v.id, v.type) : v.id, false, false, nullptr, v.nullConstant};
 }
 
 Value Generator::comparison(Id mask, bool invert) {
@@ -102,9 +102,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
             }
             if (explicitCast || (related && !strips)) return {to, x.id};
         }
-        if (x.type->integral() &&
-            (explicitCast || (f.nodes[x.id].kind == ir::Kind::constant && !f.nodes[x.id].data)))
-            return {to, op(Op::MOV, to, {x.id})};
+        if (x.type->integral() && (explicitCast || x.nullConstant)) return {to, op(Op::MOV, to, {x.id})};
     }
     if (explicitCast && x.type->pointer() && to->integral()) return {to, op(Op::MOV, to, {x.id})};
     fail(at, "cannot convert '" + describe(x.type) + "' to '" + describe(to) + "'");
@@ -223,7 +221,7 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
         store(dest, bind(eval(init), type, at));
         return;
     }
-    store(dest, init ? convert(eval(init), type, at).id : constant(0, type));
+    store(dest, init ? convert(contextual(init, type), type, at).id : constant(0, type));
 }
 
 Ty Generator::storageType(const Variable& var, Ty pattern) {

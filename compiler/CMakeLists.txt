@@ -42,6 +42,7 @@ advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
     src/cpp/arrays.cpp
+    src/cpp/callbacks.cpp
     src/cpp/calls.cpp
     src/cpp/classes.cpp
     src/cpp/compile.cpp
@@ -57,6 +58,7 @@ add_library(advcc_cpp STATIC
     src/cpp/names.cpp
     src/cpp/numeric.cpp
     src/cpp/objects.cpp
+    src/cpp/overload.cpp
     src/cpp/parser.cpp
     src/cpp/range.cpp
     src/cpp/statements.cpp
@@ -130,7 +132,7 @@ if(BUILD_TESTING)
                     --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
                     --suite decltype --suite move --suite forwarding
                     --suite elision --suite special_members --suite sequencing --suite algorithms --suite globals
-                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator)
+                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator --suite overloads)
             endif()
         endif()
     endif()
