@@ -32,7 +32,7 @@ Access Parser::access(Access fallback) {
     return fallback;
 }
 
-void Parser::record() {
+void Parser::record(Ty enclosing) {
     Depth guard(*this);
     const auto initial = take().text == "class" ? Access::private_ : Access::public_;
     auto name = identifier();
@@ -40,6 +40,7 @@ void Parser::record() {
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
     auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
+    owner.enclosing = enclosing;
     if (instance) {
         instance->type = type;
         owner.primary = pattern->name.text;
@@ -65,6 +66,8 @@ void Parser::record() {
         } while (eat(","));
     }
     expect("{");
+    Scope classScope(*this, type);
+    auto outerInstance = std::exchange(instance, nullptr);
     auto visibility = initial;
     while (!eat("}")) {
         if (end()) fail(name, "unterminated class");
@@ -75,19 +78,100 @@ void Parser::record() {
             continue;
         }
         if (at("static_assert")) {
-            unit.assertions.push_back(assertion());
+            auto check = assertion();
+            check->classContext = type;
+            unit.assertions.push_back(check);
+            continue;
+        }
+        if (at("friend")) {
+            friendDeclaration(owner);
+            continue;
+        }
+        if (at("using") || at("typedef") || enumStart() || recordStart()) {
+            auto previous = std::exchange(space, type->name + "::");
+            if (at("using") || at("typedef"))
+                alias();
+            else if (at("enum"))
+                enumeration();
+            else
+                record(type);
+            space = previous;
             continue;
         }
         member(owner, visibility);
     }
+    instance = outerInstance;
     unit.layout(owner);
     expect(";");
 }
 
-void Parser::member(Record& owner, Access visibility) {
+void Parser::friendDeclaration(Record& owner) {
+    expect("friend");
+    auto ns = space;
+    if (owner.enclosing) {
+        auto type = owner.enclosing;
+        while (unit.record(type).enclosing)
+            type = unit.record(type).enclosing;
+        auto split = type->name.rfind("::");
+        ns = split == std::string::npos ? "" : type->name.substr(0, split + 2);
+    }
+    if (eat("struct") || eat("class") || (startsType() && peek(1).text == ";")) {
+        auto name = qualifiedName();
+        auto type = findType(name.text);
+        if (!type && name.text.find("::") == std::string::npos) {
+            type = types.get({Tag::Record, nullptr, false, 0, ns + name.text});
+            unit.aliases.emplace(type->name, type);
+            unit.records.try_emplace(type->name, name, type);
+        }
+        if (!type || type->tag != Tag::Record) fail(name, "expected friend class");
+        owner.friendTypes.push_back(type);
+        expect(";");
+        return;
+    }
     auto spec = flags();
-    spec.access = visibility;
-    if (at("~") || (at(owner.name.text) && peek(1).text == "(")) {
+    auto d = declarator(specifier());
+    if (d.type->tag != Tag::Function || spec.internal) fail(d.name, "expected friend function");
+    d.name.text = ns + d.name.text;
+    unit.names.insert(d.name.text);
+    auto index = unit.functions.size();
+    if (!function(std::move(d), spec)) expect(";");
+    owner.friendFunctions.push_back(&unit.functions.at(index));
+}
+
+Ty Parser::qualifier(const Token& name) const {
+    auto split = name.text.rfind("::");
+    if (split == std::string::npos) return nullptr;
+    Ty type = findType(name.text.substr(0, split));
+    return type && type->tag == Tag::Record ? type : nullptr;
+}
+
+// Constructors, destructors and conversions have no leading return type.
+// Look ahead without consuming a qualified type in a regular declaration.
+bool Parser::qualifiedSpecial(Flags spec) {
+    if (peek().kind != TokenKind::identifier || peek(1).text != "::") return false;
+    auto name = peek();
+    for (std::size_t i = 2;; i += 2) {
+        auto& word = peek(i).text;
+        bool destructor = word == "~";
+        bool conversion = word == "operator" && startsType(i + 1);
+        if (destructor || conversion || peek(i + 1).text == "(") {
+            auto type = findType(name.text);
+            if (!type || type->tag != Tag::Record) return false;
+            auto& owner = unit.record(type);
+            if (!conversion && peek(i + destructor).text != owner.name.text) return false;
+            if (!owner.size) fail(name, "incomplete class in member definition");
+            pos += i;
+            Scope memberScope(*this, type);
+            specialMember(owner, spec);
+            return true;
+        }
+        if (peek(i).kind != TokenKind::identifier || peek(i + 1).text != "::") return false;
+        name.text += "::" + word;
+    }
+}
+
+void Parser::specialMember(Record& owner, Flags spec) {
+    if (!at("operator")) {
         bool destructor = eat("~");
         auto name = expect(owner.name.text);
         expect("(");
@@ -113,6 +197,13 @@ void Parser::member(Record& owner, Access visibility) {
         if (!function({name, types.function(to, {}), {}}, spec, &owner)) expect(";");
         return;
     }
+}
+
+void Parser::member(Record& owner, Access visibility) {
+    auto spec = flags();
+    spec.access = visibility;
+    if (at("~") || (at(owner.name.text) && peek(1).text == "(") || (at("operator") && startsType(1)))
+        return specialMember(owner, spec);
     auto base = specifier();
     do {
         auto d = declarator(base);
@@ -126,10 +217,17 @@ void Parser::member(Record& owner, Access visibility) {
         if (spec.internal) {
             d.name.text = owner.type->name + "::" + d.name.text;
             Variable v{d.name, d.type, initializer(), spec};
+            bool definition = spec.constant || spec.inlined || v.init;
+            if (!unit.staticMembers
+                     .emplace(d.name.text, StaticMember{owner.type, d.type, visibility, definition})
+                     .second)
+                fail(d.name, "duplicate static data member");
+            unit.names.insert(d.name.text);
+            if (!definition) continue;
             if (spec.constant && v.type->object()) {
                 prepareConstantObject(unit, v);
             } else if (spec.constant && v.init) {
-                auto x = evaluateConstant(unit, v.init);
+                auto x = evaluateConstant(unit, v.init, owner.type);
                 unit.constants[v.name.text] =
                     v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
             }
@@ -158,6 +256,32 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     }
     if (result->undeduced() && result->tag != Tag::Auto && !result->pointer() && !result->reference())
         fail(d.name, "unsupported auto return declarator");
+    if (!owner) {
+        auto pos = d.name.text.rfind("::");
+        if (pos != std::string::npos) unit.adlNames.insert(d.name.text.substr(pos + 2));
+    }
+    Function* prior = nullptr;
+    if (owner && owner->size) {
+        if (spec.internal || spec.virtual_ || spec.explicit_) fail(d.name, "invalid out-of-class specifier");
+        auto full = owner->type->name + "::" + d.name.text;
+        for (auto fn : owner->methods) {
+            if (fn->name.text != full || fn->special != special) continue;
+            auto skip = std::size_t(fn->method());
+            if (fn->parameters.size() != skip + d.parameters.size()) continue;
+            if (isConst != (fn->method() && fn->parameters.front().type->sub->readOnly)) continue;
+            if (!std::equal(d.parameters.begin(), d.parameters.end(), fn->parameters.begin() + skip,
+                            [](const Variable& a, const Variable& b) { return a.type == b.type; }))
+                continue;
+            if (fn->type->sub != result) fail(d.name, "conflicting function return type");
+            if (fn->body || fn->flags.deleted) fail(d.name, "member function redefinition");
+            if (fn->flags.constant != spec.constant || fn->flags.immediate != spec.immediate)
+                fail(d.name, "inconsistent constexpr specifier");
+            prior = fn;
+            spec.internal = fn->flags.internal;
+            break;
+        }
+        if (!prior) fail(d.name, "no matching member declaration for '" + full + "'");
+    }
     if (owner) {
         if (!spec.internal) {
             Token self = d.name;
@@ -176,18 +300,33 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if ((spec.virtual_ || spec.override_ || spec.final_) &&
         (!owner || spec.internal || special == Special::constructor))
         fail(d.name, "invalid virtual specifier");
-    std::vector<Ty> signature;
-    for (const auto& param : d.parameters)
-        signature.push_back(param.type);
-    auto& fn = unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
-                                           std::move(d.parameters), nullptr, spec,
-                                           owner ? owner->type : nullptr, special);
-    if (owner)
-        owner->methods.push_back(&fn);
-    else if (instance) {
-        instance->function = &fn;
-        fn.templateInstance = true;
+    if (prior) {
+        // Keep the original declaration in place. Virtual tables and
+        // overload groups already refer to it by pointer.
+        for (std::size_t i = 0; i < d.parameters.size(); ++i) {
+            auto& original = prior->parameters[i];
+            auto& incoming = d.parameters[i];
+            if (incoming.init && original.init) fail(incoming.name, "repeated default argument");
+            if (!incoming.init) incoming.init = original.init;
+        }
+        prior->parameters = std::move(d.parameters);
+        prior->flags.inlined |= spec.inlined;
+        if (at(";")) fail(d.name, "out-of-class declaration requires a definition");
+    } else {
+        std::vector<Ty> signature;
+        for (const auto& param : d.parameters)
+            signature.push_back(param.type);
+        prior = &unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
+                                             std::move(d.parameters), nullptr, spec,
+                                             owner ? owner->type : nullptr, special);
+        if (owner)
+            owner->methods.push_back(prior);
+        else if (instance) {
+            instance->function = prior;
+            prior->templateInstance = true;
+        }
     }
+    auto& fn = *prior;
     if (eat("=")) {
         if (eat("default")) {
             if (!owner || (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&

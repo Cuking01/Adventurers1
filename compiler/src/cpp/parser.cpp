@@ -247,6 +247,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
     } else if (!allowUnnamed)
         fail(peek(), "expected declarator name");
 
+    std::optional<Scope> classScope;
+    if (auto owner = qualifier(name)) classScope.emplace(*this, owner);
     while (true) {
         if (at("[")) {
             auto op = take();
@@ -330,6 +332,7 @@ E Parser::initializer() {
 S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
+    if (globalScope && qualifiedSpecial(spec)) return nullptr;
     auto base = specifier();
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     if (!globalScope && base->tag == Tag::Auto &&
@@ -351,9 +354,11 @@ S Parser::declarations(bool globalScope, bool terminate) {
     }
     do {
         auto d = declarator(base);
+        std::optional<Scope> classScope;
         if (globalScope) {
+            if (auto owner = qualifier(d.name)) classScope.emplace(*this, owner);
             d.name.text = instance ? instance->name : space + d.name.text;
-            unit.names.insert(d.name.text);
+            if (!classScope) unit.names.insert(d.name.text);
         } else
             names.back().locals.insert(d.name.text);
         if (d.type->tag == Tag::Function) {
@@ -374,6 +379,13 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (spec.staticInit && (spec.constant || (!globalScope && !spec.internal)))
                 fail(d.name, "constinit requires static storage and cannot be constexpr");
             if (spec.constant) d.type = types.qualified(d.type);
+            if (classScope) {
+                auto member = unit.staticMembers.find(d.name.text);
+                if (member == unit.staticMembers.end() || member->second.type != d.type)
+                    fail(d.name, "no matching static member declaration");
+                if (member->second.defined) fail(d.name, "static data member redefinition");
+                member->second.defined = true;
+            }
             Variable v{d.name, d.type, initializer(), spec};
             if (spec.constant && v.type->tag == Tag::Auto && v.init && v.init->form == Form::construct &&
                 v.init->type->tag == Tag::Record)
@@ -409,15 +421,21 @@ S Parser::declarations(bool globalScope, bool terminate) {
     return locals;
 }
 
+bool Parser::recordStart() const {
+    return (at("struct") || at("class")) && oneOf(peek(2).text, {"{", ":", "final", ";"});
+}
+
+bool Parser::enumStart() const {
+    return at("enum") && (oneOf(peek(1).text, {"class", "struct", "{"}) || oneOf(peek(2).text, {"{", ":"}));
+}
+
 void Parser::global() {
     if (eat(";")) return;
     if (at("using") || at("typedef")) return alias();
     if (at("namespace")) return namespaceBlock();
     if (at("template")) return templateDeclaration();
-    if (at("enum") && (peek(1).text == "class" || peek(1).text == "struct" || peek(1).text == "{" ||
-                       peek(2).text == "{" || peek(2).text == ":"))
-        return enumeration();
-    if ((at("struct") || at("class")) && oneOf(peek(2).text, {"{", ":", "final", ";"})) return record();
+    if (enumStart()) return enumeration();
+    if (recordStart()) return record();
     if (at("static_assert")) {
         unit.assertions.push_back(assertion());
         return;

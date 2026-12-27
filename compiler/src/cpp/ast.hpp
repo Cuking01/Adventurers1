@@ -193,6 +193,7 @@ struct Statement {
     std::vector<Variable> variables{};
     bool compileTime = false;
     bool ifConsteval = false;
+    Ty classContext{};
 };
 
 enum class Special { ordinary, constructor, destructor };
@@ -255,6 +256,17 @@ struct Record {
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     std::vector<Function*> callOperators{};
+    Ty enclosing{};
+    const Function* lexicalFunction{}; // the context defining a closure
+    std::vector<Ty> friendTypes{};
+    std::vector<const Function*> friendFunctions{};
+};
+
+struct StaticMember {
+    Ty owner;
+    Ty type;
+    Access access;
+    bool defined;
 };
 
 struct Literal {
@@ -263,6 +275,7 @@ struct Literal {
 };
 
 struct Names {
+    Ty owner{};
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, std::string> imports;
     std::vector<std::string> usingSpaces;
@@ -313,6 +326,7 @@ struct Unit {
     std::deque<Variable> globals;
     std::vector<S> assertions;
     std::map<std::string, Record> records;
+    std::map<std::string, StaticMember> staticMembers;
     std::map<std::string, Pattern> classTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
     std::size_t instanceCount{}, templateDepth{}, uniqueName{};
@@ -321,6 +335,8 @@ struct Unit {
 
     std::set<std::string> names;
     std::set<std::string> namespaces;
+    std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
+    std::set<std::string> associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;
     std::unordered_map<std::string, Literal> constants;
     std::unordered_map<std::string, ConstantObject> constantObjects;
@@ -339,6 +355,7 @@ struct Unit {
     Index cells(Ty type, const Location& where) const;
     std::optional<Base> base(Ty derived, Ty target) const;
     void layout(Record& record);
+    bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
 };
 
 [[noreturn]] inline void fail(const Token& token, std::string message) {
@@ -346,7 +363,7 @@ struct Unit {
 }
 
 Literal literal(Types& types, const Token& token);
-Literal evaluateConstant(Unit& unit, E expr);
+Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Function* active = nullptr);
 void prepareConstantObject(Unit& unit, Variable& variable);
 void parse(Unit& unit, std::vector<Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);

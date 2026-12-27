@@ -1,7 +1,7 @@
 #include "numeric.hpp"
 #include "opcodes.hpp"
-#include "parser.hpp"
 #include "overload.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 #include <span>
@@ -29,8 +29,11 @@ struct Local {
 };
 
 struct Frame {
+    const Function* active{};
     std::vector<Local> locals;
     Place self;
+    Ty staticContext{};
+    Ty context() const { return self.type ? self.type : staticContext; }
     std::optional<Literal> result;
 
     Place lookup(std::string_view name) const {
@@ -116,8 +119,10 @@ class Evaluator {
   public:
     explicit Evaluator(Unit& unit) : unit(unit), t(unit.types) {}
 
-    Literal run(E e) {
+    Literal run(E e, Ty context = nullptr, const Function* active = nullptr) {
         Frame frame;
+        frame.staticContext = context;
+        frame.active = active;
         return expr(e, frame);
     }
     ConstantObject object(Variable& var);
@@ -185,8 +190,7 @@ Place Evaluator::field(Place base, std::string_view name, const Frame& frame, co
     for (const auto& member : unit.record(base.type).fields) {
         const auto& var = member.var;
         if (var.name.text != name) continue;
-        if (var.flags.access != Access::public_ &&
-            (!frame.self.type || t.plain(frame.self.type) != t.plain(base.type)))
+        if (!unit.accessible(base.type, var.flags.access, frame.active, frame.context()))
             fail(at, "inaccessible data member");
         if (var.flags.mutable_ || var.type->reference()) fail(at, "unsupported constexpr member");
         auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
@@ -222,6 +226,10 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
         if (auto local = frame.lookup(name); local.type) return local;
         if (frame.self.type)
             if (auto result = field(frame.self, name, frame, at); result.type) return result;
+        if (auto it = unit.staticMembers.find(name);
+            it != unit.staticMembers.end() &&
+            !unit.accessible(it->second.owner, it->second.access, frame.active, frame.context()))
+            fail(at, "inaccessible static data member");
         if (auto it = unit.constants.find(name); it != unit.constants.end())
             return {t.qualified(it->second.type), none, {&it->second.bits, 1}};
         if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())
@@ -369,6 +377,8 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
 
 ConstantObject Evaluator::object(Variable& var) {
     Frame frame;
+    if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
+        frame.staticContext = it->second.owner;
     var.type = bound(var);
     if (!var.init && var.type->tag != Tag::Record) fail(var.name, "constexpr object requires an initializer");
     auto dest = storage(var.type, var.name);
@@ -494,8 +504,23 @@ const Function& Evaluator::select(E callee, const std::vector<Argument>& args, P
         }
     }
     if (callee->arguments.empty()) {
-        for (auto& fn : unit.functions)
-            if (fn.name.text == name.text && !fn.method()) candidates.push_back(&fn);
+        std::set<std::string> names;
+        if (unit.adlNames.contains(name.text)) {
+            std::vector<Ty> types;
+            for (auto& arg : args)
+                types.push_back(arg.type());
+            names = unit.associated(name.text, std::move(types));
+        }
+        names.insert(name.text);
+        for (auto& fn : unit.functions) {
+            if (fn.method() || !names.contains(fn.name.text)) continue;
+            auto prior = std::ranges::find_if(
+                candidates, [&](auto f) { return f->name.text == fn.name.text && f->type == fn.type; });
+            if (prior == candidates.end())
+                candidates.push_back(&fn);
+            else if (fn.body)
+                *prior = &fn;
+        }
     }
     if (unit.functionTemplates.contains(name.text)) {
         std::vector<std::pair<Ty, bool>> actual;
@@ -521,7 +546,8 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
 
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
                       const std::vector<Argument>& args) {
-    if (fn.flags.access != Access::public_ && (!caller.self.type || t.plain(caller.self.type) != fn.owner))
+    child.active = &fn;
+    if (!unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
     bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
     if ((!fn.flags.constant && !defaultCtor) || !fn.body || fn.flags.deleted ||
@@ -752,8 +778,8 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
 }
 } // namespace
 
-Literal evaluateConstant(Unit& unit, E expr) {
-    return Evaluator(unit).run(expr);
+Literal evaluateConstant(Unit& unit, E expr, Ty context, const Function* active) {
+    return Evaluator(unit).run(expr, context, active);
 }
 
 void prepareConstantObject(Unit& unit, Variable& variable) {

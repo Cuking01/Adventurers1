@@ -68,6 +68,20 @@ constexpr Invalid cases[] = {
     {"struct A{int x,y;}; int main(){A a{.y=1,.x=2};}", "designator"},
     {"struct A{int x,y;}; int main(){A a{.x=1,.x=2};}", "designator"},
 
+    {"struct A{}; int A::f(){return 2;} int main(){}", "no matching member"},
+    {"struct A{int f() const;}; int A::f(){return 2;} int main(){}", "no matching member"},
+    {"struct A{int f(int);}; int A::f(double){return 2;} int main(){}", "no matching member"},
+    {"struct A{int f();}; double A::f(){return 2;} int main(){}", "conflicting function return"},
+    {"struct A{void f(){}}; void A::f(){} int main(){}", "member function redefinition"},
+    {"struct A{int n;}; int A::n=1; int main(){}", "no matching static member"},
+    {"struct A{inline static int n;}; int A::n=1; int main(){}", "static data member redefinition"},
+    {"class A{static int n;}; int A::n=1; int main(){return A::n;}", "inaccessible static"},
+    {"class A{static int n;}; int A::n=1; int main(){A a; return a.n;}", "inaccessible static"},
+    {"class A{static constexpr int n=1;}; static_assert(A::n==1); int main(){}", "inaccessible static"},
+    {"class A{static int f();}; int A::f(){return 2;} int main(){return A::f();}", "inaccessible"},
+    {"class A{int n; friend int f(A&);}; int f(const A& a){return a.n;} int main(){}", "inaccessible"},
+    {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
+
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.
     {"int f(auto x){return 1;} int main(){}", "auto"},
     {"int f(auto& x){return x;} int main(){}", "auto"},
@@ -111,7 +125,8 @@ int main() {
                 }
                 return value;
             }
-        )cpp"}, options);
+        )cpp"},
+                               options);
         (void)buildImage(program, level != 0);
     }
     std::cout << "advcc diagnostic checks passed\n";

@@ -16,7 +16,7 @@ class Parser {
     std::vector<Names> names{1};
     struct Scope {
         Parser& parser;
-        explicit Scope(Parser& p) : parser(p) { p.names.emplace_back(); }
+        explicit Scope(Parser& p, Ty owner = nullptr) : parser(p) { p.names.emplace_back().owner = owner; }
         ~Scope() { parser.names.pop_back(); }
     };
     bool known(const std::string& name) const;
@@ -52,7 +52,13 @@ class Parser {
     Token qualifiedName();
     Token operatorName();
     Access access(Access fallback);
-    void record();
+    bool recordStart() const;
+    bool enumStart() const;
+    void record(Ty enclosing = nullptr);
+    bool qualifiedSpecial(Flags spec);
+    void specialMember(Record& owner, Flags spec);
+    void friendDeclaration(Record& owner);
+    Ty qualifier(const Token& name) const;
     void member(Record& owner, Access visibility);
 
     struct Decl {

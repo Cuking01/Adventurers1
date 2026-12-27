@@ -4,10 +4,10 @@
 
 namespace advcc::cpp {
 namespace {
-std::optional<Literal> staticValue(Unit& unit, const Variable& v) {
+std::optional<Literal> staticValue(Unit& unit, const Variable& v, Ty context) {
     if (v.type->object() || v.type->reference() || !v.init) return std::nullopt;
     try {
-        return castConstant(unit.types, v.name, evaluateConstant(unit, v.init), v.type);
+        return castConstant(unit.types, v.name, evaluateConstant(unit, v.init, context), v.type);
     } catch (const Error&) {
         if (v.flags.constant) throw;
         return std::nullopt;
@@ -25,7 +25,7 @@ void Generator::initializeGlobal(const Variable& global) {
         std::copy(cells.begin(), cells.end(), module().globals.begin() + (index - 1));
     } else if (staticArray(index, global.type, global.init, global.name))
         return;
-    else if (auto value = staticValue(unit, global))
+    else if (auto value = staticValue(unit, global, staticContext))
         module().globals[index - 1] = value->bits;
     else if (global.type->reference())
         store(address(index, true), staticReference(global.init, global.type, global.name));
@@ -99,9 +99,13 @@ void Translation::build() {
             setup.emit(unit.assertions[checked++]);
         else if (generated < work.size())
             define(work[generated++]);
-        else if (initialized < unit.globals.size())
-            setup.initializeGlobal(unit.globals[initialized++]);
-        else
+        else if (initialized < unit.globals.size()) {
+            const auto& var = unit.globals[initialized++];
+            if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
+                setup.staticContext = it->second.owner;
+            setup.initializeGlobal(var);
+            setup.staticContext = nullptr;
+        } else
             break;
     }
     setup.finishInitializer();

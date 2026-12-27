@@ -4,12 +4,32 @@
 
 namespace advcc::cpp {
 
-bool Generator::accessible(Ty owner, Access access) const {
+bool Unit::accessible(Ty owner, Access access, const Function* active, Ty context) const {
     if (access == Access::public_) return true;
-    if (active && active->owner == t.plain(owner)) return true;
-    if (access == Access::protected_ && active && active->owner && unit.base(active->owner, owner))
-        return true;
-    return inDefaultMember && self.type && t.plain(self.type) == t.plain(owner);
+    const auto& target = record(owner);
+    for (auto type = context; type; type = record(type).enclosing) {
+        if (record(type).type == target.type ||
+            std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
+            return true;
+        if (access == Access::protected_ && base(type, owner)) return true;
+    }
+    // A lambda inherits access from its defining function. A nested class
+    // has the rights of its enclosing class, never the other way round.
+    for (; active; active = active->owner ? record(active->owner).lexicalFunction : nullptr) {
+        for (auto fn : target.friendFunctions)
+            if (fn == active || (fn->name.text == active->name.text && fn->type == active->type)) return true;
+        for (Ty type = active->owner; type; type = record(type).enclosing) {
+            if (type == target.type ||
+                std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
+                return true;
+            if (access == Access::protected_ && base(type, owner)) return true;
+        }
+    }
+    return false;
+}
+
+bool Generator::accessible(Ty owner, Access access) const {
+    return unit.accessible(owner, access, active, inDefaultMember ? self.type : staticContext);
 }
 
 Value Generator::object(E member) {
@@ -39,6 +59,9 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
     }
     auto qualified = at;
     qualified.text = owner.type->name + "::" + at.text;
+    if (auto found = unit.staticMembers.find(qualified.text);
+        found != unit.staticMembers.end() && !accessible(found->second.owner, found->second.access))
+        fail(at, "inaccessible static data member '" + at.text + "'");
     if (auto i = tx.globals.find(qualified.text); i != tx.globals.end()) {
         const auto& g = i->second;
         auto addr = address(g.address, true);

@@ -152,6 +152,9 @@ Value Generator::lookup(const Token& token) {
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
     }
+    if (auto found = unit.staticMembers.find(name);
+        found != unit.staticMembers.end() && !accessible(found->second.owner, found->second.access))
+        fail(token, "inaccessible static data member '" + name + "'");
     // A trailing return type can mention an earlier global while function
     // signatures are still being registered. Resolve only that declaration.
     if (!tx.globals.contains(name) && tx.allocated < unit.globals.size()) {
@@ -174,6 +177,8 @@ Value Generator::lookup(const Token& token) {
     if (auto it = tx.functions.find(name); it != tx.functions.end()) {
         if (it->second.size() != 1) fail(token, "address of overloaded function requires a target type");
         const auto& decl = it->second.front();
+        if (decl.syntax->owner && !accessible(decl.syntax->owner, decl.syntax->flags.access))
+            fail(token, "inaccessible static function");
         if (decl.system || decl.id == none)
             fail(token, "cannot take address of external function '" + name + "'");
         if (decl.syntax->type->sub->undeduced()) tx.define(decl);

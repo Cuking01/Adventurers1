@@ -159,6 +159,7 @@ Value Generator::lambda(E e) {
         localClosures.emplace(e, type);
         auto& rec = unit.records.try_emplace(type->name, name, type).first->second;
         rec.lambda = &lambda;
+        rec.lexicalFunction = active;
         for (auto& field : fields)
             rec.fields.push_back({field, 0});
         unit.layout(rec);

@@ -182,9 +182,10 @@ void Generator::emit(S s) {
                     const auto& var = s->variables.front();
                     const auto type = scopes.back().at(var.name.text).type;
                     if (type->readOnly && type->integral() && !var.type->reference())
-                        return castConstant(t, var.name, evaluateConstant(unit, var.init), type);
+                        return castConstant(t, var.name,
+                                            evaluateConstant(unit, var.init, s->classContext, active), type);
                 }
-                return evaluateConstant(unit, s->expr);
+                return evaluateConstant(unit, s->expr, s->classContext, active);
             };
             bool yes = castConstant(t, s->token, decision(), t.boolean).bits;
             if (yes)
@@ -227,7 +228,7 @@ void Generator::emit(S s) {
             if (!scopes[i].empty()) fail(s->token, "jump to case crosses a declaration");
         auto target = f.addBlock();
         if (s->expr) {
-            auto value = evaluateConstant(unit, s->expr);
+            auto value = evaluateConstant(unit, s->expr, s->classContext, active);
             if (!value.type->integral() && value.type->tag != Tag::Enum)
                 fail(s->token, "case requires integer");
             if (!labels.cases.emplace(value.bits, target).second) fail(s->token, "duplicate case");
@@ -249,7 +250,8 @@ void Generator::emit(S s) {
         go(continues.back().block);
         break;
     case Stmt::assertion:
-        if (!castConstant(t, s->token, evaluateConstant(unit, s->expr), t.boolean).bits)
+        if (!castConstant(t, s->token, evaluateConstant(unit, s->expr, s->classContext, active), t.boolean)
+                 .bits)
             fail(s->token,
                  "static assertion failed" + (s->update ? ": " + s->update->token.text : std::string{}));
         break;

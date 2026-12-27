@@ -77,6 +77,7 @@ class Generator {
     Value inspect(E expr);
     void deduceResult(Ty type, const Token& at);
     Value self{};
+    Ty staticContext{};
     bool inDefaultMember = false;
     struct Jump {
         Id block;
@@ -182,6 +183,7 @@ class Generator {
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
                   std::vector<Value> prefix, Value destination = {}, bool dispatch = false);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
+    std::vector<Callable> associated(const Token& name, std::vector<Ty> types) const;
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});

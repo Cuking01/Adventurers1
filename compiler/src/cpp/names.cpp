@@ -3,6 +3,40 @@
 
 namespace advcc::cpp {
 
+// Associated namespaces of records, their bases, template arguments and
+// enclosing classes. Walk each type once, including recursive pointer types.
+std::set<std::string> Unit::associated(const std::string& name, std::vector<Ty> types) const {
+    std::set<std::string> matches;
+    std::set<Ty> visited;
+    while (!types.empty()) {
+        auto type = types.back();
+        types.pop_back();
+        if (!type || !visited.insert(type).second) continue;
+        if (type->pointer() || type->reference() || type->tag == Tag::Array || type->tag == Tag::Function) {
+            types.push_back(type->sub);
+            types.insert(types.end(), type->parameters.begin(), type->parameters.end());
+            continue;
+        }
+        if (type->tag == Tag::Record) {
+            const auto& cls = record(type);
+            for (auto b : cls.bases)
+                types.push_back(b.type);
+            for (auto arg : cls.arguments)
+                if (!arg.value) types.push_back(arg.type);
+            if (cls.enclosing) {
+                types.push_back(cls.enclosing);
+                continue;
+            }
+        } else if (type->tag != Tag::Enum)
+            continue;
+        if (auto pos = type->name.rfind("::"); pos != std::string::npos) {
+            auto full = type->name.substr(0, pos + 2) + name;
+            if (names.contains(full)) matches.insert(std::move(full));
+        }
+    }
+    return matches;
+}
+
 bool Parser::known(const std::string& name) const {
     return unit.names.contains(name) || unit.aliases.contains(name) || unit.constants.contains(name) ||
            unit.namespaces.contains(name);
@@ -16,6 +50,10 @@ std::string Parser::resolveName(const std::string& name) const {
         if (i->locals.contains(head)) return name;
         if (auto it = i->imports.find(head); it != i->imports.end())
             return it->second + name.substr(head.size());
+        for (Ty owner = i->owner; owner; owner = unit.record(owner).enclosing) {
+            auto full = owner->name + "::" + name;
+            if (known(full) || known(owner->name + "::" + head)) return full;
+        }
     }
     for (auto prefix = space; !prefix.empty();) {
         if (known(prefix + name) || known(prefix + head)) return prefix + name;
