@@ -20,3 +20,17 @@ int main() {
     inventory::Selection c{{7, 8}};
     return a.compare(b) + b.compare(a) + c.score() + inventory::weight(1);
 }
+
+namespace inventory {
+class Token {
+public:
+    Token() = default;
+    template<class T> Token(T*) {}
+    void swap(Token&) {}
+};
+int use() {
+    Token a, b;
+    a.swap(b);
+    return 0;
+}
+}

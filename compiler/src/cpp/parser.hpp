@@ -56,6 +56,7 @@ class Parser {
     Token identifier();
     Token qualifiedName();
     Token operatorName();
+    Ty conversionType();
     Access access(Access fallback);
     bool recordStart() const;
     bool enumStart() const;

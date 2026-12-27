@@ -2,6 +2,7 @@
 #include "parser.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace advcc::cpp {
 namespace {
@@ -19,6 +20,8 @@ struct Rank {
     bool reference{};
     bool rvalueBinding{};
     bool addsConst{};
+    Function* conversion{};
+    Grade trailing{};
 };
 
 std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
@@ -78,6 +81,16 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
 std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     if (auto step = standardRank(unit, arg, parameter)) return step;
     Ty target = parameter->reference() ? parameter->sub : parameter;
+    if (!target->object() && arg.type->tag == Tag::Record) {
+        auto fn = conversionOperator(unit, arg.type, parameter, false);
+        if (!fn) return {};
+        auto type = fn->type->sub;
+        auto step = standardRank(unit, {type->reference() ? type->sub : type, type->tag == Tag::Reference},
+                                 parameter);
+        step->conversion = fn;
+        step->trailing = std::exchange(step->grade, Grade::user);
+        return step;
+    }
     if (target->tag != Tag::Record || unit.base(arg.type, target) ||
         (parameter->tag == Tag::Reference && !readOnly(target)))
         return {};
@@ -90,6 +103,13 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
 // conversion tie; qualifiers break ties between two reference bindings.
 int compare(Unit& unit, const Rank& a, const Rank& b) {
     if (a.grade != b.grade) return a.grade < b.grade ? -1 : 1;
+    if (a.grade == Grade::user) {
+        if (!a.conversion || a.conversion != b.conversion) return 0;
+        auto first = a, second = b;
+        first.grade = first.trailing;
+        second.grade = second.trailing;
+        return compare(unit, first, second);
+    }
     if (a.reference && b.reference && a.rvalueBinding != b.rvalueBinding) return a.rvalueBinding ? -1 : 1;
     if (a.reference == b.reference && a.addsConst != b.addsConst && a.grade == Grade::exact)
         return a.addsConst ? 1 : -1;
@@ -127,6 +147,66 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
 }
 
 } // namespace
+
+Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, const Token* at) {
+    // A derived declaration hides conversions to the same type, but not
+    // other inherited conversions. Process each inheritance path separately.
+    struct Match {
+        Function* function;
+        bool addsConst;
+        Rank trailing;
+    };
+    std::vector<Match> matches;
+    std::vector<Ty> hidden;
+    auto visit = [&](auto&& recurse, Ty current) -> void {
+        auto& record = unit.record(current);
+        auto inherited = hidden.size();
+        for (auto fn : record.methods) {
+            if (fn->special != Special::conversion) continue;
+            auto result = fn->type->sub;
+            auto type = result->reference() ? result->sub : result;
+            if (type->object() || type->tag == Tag::Void) continue;
+            if (std::find(hidden.begin(), hidden.begin() + inherited, result) != hidden.begin() + inherited)
+                continue;
+            hidden.push_back(result);
+            bool constant = fn->parameters.front().type->sub->readOnly;
+            if ((from->readOnly && !constant) || (!allowExplicit && fn->flags.explicit_)) continue;
+            Rank after;
+            if (to) {
+                auto step = standardRank(unit, {type, result->tag == Tag::Reference}, to);
+                if (!step || step->grade == Grade::user) continue;
+                if (fn->flags.explicit_ && step->grade != Grade::exact) continue;
+                after = *step;
+            }
+            matches.push_back({fn, !from->readOnly && constant, after});
+        }
+        for (auto b : record.bases)
+            recurse(recurse, b.type);
+        hidden.resize(inherited);
+    };
+    if (from->tag == Tag::Record) visit(visit, from);
+    auto prefer = [&](const Match& a, const Match& b) {
+        if (a.addsConst != b.addsConst) return !a.addsConst;
+        return to && compare(unit, a.trailing, b.trailing) < 0;
+    };
+    if (!matches.empty()) {
+        auto best = &matches.front();
+        for (auto& c : matches)
+            if (prefer(c, *best)) best = &c;
+        for (auto& c : matches) {
+            if (&c == best || prefer(*best, c)) continue;
+            if (at) fail(*at, "ambiguous conversion from '" + describe(from) + "'");
+            return nullptr;
+        }
+        return best->function;
+    }
+    if (at) {
+        auto message = "no matching conversion from '" + describe(from) + "'";
+        if (to) message += " to '" + describe(to) + "'";
+        fail(*at, message);
+    }
+    return nullptr;
+}
 
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target) {
     std::vector<Function*> result;

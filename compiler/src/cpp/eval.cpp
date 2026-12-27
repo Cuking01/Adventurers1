@@ -4,6 +4,8 @@ namespace advcc::cpp {
 
 Value Generator::binary(const Token& token, Value a, Value b) {
     const auto& s = token.text;
+    if (a.type->tag == Tag::Record) a = read(scalarConversion(a, nullptr, token), token);
+    if (b.type->tag == Tag::Record) b = read(scalarConversion(b, nullptr, token), token);
     if (a.type->tag == Tag::Enum && a.type == b.type &&
         (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">="))
         a.type = b.type = a.type->sub;
@@ -163,6 +165,7 @@ Value Generator::unary(E e) {
     }
     if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
     if (at.text == "!") return asBool(v, at, true);
+    if (v.type->tag == Tag::Record) v = scalarConversion(v, nullptr, at);
     v = read(v, at);
     if (at.text == "*") {
         if (!v.type->pointer() || v.type->sub == t.unit) fail(at, "expected pointer to object or function");

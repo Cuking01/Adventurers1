@@ -113,6 +113,10 @@ std::string Parser::lexicalName(const std::string& name) const {
         if (auto it = i->imports.find(head); it != i->imports.end())
             return it->second + name.substr(head.size());
         for (Ty owner = i->owner; owner; owner = unit.record(owner).enclosing) {
+            // A template constructor is indexed like a member template,
+            // but the injected class name still denotes the type.
+            if (name == unit.record(owner).name.text && unit.record(owner).primary.empty())
+                return owner->name;
             auto full = owner->name + "::" + name;
             if (known(full) || known(owner->name + "::" + head)) return full;
             if (head == name && hasMember(unit, owner, name)) return name;

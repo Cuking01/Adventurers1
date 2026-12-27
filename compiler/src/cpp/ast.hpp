@@ -196,7 +196,7 @@ struct Statement {
     Ty classContext{};
 };
 
-enum class Special { ordinary, constructor, destructor };
+enum class Special { ordinary, constructor, destructor, conversion };
 struct Function {
     Token name;
     Ty type; // function type

@@ -94,6 +94,18 @@ constexpr Invalid cases[] = {
      "no converting constructor"},
     {"struct A{A(int){}};int f(A&){return 1;}int main(){return f(2);}", "non-const reference"},
 
+    {"struct A{explicit operator bool()const{return true;}};int main(){bool b=A{};return b;}",
+     "no matching conversion"},
+    {"struct A{explicit operator int()const{return 3;}};int main(){return A{}+2;}", "no matching conversion"},
+    {"struct A{operator int(){return 3;}};int main(){const A a{};return a;}", "no matching conversion"},
+    {"struct A{operator int()=delete;};int main(){return A{};}", "deleted function"},
+    {"class A{operator int()const{return 3;}};int main(){return A{};}", "inaccessible function"},
+    {"struct A{operator int()const{return 1;}operator double()const{return 2;}};"
+     "int main(){bool b=A{};return b;}",
+     "ambiguous conversion"},
+    {"struct A{operator int()const{return 1;}};int main(){A a;int& b=a;return b;}", "no matching conversion"},
+    {"struct A{static operator int(){return 1;}};int main(){}", "static special member"},
+
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.
     {"int f(auto x){return 1;} int main(){}", "auto"},
     {"int f(auto& x){return x;} int main(){}", "auto"},

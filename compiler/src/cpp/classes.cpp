@@ -8,7 +8,9 @@ namespace advcc::cpp {
 
 Token Parser::operatorName() {
     auto name = expect("operator");
-    if (eat("(")) {
+    if (startsType(0)) {
+        name.text += " " + describe(conversionType());
+    } else if (eat("(")) {
         expect(")");
         name.text += "()";
     } else if (eat("[")) {
@@ -174,6 +176,20 @@ bool Parser::qualifiedSpecial(Flags spec) {
     }
 }
 
+Ty Parser::conversionType() {
+    auto start = peek();
+    auto to = specifier();
+    while (eat("*"))
+        to = types.qualified(types.pointer(to), eat("const"));
+    if (eat("&"))
+        to = types.reference(to);
+    else if (eat("&&"))
+        to = types.reference(to, true);
+    if (to->undeduced() || to->tag == Tag::Array || to->tag == Tag::Function)
+        fail(start, "invalid conversion type");
+    return to;
+}
+
 void Parser::specialMember(Record& owner, Flags spec) {
     if (!at("operator")) {
         bool destructor = eat("~");
@@ -194,11 +210,11 @@ void Parser::specialMember(Record& owner, Flags spec) {
     }
     if (at("operator") && startsType(1)) {
         auto name = take();
-        auto to = specifier();
+        auto to = conversionType();
         name.text += " " + describe(to);
         expect("(");
         expect(")");
-        if (!function({name, types.function(to, {}), {}}, spec, &owner)) expect(";");
+        if (!function({name, types.function(to, {}), {}}, spec, &owner, Special::conversion)) expect(";");
         return;
     }
 }
@@ -251,7 +267,8 @@ void Parser::member(Record& owner, Access visibility) {
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");
-    if (isConst && (!owner || spec.internal || special != Special::ordinary))
+    if (isConst &&
+        (!owner || spec.internal || special == Special::constructor || special == Special::destructor))
         fail(d.name, "invalid const qualifier");
     if (special != Special::ordinary && spec.internal) fail(d.name, "invalid static special member");
     eat("noexcept");
@@ -334,8 +351,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     auto& fn = *prior;
     if (eat("=")) {
         if (eat("default")) {
-            if (!owner || (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&
-                           !fn.name.text.ends_with("::operator=")))
+            if (!owner || special == Special::conversion ||
+                (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&
+                 !fn.name.text.ends_with("::operator=")))
                 fail(d.name, "unsupported defaulted function");
             fn.flags.defaulted = true;
             fn.body = unit.make(Stmt::block, d.name);

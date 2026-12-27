@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 
 namespace advcc::cpp {
 
@@ -41,13 +42,19 @@ Value Generator::comparison(Id mask, bool invert) {
     return {t.boolean, op(Op::NEG, t.boolean, {mask})};
 }
 
+Value Generator::scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit) {
+    auto fn = conversionOperator(unit, value.type, to, allowExplicit, &at);
+    auto receiver = adjust(value, *unit.base(value.type, fn->owner), at);
+    Token name = at;
+    name.text = fn->name.text;
+    std::vector<Value> args{{t.pointer(receiver.type), receiver.id}};
+    auto choice = select(name, args, tx.functions.at(name.text));
+    return invokeSelected(choice, name, std::move(args), {}, true);
+}
+
 Value Generator::asBool(Value value, const Token& at, bool flip) {
+    if (value.type->tag == Tag::Record) value = scalarConversion(value, t.boolean, at, true);
     auto x = read(value, at);
-    if (x.type->tag == Tag::Record && hasMethod(x.type, "operator bool")) {
-        auto name = at;
-        name.text = "operator bool";
-        return asBool(method(x, name, {}), at, flip);
-    }
     if (x.type == t.boolean && !flip) return x;
     if (x.type == t.real) {
         Id eq = op(Op::FEQ, ir::Type::mask, {x.id, constant(0, t.real)});
@@ -60,6 +67,8 @@ Value Generator::asBool(Value value, const Token& at, bool flip) {
 
 Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast) {
     if (to->reference()) {
+        if (value.type->tag == Tag::Record && !to->sub->object())
+            value = scalarConversion(value, to, at, explicitCast);
         bool expiring = to->tag == Tag::RReference;
         if (explicitCast && value.place && expiring) value.expiring = true;
         return {to->sub, bind(value, to, at), true, expiring};
@@ -71,6 +80,13 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     Value x = read(value, at);
     if (x.type == to || (to->tag == Tag::Record && t.plain(x.type) == to)) return x;
     if (auto b = unit.base(x.type, to)) return adjust(x, *b, at);
+    if (x.type->tag == Tag::Record && !to->object()) {
+        if (unit.record(x.type).lambda && to->pointer() && to->sub->tag == Tag::Function)
+            return closurePointer(x, to, at);
+        // Only the conversion function is user-defined. Its result can
+        // still require a standard conversion (e.g. int to double).
+        return convert(scalarConversion(x, to, at, explicitCast), to, at);
+    }
     if (explicitCast && x.type->tag == Tag::Enum) x.type = x.type->sub;
     if (explicitCast && to->tag == Tag::Enum && x.type->integral()) {
         auto bits = convert(x, to->sub, at);
@@ -83,8 +99,6 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         return {to, op(code, to, {x.id})};
     }
     if (to->pointer()) {
-        if (x.type->tag == Tag::Record && unit.record(x.type).lambda && to->sub->tag == Tag::Function)
-            return closurePointer(x, to, at);
         if (x.type == t.null) return {to, x.id};
         if (x.type->pointer()) {
             bool related = t.plain(x.type->sub) == t.plain(to->sub) || t.plain(to->sub) == t.unit;
@@ -112,6 +126,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
 
 Id Generator::bind(Value value, Ty ref, const Token& at) {
     Ty target = ref->sub;
+    if (value.type->tag == Tag::Record && !target->object()) value = scalarConversion(value, ref, at);
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
     if (value.place && t.plain(value.type) == t.plain(target)) {
         if (value.type->readOnly && !target->readOnly) fail(at, "reference discards const");
@@ -232,6 +247,7 @@ Ty arrayBound(Types& t, const Variable& var) {
 void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at);
     if (type->tag == Tag::Array) return initializeArray(dest, type, init, at);
+    bool direct = init && init->form == Form::list && !init->copyList;
     while (init && init->form == Form::list) {
         if (init->args.size() > 1) fail(at, "too many scalar initializers");
         init = init->args.empty() ? nullptr : init->args[0];
@@ -241,7 +257,9 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
         store(dest, bind(eval(init), type, at));
         return;
     }
-    store(dest, init ? convert(contextual(init, type), type, at).id : constant(0, type));
+    if (!init) return store(dest, constant(0, type));
+    auto value = contextual(init, type);
+    store(dest, convert(value, type, at, direct && value.type->tag == Tag::Record).id);
 }
 
 Ty Generator::storageType(const Variable& var, Ty pattern) {

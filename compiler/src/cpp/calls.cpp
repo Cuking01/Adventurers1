@@ -167,6 +167,10 @@ Value Generator::argument(E expr, Ty param) {
             fail(expr->token, "cannot bind non-const reference to a converted temporary");
         return convertObject(value, target, expr->token);
     }
+    if (value.type->tag == Tag::Record && !target->object()) {
+        if (!param->reference()) return convert(value, param, expr->token);
+        value = scalarConversion(value, param, expr->token);
+    }
     if (param->reference()) {
         // Preserve an alias for a direct binding, but take a snapshot if a
         // conversion has to create a temporary for this argument.

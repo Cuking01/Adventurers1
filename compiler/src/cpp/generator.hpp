@@ -159,6 +159,7 @@ class Generator {
     void store(Id pointer, Id value);
     Id temporary(Ty type, const Token& at);
     Value read(Value value, const Token& at);
+    Value scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit = false);
     Value asBool(Value value, const Token& at, bool flip = false);
     Value comparison(Id mask, bool invert = false);
     Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
