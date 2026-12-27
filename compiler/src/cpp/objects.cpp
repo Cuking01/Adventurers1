@@ -194,4 +194,51 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");
 }
 
+// Defaulted comparisons test bases, then fields, and stop at the first mismatch.
+// An array participates element by element instead of decaying to a pointer.
+void Generator::defaultOperation(const Function& fn, const std::vector<Id>& params) {
+    auto& at = fn.name;
+    if (!fn.method() || fn.parameters.size() != 2 || !fn.parameters[1].type->reference() ||
+        t.plain(fn.parameters[1].type->sub) != fn.owner)
+        fail(at, "invalid defaulted member signature");
+    auto rhs = params.back();
+    if (at.text.ends_with("::operator=")) {
+        if (result != t.reference(fn.owner) || self.type->readOnly) fail(at, "invalid defaulted assignment");
+        copy(self.id, fn.owner, {fn.parameters[1].type->sub, rhs, true}, at, true);
+        f.ret(block, self.id);
+        return;
+    }
+    if (result != t.boolean || !self.type->readOnly || !fn.parameters[1].type->sub->readOnly)
+        fail(at, "defaulted equality needs const operands and a bool result");
+    auto mismatch = f.addBlock();
+    auto eq = at;
+    eq.text = "==";
+    auto compare = [&](auto& visit, Ty type, Id a, Id b) -> void {
+        if (type->tag == Tag::Array) {
+            auto stride = unit.cells(type->sub, at.location);
+            for (Index i = 0; i < type->count; ++i)
+                visit(visit, type->sub, offset(a, i * stride), offset(b, i * stride));
+            return;
+        }
+        if (type->reference()) fail(at, "cannot default comparison of reference members");
+        Value lhs{t.qualified(type), a, true}, rhs{t.qualified(type), b, true};
+        Value match;
+        if (auto custom = overloaded(eq, "==", lhs, {rhs}))
+            match = asBool(*custom, eq);
+        else
+            match = binary(eq, read(lhs, eq), read(rhs, eq));
+        endExpression();
+        auto next = f.addBlock();
+        f.branch(block, match.id, {next}, {mismatch});
+        block = next;
+    };
+    auto& rec = unit.record(fn.owner);
+    for (auto b : rec.bases)
+        compare(compare, b.type, offset(self.id, b.offset), offset(rhs, b.offset));
+    for (auto& member : rec.fields)
+        compare(compare, member.var.type, offset(self.id, member.offset), offset(rhs, member.offset));
+    f.ret(block, constant(1, t.boolean));
+    block = mismatch;
+    f.ret(block, constant(0, t.boolean));
+}
 } // namespace advcc::cpp

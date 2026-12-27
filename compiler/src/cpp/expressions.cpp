@@ -224,6 +224,18 @@ S Parser::statement() {
     if (eat("if") || eat("switch")) {
         Scope scope(*this);
         auto s = unit.make(token.text == "if" ? Stmt::test : Stmt::switch_, token);
+        if (s->kind == Stmt::test && (at("consteval") || (at("!") && peek(1).text == "consteval"))) {
+            bool inverted = eat("!");
+            expect("consteval");
+            s->ifConsteval = true;
+            s->body.push_back(compound());
+            if (eat("else"))
+                s->body.push_back(statement());
+            else
+                s->body.push_back(unit.make(Stmt::block, token));
+            if (inverted) std::swap(s->body[0], s->body[1]);
+            return s;
+        }
         if (s->kind == Stmt::test) s->compileTime = eat("constexpr");
         expect("(");
         if (startsDeclaration()) s->init = declarations(false);

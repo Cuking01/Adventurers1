@@ -155,6 +155,10 @@ Flags Parser::flags() {
             f.internal = true;
         else if (eat("constexpr"))
             f.constant = true;
+        else if (eat("consteval"))
+            f.immediate = f.constant = true;
+        else if (eat("constinit"))
+            f.staticInit = true;
         else if (eat("explicit"))
             f.explicit_ = true;
         else if (eat("virtual"))
@@ -165,7 +169,7 @@ Flags Parser::flags() {
             f.inlined = true;
         else if (eat("extern"))
             f.external = true;
-        else if (at("thread_local") || at("constinit") || at("consteval"))
+        else if (at("thread_local"))
             fail(peek(), "unsupported declaration specifier '" + peek().text + "'");
         else
             break;
@@ -336,8 +340,25 @@ S Parser::declarations(bool globalScope, bool range) {
             if (d.type->undeduced() && d.type->tag != Tag::Auto &&
                 (globalScope || !d.type->reference() || d.type->sub->tag != Tag::Auto || spec.internal))
                 fail(d.name, "unsupported auto declarator");
+            if (spec.immediate) fail(d.name, "consteval requires a function");
+            if (spec.staticInit && (spec.constant || (!globalScope && !spec.internal)))
+                fail(d.name, "constinit requires static storage and cannot be constexpr");
             if (spec.constant) d.type = types.qualified(d.type);
             Variable v{d.name, d.type, initializer(), spec};
+            if (spec.constant && !v.init && !d.type->object())
+                fail(d.name, "constexpr requires an initializer");
+            if (spec.staticInit && v.init) {
+                if (v.type->object()) fail(d.name, "constinit of class or array is not supported yet");
+                (void)evaluateConstant(unit, v.init);
+            }
+            if (!globalScope && spec.constant && v.init && !v.type->object() && !v.type->reference()) {
+                auto x = evaluateConstant(unit, v.init);
+                auto key = "$constant" + std::to_string(unit.uniqueName++);
+                names.back().locals.erase(d.name.text);
+                names.back().imports[d.name.text] = key;
+                v.name.text = key;
+                unit.constants[key] = v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
+            }
             if (globalScope) {
                 if (spec.constant && v.init && !v.type->object()) {
                     auto x = evaluateConstant(unit, v.init);

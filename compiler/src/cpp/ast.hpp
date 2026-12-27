@@ -129,6 +129,8 @@ enum class Access { public_, protected_, private_ };
 
 struct Flags {
     bool constant = false;
+    bool immediate = false;
+    bool staticInit = false;
     bool internal = false;
     bool external = false;
     bool inlined = false;
@@ -175,6 +177,7 @@ struct Statement {
     std::vector<S> body{};
     std::vector<Variable> variables{};
     bool compileTime = false;
+    bool ifConsteval = false;
 };
 
 enum class Special { ordinary, constructor, destructor };
@@ -289,7 +292,7 @@ struct Unit {
     std::map<std::string, Record> records;
     std::map<std::string, Pattern> classTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
-    std::size_t instanceCount{}, templateDepth{};
+    std::size_t instanceCount{}, templateDepth{}, uniqueName{};
     Record& record(Ty type) { return records.at(type->name); }
     const Record& record(Ty type) const { return records.at(type->name); }
 

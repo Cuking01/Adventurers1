@@ -134,6 +134,7 @@ class Generator {
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
     void construct(Id dest, Ty type, E init, const Token& at, bool subobject = false);
     void members(const Function& fn);
+    void defaultOperation(const Function& fn, const std::vector<Id>& params);
     void defaultMember(Id dest, const Variable& var, Value parent);
     Value materialize(Ty type, E init, const Token& at);
     Value argument(E expr, Ty param);

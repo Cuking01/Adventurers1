@@ -42,6 +42,11 @@ void Translation::declare(Function& f) {
         symbol = &c;
         break;
     }
+    bool hasDefault = false;
+    for (const auto& p : f.parameters) {
+        if (hasDefault && !p.init) fail(p.name, "missing trailing default argument");
+        hasDefault |= p.init != nullptr;
+    }
     if (!symbol) symbol = &group.emplace_back(&f);
     if (f.type->sub->undeduced() && (!f.body || f.flags.virtual_))
         fail(f.name, "return type deduction requires a nonvirtual definition");
@@ -53,7 +58,7 @@ void Translation::declare(Function& f) {
         symbol->system = true;
         return;
     }
-    if (!f.body) return;
+    if (!f.body || f.flags.immediate) return;
     symbol->id = Id(m.functions.size());
     auto& fn = m.functions.emplace_back(f.name.text, f.type->sub->object() || f.type->sub->undeduced()
                                                          ? ir::Type::unit
@@ -242,7 +247,11 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     name.text = "operator" + symbol;
     if (lhs.type->tag == Tag::Record && hasMethod(lhs.type, name.text))
         return method(lhs, name, std::move(rest));
-    if (!tx.functions.contains(name.text)) return {};
+    if (!tx.functions.contains(name.text)) {
+        if (symbol == "!=")
+            if (auto eq = overloaded(at, "==", lhs, std::move(rest))) return asBool(*eq, at, true);
+        return {};
+    }
     rest.insert(rest.begin(), lhs);
     return direct(name, std::move(rest));
 }
@@ -253,6 +262,12 @@ Value Generator::call(E e, Value destination) {
     auto local = [&](const auto& scope) { return scope.contains(name.text); };
     Value base{};
     bool named = callee->form == Form::name && (inDefaultMember || std::ranges::none_of(scopes, local));
+    if (named && tx.functions.contains(name.text) &&
+        std::ranges::all_of(tx.functions.at(name.text),
+                            [](auto& target) { return target.syntax->flags.immediate; })) {
+        auto value = evaluateConstant(unit, e);
+        return {value.type, constant(value.bits, value.type)};
+    }
     if (named && unit.functionTemplates.contains(name.text)) {
         std::vector<Value> args;
         std::vector<std::pair<Ty, bool>> types;
@@ -370,6 +385,11 @@ ir::Function Generator::body(Function& fun) {
             store(slot, arg);
             define(var.name, {var.type, slot, true});
         }
+    }
+    if (fun.flags.defaulted && fun.special == Special::ordinary) {
+        defaultOperation(fun, params);
+        prologue();
+        return std::move(f);
     }
     if (fun.special == Special::constructor) members(fun);
     if (fun.special == Special::destructor) installTables(self);

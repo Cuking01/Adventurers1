@@ -44,6 +44,9 @@ void Unit::layout(Record& owner) {
     // Each declaring class owns its own virtual slots. An overriding function
     // also replaces the appropriate entries in all affected base subobjects.
     for (auto fn : owner.methods) {
+        for (auto& field : owner.fields)
+            if (unqualified(*fn) == field.var.name.text)
+                fail(fn->name, "member function conflicts with a data member");
         if (!fn->method() || fn->special == Special::constructor) continue;
         bool inherited = false;
         auto check = [&](auto& visit, const Record& part) -> void {

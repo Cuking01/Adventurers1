@@ -315,7 +315,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
         Frame::Scope scope{frame};
         if (s->init) statement(s->init, frame);
         if (s->kind == Stmt::switch_) return switchBody(s->body.front(), frame, expr(s->expr, frame));
-        if (test()) return branch(s->body[0]);
+        if (s->ifConsteval || test()) return branch(s->body[0]);
         if (s->body.size() == 2) return branch(s->body[1]);
         break;
     }

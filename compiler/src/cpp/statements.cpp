@@ -136,6 +136,11 @@ void Generator::emit(S s) {
     case Stmt::test: {
         scopes.emplace_back();
         if (s->init) emit(s->init);
+        if (s->ifConsteval) {
+            scoped(s->body.back());
+            endScope();
+            break;
+        }
         if (s->compileTime) {
             bool yes = castConstant(t, s->token, evaluateConstant(unit, s->expr), t.boolean).bits;
             if (yes)

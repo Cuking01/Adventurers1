@@ -143,6 +143,7 @@ void Parser::member(Record& owner, Access visibility) {
 }
 
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
+    if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");
     if (isConst && (!owner || spec.internal || special != Special::ordinary))
         fail(d.name, "invalid const qualifier");
@@ -184,6 +185,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         instance->function = &fn;
     if (eat("=")) {
         if (eat("default")) {
+            if (!owner || (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&
+                           !fn.name.text.ends_with("::operator=")))
+                fail(d.name, "unsupported defaulted function");
             fn.flags.defaulted = true;
             fn.body = unit.make(Stmt::block, d.name);
         } else if (eat("0")) {
