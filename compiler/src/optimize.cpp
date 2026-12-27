@@ -44,6 +44,11 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
         verify(m);
         combine(m, reports);
         verify(m);
+        for (auto& f : m.functions) {
+            auto n = size(f);
+            if (hoistInvariants(f)) reports.push_back({f.name, "licm", n, size(f)});
+        }
+        verify(m);
     }
     return reports;
 }

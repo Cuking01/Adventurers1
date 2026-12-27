@@ -1,0 +1,219 @@
+#include "advcc/optimize.hpp"
+
+#include <algorithm>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+using namespace advcc::ir;
+namespace vm = adventure::vm;
+
+#define CHECK(expr)                                                                                          \
+    do {                                                                                                     \
+        if (!(expr)) throw std::runtime_error(std::string("line ") + std::to_string(__LINE__) + ": " #expr); \
+    } while (false)
+
+namespace {
+bool contains(const Function& f, Id b, Id id) {
+    const auto& code = f.blocks[b].code;
+    return std::ranges::find(code, id) != code.end();
+}
+
+vm::Program optimized(Module& m, bool expected = true) {
+    verify(m);
+    CHECK(hoistInvariants(m.functions[0]) == expected);
+    verify(m);
+    return lower(m);
+}
+
+void nestedLoops() {
+    Module m;
+    auto& f = m.functions.emplace_back("nested", Type::u64);
+    Id outer = f.addBlock(), pre = f.addBlock(), inner = f.addBlock();
+    Id body = f.addBlock(), latch = f.addBlock(), done = f.addBlock();
+    Id x = f.parameter(0, Type::u64), count = f.parameter(0, Type::u64);
+    Id zero = f.constant(0, 0, Type::u64);
+    f.jump(0, outer, {zero, zero});
+    Id i = f.parameter(outer, Type::u64), sum = f.parameter(outer, Type::u64);
+    f.branch(outer, f.compute(outer, Op::ULT, Type::mask, {i, count}), {pre}, {done});
+    f.jump(pre, inner, {zero, sum});
+    Id j = f.parameter(inner, Type::u64), acc = f.parameter(inner, Type::u64);
+    Id more = f.compute(inner, Op::ULT, Type::mask, {j, f.constant(inner, 4)});
+    f.branch(inner, more, {body}, {latch});
+    Id factor = f.constant(body, 37);
+    Id scale = f.compute(body, Op::MUL, Type::u64, {x, factor});
+    Id bias = f.compute(body, Op::ADD, Type::u64, {scale, i});
+    Id next = f.compute(body, Op::IADD3, Type::u64, {acc, bias, j});
+    Id inc = f.compute(body, Op::ADD, Type::u64, {j, f.constant(body, 1)});
+    f.jump(body, inner, {inc, next});
+    Id step = f.compute(latch, Op::ADD, Type::u64, {i, f.constant(latch, 1)});
+    f.jump(latch, outer, {step, acc});
+    f.ret(done, sum);
+
+    vm::Machine before(lower(m)), after(optimized(m));
+    CHECK(contains(f, 0, factor) && contains(f, 0, scale));
+    CHECK(contains(f, pre, bias) && contains(f, body, next));
+    CHECK(!hoistInvariants(f));
+    std::mt19937_64 rng(7654);
+    for (Word n = 0; n < 32; ++n) {
+        Word input = rng();
+        before.entryFrame()[1] = after.entryFrame()[1] = input;
+        before.entryFrame()[2] = after.entryFrame()[2] = n;
+        auto a = before.execute(), b = after.execute();
+        CHECK(a && b);
+        if (n) CHECK(b.remaining > a.remaining);
+        // Sum of (37*x + i + j) for 0 <= i < n and 0 <= j < 4.
+        Word expected = n * (148 * input + 6) + 2 * n * (n - 1);
+        CHECK(before.entryFrame()[0] == expected && after.entryFrame()[0] == expected);
+    }
+}
+
+void mutableMemory() {
+    Module m;
+    m.globals = {0, 7};
+    m.systems.push_back({"tick", {}, Type::u64});
+    auto& f = m.functions.emplace_back("memory", Type::u64);
+    f.locals = 2;
+    Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    Id count = f.parameter(0, Type::u64), result = f.emit(0, {Kind::local, Type::pointer, 1});
+    f.emit(0, {Kind::store, Type::unit, 0, {result, f.constant(0, 0)}});
+    f.jump(0, header, {count});
+    Id left = f.parameter(header, Type::u64);
+    f.branch(header, left, {body}, {done});
+    Id one = f.constant(body, 1);
+    Id base = f.emit(body, {Kind::local, Type::pointer, 0});
+    Id p = f.compute(body, Op::ADD, Type::pointer, {base, one});
+    Id global = f.emit(body, {Kind::global, Type::pointer, 1});
+    Id q = f.compute(body, Op::ADD, Type::pointer, {global, one});
+    Id x = f.emit(body, {Kind::load, Type::u64, 0, {p}});
+    Id y = f.emit(body, {Kind::load, Type::u64, 0, {q}});
+    Id tick = f.emit(body, {Kind::system, Type::u64, 0});
+    Id sum = f.compute(body, Op::ADD, Type::u64, {x, y});
+    Id next = f.compute(body, Op::ADD, Type::u64, {y, tick});
+    f.emit(body, {Kind::store, Type::unit, 0, {p, sum}});
+    f.emit(body, {Kind::store, Type::unit, 0, {q, next}});
+    f.jump(body, header, {f.compute(body, Op::SUB, Type::u64, {left, one})});
+    f.ret(done, f.emit(done, {Kind::load, Type::u64, 0, {result}}));
+    auto original = lower(m), moved = optimized(m);
+    CHECK(contains(f, 0, p) && contains(f, 0, q));
+    for (Id id : {x, y, tick, sum, next})
+        CHECK(contains(f, body, id));
+    for (auto program : {&original, &moved}) {
+        for (Word n : {0, 1, 25}) {
+            Word calls = 0;
+            vm::SystemCall binding{0, 1, 3, [&](auto, auto out) {
+                                       out[0] = ++calls;
+                                       return true;
+                                   }};
+            vm::Machine vm(*program, {}, {binding});
+            vm.entryFrame()[1] = n;
+            CHECK(vm.execute() && calls == n);
+            CHECK(vm.memory()[2] == 7 + n * (n + 1) / 2);
+            CHECK(vm.entryFrame()[0] == n * 7 + (n + 1) * n * (n - 1) / 6);
+        }
+    }
+}
+
+void conditionalFaults() {
+    using enum Op;
+    using vm::Fault;
+    struct Case {
+        Kind kind;
+        Op op = NOP;
+    };
+    constexpr Case cases[]{{Kind::compute, UDIV}, {Kind::compute, SDIV}, {Kind::compute, UREM},
+                           {Kind::compute, SREM}, {Kind::compute, FDIV}, {Kind::compute, F2I},
+                           {Kind::compute, F2U},  {Kind::load},          {Kind::call},
+                           {Kind::callIndirect}};
+    for (auto [kind, op] : cases) {
+        Module m;
+        auto& f = m.functions.emplace_back("guarded", Type::u64);
+        Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        Id count = f.parameter(0, Type::u64);
+        f.jump(0, header, {count});
+        Id left = f.parameter(header, Type::u64);
+        f.branch(header, left, {body}, {done});
+        Id zero = f.constant(body, 0, Type::u64);
+        Id safe = f.compute(body, Op::ADD, Type::u64, {count, f.constant(body, 1)});
+        Id guarded;
+        Fault expected;
+        if (kind == Kind::load || kind == Kind::callIndirect) {
+            Id null = f.constant(body, 0, Type::pointer);
+            guarded = f.emit(body, {kind, Type::u64, 0, {null}});
+            expected = kind == Kind::load ? Fault::address : Fault::functionPointer;
+        } else if (kind == Kind::call) {
+            guarded = f.emit(body, {Kind::call, Type::unit, 1});
+            expected = Fault::trap;
+        } else if (op == F2I || op == F2U) {
+            Id inf = f.constant(body, 0x7ff0000000000000ull, Type::f64);
+            guarded = f.compute(body, op, op == F2I ? Type::i64 : Type::u64, {inf});
+            expected = Fault::conversion;
+        } else {
+            guarded = f.compute(body, op, op == FDIV ? Type::f64 : Type::u64, {safe, zero});
+            expected = op == FDIV ? Fault::none : Fault::divideByZero;
+        }
+        f.jump(body, header, {zero});
+        f.ret(done, count);
+        auto& callee = m.functions.emplace_back("trap");
+        callee.blocks[0].end = {End::trap, callee.constant(0, 7)};
+        vm::Machine before(lower(m)), after(optimized(m));
+        CHECK(contains(m.functions[0], body, guarded) && contains(m.functions[0], 0, safe));
+        for (auto* machine : {&before, &after}) {
+            machine->entryFrame()[1] = 0;
+            CHECK(machine->execute() && !machine->entryFrame()[0]);
+            machine->entryFrame()[1] = 1;
+            CHECK(machine->execute().fault == expected);
+        }
+    }
+}
+
+void noncanonical() {
+    Module m;
+    auto& f = m.functions.emplace_back("optional");
+    Id header = f.addBlock(), side = f.addBlock(), latch = f.addBlock(), done = f.addBlock();
+    Id x = f.parameter(0, Type::u64);
+    f.jump(0, header);
+    f.branch(header, x, {side}, {latch});
+    f.compute(side, Op::MUL, Type::u64, {x, x});
+    f.jump(side, latch);
+    f.branch(latch, x, {header}, {done});
+    f.ret(done);
+    optimized(m, false); // side does not dominate the latch
+    auto& entry = f.blocks[0].end;
+    entry = {End::branch, x, {header}, {done}};
+    std::swap(f.blocks[side].code, f.blocks[latch].code);
+    optimized(m, false); // no dedicated preheader
+    entry.no = {side};
+    optimized(m, false); // two independent entries into the cycle
+}
+
+void pressure() {
+    Module m;
+    auto& f = m.functions.emplace_back("self", Type::u64);
+    Id loop = f.addBlock(), done = f.addBlock();
+    Id input = f.parameter(0, Type::u64);
+    f.jump(0, loop, {f.constant(0, 3, Type::u64), f.constant(0, 0, Type::u64)});
+    Id left = f.parameter(loop, Type::u64), sum = f.parameter(loop, Type::u64);
+    for (Word i = 1; i <= 256; ++i) {
+        Id product = f.compute(loop, Op::MUL, Type::u64, {input, f.constant(loop, i)});
+        sum = f.compute(loop, Op::ADD, Type::u64, {sum, product});
+    }
+    Id next = f.compute(loop, Op::SUB, Type::u64, {left, f.constant(loop, 1)});
+    f.branch(loop, next, {loop, {next, sum}}, {done});
+    f.ret(done, sum);
+    auto before = lower(m), after = optimized(m);
+    CHECK(after.functions[0].slots <= before.functions[0].slots + 6);
+    vm::Machine vm(after);
+    vm.entryFrame()[1] = 17;
+    CHECK(vm.execute() && vm.entryFrame()[0] == 17 * 3 * 128 * 257);
+}
+} // namespace
+
+int main() {
+    nestedLoops();
+    mutableMemory();
+    conditionalFaults();
+    noncanonical();
+    pressure();
+    std::cout << "Loop invariant code motion checks passed\n";
+}
