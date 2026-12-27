@@ -30,6 +30,9 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int f(int x){return x;} int main(){ int (&g)(int) = &f; }", "expected matching function"},
+    {"int f(int x){return x;} int main(){ int (&g)(double) = f; }", "no matching function address"},
+    {"int f(int x){return x;} int main(){ auto& g = f; g = f; }", "expected a modifiable lvalue"},
     {"enum class A { x }; enum class B { x }; using enum A; using enum B;", "conflicting enumerator"},
     {"struct A {}; int main(){ using enum A; }", "requires an enumeration"},
     {"int main(){ enum { zero }; enum E{zero}; }", "duplicate enumerator"},

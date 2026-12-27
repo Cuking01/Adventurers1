@@ -69,7 +69,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
     if (to->reference()) {
         if (value.type->tag == Tag::Record && !to->sub->object())
             value = scalarConversion(value, to, at, explicitCast);
-        bool expiring = to->tag == Tag::RReference;
+        bool expiring = to->tag == Tag::RReference && to->sub->tag != Tag::Function;
         if (explicitCast && value.place && expiring) value.expiring = true;
         return {to->sub, bind(value, to, at), true, expiring};
     }
@@ -126,6 +126,10 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
 
 Id Generator::bind(Value value, Ty ref, const Token& at) {
     Ty target = ref->sub;
+    if (target->tag == Tag::Function) {
+        if (value.type != target || !value.lvalue()) fail(at, "expected matching function for reference");
+        return value.id;
+    }
     if (value.type->tag == Tag::Record && !target->object()) value = scalarConversion(value, ref, at);
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
     if (value.place && t.plain(value.type) == t.plain(target)) {
@@ -209,7 +213,7 @@ Value Generator::lookup(const Token& token) {
         if (decl.system || decl.id == none)
             fail(token, "cannot take address of external function '" + name + "'");
         if (decl.syntax->type->sub->undeduced()) tx.define(decl);
-        return {decl.syntax->type, f.emit(block, {ir::Kind::function, ir::Type::pointer, decl.id})};
+        return {decl.syntax->type, f.emit(block, {ir::Kind::function, ir::Type::pointer, decl.id}), true};
     }
     fail(token, "undeclared identifier '" + name + "'");
 }
@@ -220,7 +224,7 @@ void Generator::define(const Token& name, Value value) {
 }
 
 void Generator::assign(Value lhs, Value rhs, const Token& at) {
-    if (!lhs.lvalue() || lhs.type->readOnly || lhs.type->tag == Tag::Array)
+    if (!lhs.lvalue() || lhs.type->readOnly || lhs.type->tag == Tag::Array || lhs.type->tag == Tag::Function)
         fail(at, "expected a modifiable lvalue");
     if (lhs.type->tag == Tag::Record) {
         if (!unit.base(rhs.type, lhs.type)) rhs = convertObject(rhs, lhs.type, at);

@@ -158,7 +158,8 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
         if (object != destination.id) schedule(value, at);
         return value;
     }
-    if (type->reference()) return {type->sub, result, true, type->tag == Tag::RReference};
+    if (type->reference())
+        return {type->sub, result, true, type->tag == Tag::RReference && type->sub->tag != Tag::Function};
     return {t.plain(type), type == t.unit ? none : result};
 }
 
@@ -398,7 +399,7 @@ Value Generator::call(E e, Value destination) {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = eval(e->args[1]);
         if (!value.place) fail(name, "expected an object to move");
-        value.expiring = true;
+        value.expiring = value.type->tag != Tag::Function;
         return value;
     }
     if (named && name.text.starts_with("__adv_") && !name.text.contains("::")) {

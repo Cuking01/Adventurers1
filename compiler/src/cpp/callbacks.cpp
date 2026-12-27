@@ -18,7 +18,11 @@ E Generator::functionName(E expr) const {
 // Unlike calling an overload, this cannot apply a numeric conversion or a
 // default argument. Template parameters can be deduced from that signature.
 Value Generator::contextual(E expr, Ty expected) {
-    if (!expected || !expected->pointer() || expected->sub->tag != Tag::Function) return eval(expr);
+    if (!expected || (!expected->pointer() && !expected->reference()) || expected->sub->tag != Tag::Function)
+        return eval(expr);
+    // The name denotes the function itself. Taking its address produces a
+    // pointer prvalue, which cannot bind to a reference to that function.
+    if (expected->reference() && expr->form == Form::unary) return eval(expr);
     E source = functionName(expr);
     if (!source) return eval(expr);
     auto& at = source->token;
@@ -57,6 +61,7 @@ Value Generator::contextual(E expr, Ty expected) {
     if (fn.owner && !accessible(fn.owner, fn.flags.access)) fail(at, "inaccessible static function");
     *match = tx.require(*match);
     if (match->system || match->id == none) fail(at, "cannot take address of external function");
-    return {t.plain(expected), f.emit(block, {ir::Kind::function, ir::Type::pointer, match->id})};
+    auto id = f.emit(block, {ir::Kind::function, ir::Type::pointer, match->id});
+    return expected->reference() ? Value{signature, id, true} : Value{t.plain(expected), id};
 }
 } // namespace advcc::cpp

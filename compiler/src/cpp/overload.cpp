@@ -33,7 +33,7 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
         result.rvalueBinding = parameter->tag == Tag::RReference;
         to = parameter->sub;
         const bool direct = t.plain(from) == t.plain(to) || unit.base(from, to);
-        if (result.rvalueBinding && arg.lvalue && direct) return {};
+        if (result.rvalueBinding && arg.lvalue && direct && from->tag != Tag::Function) return {};
         if (!result.rvalueBinding && !readOnly(to) && (!arg.lvalue || !direct)) return {};
         if (direct && readOnly(from) && !readOnly(to)) return {};
         result.addsConst = readOnly(to) && !readOnly(from);
@@ -110,7 +110,11 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
         second.grade = second.trailing;
         return compare(unit, first, second);
     }
-    if (a.reference && b.reference && a.rvalueBinding != b.rvalueBinding) return a.rvalueBinding ? -1 : 1;
+    if (a.reference && b.reference && a.rvalueBinding != b.rvalueBinding) {
+        // Function expressions are always lvalues, even through F&&.
+        if (a.target->tag == Tag::Function && b.target->tag == Tag::Function) return a.rvalueBinding ? 1 : -1;
+        return a.rvalueBinding ? -1 : 1;
+    }
     if (a.reference == b.reference && a.addsConst != b.addsConst && a.grade == Grade::exact)
         return a.addsConst ? 1 : -1;
     if (a.grade == Grade::conversion) {

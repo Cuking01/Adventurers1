@@ -161,7 +161,7 @@ Value Generator::unary(E e) {
         if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;
     }
     if (at.text == "&") {
-        if (!v.lvalue() && v.type->tag != Tag::Function) fail(at, "address of a temporary");
+        if (!v.lvalue()) fail(at, "address of a temporary");
         return {t.pointer(v.type), v.id};
     }
     if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
@@ -170,7 +170,7 @@ Value Generator::unary(E e) {
     v = read(v, at);
     if (at.text == "*") {
         if (!v.type->pointer() || v.type->sub == t.unit) fail(at, "expected pointer to object or function");
-        return {v.type->sub, v.id, v.type->sub->tag != Tag::Function};
+        return {v.type->sub, v.id, true};
     }
     if (!v.type->numeric()) fail(at, "expected numeric expression");
     auto type = common(t, v.type, t.integer);
