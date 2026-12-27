@@ -28,6 +28,7 @@ add_library(advcc_ir STATIC
     src/optimize.cpp
     src/promote.cpp
     src/link.cpp
+    src/propagate.cpp
     src/prune.cpp
     src/ranges.cpp
     src/scalarize.cpp
@@ -118,6 +119,7 @@ if(BUILD_TESTING)
     advcc_test(object advcc_cpp)
     target_link_libraries(advcc_object_test PRIVATE advcc_runtime)
     advcc_test(prune advcc_cpp)
+    advcc_test(propagate advcc_cpp)
     advcc_test(scalarize advcc_ir)
     advcc_test(runtime advcc_runtime)
     add_executable(advcc_host examples/host.cpp)

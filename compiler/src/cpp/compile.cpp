@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "../closed.hpp"
 
 #include <algorithm>
 
@@ -120,7 +121,7 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
     if (object) return finishObject(*object, exports);
     result.functionCells = std::move(functionCells);
     result.passes = ir::optimize(m, options.optimization);
-    if (options.optimization > 1) pruneFunctions(result);
+    if (options.optimization > 1) ir::detail::finishProgram(result);
 }
 } // namespace advcc::cpp
 

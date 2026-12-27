@@ -20,7 +20,7 @@ cmake -S . -B build/android/arm64-v8a -G Ninja -DCMAKE_BUILD_TYPE=Release \
 for dir in build/advcc build/win build/android/arm64-v8a; do
     cmake --build "$dir" --parallel 6 --target advcc \
         advcc_{source,cpp,diagnostics,ir,simplify,image,backend,promote,inline,runtime}_test \
-        advcc_{combine,cfg,scalarize,licm,memory,ranges,link,object,prune}_test advcc_host advcc_bench
+        advcc_{combine,cfg,scalarize,licm,memory,ranges,link,object,prune,propagate}_test advcc_host advcc_bench
 done
 ```
 

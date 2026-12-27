@@ -1,5 +1,6 @@
 #include "advcc/link.hpp"
 #include "advcc/analysis.hpp"
+#include "closed.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -336,7 +337,7 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
     m.entry = layouts[root].functions[symbol.index];
     result.initializer = initialize(layouts, m);
     result.passes = optimize(m, optimization);
-    if (optimization > 1) pruneFunctions(result);
+    if (optimization > 1) ir::detail::finishProgram(result);
     return result;
 }
 

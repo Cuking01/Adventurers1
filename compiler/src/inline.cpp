@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "closed.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -493,6 +494,10 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
     }
 }
 } // namespace
+
+void detail::resolveCallbacks(Module& m, std::vector<PassReport>& reports) {
+    resolve(m, reports);
+}
 
 void inlineCalls(Module& m, std::vector<PassReport>& reports) {
     Inliner{}.run(m, reports);
