@@ -17,5 +17,8 @@ template <class T> struct Cell {
 template <template <class> class Box> struct Rules {
     Box<Score> score;
     Box<Update> update;
+    const int* first;
+    const int* last;
+    const char* name;
 };
 using Table = Rules<Cell>;

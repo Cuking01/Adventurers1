@@ -52,7 +52,7 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 | team | 重复链接同一策略两次，由团队入口仲裁 | 10802、10904、21106 |
 | callbacks | 模板回调表、非虚多继承的成员函数指针、同一模块的两套内部状态 | 100812、141016、181220 |
 
-compiler/tests/targets/callbacks/callbacks.advlink 分别导入两个实例的常量回调表，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
+compiler/tests/targets/callbacks/callbacks.advlink 分别导入两个实例的常量表，检查字符串地址、整数数组切片和尾后地址。两张表各自持有回调，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
 
 check 由测试脚本生成，team 使用 compiler/examples/team/team.advlink，其余源文件在 compiler/tests/targets 下。
 
