@@ -122,7 +122,7 @@ Callable Generator::select(const Token& name, std::span<const Value> args, const
                            Value receiver) {
     std::vector<ArgumentType> types;
     for (auto& a : args)
-        types.push_back({a.type, a.lvalue(), a.nullConstant});
+        types.push_back(a.argumentType());
     std::vector<Function*> candidates;
     for (auto& c : group)
         candidates.push_back(c.syntax);
@@ -183,9 +183,22 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
     return {t.plain(type), type == t.unit ? none : result};
 }
 
+Value Generator::callShape(E e) {
+    if (e->form != Form::list) return inspect(e);
+    Value shape{t.unit};
+    shape.elements = inspectList(e, [&](E item) { return callShape(item).argumentType(); });
+    return shape;
+}
+
 Value Generator::argument(E expr, Ty param) {
     if (expr->form == Form::list && param) {
         auto type = param->reference() ? param->sub : param;
+        if (type->tag == Tag::Array) {
+            if (!type->count) fail(expr->token, "braced array argument requires a known bound");
+            auto value = materialize(type, expr, expr->token);
+            value.place = value.expiring = true;
+            return value;
+        }
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};
     }
@@ -226,9 +239,9 @@ void Generator::arguments(std::vector<Value>& values, std::span<const E> express
 
 std::vector<Callable> Generator::specialize(const Token& name, std::span<const Value> args,
                                             const std::vector<TemplateArgument>& explicitArgs) {
-    std::vector<std::pair<Ty, bool>> types;
+    std::vector<ArgumentType> types;
     for (auto v : args)
-        types.emplace_back(v.type, v.lvalue());
+        types.push_back(v.argumentType());
     auto instances = Parser::specialize(unit, name, explicitArgs, types);
     tx.synchronize();
     std::vector<Callable> candidates;
@@ -243,7 +256,7 @@ std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token&
                                                     const std::vector<TemplateArgument>& explicitArgs) {
     std::vector<ArgumentType> types;
     for (auto& arg : args)
-        types.push_back({arg.type, arg.lvalue(), arg.nullConstant});
+        types.push_back(arg.argumentType());
     auto [fn, subobject] = chooseImported(unit, {receiver.type, receiver.lvalue()}, name, types, explicitArgs,
                                           [&] { tx.synchronize(); });
     auto& group = tx.functions.at(fn->name.text);
@@ -265,7 +278,7 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
         if (unit.record(receiver.type).usingMethods.contains(member.text)) {
             std::vector<Value> shapes;
             for (auto e : expressions)
-                shapes.push_back(e->form == Form::list ? Value{deduceList(e)} : inspect(e));
+                shapes.push_back(callShape(e));
             auto [target, subobject] = importedTarget(receiver, member, shapes, explicitArgs);
             std::vector<Value> args;
             if (target.syntax->method())
@@ -280,7 +293,7 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
     if (unit.functionTemplates.contains(name.text)) {
         std::vector<Value> shapes;
         for (auto expr : expressions)
-            shapes.push_back(expr->form == Form::list ? Value{deduceList(expr)} : inspect(expr));
+            shapes.push_back(callShape(expr));
         specialized = specialize(name, shapes, explicitArgs);
         if (specialized.empty()) fail(name, "no matching function for '" + name.text + "'");
     } else if (!explicitArgs.empty())
@@ -319,20 +332,8 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
     };
     if (choices.size() == 1) return call(choices.front());
     std::vector<Value> shapes;
-    for (E e : expressions) {
-        Ty list = nullptr;
-        if (e->form == Form::list) {
-            for (auto& target : choices) {
-                const auto& params = target.syntax->parameters;
-                auto index = shapes.size() + implicit(target);
-                if (params.size() <= index || !listType(params[index].type)) continue;
-                list = params[index].type;
-                if (list->reference()) list = list->sub;
-                break;
-            }
-        }
-        shapes.push_back(list ? Value{list} : inspect(e));
-    }
+    for (E e : expressions)
+        shapes.push_back(callShape(e));
     return call(select(name, shapes, choices, receiver));
 }
 
@@ -543,7 +544,7 @@ Value Generator::call(E e, Value destination) {
         auto expressions = std::span(e->args).subspan(1);
         std::vector<Value> shapes;
         for (auto arg : expressions)
-            shapes.push_back(arg->form == Form::list || functionName(arg) ? Value{} : inspect(arg));
+            shapes.push_back(functionName(arg) ? Value{} : callShape(arg));
         auto group = associated(name, shapes);
         if (!group.empty()) return callSet(name, group, expressions, {}, destination);
     }

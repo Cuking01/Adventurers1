@@ -504,7 +504,7 @@ Ty Generator::closureType(E e) {
             }
         } else if (auto binding = lexicalBinding(name)) {
             bindings.emplace(name, *binding);
-        } else if (parent.type && !hasThis) {
+        } else if (parent.type && !hasThis && !unit.staticUse(parent.type, name)) {
             if (needed &&
                 (name == "this" || hasMethod(parent.type, name) || memberOwner(parent.type, name, false))) {
                 auto receiver = token;

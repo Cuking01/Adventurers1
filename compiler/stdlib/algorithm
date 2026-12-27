@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <initializer_list>
 #include <type_traits>
 #include <utility>
 
@@ -145,6 +146,56 @@ constexpr pair<It, It> minmax_element(It first, It last, Less less) {
 template<class It>
 constexpr pair<It, It> minmax_element(It first, It last) {
     return std::minmax_element(first, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+// The list owns no elements. Return independent values while the backing
+// array is still alive, with the same tie behavior as the iterator forms.
+template<class T>
+constexpr void __adv_require_elements(initializer_list<T> values) {
+    if (values.size() != 0) return;
+#ifdef __ADVCC__
+    __adv_trap(8);
+#else
+    __builtin_trap();
+#endif
+}
+
+template<class T>
+constexpr T min(initializer_list<T> values) {
+    std::__adv_require_elements(values);
+    return *std::min_element(values.begin(), values.end());
+}
+
+template<class T, class Less>
+constexpr T min(initializer_list<T> values, Less less) {
+    std::__adv_require_elements(values);
+    return *std::min_element(values.begin(), values.end(), less);
+}
+
+template<class T>
+constexpr T max(initializer_list<T> values) {
+    std::__adv_require_elements(values);
+    return *std::max_element(values.begin(), values.end());
+}
+
+template<class T, class Less>
+constexpr T max(initializer_list<T> values, Less less) {
+    std::__adv_require_elements(values);
+    return *std::max_element(values.begin(), values.end(), less);
+}
+
+template<class T>
+constexpr pair<T, T> minmax(initializer_list<T> values) {
+    std::__adv_require_elements(values);
+    auto bounds = std::minmax_element(values.begin(), values.end());
+    return {*bounds.first, *bounds.second};
+}
+
+template<class T, class Less>
+constexpr pair<T, T> minmax(initializer_list<T> values, Less less) {
+    std::__adv_require_elements(values);
+    auto bounds = std::minmax_element(values.begin(), values.end(), less);
+    return {*bounds.first, *bounds.second};
 }
 
 template<class It, class Predicate>

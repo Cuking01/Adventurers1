@@ -46,6 +46,19 @@ enum class Tag {
 enum class RefQualifier { none, lvalue, rvalue };
 struct Type;
 using Ty = const Type*;
+
+// Braces have no type until a formal parameter supplies one. Retain the
+// (possibly empty or nested) element shapes during deduction and ranking,
+// without creating a temporary or choosing an arbitrary list element type.
+struct ArgumentType;
+using BracedElements = std::shared_ptr<const std::vector<ArgumentType>>;
+struct ArgumentType {
+    Ty type{};
+    bool lvalue{};
+    bool nullConstant{};
+    BracedElements elements{};
+};
+
 struct Type {
     Tag tag;
     Ty sub{}; // pointee, element, referenced type or function result
@@ -565,6 +578,7 @@ struct Unit {
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;
     bool staticMember(Ty owner, std::string_view name, bool method) const;
+    bool staticUse(Ty owner, const std::string& name) const;
 };
 
 [[noreturn]] inline void fail(const Token& token, std::string message) {

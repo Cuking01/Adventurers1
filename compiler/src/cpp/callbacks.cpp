@@ -63,7 +63,7 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
                        const Function* active, Ty context, const std::function<Ty(Function&)>& deduce) {
     const auto& at = source->token;
     if (unit.functionTemplates.contains(at.text)) {
-        std::vector<std::pair<Ty, bool>> types;
+        std::vector<ArgumentType> types;
         if (signature)
             for (Ty p : signature->parameters)
                 types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);

@@ -211,11 +211,11 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     if (value.place && t.plain(value.type) == t.plain(target)) {
         if (readOnly(value.type) && !readOnly(target)) fail(at, "reference discards const");
         if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
-        if (ref->tag == Tag::Reference && value.expiring && !target->readOnly)
+        if (ref->tag == Tag::Reference && value.expiring && !readOnly(target))
             fail(at, "cannot bind non-const lvalue reference to xvalue");
         return value.id;
     }
-    if (!target->readOnly && ref->tag != Tag::RReference)
+    if (!readOnly(target) && ref->tag != Tag::RReference)
         fail(at, "expected modifiable lvalue for reference");
     Value converted = convert(value, target, at);
     if (target->object()) return converted.id;

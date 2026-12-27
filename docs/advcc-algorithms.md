@@ -29,6 +29,7 @@ int main() {
 |---|---|---|
 | sort、stable_sort | 原地排序，默认按小于关系，也可传比较器 | 已有序 O(n)，逆序 O(n²) |
 | is_sorted、is_sorted_until | 检查是否有序，后者返回第一个比前项更靠前的位置或 last | 最多 n−1 次比较，空区间零次 |
+| min、max、minmax 的非空列表重载 | 返回最值的副本。min 和 max 取第一个等价项，minmax 取首个最小项和末个最大项。空列表触发 VM trap 8 | O(n) |
 | minmax_element | 一次找出第一个最小项和最后一个最大项，空区间返回两个 last | 成对比较，非空时最多 ⌊3(n−1)/2⌋ 次 |
 | partial_sort | 选出前 k 项并按顺序放在开头，尾部顺序未指定 | k > 0 时 O(n log(k+1))，k = 0 时 O(1) |
 | nth_element | 将指定位置放上完整排序时的等价项，两侧组内顺序未指定 | 平均 O(n)，最坏 O(n log n) |

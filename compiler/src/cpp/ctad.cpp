@@ -187,11 +187,11 @@ void Parser::implicitGuides(Pattern& primary) {
     }
 }
 
-Ty Parser::deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& args) {
+Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
     auto& primary = unit.classTemplates.at(e->type->name);
-    if (args.size() == 1 && args[0].first->tag == Tag::Record &&
-        unit.record(args[0].first).primary == primary.name.text)
-        return unit.types.plain(args[0].first);
+    if (args.size() == 1 && args[0].type->tag == Tag::Record &&
+        unit.record(args[0].type).primary == primary.name.text)
+        return unit.types.plain(args[0].type);
     if (primary.tokens.empty()) fail(e->token, "cannot deduce an incomplete class template");
     if (!primary.guidesReady) {
         primary.guidesReady = true;
@@ -200,15 +200,16 @@ Ty Parser::deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& 
     }
     Token key = e->token;
     key.text = guideKey(primary.name.text);
+    if (e->token.text == "{" && !args.empty()) {
+        auto sequence = [&] { return std::make_shared<const std::vector<ArgumentType>>(args); };
+        if (auto guide = listOverload(unit, key, sequence)) return guide->type->sub;
+    }
     auto candidates = specialize(unit, key, {}, args);
     if (candidates.empty() && args.empty() &&
         std::ranges::all_of(primary.parameters, [](auto& p) { return p.pack || !p.fallback.empty(); }))
         return instantiate(unit, primary, {}).type;
     if (candidates.empty()) fail(e->token, "cannot deduce class template '" + primary.name.text + "'");
-    std::vector<ArgumentType> actual;
-    for (auto [type, place] : args)
-        actual.push_back({type, place});
     key.text = primary.name.text;
-    return chooseOverload(unit, key, candidates, actual).type->sub;
+    return chooseOverload(unit, key, candidates, args).type->sub;
 }
 } // namespace advcc::cpp

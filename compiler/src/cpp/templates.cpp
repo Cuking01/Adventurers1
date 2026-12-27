@@ -410,7 +410,7 @@ void Parser::explicitFunction(const Token& start) {
     }
     auto group = unit.functionTemplates.find(key);
     if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
-    std::vector<std::pair<Ty, bool>> actual;
+    std::vector<ArgumentType> actual;
     for (auto& param : decl.parameters) {
         if (param.init) fail(param.name, "default argument on an explicit specialization");
         Ty t = param.type;

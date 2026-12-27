@@ -263,24 +263,17 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
-        if (init && init->token.text == "{" && tx.functions.contains(name.text)) {
-            bool hasDefault = false;
-            Ty preferred = nullptr;
-            for (auto& target : tx.functions.at(name.text)) {
-                const auto& p = target.syntax->parameters;
-                if (p.size() == 1 || p[1].init) hasDefault = true;
-                if (p.size() >= 2 && listType(p[1].type) && (p.size() == 2 || p[2].init))
-                    preferred = p[1].type;
-            }
-            if (preferred && !(values.empty() && hasDefault)) {
-                std::vector<Value> args{{t.pointer(rec.type), dest}};
-                args.push_back(argument(init, preferred));
-                auto ctor = select(name, args, tx.functions.at(name.text));
-                if (init->copyList && ctor.syntax->flags.explicit_)
-                    fail(at, "explicit constructor in copy-list initialization");
-                invokeSelected(ctor, name, std::move(args), {}, false);
-                return;
-            }
+        if (auto fn =
+                listConstructor(unit, rec, init, [&](E arg) { return callShape(arg).argumentType(); })) {
+            tx.synchronize();
+            auto& group = tx.functions.at(fn->name.text);
+            auto target = std::ranges::find(group, fn, &Callable::syntax);
+            if (target == group.end()) fail(at, "missing list constructor");
+            Expr sequence{Form::list, init->token, values};
+            E argument = &sequence;
+            callSet(name, {*target}, std::span(&argument, 1), {rec.type, dest, true}, {},
+                    init->copyList ? CallMode::copyList : CallMode::ordinary);
+            return;
         }
         callNamed(name, values, {rec.type, dest, true}, {},
                   init && init->copyList ? CallMode::copyList : CallMode::ordinary);

@@ -90,7 +90,7 @@ class Parser {
     void explicitFunction(const Token& start);
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
-                   const std::vector<std::pair<Ty, bool>>& actual);
+                   const std::vector<ArgumentType>& actual);
     static Instance bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments,
                              bool substituting = false);
     bool guideStart() const;
@@ -226,11 +226,12 @@ class Parser {
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                                  bool substituting = false, bool deferRecord = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);
-    static Ty deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& args);
+    static Ty deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args);
     static Ty listType(Unit& unit, Ty element, const Token& at);
+    static Tokens listPattern(Unit& unit, const Pattern& decl, Tokens pattern, bool allowAlias = true);
     static std::vector<Function*> specialize(Unit& unit, const Token& name,
                                              const std::vector<TemplateArgument>& arguments,
-                                             const std::vector<std::pair<Ty, bool>>& actual);
+                                             const std::vector<ArgumentType>& actual);
 };
 
 } // namespace advcc::cpp

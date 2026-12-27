@@ -5,6 +5,48 @@
 #include <span>
 
 namespace advcc::cpp {
+// Identify a direct list parameter in its original lexical scope. A
+// same-named class in another namespace must not acquire list semantics.
+Parser::Tokens Parser::listPattern(Unit& unit, const Pattern& decl, Tokens pattern, bool allowAlias) {
+    if (pattern.empty()) return {};
+    std::size_t i = pattern[0].text == "const";
+    bool absolute = i < pattern.size() && pattern[i].text == "::";
+    if (absolute) ++i;
+    if (i >= pattern.size()) return {};
+    auto name = pattern[i++].text;
+    while (i + 1 < pattern.size() && pattern[i].text == "::") {
+        name += "::" + pattern[i + 1].text;
+        i += 2;
+    }
+    if (i >= pattern.size() || pattern[i].text != "<") return {};
+    if (!absolute && name != "std::initializer_list") {
+        Parser context(unit, {});
+        context.space = decl.space;
+        context.names = decl.context;
+        name = context.templateName(name);
+    }
+    if (name != "std::initializer_list") {
+        if (!allowAlias) return {};
+        auto it = unit.classTemplates.find(name);
+        if (it == unit.classTemplates.end()) return {};
+        const auto& alias = it->second;
+        if (!alias.alias || alias.parameters.size() != 1 || alias.variadic()) return {};
+        auto element = listPattern(unit, alias, alias.tokens, false);
+        if (element.size() != 1 || element[0].text != alias.parameters[0].name.text) return {};
+    }
+    auto start = ++i;
+    TemplateNesting depth{1};
+    for (; i < pattern.size(); ++i) {
+        depth.accept(pattern[i].text);
+        if (!depth.at(0)) continue;
+        auto element = pattern.subspan(start, i - start);
+        for (++i; i < pattern.size(); ++i)
+            if (pattern[i].text == "*" || pattern[i].text == "[") return {};
+        return element;
+    }
+    return {};
+}
+
 namespace {
 using Tokens = std::span<const Token>;
 
@@ -104,6 +146,44 @@ struct Deduction {
             }
         }
         return match(pattern, actual, false, false);
+    }
+
+    // Braced arguments are non-deduced except for array references and
+    // std::initializer_list<P>. Deduce P separately from each element, so
+    // inconsistent deductions fail, but explicitly supplied P may convert.
+    bool listArray(Tokens element, Tokens bounds, const ArgumentType& actual) {
+        if (!actual.elements || actual.elements->empty()) return true;
+        if (bounds.size() < 3 || bounds[0].text != "[" || bounds[2].text != "]") return true;
+        if (!bind(bounds[1].text, {unit.types.natural, actual.elements->size()})) return false;
+        bounds = bounds.subspan(3);
+        for (const auto& item : *actual.elements) {
+            if (bounds.empty()) {
+                if (!argument(element, item)) return false;
+            } else if (!listArray(element, bounds, item))
+                return false;
+        }
+        return true;
+    }
+
+    bool argument(Tokens pattern, const ArgumentType& actual) {
+        if (!actual.elements) return match(pattern, actual.type, actual.lvalue);
+        if (actual.elements->empty() || pattern.empty()) return true;
+        TemplateNesting depth;
+        for (std::size_t i = 0; i < pattern.size(); ++i) {
+            if (depth.at(0) && pattern[i].text == "(" && i + 3 < pattern.size() &&
+                (pattern[i + 1].text == "&" || pattern[i + 1].text == "&&")) {
+                auto end = i + 2;
+                if (pattern[end].kind == TokenKind::identifier) ++end;
+                if (end + 1 < pattern.size() && pattern[end].text == ")" && pattern[end + 1].text == "[")
+                    return listArray(pattern.first(i), pattern.subspan(end + 1), actual);
+            }
+            depth.accept(pattern[i].text);
+        }
+        auto element = Parser::listPattern(unit, decl, pattern);
+        if (!element.empty())
+            for (const auto& item : *actual.elements)
+                if (!argument(element, item)) return false;
+        return true;
     }
 
     bool match(Tokens pattern, Ty actual, bool place, bool top = true) {
@@ -337,7 +417,7 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
 
 std::optional<std::vector<TemplateArgument>>
 Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
-                       const std::vector<std::pair<Ty, bool>>& actual) {
+                       const std::vector<ArgumentType>& actual) {
     auto fixed = pattern.formals.size() - pattern.parameterPack;
     if (pattern.required > actual.size() || (!pattern.parameterPack && fixed < actual.size()) ||
         (!pattern.variadic() && arguments.size() > pattern.fixed()))
@@ -351,7 +431,7 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
         ok &= pattern.parameter(i).accepts(arguments[i]);
     for (std::size_t i = 0; ok && i < actual.size(); ++i) {
         if (i >= fixed) deduce.packIndex = i - fixed;
-        ok = deduce.match(pattern.formals[std::min(i, fixed)], actual[i].first, actual[i].second);
+        ok = deduce.argument(pattern.formals[std::min(i, fixed)], actual[i]);
     }
     for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
         ok = deduce.bindings[i].bound() || !pattern.parameter(i).fallback.empty();
@@ -361,7 +441,7 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
 
 std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
                                           const std::vector<TemplateArgument>& arguments,
-                                          const std::vector<std::pair<Ty, bool>>& actual) {
+                                          const std::vector<ArgumentType>& actual) {
     std::vector<Function*> matches;
     for (auto& pattern : unit.functionTemplates.at(name.text)) {
         auto bindings = deduceFunction(unit, pattern, arguments, actual);

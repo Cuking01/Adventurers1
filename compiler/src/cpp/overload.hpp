@@ -7,13 +7,23 @@
 
 namespace advcc::cpp {
 
-// The constant evaluator and the IR generator should select the same
-// declaration before either one evaluates the body.
-struct ArgumentType {
-    Ty type;
-    bool lvalue{};
-    bool nullConstant{};
-};
+// A type probe is shared by the constant evaluator and the IR generator.
+// No expression is executed, even for competing overloads.
+template <class Inspect> BracedElements inspectList(E list, Inspect inspect) {
+    auto children = std::make_shared<std::vector<ArgumentType>>();
+    children->reserve(list->args.size());
+    for (auto arg : list->args)
+        children->push_back(inspect(arg));
+    return children;
+}
+
+Ty listElement(Unit& unit, Ty target);
+Ty deducedListType(Unit& unit, E expr, const std::function<Ty(E)>& inspect);
+Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
+                       const Record* record = nullptr, bool empty = false);
+Function* listConstructor(Unit& unit, const Record& record, E init,
+                          const std::function<ArgumentType(E)>& inspect);
+Ty checkedListElement(Types& t, const Record& rec, const Token& at);
 
 // Negative if a is strictly more specialized, positive if b is. Zero
 // includes both equivalent and incomparable patterns.

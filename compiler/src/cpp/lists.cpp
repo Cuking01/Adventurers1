@@ -1,33 +1,102 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
+
+#include <algorithm>
 
 namespace advcc::cpp {
 
-bool Generator::listType(Ty type) const {
+Ty listElement(Unit& unit, Ty type) {
     if (type->reference()) type = type->sub;
-    return type->tag == Tag::Record && unit.record(type).primary == "std::initializer_list";
+    if (type->tag != Tag::Record) return nullptr;
+    const auto& rec = unit.declaration(type);
+    return rec.primary == "std::initializer_list" && rec.arguments.size() == 1 ? rec.arguments[0].type
+                                                                               : nullptr;
 }
 
-Ty Generator::deduceList(E expr) {
+bool Generator::listType(Ty type) const {
+    return listElement(unit, type);
+}
+
+Ty deducedListType(Unit& unit, E expr, const std::function<Ty(E)>& inspect) {
+    auto& t = unit.types;
     if (expr->args.empty()) fail(expr->token, "cannot deduce an empty initializer list");
     Ty element = nullptr;
     for (auto arg : expr->args) {
-        auto type = t.plain(typeOf(arg));
-        if (type->tag == Tag::Array) type = t.pointer(type->sub);
-        if (type->tag == Tag::Function) type = t.pointer(type);
+        auto type = inspect(arg);
+        if (type->tag == Tag::Array)
+            type = t.pointer(type->sub);
+        else if (type->tag == Tag::Function)
+            type = t.pointer(type);
+        else
+            type = t.plain(type);
         if (element && element != type) fail(arg->token, "inconsistent initializer list element types");
         element = type;
     }
-    auto type = Parser::listType(unit, element, expr->token);
+    return Parser::listType(unit, element, expr->token);
+}
+
+Ty Generator::deduceList(E expr) {
+    auto type = deducedListType(unit, expr, [&](E e) { return typeOf(e); });
     tx.synchronize();
     return type;
 }
 
-void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
+// The first phase of list initialization offers the entire sequence to
+// initializer_list constructors or deduction guides. Only if none is
+// viable do ordinary overloads receive separate arguments.
+Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
+                       const Record* record, bool empty) {
+    std::vector<Function*> candidates;
+    const std::size_t skip = record ? 1 : 0;
+    auto collect = [&](Function* fn) {
+        const auto& params = fn->parameters;
+        if (params.size() > skip && (params.size() == skip + 1 || params[skip + 1].init) &&
+            listElement(unit, params[skip].type))
+            candidates.push_back(fn);
+    };
+    if (record) {
+        for (auto fn : record->methods) {
+            if (fn->special != Special::constructor || !fn->method() || fn->origin) continue;
+            if (empty && (fn->parameters.size() == 1 || fn->parameters[1].init)) return nullptr;
+            collect(fn);
+        }
+    }
+    auto group = unit.functionTemplates.find(name.text);
+    bool deduce =
+        group != unit.functionTemplates.end() && std::ranges::any_of(group->second, [&](const auto& pattern) {
+            return !pattern.formals.empty() &&
+                   !Parser::listPattern(unit, pattern, pattern.formals.front()).empty();
+        });
+    if (candidates.empty() && !deduce) return nullptr;
+    std::vector<ArgumentType> shape{{unit.types.unit, false, false, inspect()}};
+    if (deduce)
+        for (auto fn : Parser::specialize(unit, name, {}, shape))
+            collect(fn);
+    if (std::ranges::none_of(
+            candidates, [&](auto fn) { return canPass(unit, shape.front(), fn->parameters[skip].type); }))
+        return nullptr;
+    return &chooseOverload(unit, name, candidates, shape, {record ? record->type : nullptr, true});
+}
+
+Function* listConstructor(Unit& unit, const Record& record, E init,
+                          const std::function<ArgumentType(E)>& inspect) {
+    if (!init || init->token.text != "{") return nullptr;
+    auto name = init->token;
+    name.text = record.type->name + "::" + record.name.text;
+    return listOverload(unit, name, [&] { return inspectList(init, inspect); }, &record, init->args.empty());
+}
+
+Ty checkedListElement(Types& t, const Record& rec, const Token& at) {
     if (rec.arguments.size() != 1 || !rec.arguments[0].type || rec.arguments[0].value ||
         rec.fields.size() != 2 || rec.fields[0].var.type != t.pointer(t.qualified(rec.arguments[0].type)) ||
         rec.fields[1].var.type != t.natural || rec.size != 2)
         fail(at, "unexpected initializer_list representation");
+    return rec.arguments[0].type;
+}
+
+void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
+    auto element = checkedListElement(t, rec, at);
     auto size = init ? init->args.size() : 0;
     if (!size) {
         store(dest, constant(0, rec.fields[0].var.type));
@@ -35,7 +104,7 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
         store(offset(dest, 1), count);
         return;
     }
-    Ty array = t.array(t.qualified(rec.arguments[0].type), Index(size));
+    Ty array = t.array(t.qualified(element), Index(size));
     auto data = Value{array, none};
     if (f.nodes.at(dest).kind == ir::Kind::global) {
         auto& globals = module().globals;

@@ -101,7 +101,9 @@ struct Value {
     const Attributes* warning{};
     LocalUse* localUse{};
     E listSource{}; // conversion function still to be selected
+    BracedElements elements{};
     bool lvalue() const { return place && !expiring; }
+    ArgumentType argumentType() const { return {type, lvalue(), nullConstant, elements}; }
 };
 
 class Generator {
@@ -256,6 +258,7 @@ class Generator {
     E functionName(E expr) const;
     Value contextual(E expr, Ty expected);
     Value callbackAddress(E source, Ty expected);
+    Value callShape(E expr);
     Value argument(E expr, Ty param);
     std::vector<Callable> specialize(const Token& name, std::span<const Value> args,
                                      const std::vector<TemplateArgument>& explicitArgs = {});

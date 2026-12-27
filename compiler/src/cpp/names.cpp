@@ -106,20 +106,45 @@ std::string Parser::resolveName(const std::string& name) const {
 }
 
 namespace {
-// Keep the receiver implicit. Qualifying with the enclosing namespace
-// here would hide the member and may even turn a comparison into a
-// template argument list before the generator has a chance to resolve it.
-bool hasMember(const Unit& unit, Ty owner, const std::string& name) {
+// Keep instance and ambiguous names implicit for normal member lookup.
+// Only a unique, accessible static declaration can be named without this.
+struct MemberName {
+    bool found{};
+    Ty staticOwner{};
+};
+MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty context) {
     const auto& rec = unit.record(owner);
     auto qualified = owner->name + "::" + name;
-    if (rec.usingMethods.contains(name) || unit.functionTemplates.contains(qualified)) return true;
+    if (unit.staticMembers.contains(qualified)) return {true, owner};
+    if (rec.usingMethods.contains(name) || unit.functionTemplates.contains(qualified)) return {true};
     for (auto fn : rec.methods)
-        if (fn->special == Special::ordinary && fn->name.text == qualified) return true;
+        if (fn->special == Special::ordinary && fn->name.text == qualified)
+            return {true, unit.staticMember(owner, name, true) ? owner : nullptr};
     for (const auto& field : rec.fields)
-        if (field.var.name.text == name) return true;
-    return std::ranges::any_of(rec.bases, [&](auto b) { return hasMember(unit, b.type, name); });
+        if (field.var.name.text == name) return {true};
+    MemberName result;
+    for (auto base : rec.bases) {
+        auto inherited = findMember(unit, base.type, name, context);
+        if (!inherited.found) continue;
+        if (!inherited.staticOwner || (result.found && result.staticOwner != inherited.staticOwner) ||
+            !unit.accessible(owner, base.access, nullptr, context))
+            return {true};
+        result = inherited;
+    }
+    return result;
 }
 } // namespace
+
+bool Unit::staticUse(Ty owner, const std::string& name) const {
+    // A parsed expression already carries a qualified name. A deferred
+    // generic lambda still has the source token at capture discovery time.
+    if (auto pos = name.rfind("::"); pos != std::string::npos) {
+        if (staticMembers.contains(name)) return true;
+        auto it = records.find(name.substr(0, pos));
+        return it != records.end() && staticMember(it->second.type, name.substr(pos + 2), true);
+    }
+    return findMember(*this, owner, name, owner).staticOwner != nullptr;
+}
 
 std::string Parser::lexicalName(const std::string& name) const {
     auto head = name.substr(0, name.find("::"));
@@ -134,7 +159,11 @@ std::string Parser::lexicalName(const std::string& name) const {
                 return owner->name;
             auto full = owner->name + "::" + name;
             if (known(full) || known(owner->name + "::" + head)) return full;
-            if (head == name && hasMember(unit, owner, name)) return name;
+            if (head == name) {
+                auto member = findMember(unit, owner, name, owner);
+                if (member.staticOwner) return member.staticOwner->name + "::" + name;
+                if (member.found) return name;
+            }
         }
     }
     for (auto prefix = space; !prefix.empty();) {

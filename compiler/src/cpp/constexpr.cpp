@@ -64,6 +64,7 @@ struct Argument {
     Place place{};
     Index snapshot = none;
     E listSource{};
+    BracedElements elements{};
     Ty type() const { return place.type ? place.type : value.type; }
     bool lvalue() const { return place.type && place.category == Category::lvalue; }
     bool xvalue() const { return place.type && place.category == Category::xvalue; }
@@ -177,7 +178,7 @@ struct Target {
 
 ArgumentType argumentType(const Argument& arg) {
     return {arg.type(), arg.lvalue(),
-            !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits};
+            !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits, arg.elements};
 }
 
 class Evaluator {
@@ -298,6 +299,8 @@ class Evaluator {
     void initialize(Place dest, E init, Frame& frame, const Token& at, bool zero = true);
     void declare(const Variable& var, Frame& frame);
     Argument capture(Place place, const Token& at, bool execute);
+    Argument callShape(E e, Frame& frame);
+    Argument listArgument(E e, Ty param, Frame& frame, bool extend = false);
     Argument argument(E e, Frame& frame, bool execute);
     template <class Select>
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
@@ -837,7 +840,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
                 }
             } else if (auto binding = uncaptured(frame, name)) {
                 bindings.emplace(name.text, *binding);
-            } else if (parent.type && !hasThis) {
+            } else if (parent.type && !hasThis && !unit.staticUse(parent.type, name.text)) {
                 if (needed && (name.text == "this" || methodOwner(parent, name, frame).type ||
                                memberOwner(parent, name.text, frame, name, false).type)) {
                     auto receiver = name;
@@ -958,12 +961,9 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
     if (e->form == Form::lambda) return closure(e, frame, execute);
     if (dereferencesThis(e)) return requireThis(frame, e->args.front()->token, execute);
     if (e->form == Form::construct && e->type->deducedClass()) {
-        std::vector<std::pair<Ty, bool>> args;
-        for (auto arg : e->args) {
-            if (arg->form == Form::list) fail(arg->token, "nested braced argument in class deduction");
-            auto shape = argument(arg, frame, false);
-            args.emplace_back(shape.type(), shape.lvalue());
-        }
+        std::vector<ArgumentType> args;
+        for (auto arg : e->args)
+            args.push_back(argumentType(callShape(arg, frame)));
         Expr substitution = *e;
         substitution.type = Parser::deduceClass(unit, e, args);
         return address(&substitution, frame, execute);
@@ -1360,7 +1360,31 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
                             at);
     }
 
+    if (init && listElement(unit, dest.type)) {
+        auto type = checkedListElement(t, record, at);
+        auto size = Index(init->args.size());
+        cells[dest.first] = {0, true};
+        cells[dest.first + 1] = {size, true};
+        if (size) {
+            auto array = storage(t.array(t.qualified(type), size), at);
+            // Only the variable which initializes the backing array extends
+            // its lifetime. A copied view or a call parameter never owns it.
+            if (dest.lifetime != none && lives[dest.lifetime].bound) own(frame, array);
+            for (Index i = 0; i < size; ++i)
+                initialize(element(array, i, at), init->args[i], frame, at);
+            cells[dest.first] = Cell::scalar(pointer(array, at, true, true));
+        }
+        return;
+    }
     if (!record.constructors) return members(dest, init, frame, at, zero || init, nullptr);
+    if (auto fn =
+            listConstructor(unit, record, init, [&](E arg) { return argumentType(callShape(arg, frame)); })) {
+        if (fn->flags.explicit_ && init->copyList)
+            fail(at, "explicit constructor in copy-list initialization");
+        Expr sequence{Form::list, init->token, init->args};
+        auto list = listArgument(&sequence, fn->parameters[1].type, frame);
+        return constructWith(dest, frame, at, *fn, {list}, zero);
+    }
     const Function* ctor = nullptr;
     auto selectCtor = [&](const std::vector<Argument>& args) -> const Function& {
         return constructor(record, at, args);
@@ -1589,8 +1613,20 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         return;
     }
     auto type = bound(var, typeContext(frame).resolve(var.type, var.name));
+    if (type->tag == Tag::Auto && var.init && var.init->form == Form::list && var.init->copyList)
+        type = t.qualified(
+            deducedListType(unit, var.init, [&](E e) { return argument(e, frame, false).type(); }),
+            type->readOnly);
+    if (type->tag == Tag::Auto && var.init && var.init->form == Form::construct &&
+        listElement(unit, var.init->type))
+        type = t.qualified(var.init->type, type->readOnly);
     if (type->reference() || type->undeduced() || !var.bindings.empty()) {
         if (!var.init) fail(var.name, "missing initializer");
+        if (type->reference() && var.init->form == Form::list &&
+            (type->sub->tag == Tag::Array || listElement(unit, type))) {
+            bind(frame, var, listArgument(var.init, type, frame, true), frame);
+            return;
+        }
         bind(frame, var, argument(var.init, frame, true), frame);
         return;
     }
@@ -1613,6 +1649,30 @@ Argument Evaluator::capture(Place place, const Token& at, bool execute) {
     bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
     if (!execute || place.type->object() || !available) return {{}, place};
     return {read(place, at, true), place};
+}
+
+Argument Evaluator::callShape(E e, Frame& frame) {
+    if (e->form != Form::list) return argument(e, frame, false);
+    Step step(*this, e->token);
+    Argument shape{{t.unit, 0}};
+    shape.elements = inspectList(e, [&](E arg) { return argumentType(callShape(arg, frame)); });
+    return shape;
+}
+
+Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
+    auto type = param->reference() ? param->sub : param;
+    if (!type->object()) {
+        if (e->args.empty()) return {{type, 0}};
+        if (e->args.size() != 1) fail(e->token, "too many scalar initializers");
+        return argument(e->args.front(), frame, true);
+    }
+    if (type->tag == Tag::Array && !type->count)
+        fail(e->token, "braced array argument requires a known bound");
+    auto value = storage(type, e->token);
+    if (extend) own(frame, value);
+    initialize(value, e, frame, e->token);
+    value.category = Category::temporary;
+    return {{}, value};
 }
 
 Argument Evaluator::argument(E e, Frame& frame, bool execute) {
@@ -1717,9 +1777,22 @@ Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
 template <class Select>
 std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame& frame, bool execute,
                                            const Function*& selected, Select select) {
+    // A braced argument cannot be evaluated before its parameter type
+    // is known. Probe all arguments first, then materialize in source order.
+    if (!selected && std::ranges::any_of(expressions, [](E e) { return e->form == Form::list; })) {
+        std::vector<Argument> shapes;
+        for (auto e : expressions)
+            shapes.push_back(callShape(e, frame));
+        selected = &select(shapes);
+        if (!execute) return shapes;
+    }
     std::vector<Argument> args;
     for (auto e : expressions) {
-        auto arg = argument(e, frame, execute);
+        auto arg =
+            execute && selected && e->form == Form::list
+                ? listArgument(e, selected->parameters[args.size() + std::size_t(selected->method())].type,
+                               frame)
+                : argument(e, frame, execute);
         // Even a scalar may invoke a converting constructor. Resolve its
         // parameter before executing the next argument, without evaluating
         // later side effects or re-entering this path from a type probe.
@@ -2196,9 +2269,9 @@ void Evaluator::specializations(std::vector<Function*>& candidates, Token name,
                                 const std::vector<Argument>& args,
                                 const std::vector<TemplateArgument>& explicitArgs) {
     if (!unit.functionTemplates.contains(name.text)) return;
-    std::vector<std::pair<Ty, bool>> actual;
+    std::vector<ArgumentType> actual;
     for (auto& a : args)
-        actual.emplace_back(a.type(), a.lvalue());
+        actual.push_back(argumentType(a));
     auto instances = Parser::specialize(unit, name, explicitArgs, actual);
     candidates.insert(candidates.end(), instances.begin(), instances.end());
 }
@@ -2436,7 +2509,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         if (!execute) {
             if (substituting) {
                 for (std::size_t i = 0; i < rest.size(); ++i) {
-                    auto arg = argument(rest[i], frame, false);
+                    auto arg = callShape(rest[i], frame);
                     if (!canPass(unit, argumentType(arg), signature->parameters[i]))
                         mismatch(rest[i]->token, "incompatible indirect call argument");
                 }

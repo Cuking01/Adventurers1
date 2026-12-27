@@ -165,6 +165,17 @@ int decide(int n) {
     for case in range(1, 4):
         run("--check", f"-DREJECT_CASE={case}", declval, fails=True,
             contains="std::declval is only valid in unevaluated operands")
+    lists = Path(__file__).resolve().parent / "corpus" / "initializer_list" / "list_requirements.cpp"
+    for cases, message in (
+        ((1, 2, 3, 5, 6, 8, 13, 14), "no matching function"),
+        ((4, 7), "narrowing conversion"),
+        ((9,), "no matching call"),
+        ((10,), "ambiguous call"),
+        ((11,), "dangling pointer"),
+        ((12,), "invalid array initializer"),
+    ):
+        for case in cases:
+            run("--check", f"-DREJECT_CASE={case}", lists, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
@@ -185,6 +196,9 @@ int decide(int n) {
         run(opt, "--entry", "checked_value", "-o", file, results)
         for mode, code in ((1, 3), (2, 4), (3, 4)):
             run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
+        run(opt, "--entry", "empty", "-o", file, lists)
+        for mode in (1, 2, 3):
+            run("--run", "--arg", mode, file, fails=True, contains="(trap) code 8")
         run(opt, "--entry", "inspect", "-o", file, variant)
         for mode in (1, 2):
             run("--run", "--arg", mode, file, fails=True, contains="(trap) code 7")

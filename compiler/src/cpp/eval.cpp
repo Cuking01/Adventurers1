@@ -234,12 +234,9 @@ Value Generator::inspect(E e) {
 }
 
 Ty Generator::deducedClass(E e) {
-    std::vector<std::pair<Ty, bool>> args;
-    for (auto arg : e->args) {
-        if (arg->form == Form::list) fail(arg->token, "nested braced argument in class deduction");
-        auto shape = inspect(arg);
-        args.emplace_back(shape.type, shape.lvalue());
-    }
+    std::vector<ArgumentType> args;
+    for (auto arg : e->args)
+        args.push_back(callShape(arg).argumentType());
     auto type = Parser::deduceClass(unit, e, args);
     tx.synchronize();
     return type;

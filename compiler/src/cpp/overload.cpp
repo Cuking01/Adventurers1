@@ -16,6 +16,7 @@ struct Rank {
     bool addsConst{};
     Function* conversion{};
     Grade trailing{};
+    bool initializerList{};
 };
 
 std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
@@ -86,7 +87,39 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
     return result;
 }
 
+std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter);
+
+// A braced sequence targeting an array or initializer_list ranks by its
+// worst element conversion. Narrowing is checked during initialization,
+// after overload resolution (it must not silently pick another overload).
+std::optional<Rank> rankList(Unit& unit, std::span<const ArgumentType> items, Ty parameter) {
+    auto target = parameter->reference() ? parameter->sub : parameter;
+    Rank result{Grade::exact, target, parameter->reference(), parameter->tag == Tag::RReference};
+    auto element = listElement(unit, target);
+    result.initializerList = element != nullptr;
+    if (target->tag == Tag::Array) {
+        if (!target->count || items.size() > target->count) return {};
+        element = target->sub;
+    }
+    if (!element && items.size() == 1) return rank(unit, items.front(), parameter);
+    if (parameter->tag == Tag::Reference && !readOnly(target)) return {};
+    if (!element) {
+        if (target->tag == Tag::Record)
+            result.grade = Grade::user;
+        else if (!items.empty())
+            return {};
+        return result;
+    }
+    for (const auto& item : items) {
+        auto step = rank(unit, item, element);
+        if (!step) return {};
+        result.grade = std::max(result.grade, step->grade);
+    }
+    return result;
+}
+
 std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
+    if (arg.elements) return rankList(unit, *arg.elements, parameter);
     if (auto step = standardRank(unit, arg, parameter)) return step;
     Ty target = parameter->reference() ? parameter->sub : parameter;
     if (!target->object() && arg.type->tag == Tag::Record) {
@@ -110,7 +143,11 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
 // Negative if a is better. A value and an otherwise identical reference
 // conversion tie; qualifiers break ties between two reference bindings.
 int compare(Unit& unit, const Rank& a, const Rank& b) {
+    if (a.initializerList != b.initializerList) return a.initializerList ? -1 : 1;
     if (a.grade != b.grade) return a.grade < b.grade ? -1 : 1;
+    if (a.target->tag == Tag::Array && b.target->tag == Tag::Array && a.target->count != b.target->count &&
+        unit.types.plain(a.target->sub) == unit.types.plain(b.target->sub))
+        return a.target->count < b.target->count ? -1 : 1;
     if (a.grade == Grade::user) {
         if (!a.conversion || a.conversion != b.conversion) return 0;
         auto first = a, second = b;
@@ -393,9 +430,7 @@ std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
                                            const std::vector<TemplateArgument>& explicitArgs, bool deduce) {
-    std::vector<std::pair<Ty, bool>> actual;
-    for (auto& a : args)
-        actual.emplace_back(a.type, a.lvalue);
+    std::vector<ArgumentType> actual(args.begin(), args.end());
     std::vector<MemberChoice> group;
     auto collect = [&](auto&& visit, Ty type, std::optional<Access> visibility) -> void {
         auto& rec = unit.record(type);
