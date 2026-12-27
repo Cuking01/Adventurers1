@@ -1,0 +1,219 @@
+#pragma once
+#include <utility>
+
+#ifndef __ADVCC__
+// For native -nostdinc++ checks. This private tag leaves the standard
+// placement allocation overloads alone and needs no host <new>.
+struct __adv_optional_slot { void* p; };
+inline void* operator new(std::size_t, __adv_optional_slot slot) noexcept { return slot.p; }
+inline void operator delete(void*, __adv_optional_slot) noexcept {}
+#endif
+
+namespace std {
+struct nullopt_t {
+    explicit constexpr nullopt_t(int) {}
+};
+inline constexpr nullopt_t nullopt{0};
+struct in_place_t {
+    explicit constexpr in_place_t() = default;
+};
+inline constexpr in_place_t in_place{};
+
+template<class T> struct __adv_is_optional : false_type {};
+
+template<class T>
+class optional {
+    static_assert(!is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
+    static_assert(!is_same_v<remove_cv_t<T>, nullopt_t> && !is_same_v<remove_cv_t<T>, in_place_t>);
+
+    bool engaged_ = false;
+#ifdef __ADVCC__
+    // Each VM cell is naturally aligned for every script type. No T exists
+    // here until placement construction completes, even when T has a default.
+    unsigned storage_[sizeof(T)];
+    void* slot() { return storage_; }
+    T* ptr() { return static_cast<T*>(slot()); }
+    const T* ptr() const { return static_cast<const T*>(static_cast<const void*>(storage_)); }
+#else
+    alignas(T) unsigned char storage_[sizeof(T)];
+    __adv_optional_slot slot() { return {storage_}; }
+    T* ptr() { return __builtin_launder(reinterpret_cast<T*>(storage_)); }
+    const T* ptr() const { return __builtin_launder(reinterpret_cast<const T*>(storage_)); }
+#endif
+
+    T& activate(T* object) {
+        engaged_ = true;
+        return *object;
+    }
+
+    void require_value() const {
+        if (engaged_) return;
+#ifdef __ADVCC__
+        __adv_trap(3);
+#else
+        __builtin_trap();
+#endif
+    }
+
+public:
+    using value_type = T;
+    optional() = default;
+    optional(nullopt_t) {}
+    template<class U>
+    optional(U&& value) {
+        using Source = remove_cvref_t<U>;
+        if constexpr (__adv_is_optional<Source>::value && !is_same_v<Source, remove_cv_t<T>>) {
+            if (value.has_value()) {
+                if constexpr (is_rvalue_reference_v<U&&>) emplace(std::move(*value));
+                else emplace(*value);
+            }
+        } else {
+            emplace(std::forward<U>(value));
+        }
+    }
+    optional(optional& other) : optional(static_cast<const optional&>(other)) {}
+    optional(const optional& other) {
+        if (other.engaged_) emplace(*other.ptr());
+    }
+    optional(optional&& other) {
+        if (other.engaged_) emplace(std::move(*other.ptr()));
+    }
+    ~optional() { reset(); }
+
+    optional& operator=(nullopt_t) {
+        reset();
+        return *this;
+    }
+    optional& operator=(const T& value) {
+        if (engaged_) *ptr() = value;
+        else emplace(value);
+        return *this;
+    }
+    optional& operator=(T&& value) {
+        if (engaged_) *ptr() = std::move(value);
+        else emplace(std::move(value));
+        return *this;
+    }
+    optional& operator=(const optional& other) {
+        if (other.engaged_) *this = *other.ptr();
+        else reset();
+        return *this;
+    }
+    optional& operator=(optional&& other) {
+        if (other.engaged_) *this = std::move(*other.ptr());
+        else reset();
+        return *this;
+    }
+
+    bool has_value() const { return engaged_; }
+    explicit operator bool() const { return engaged_; }
+    T* operator->() { return ptr(); }
+    const T* operator->() const { return ptr(); }
+    T& operator*() { return *ptr(); }
+    const T& operator*() const { return *ptr(); }
+
+    T& value() {
+        require_value();
+        return *ptr();
+    }
+    const T& value() const {
+        require_value();
+        return *ptr();
+    }
+
+    template<class U>
+    T value_or(U&& fallback) const {
+        if (engaged_) return *ptr();
+        return std::forward<U>(fallback);
+    }
+
+    void reset() {
+        if (engaged_) {
+            engaged_ = false;
+            ptr()->~T();
+        }
+    }
+    T& emplace() {
+        reset();
+        return activate(new (slot()) T());
+    }
+    template<class A>
+    T& emplace(A&& a) {
+        reset();
+        return activate(new (slot()) T(std::forward<A>(a)));
+    }
+    template<class A, class B>
+    T& emplace(A&& a, B&& b) {
+        reset();
+        return activate(new (slot()) T(std::forward<A>(a), std::forward<B>(b)));
+    }
+    template<class A, class B, class C>
+    T& emplace(A&& a, B&& b, C&& c) {
+        reset();
+        return activate(new (slot()) T(std::forward<A>(a), std::forward<B>(b), std::forward<C>(c)));
+    }
+
+    void swap(optional& other) {
+        if (engaged_ && other.engaged_) {
+            std::swap(*ptr(), *other.ptr());
+        } else if (engaged_) {
+            other.emplace(std::move(*ptr()));
+            reset();
+        } else if (other.engaged_) {
+            emplace(std::move(*other.ptr()));
+            other.reset();
+        }
+    }
+
+    bool operator==(nullopt_t) const { return !engaged_; }
+    bool operator!=(nullopt_t) const { return engaged_; }
+    bool operator==(const optional& other) const {
+        return engaged_ == other.engaged_ && (!engaged_ || *ptr() == *other.ptr());
+    }
+    bool operator!=(const optional& other) const {
+        return engaged_ != other.engaged_ || (engaged_ && *ptr() != *other.ptr());
+    }
+    bool operator==(const T& value) const { return engaged_ && *ptr() == value; }
+    bool operator!=(const T& value) const { return !engaged_ || *ptr() != value; }
+
+    explicit optional(in_place_t) { emplace(); }
+    template<class A>
+    explicit optional(in_place_t, A&& a) { emplace(std::forward<A>(a)); }
+    template<class A, class B>
+    explicit optional(in_place_t, A&& a, B&& b) { emplace(std::forward<A>(a), std::forward<B>(b)); }
+    template<class A, class B, class C>
+    explicit optional(in_place_t, A&& a, B&& b, C&& c) {
+        emplace(std::forward<A>(a), std::forward<B>(b), std::forward<C>(c));
+    }
+};
+
+template<class T> struct __adv_is_optional<optional<T>> : true_type {};
+
+template<class T>
+optional<T> make_optional() {
+    return optional<T>(in_place);
+}
+// make_optional(value) deduces the object type, including array decay.
+template<class T> struct __adv_optional_decay { using type = remove_cv_t<T>; };
+template<class T, size_t N> struct __adv_optional_decay<T[N]> { using type = T*; };
+template<class T, class A> struct __adv_optional_type { using type = T; };
+template<class A>
+struct __adv_optional_type<void, A> {
+    using Base = remove_reference_t<A>;
+    using type = typename __adv_optional_decay<Base>::type;
+};
+
+template<class T = void, class A>
+auto make_optional(A&& a) {
+    using U = typename __adv_optional_type<T, A>::type;
+    return optional<U>(in_place, std::forward<A>(a));
+}
+template<class T, class A, class B>
+optional<T> make_optional(A&& a, B&& b) {
+    return optional<T>(in_place, std::forward<A>(a), std::forward<B>(b));
+}
+template<class T, class A, class B, class C>
+optional<T> make_optional(A&& a, B&& b, C&& c) {
+    return optional<T>(in_place, std::forward<A>(a), std::forward<B>(b), std::forward<C>(c));
+}
+}

@@ -95,10 +95,13 @@ static_assert(std::is_same_v<std::remove_const_t<const int>, int>);
 static_assert(data[0] == 9);
 int main(){return sizeof(data)/sizeof(int);}
 """)
+    empty = root / "empty.cpp"
+    empty.write_text("#include <optional>\nint main(){std::optional<int> x; return x.value();}")
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        run(opt, "--run", empty, fails=True, contains="(trap) code 3")
         run(opt, "--run", "--arg", 1, trap, fails=True, contains="(trap) code 3")
         output("9\n", opt, "--run", "--arg", 0, trap)
         # Placement construction is independent of the optional script heap.
