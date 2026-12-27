@@ -215,7 +215,9 @@ void Parser::member(Record& owner, Access visibility) {
             if (function(std::move(d), spec, &owner)) return;
             continue;
         }
-        if (d.type->tag == Tag::Void || d.type->undeduced()) fail(d.name, "invalid member type");
+        bool deduceConstant = spec.internal && spec.constant && d.type->tag == Tag::Auto;
+        if (d.type->tag == Tag::Void || (d.type->undeduced() && !deduceConstant))
+            fail(d.name, "invalid member type");
         if (spec.virtual_ || spec.explicit_) fail(d.name, "invalid data member specifier");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
@@ -228,12 +230,12 @@ void Parser::member(Record& owner, Access visibility) {
                 fail(d.name, "duplicate static data member");
             unit.names.insert(d.name.text);
             if (!definition) continue;
-            if (spec.constant && v.type->object()) {
+            if (spec.constant && (v.type->object() || deduceConstant)) {
                 prepareConstantObject(unit, v);
+                unit.staticMembers.at(d.name.text).type = v.type;
             } else if (spec.constant && v.init) {
                 auto x = evaluateConstant(unit, v.init, owner.type);
-                unit.constants[v.name.text] =
-                    v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
+                unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
             }
             unit.globals.push_back(std::move(v));
         } else {

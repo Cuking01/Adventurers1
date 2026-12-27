@@ -171,6 +171,76 @@ void captures() {
     reject("int main(){int x=2; auto f=[]{return [=]{return x;}();}; return f();}", "was not captured");
 }
 
+void constantValues() {
+    // Both evaluators take a by-value snapshot before the next argument.
+    // A reference keeps the alias and observes the later mutation instead.
+    check(R"cpp(
+        struct Box { int n; };
+        constexpr int bump(Box& v) { return ++v.n; }
+        constexpr int value(Box v, int later) { return v.n * 10 + later; }
+        constexpr int alias(const Box& v, int later) { return v.n * 10 + later; }
+        constexpr int run() {
+            Box v{3};
+            int first = value(v, bump(v));
+            int second = alias(v, bump(v));
+            return first * 100 + second;
+        }
+        constexpr int answer = run();
+        static_assert(answer == 3455);
+        int main() { return answer == run() ? answer : -1; }
+    )cpp",
+          3455);
+    reject(R"cpp(
+        struct A {
+            int x;
+            constexpr A(int n):x(n){}
+            constexpr A(const A& v):x(v.x+1){}
+        };
+        struct Outer { A member; };
+        constexpr Outer seed{A{2}};
+        constexpr auto bad = seed;
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy");
+    reject(R"cpp(
+        struct A { int n; constexpr A(int v):n(v){} A(const A&)=delete; };
+        constexpr int use(A a){return a.n;}
+        constexpr A value{2};
+        constexpr int bad=use(value);
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy");
+    reject(R"cpp(
+        struct A { int x; constexpr A& operator=(const A& v){ x=v.x+1; return *this; } };
+        constexpr int run(){A a{1}, b{2}; a=b; return a.x;}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy");
+    reject(R"cpp(
+        struct A { const int x; };
+        constexpr int run(){A a{1}, b{2}; a=b; return a.x;}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "const object");
+    reject(R"cpp(
+        struct A { int x; };
+        constexpr A seed{3};
+        constexpr int run(){const auto& a=seed; return ++a.x;}
+        constexpr int bad=run();
+        int main(){}
+    )cpp",
+           "modify");
+    reject(R"cpp(
+        struct A { int x; };
+        A seed{3};
+        constexpr A bad = seed;
+        int main(){}
+    )cpp",
+           "non-constant global");
+}
+
 void reentrantStatic(unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -230,6 +300,7 @@ int main() {
     sequencing();
     conditions();
     captures();
+    constantValues();
     for (auto level : {0u, 1u, 2u}) {
         stateful(level);
         reentrantStatic(level);

@@ -408,9 +408,6 @@ S Parser::declarations(bool globalScope, bool terminate) {
                 member->second.defined = true;
             }
             Variable v{d.name, d.type, initializer(), spec};
-            if (spec.constant && v.type->tag == Tag::Auto && v.init && v.init->form == Form::construct &&
-                v.init->type->tag == Tag::Record)
-                v.type = types.qualified(v.init->type);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
             if (spec.staticInit && v.init) {
@@ -424,12 +421,11 @@ S Parser::declarations(bool globalScope, bool terminate) {
                     names.back().imports[d.name.text] = key;
                     v.name.text = key;
                 }
-                if (v.type->object()) {
+                if (v.type->object() || v.type->tag == Tag::Auto) {
                     prepareConstantObject(unit, v);
                 } else if (v.init) {
                     auto x = evaluateConstant(unit, v.init);
-                    unit.constants[v.name.text] =
-                        v.type->tag == Tag::Auto ? x : castConstant(types, v.name, x, v.type);
+                    unit.constants[v.name.text] = castConstant(types, v.name, x, v.type);
                 }
             }
             if (globalScope) {
