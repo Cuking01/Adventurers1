@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 
 namespace std {
@@ -54,6 +55,13 @@ template<class It, class Predicate>
 constexpr It find_if(It first, It last, Predicate matches) {
     for (; first != last; ++first)
         if (matches(*first)) return first;
+    return last;
+}
+
+template<class It, class Predicate>
+constexpr It find_if_not(It first, It last, Predicate matches) {
+    for (; first != last; ++first)
+        if (!matches(*first)) return first;
     return last;
 }
 
@@ -135,6 +143,54 @@ constexpr Output copy(It first, It last, Output out) {
         ++out;
     }
     return out;
+}
+
+template<class It, class Size, class Output>
+constexpr Output copy_n(It first, Size n, Output out) {
+    while (n > 0) {
+        *out = *first;
+        ++first;
+        ++out;
+        --n;
+    }
+    return out;
+}
+
+template<class It, class Other>
+constexpr Other swap_ranges(It first, It last, Other second) {
+    for (; first != last; ++first) {
+        std::swap(*first, *second);
+        ++second;
+    }
+    return second;
+}
+
+template<class It, class Other>
+constexpr bool equal(It first, It last, Other second) {
+    for (; first != last; ++first, ++second)
+        if (!(*first == *second)) return false;
+    return true;
+}
+
+template<class It, class Other, class Matches>
+constexpr bool equal(It first, It last, Other second, Other second_last, Matches matches) {
+    for (; first != last && second != second_last; ++first, ++second)
+        if (!matches(*first, *second)) return false;
+    return first == last && second == second_last;
+}
+
+// The fourth argument is either the end of the second range or a
+// predicate. Select explicitly until templates support partial ordering.
+template<class It, class Other, class EndOrPredicate>
+constexpr bool equal(It first, It last, Other second, EndOrPredicate arg) {
+    if constexpr (is_same_v<Other, EndOrPredicate>) {
+        return std::equal(first, last, second, arg,
+                          [](const auto& a, const auto& b) { return a == b; });
+    } else {
+        for (; first != last; ++first, ++second)
+            if (!arg(*first, *second)) return false;
+        return true;
+    }
 }
 
 template<class It, class Output, class Predicate>

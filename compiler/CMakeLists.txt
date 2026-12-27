@@ -127,17 +127,7 @@ if(BUILD_TESTING)
                 add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"
-                    --suite basic --suite numeric --suite chibicc --suite data --suite preprocessor
-                    --suite objects --suite aggregates --suite construction --suite methods
-                    --suite operators --suite lifetime --suite destruction
-                    --suite inheritance --suite dispatch --suite virtuals --suite constants --suite control
-                    --suite function_templates --suite class_templates --suite stdlib --suite range --suite library
-                    --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
-                    --suite decltype --suite move --suite forwarding
-                    --suite elision --suite special_members --suite sequencing --suite algorithms --suite globals
-                    --suite constexpr_tables --suite arrays --suite allocation --suite allocator --suite overloads --suite conditions
-                    --suite members --suite type_templates --suite captures --suite member_templates
-                    --suite conversions)
+                    --suite all --check-headers)
             endif()
         endif()
     endif()

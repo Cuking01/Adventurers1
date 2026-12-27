@@ -92,7 +92,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int):
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            standard = "c++20" if suite == "modern" or name == "stdlib/bit.cpp" else "c++17"
+            standard = "c++20" if suite in ("modern", "views", "string_view") or name == "stdlib/bit.cpp" else "c++17"
             yield name, path, standard
         if suite == "basic":
             for i in range(generated):
@@ -113,17 +113,30 @@ def run(args: argparse.Namespace, temp: Path) -> int:
         execute([cxx, "-std=c++17", "-c", str(driver), "-o", str(obj)], args.timeout)
         drivers.append((cxx, str(obj)))
 
-    failed = total = 0
+    library = CORPUS.parent.parent / "stdlib"
+    failed = total = checked = 0
     for name, path, standard in fixtures(args.suite, temp, args.seed, args.generated):
         total += 1
         outputs: dict[str, int] = {}
         try:
+            # Compile the fixture separately from the driver. Its private
+            # headers must never be mixed with the host C++ standard library.
+            # Native <new> supplies the platform allocation operators.
+            check_headers = (args.check_headers and path.parent.name not in ("allocation", "allocator")
+                             and re.search(r"^\s*#\s*include\s*<", path.read_text(encoding="utf-8"),
+                                           re.MULTILINE))
+            if check_headers:
+                checked += 1
             for cxx, obj in drivers:
                 native = str(temp / "native.exe")
-                command = [cxx, "-std=" + standard, "-O2", *flags, "-Dmain=advcc_test_main",
-                           str(path), obj, "-o", native]
-                execute(command, args.timeout)
-                outputs[cxx] = output([native], args.timeout)
+                variants = [("", [])]
+                if check_headers:
+                    variants.append((" (script headers)", ["-nostdinc++", "-I", str(library)]))
+                for label, extra in variants:
+                    command = [cxx, "-std=" + standard, "-O2", *flags, *extra,
+                               "-Dmain=advcc_test_main", str(path), obj, "-o", native]
+                    execute(command, args.timeout)
+                    outputs[cxx + label] = output([native], args.timeout)
             if len(set(outputs.values())) != 1:
                 raise RuntimeError("native compilers disagree")
             if path.parent.name == "chibicc" and any(outputs.values()):
@@ -143,6 +156,8 @@ def run(args: argparse.Namespace, temp: Path) -> int:
                 print(path.read_text(encoding="utf-8"), file=sys.stderr)
             if not args.keep_going:
                 break
+    if args.check_headers:
+        print(f"{checked} cases also compiled against the script headers")
     mode = "native-only" if args.native_only else "advcc -O0, -O1, -O2"
     print(f"{total - failed}/{total} cases passed ({mode}, {', '.join(args.cxx)})")
     return int(failed > 0 or total == 0)
@@ -154,6 +169,8 @@ def main() -> int:
     parser.add_argument("--cxx", action="append", help="native C++ compiler (repeatable, default g++)")
     parser.add_argument("--suite", action="append", choices=[*SUITES, "all"], help="repeatable, default basic")
     parser.add_argument("--native-only", action="store_true", help="validate only the native oracles")
+    parser.add_argument("--check-headers", action="store_true",
+                        help="also test script library headers under each native compiler")
     parser.add_argument("--ubsan", action="store_true", help="instrument the native fixtures for UB")
     parser.add_argument("--seed", type=lambda x: int(x, 0), default=0xADCC, help="first generator seed")
     parser.add_argument("--generated", type=int, default=8, help="number of generated cases in basic")

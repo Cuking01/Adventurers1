@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <initializer_list>
+#include <span>
 
 namespace std {
 template<class T, size_t N>
@@ -45,8 +46,92 @@ constexpr size_t size(const array<T, N>& values) {
     return values.size();
 }
 
+template<class T, size_t N>
+constexpr T* begin(const span<T, N>& values) {
+    return values.begin();
+}
+
+template<class T, size_t N>
+constexpr T* end(const span<T, N>& values) {
+    return values.end();
+}
+
+template<class T, size_t N>
+constexpr size_t size(const span<T, N>& values) {
+    return values.size();
+}
+
 template<class T>
 constexpr size_t size(initializer_list<T> values) {
     return values.size();
+}
+
+template<class Range>
+constexpr auto cbegin(const Range& range) {
+    return std::begin(range);
+}
+
+template<class Range>
+constexpr auto cend(const Range& range) {
+    return std::end(range);
+}
+
+template<class Range>
+constexpr bool empty(const Range& range) {
+    return std::size(range) == 0;
+}
+
+template<class Range>
+constexpr ptrdiff_t ssize(const Range& range) {
+    return static_cast<ptrdiff_t>(std::size(range));
+}
+
+template<class T, size_t N>
+constexpr T* data(T (&values)[N]) {
+    return values;
+}
+
+template<class T, size_t N>
+constexpr T* data(array<T, N>& values) {
+    return values.data();
+}
+
+template<class T, size_t N>
+constexpr const T* data(const array<T, N>& values) {
+    return values.data();
+}
+
+template<class T, size_t N>
+constexpr T* data(const span<T, N>& values) {
+    return values.data();
+}
+
+template<class T>
+constexpr const T* data(initializer_list<T> values) {
+    return values.begin();
+}
+
+// The script containers all use random access iterators. Allow an empty
+// span to be represented by two null pointers without subtracting them.
+template<class It>
+constexpr ptrdiff_t distance(It first, It last) {
+    return first == last ? 0 : last - first;
+}
+
+template<class It, class Distance>
+constexpr void advance(It& current, Distance n) {
+    if (n != 0) current += n;
+}
+
+template<class It>
+constexpr It next(It current, ptrdiff_t n = 1) {
+    if (n != 0) current += n;
+    return current;
+}
+
+template<class It>
+constexpr It prev(It current, ptrdiff_t n = 1) {
+    if (n != 0) current -= n;
+    return current;
 }
 }

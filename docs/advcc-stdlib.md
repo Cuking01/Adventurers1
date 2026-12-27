@@ -9,9 +9,11 @@
 | new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
 | cstddef | size_t、ptrdiff_t | 计量脚本单元数和元素距离 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
-| array | array、size、empty、front、back、下标、data、begin、end、cbegin、cend、fill | 正长度聚合数组，迭代器为元素指针，访问不检查边界 |
+| array | array、size、max_size、empty、front、back、下标、data、迭代器、fill 和 swap | 定长聚合，支持零长度，访问不检查边界 |
+| span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
+| type_traits | integral_constant、常用类型判断、去引用与 const、条件类型 | 脚本的统一数值宽度，支持定长数组，暂无完整 SFINAE |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
-| iterator | begin、end、size | 支持内建数组、std::array 和 std::initializer_list。自定义容器可直接调用成员函数 |
+| iterator | begin、end、size、data、empty、distance、advance、next、prev | 支持内建数组、std::array、std::span 和 std::initializer_list。自定义容器可直接调用成员函数 |
 | utility | pair、make_pair、swap、move、forward | 支持按类型转发、仅可移动对象的交换。make_pair 按值接参，不处理引用包装器 |
 | algorithm | min、max、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
 | numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
@@ -45,3 +47,6 @@ accumulate 和 inner_product 遇到空区间时返回初值。inner_product 的�
 compiler/tests/corpus/stdlib、compiler/tests/corpus/numeric_library、compiler/tests/corpus/initializer_list 下的样例和 compiler/tests/corpus/library/array.cpp 可以使用 GCC、Clang 的标准库和脚本头文件分别编译。后者使用 `-nostdinc++ -Icompiler/stdlib`，只在独立测试环境中使用，不要让宿主编译器将这些头文件和系统 C++ 头文件混合。选择 `-std=c++17`，涉及 bit 的样例使用 `-std=c++20`。
 
 原生对照时，cstddef 和 cstdint 使用编译器给出的本机类型，cmath 和 limits 使用本机内建操作。脚本端预定义 `__ADVCC__`，切换到单元模型和 VM 内建操作。测试不依赖主机 int 与 VM int 等宽。整数上下限与位操作的原生对照使用 std::int64_t 或 std::uint64_t，避免标准库按较窄整数的位数计算。最终仍需用 advcc 实际编译执行，核对每个优化级别的结果。
+
+
+差分程序默认与原生系统库比较。启用 `--check-headers` 会额外使用每个原生编译器单独编译直接引用脚本头的用例。涉及宿主分配运算符的 allocation、allocator 组单独验证。CMake 的 advcc_differential 已开启这项核对。

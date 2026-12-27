@@ -1,14 +1,25 @@
 #pragma once
 #include <cstddef>
+#include <utility>
 
 namespace std {
-// Positive extents only. Keep the single data member public for aggregate
-// initialization. Pointer iterators also work with the generic algorithms.
+// One public data member preserves aggregate initialization.
 template<class T, size_t N>
 struct array {
+    using value_type = T;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
+
     T storage[N];
 
     constexpr size_t size() const { return N; }
+    constexpr size_t max_size() const { return N; }
     constexpr bool empty() const { return N == 0; }
 
     constexpr T& operator[](size_t i) { return storage[i]; }
@@ -27,8 +38,50 @@ struct array {
     constexpr const T* end() const { return storage + N; }
     constexpr const T* cend() const { return storage + N; }
 
-    void fill(const T& value) {
+    constexpr void fill(const T& value) {
         for (size_t i = 0; i < N; ++i) storage[i] = value;
     }
+
+    constexpr void swap(array& other) {
+        for (size_t i = 0; i < N; ++i) std::swap(storage[i], other.storage[i]);
+    }
+};
+
+// No dummy element. Even a T without a default constructor can have an
+// empty array. Like other empty ranges it permits no element access.
+template<class T>
+struct array<T, 0> {
+    using value_type = T;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
+
+    constexpr size_t size() const { return 0; }
+    constexpr size_t max_size() const { return 0; }
+    constexpr bool empty() const { return true; }
+
+    constexpr T* data() { return nullptr; }
+    constexpr const T* data() const { return nullptr; }
+    constexpr T* begin() { return this->data(); }
+    constexpr const T* begin() const { return this->data(); }
+    constexpr const T* cbegin() const { return this->data(); }
+    constexpr T* end() { return this->data(); }
+    constexpr const T* end() const { return this->data(); }
+    constexpr const T* cend() const { return this->data(); }
+
+    constexpr T& operator[](size_t i) { return this->data()[i]; }
+    constexpr const T& operator[](size_t i) const { return this->data()[i]; }
+    constexpr T& front() { return this->data()[0]; }
+    constexpr const T& front() const { return this->data()[0]; }
+    constexpr T& back() { return this->data()[0]; }
+    constexpr const T& back() const { return this->data()[0]; }
+
+    constexpr void fill(const T&) {}
+    constexpr void swap(array&) {}
 };
 }
