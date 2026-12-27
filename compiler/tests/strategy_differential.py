@@ -9,6 +9,7 @@ long long, including the constants in generated expressions.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import math
 from pathlib import Path
 import random
@@ -367,11 +368,11 @@ def failure(args: argparse.Namespace, seed: int, program: str, why: str) -> None
         print(f"saved {path}", file=sys.stderr)
 
 
-def run(args: argparse.Namespace, temp: Path) -> int:
+def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str]) -> int:
     passed = 0
     end = args.seed + args.generated
     for start in range(args.seed, end, args.batch_size):
-        batch = [(seed, generate(seed)) for seed in range(start, min(end, start + args.batch_size))]
+        batch = [(seed, program_for(seed)) for seed in range(start, min(end, start + args.batch_size))]
         references = {cxx: native(cxx, batch, args, temp) for cxx in args.cxx}
         for i, (seed, program) in enumerate(batch):
             lo, hi = i * args.inputs, (i + 1) * args.inputs
@@ -398,12 +399,15 @@ def run(args: argparse.Namespace, temp: Path) -> int:
     return int(passed != args.generated)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(program_for: Callable[[int], str] | None = None, *,
+         default_count: int = len(VARIANTS), description: str = __doc__) -> int:
+    if program_for is None:
+        program_for = generate
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--advcc", default="advcc")
     parser.add_argument("--cxx", action="append", help="repeatable native compiler, default g++")
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xAD00)
-    parser.add_argument("--generated", type=int, default=len(VARIANTS))
+    parser.add_argument("--generated", type=int, default=default_count)
     parser.add_argument("--inputs", type=int, default=32, help="decisions per program")
     parser.add_argument("--batch-size", type=int, default=16, help="native programs per translation unit")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per subprocess")
@@ -419,7 +423,7 @@ def main() -> int:
     if args.inputs >= 1 << 32:
         parser.error("--inputs must fit the VM --repeat count")
     if args.emit:
-        sys.stdout.write(generate(args.seed))
+        sys.stdout.write(program_for(args.seed))
         return 0
     args.cxx = list(dict.fromkeys(args.cxx or ["g++"]))
     for command in args.cxx + ([] if args.native_only else [args.advcc]):
@@ -427,7 +431,7 @@ def main() -> int:
             parser.error(f"compiler unavailable: {command}")
     with tempfile.TemporaryDirectory(prefix="advcc-strategy-") as directory:
         try:
-            return run(args, Path(directory))
+            return run(args, Path(directory), program_for)
         except RuntimeError as error:
             print(error, file=sys.stderr)
             return 1

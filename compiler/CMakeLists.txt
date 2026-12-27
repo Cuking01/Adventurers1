@@ -156,6 +156,9 @@ if(BUILD_TESTING)
                     add_test(NAME advcc_strategy_differential COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/strategy_differential.py"
                         --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
+                    add_test(NAME advcc_alias_differential COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/alias_differential.py"
+                        --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
                     add_test(NAME advcc_link_differential COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/link_differential.py"
                         --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
