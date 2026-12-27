@@ -137,7 +137,7 @@ class Parser {
         std::vector<Variable> parameters{};
     };
 
-    enum class TypeUse { ordinary, expression, controlHeader };
+    enum class TypeUse { ordinary, expression, controlHeader, typeId };
     bool startsType(std::size_t offset = 0, TypeUse use = TypeUse::ordinary) const;
     bool startsDeclaration(bool header) const;
     Ty specifier(bool deduction = false);

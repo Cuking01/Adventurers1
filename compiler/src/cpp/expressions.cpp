@@ -118,7 +118,7 @@ E Parser::prefix() {
     if (at("sizeof") || at("alignof")) {
         auto op = take();
         auto form = op.text == "sizeof" ? Form::size : Form::align;
-        if (at("(") && startsType(1)) {
+        if (at("(") && startsType(1, TypeUse::typeId)) {
             take();
             auto type = typeId();
             expect(")");
@@ -129,7 +129,7 @@ E Parser::prefix() {
     }
     if (at("(") && hasPacks())
         if (auto value = fold()) return postfix(value);
-    if (at("(") && startsType(1)) {
+    if (at("(") && startsType(1, TypeUse::typeId)) {
         auto op = take();
         auto type = typeId();
         expect(")");

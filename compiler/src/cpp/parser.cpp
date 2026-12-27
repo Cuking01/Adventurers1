@@ -111,6 +111,18 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     auto followsType = [&](std::size_t next) {
         if (use == TypeUse::expression) return true;
         if (peek(next).text == "{") return false;
+        if (use == TypeUse::typeId && peek(next).text == "(") {
+            // In (T(x)) and sizeof(T(x)), the inner parentheses normally
+            // build a value. Keep abstract declarators like T(*)[3] and
+            // T(*)(int) on the type path, but not T(*ptr).
+            ++next;
+            while (peek(next).text == "(")
+                ++next;
+            if (!oneOf(peek(next).text, {"*", "&", "&&"})) return false;
+            while (oneOf(peek(next).text, {"*", "&", "&&", "const"}))
+                ++next;
+            return oneOf(peek(next).text, {")", "[", "("});
+        }
         if (use != TypeUse::controlHeader || peek(next).text != "(") return true;
         // A functional cast such as bool(*p) is an expression. Parenthesized
         // declarators instead continue into an initializer, suffix or range.
@@ -124,7 +136,17 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         return oneOf(peek(next).text, {"=", "{", "(", "[", ":"});
     };
     auto& s = peek(offset).text;
-    if (builtin(s)) return use != TypeUse::controlHeader || followsType(offset + 1);
+    if (builtin(s)) return use == TypeUse::ordinary || followsType(offset + 1);
+    if (use == TypeUse::typeId && s == "decltype" && peek(offset + 1).text == "(") {
+        offset += 2;
+        int depth = 1;
+        while (depth && peek(offset).kind != TokenKind::end) {
+            auto& op = peek(offset++).text;
+            if (op == "(") ++depth;
+            if (op == ")") --depth;
+        }
+        return followsType(offset);
+    }
     if (s == "typename" || s == "decltype" ||
         oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
         return true;
