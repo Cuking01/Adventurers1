@@ -117,6 +117,10 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
+    lifetime = Path(__file__).resolve().parent / "corpus" / "functional" / "lifetime.cpp"
+    for case in range(1, 11):
+        message = "modifiable lvalue" if case in (6, 7, 8) else "deleted function"
+        run("--check", f"-DREJECT_CASE={case}", lifetime, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     file = root / "test.advm"

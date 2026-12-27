@@ -1,0 +1,133 @@
+#pragma once
+#include <memory>
+#include <utility>
+
+namespace std {
+template<class F, class... Args>
+constexpr decltype(auto) invoke(F&& fn, Args&&... args) {
+    return std::forward<F>(fn)(std::forward<Args>(args)...);
+}
+
+template<class T>
+class reference_wrapper {
+    T* ptr;
+
+  public:
+    using type = T;
+
+    // Rebinding copies a pointer. Reject temporary objects even for const T.
+    constexpr reference_wrapper(T& value) : ptr(std::addressof(value)) {}
+    reference_wrapper(T&&) = delete;
+    template<class U>
+    constexpr reference_wrapper(const reference_wrapper<U>& source)
+        : ptr(std::addressof(source.get())) {}
+
+    constexpr operator T&() const { return *ptr; }
+    constexpr T& get() const { return *ptr; }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const {
+        return std::invoke(*ptr, std::forward<Args>(args)...);
+    }
+};
+template<class T>
+reference_wrapper(T&) -> reference_wrapper<T>;
+template<class T> struct __adv_ref_info<reference_wrapper<T>> {
+    static constexpr bool wrapped = true;
+    using type = T&;
+};
+
+template<class T>
+constexpr reference_wrapper<T> ref(T& value) {
+    return reference_wrapper<T>(value);
+}
+template<class T> void ref(const T&&) = delete;
+template<class T>
+constexpr reference_wrapper<T> ref(reference_wrapper<T> value) {
+    return value;
+}
+
+template<class T>
+constexpr reference_wrapper<const T> cref(const T& value) {
+    return reference_wrapper<const T>(value);
+}
+template<class T> void cref(const T&&) = delete;
+template<class T>
+constexpr reference_wrapper<const T> cref(reference_wrapper<T> value) {
+    return reference_wrapper<const T>(value.get());
+}
+
+template<class F>
+struct __adv_negated {
+    F fn;
+
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) {
+        return !std::invoke(fn, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    constexpr decltype(auto) operator()(Args&&... args) const {
+        return !std::invoke(fn, std::forward<Args>(args)...);
+    }
+};
+
+template<class F>
+constexpr auto not_fn(F&& fn) {
+    return __adv_negated<decay_t<F>>{std::forward<F>(fn)};
+}
+
+// Typed functors convert their operands to T before evaluating the operation.
+// The void specializations forward heterogeneous arguments and keep the result.
+#define __ADV_BINARY_FUNCTOR(Name, Result, Op)                                            \
+    template<class T = void>                                                              \
+    struct Name {                                                                         \
+        constexpr Result operator()(const T& a, const T& b) const { return a Op b; }       \
+    };                                                                                    \
+    template<>                                                                            \
+    struct Name<void> {                                                                   \
+        using is_transparent = void;                                                      \
+        template<class A, class B>                                                        \
+        constexpr decltype(auto) operator()(A&& a, B&& b) const {                         \
+            return std::forward<A>(a) Op std::forward<B>(b);                              \
+        }                                                                                 \
+    };
+
+#define __ADV_UNARY_FUNCTOR(Name, Result, Op)                                              \
+    template<class T = void>                                                              \
+    struct Name {                                                                         \
+        constexpr Result operator()(const T& value) const { return Op value; }             \
+    };                                                                                    \
+    template<>                                                                            \
+    struct Name<void> {                                                                   \
+        using is_transparent = void;                                                      \
+        template<class A>                                                                 \
+        constexpr decltype(auto) operator()(A&& value) const {                             \
+            return Op std::forward<A>(value);                                             \
+        }                                                                                 \
+    };
+
+__ADV_BINARY_FUNCTOR(plus, T, +)
+__ADV_BINARY_FUNCTOR(minus, T, -)
+__ADV_BINARY_FUNCTOR(multiplies, T, *)
+__ADV_BINARY_FUNCTOR(divides, T, /)
+__ADV_BINARY_FUNCTOR(modulus, T, %)
+__ADV_UNARY_FUNCTOR(negate, T, -)
+
+__ADV_BINARY_FUNCTOR(equal_to, bool, ==)
+__ADV_BINARY_FUNCTOR(not_equal_to, bool, !=)
+__ADV_BINARY_FUNCTOR(greater, bool, >)
+__ADV_BINARY_FUNCTOR(less, bool, <)
+__ADV_BINARY_FUNCTOR(greater_equal, bool, >=)
+__ADV_BINARY_FUNCTOR(less_equal, bool, <=)
+
+__ADV_BINARY_FUNCTOR(logical_and, bool, &&)
+__ADV_BINARY_FUNCTOR(logical_or, bool, ||)
+__ADV_UNARY_FUNCTOR(logical_not, bool, !)
+
+__ADV_BINARY_FUNCTOR(bit_and, T, &)
+__ADV_BINARY_FUNCTOR(bit_or, T, |)
+__ADV_BINARY_FUNCTOR(bit_xor, T, ^)
+__ADV_UNARY_FUNCTOR(bit_not, T, ~)
+
+#undef __ADV_BINARY_FUNCTOR
+#undef __ADV_UNARY_FUNCTOR
+}

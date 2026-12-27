@@ -35,9 +35,24 @@ struct pair {
     U second;
 };
 
+// <functional> specializes this rule for reference_wrapper. All ordinary
+// arguments decay into values, even when supplied as lvalues.
+template<class T> struct __adv_ref_info {
+    static constexpr bool wrapped = false;
+    using type = T;
+};
+template<class T> using __adv_unwrap_t = typename __adv_ref_info<decay_t<T>>::type;
+
+template<class T>
+constexpr decltype(auto) __adv_unwrap(T&& value) {
+    if constexpr (__adv_ref_info<decay_t<T>>::wrapped) return value.get();
+    else return std::forward<T>(value);
+}
+
 template<class T, class U>
-constexpr pair<T, U> make_pair(T first, U second) {
-    return pair<T, U>{std::move(first), std::move(second)};
+constexpr auto make_pair(T&& first, U&& second) {
+    return pair<__adv_unwrap_t<T>, __adv_unwrap_t<U>>{
+        __adv_unwrap(std::forward<T>(first)), __adv_unwrap(std::forward<U>(second))};
 }
 }
 
@@ -88,8 +103,17 @@ pair(T, U) -> pair<T, U>;
 
 // Shared access for pair, array and tuple. Each tuple_element supplies an
 // lvalue reader. get reapplies the caller's value category exactly once.
+#ifdef __ADVCC__
+// advcc requires a primary definition and handles record bindings directly.
 template<class T> struct tuple_size {};
 template<class T> struct tuple_size<const T> : tuple_size<T> {};
+#else
+// Host C++17 uses completeness to choose tuple-like decomposition. Ordinary
+// records must still bind their members after this header has been included.
+template<class T> struct tuple_size;
+template<class T, class = decltype(tuple_size<T>::value)> using __adv_has_size = T;
+template<class T> struct tuple_size<const __adv_has_size<T>> : tuple_size<T> {};
+#endif
 template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
 
 template<size_t I, class T> struct tuple_element {};
