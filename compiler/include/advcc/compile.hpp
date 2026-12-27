@@ -33,6 +33,16 @@ struct Compilation {
     std::vector<ir::Index> functionCells;
 };
 
+// A stored function pointer has a one-based function number in the
+// low half. A member function pointer can also carry a signed receiver
+// adjustment in the high half. Only a completely zero cell denotes null.
+constexpr ir::Index functionNumber(ir::Word pointer) {
+    return ir::Index(pointer);
+}
+constexpr ir::Word withFunctionNumber(ir::Word pointer, ir::Index number) {
+    return (pointer & ~ir::Word(ir::none)) | number;
+}
+
 // Relink a closed compilation. Cells are zero-based offsets in module.globals
 // containing one-based function pointers, e.g. virtual table entries.
 // The two-argument form uses exactly the given list, including an empty one.

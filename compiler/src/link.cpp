@@ -173,8 +173,10 @@ struct Layout {
             if (function) functionCells.push_back(slot);
             if (!value) continue;
             const auto& map = function ? functions : globals;
-            if (value > map.size()) fail("invalid pointer at cell " + std::to_string(i));
-            value = Word(map[value - 1]) + (function ? 1 : 0);
+            const auto number = function ? functionNumber(value) : value;
+            if (!number || number > map.size()) fail("invalid pointer at cell " + std::to_string(i));
+            const auto target = map[number - 1];
+            value = function ? withFunctionNumber(value, target + 1) : Word(target);
         }
         for (Id i = first; i < last; ++i) {
             auto& f = out.functions[i];

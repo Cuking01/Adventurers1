@@ -62,7 +62,7 @@ struct Arguments {
         expose(m.entry);
         if (program.initializer != none) expose(program.initializer);
         for (Index cell : program.functionCells)
-            if (Word target = m.globals[cell]) expose(Id(target - 1));
+            if (Word target = m.globals[cell]) expose(functionNumber(target) - 1);
 
         for (Id i = 0; i < m.functions.size(); ++i) {
             const auto& f = m.functions[i];

@@ -355,6 +355,37 @@ void methodPointers() {
     rejects([&] { advcc::link(plan, {"team", "decide"}); });
 }
 
+void adjustedMethods() {
+    auto source = object(R"(
+        int dead() {return 7;}
+        struct X{int a=2;};
+        struct Y{int b=5; int read()const{return b;}};
+        struct D:X,Y{int total()const{return a+b;}};
+        using F=int(D::*)()const;
+        using G=int(Y::*)()const;
+        F rules[]={&Y::read,nullptr};
+        G other=static_cast<G>(&D::total);
+        int go(){D d;return (d.*rules[0])()+(d.*other)();}
+    )",
+                         {"go"});
+    CHECK(source.functionCells.size() == 2 && source.initializer == ir::none);
+    auto team = object("extern int first();extern int second();int decide(){return first()*10+second();}",
+                       {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"first", {"a", "go"}}, {"second", {"b", "go"}}}},
+                    LinkInstance{"a", &source}, LinkInstance{"b", &source}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto compiled = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(compiled.initializer == ir::none && compiled.functionCells.size() == 4);
+        for (std::size_t i = 0; i < 4; ++i) {
+            auto raw = compiled.module.globals.at(compiled.functionCells[i]);
+            CHECK((raw >> 32) == (i % 2 ? 0xffffffffu : 1u));
+            CHECK(functionNumber(raw) > 0 && functionNumber(raw) <= compiled.module.functions.size());
+        }
+        Instance vm(buildImage(compiled, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 132);
+    }
+}
+
 void initializationPhases() {
     // The address and callback are visible to earlier dynamic initializers.
     // The extern declaration must not pull the definition of tail forward.
@@ -422,6 +453,7 @@ int main() {
     initializationPhases();
     memberPointers();
     methodPointers();
+    adjustedMethods();
     teamStrategy();
     importedCallbacks();
     std::cout << "advcc object and team checks passed\n";

@@ -160,6 +160,10 @@ void Generator::staticAddresses(const Variable& var, Object* object, std::size_t
                        a.bits < none && b.bits < none) {
                 // Array indexing can multiply a literal by the element width.
                 value = {Kind::constant, a.bits * b.bits};
+            } else if (node.op == Op::ADD && node.type == ir::Type::pointer && a.kind == Kind::function &&
+                       b.kind == Kind::constant && !functionNumber(b.bits)) {
+                // Receiver adjustments do not change the function number.
+                value = {Kind::function, a.bits + b.bits};
             } else if (node.op == Op::ADD && a.kind == Kind::global && b.kind == Kind::constant &&
                        b.bits < a.remaining) {
                 // One-past pointers are legal, but their numeric cell may

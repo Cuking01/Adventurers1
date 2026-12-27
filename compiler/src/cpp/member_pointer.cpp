@@ -132,6 +132,9 @@ Value Generator::convertMember(Value x, Ty to, const Token& at, bool explicitCas
     if (!delta) return {to, x.id};
     if (to->memberFunction()) delta <<= 32;
     auto adjusted = op(Op::ADD, to, {x.id, constant(delta, t.natural)});
+    // An address of a named method is always non-null. Keep this
+    // relocation visible to the static initializer recognizer.
+    if (f.nodes[x.id].kind == ir::Kind::function) return {to, adjusted};
     return {to, op(Op::SEL, to, {x.id, adjusted, x.id})};
 }
 

@@ -24,6 +24,7 @@ struct Object {
     std::vector<Symbol> symbols;
     // Zero-based indices of global cells with one-based symbolic values.
     // Ordinary integer cells are never relocated. Zero denotes null.
+    // Function relocation preserves the upper half (see functionNumber).
     std::vector<ir::Index> functionCells;
     std::vector<ir::Index> globalCells;
 };

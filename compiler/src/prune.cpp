@@ -26,8 +26,9 @@ void pruneFunctions(Compilation& result, std::span<const ir::Index> functionCell
         if (cell >= m.globals.size()) throw std::invalid_argument("invalid function relocation cell");
         const Word pointer = m.globals[cell];
         if (!pointer) continue;
-        mark(pointer - 1);
-        tables.emplace_back(cell, Id(pointer - 1));
+        const auto target = functionNumber(pointer) - 1;
+        mark(target);
+        tables.emplace_back(cell, target);
     }
 
     // Only instructions in live blocks count. Dead node IDs can still carry
@@ -72,7 +73,7 @@ void pruneFunctions(Compilation& result, std::span<const ir::Index> functionCell
     m.entry = index[m.entry];
     if (result.initializer != none) result.initializer = index[result.initializer];
     for (auto [cell, target] : tables)
-        m.globals[cell] = Word(index[target]) + 1;
+        m.globals[cell] = withFunctionNumber(m.globals[cell], index[target] + 1);
     for (auto* ref : references)
         ref->data = index[ref->data];
     for (auto* block : unreachable)

@@ -60,3 +60,9 @@ advcc::Image makeStrategy() {
 - 先链接，后优化。没有磁盘 `.o` ABI、C++ Modules 和跨翻译单元的自动 inline 实体合并。共享状态应放进单独模块显式绑定。IR 重定位、初始化环处理与错误检查见 docs/advcc-link.md。
 
 compiler/tests/object_test.cpp 同时核对重复实例、私有静态变量、跨模块回调、虚表、初始化顺序、导入类型错误以及映像重载。compiler/tests/cli.py 从含有空格和非 ASCII 字符的目录运行完整示例，并验证失败时已有映像保持不变。
+
+## 函数重定位与成员调用
+
+对象的 functionCells 登记全局存储里的函数指针。每个登记过的单元低 32 位是从 1 开始的函数编号，上半部保留成员函数接收对象的有符号偏移。普通回调和虚表函数项的偏移为零。只有全零单元表示空指针。链接、O2 的函数裁剪和参数传播都按这条约定解析，避免重新编号时覆盖多继承引入的偏移。数据成员指针只有偏移，不在此表里。全局数据指针仍按整个单元解析。
+
+compiler/tests/object_test.cpp 的 adjustedMethods 检查同一模块实例化两份时的正负偏移。compiler/tests/corpus/method_pointers/preload.cpp 检查较早的动态初始化能否看到后面声明的静态成员函数指针表。
