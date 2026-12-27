@@ -10,6 +10,7 @@ E Parser::lambda() {
     auto& lambda = unit.lambdas.emplace_back();
     result->lambda = &lambda;
     std::set<std::string> captured;
+    Packs initPacks;
     if (at("=") || (at("&") && (peek(1).text == "," || peek(1).text == "]"))) {
         lambda.captureDefault = take().text.front();
         if (!at("]")) expect(",");
@@ -17,6 +18,21 @@ E Parser::lambda() {
     if (!eat("]")) {
         do {
             bool ref = eat("&");
+            if (eat("...")) {
+                auto name = identifier();
+                if (!captured.insert(name.text).second) fail(name, "duplicate lambda capture");
+                if (!at("=") && !at("{") && !at("(")) fail(name, "expected a pack capture initializer");
+                auto& items = initPacks[name.text];
+                auto capture = [&](Parser& element) {
+                    auto key = name;
+                    key.text = "$capture" + std::to_string(unit.uniqueName++);
+                    items.push_back(key.text);
+                    lambda.captures.push_back({key, element.initializer(), ref, false});
+                };
+                if (!expand(PackUse::capture, capture))
+                    fail(name, "init-capture expansion requires a parameter pack");
+                continue;
+            }
             bool copySelf = !ref && eat("*");
             auto name = copySelf || at("this") ? expect("this") : identifier();
             if (!captured.insert(name.text).second) fail(name, "duplicate lambda capture");
@@ -44,6 +60,7 @@ E Parser::lambda() {
     }
     Scope scope(*this);
     names.back().closureBoundary = true;
+    names.back().packs = std::move(initPacks);
     for (auto& capture : lambda.captures)
         names.back().locals.emplace(capture.name.text, nullptr);
     if (genericLambda()) {
@@ -51,7 +68,9 @@ E Parser::lambda() {
         return result;
     }
     if (eat("(")) lambda.parameters = parameters();
-    names.back().packs = std::exchange(pendingPacks, {});
+    for (auto& [name, items] : std::exchange(pendingPacks, {}))
+        if (!names.back().packs.emplace(name, std::move(items)).second)
+            fail(result->token, "lambda parameter pack conflicts with a capture");
     for (auto& param : lambda.parameters)
         if (!param.name.text.empty() && (captured.contains(param.name.text) ||
                                          !names.back().locals.emplace(param.name.text, param.type).second))

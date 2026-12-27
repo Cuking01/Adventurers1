@@ -84,3 +84,7 @@ compiler/tests/corpus/captures、compiler/tests/corpus/lambda、compiler/tests/c
 ### C++23 的静态 Lambda
 
 接受 `[](int x) static { return x + 1; }` 和带显式模板参数的静态 Lambda。它们与普通无捕获 Lambda 共用无接收者的调用约定，不能有捕获列表项、默认捕获或 mutable。可转换成签名匹配的函数指针。这里的 static 不增加 VM 存储，也不改变函数内局部 static 的寿命。
+
+### 参数包初始化捕获
+
+C++20 写法 `[...copy = values]` 为每一项产生独立的初始化捕获，`[&...refs = values]` 为每一项保留引用。可在初始化器内转换类型、调用函数或用 std::forward 移动对象。初始化器在外层环境中求值，新捕获的包名只在闭包内可见。空包也能用 sizeof... 和有初值的折叠。见 compiler/tests/corpus/modern/init_pack.cpp 与 compiler/tests/corpus/modern/init_pack_forward.cpp。

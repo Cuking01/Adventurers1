@@ -62,7 +62,7 @@ class Parser {
     TemplateArgument templateArgument();
     void bindParameters(const Pattern& decl, const Instance& args);
     Packs pendingPacks; // named parameters become visible in the function scope
-    enum class PackUse { argument, templateArgument, parameter };
+    enum class PackUse { argument, templateArgument, parameter, capture };
     const std::vector<std::string>* pack(std::string_view name) const;
     bool hasPacks() const;
     using Tokens = std::span<const Token>;

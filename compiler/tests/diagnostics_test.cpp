@@ -30,6 +30,17 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int main(){auto f=[...v=2]{};}", "requires a parameter pack"},
+    {"template<class...T> int f(T...x){auto g=[...z]{};return 0;}int main(){return f(1);}",
+     "expected a pack capture initializer"},
+    {"template<class...T> int f(T...x){auto g=[...v=x, ...v=x]{};return 0;}int main(){return f(1);}",
+     "duplicate lambda capture"},
+    {"template<class...T> int f(T...x){auto g=[&...v=(x+1)]{};return 0;}int main(){return f(1);}",
+     "reference capture requires an lvalue"},
+    {"template<class...T> int f(T...x){auto g=[...v=x...]{};return 0;}int main(){return f(1);}",
+     "unexpected trailing ellipsis"},
+    {"template<class...T> int f(T...x){auto g=[...v=3]{};return 0;}int main(){return f(1);}",
+     "expansion contains no parameter pack"},
     {"struct A{int a;}; struct B:A{int b;}; int main(){B obj{};auto& [x,y]=obj;}",
      "members must come from one subobject"},
     {"struct A{int a;}; struct B{int b;}; struct C:A,B{}; int main(){C obj{};auto& [x,y]=obj;}",

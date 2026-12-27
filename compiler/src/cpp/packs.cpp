@@ -130,17 +130,21 @@ E Parser::packLength() {
 // can contribute zero, one, or several ordinary declarations/expressions.
 bool Parser::expand(PackUse use, const std::function<void(Parser&)>& parse) {
     if (!hasPacks()) return false;
+    // In a pack init-capture the ellipsis precedes the identifier.
+    // Its initializer ends at the enclosing comma or closing bracket.
+    bool capture = use == PackUse::capture;
     std::size_t length = 0;
     unsigned nesting = 0, angles = 0;
     for (;; ++length) {
         const auto& token = peek(length);
         const auto& op = token.text;
-        if (token.kind == TokenKind::end || op == ";") return false;
+        if (token.kind == TokenKind::end || (!nesting && op == ";")) return false;
         if (opens(op)) {
             ++nesting;
             continue;
         }
         if (closes(op)) {
+            if (capture && !nesting && op == "]") break;
             if (!nesting) return false;
             --nesting;
             continue;
@@ -153,13 +157,17 @@ bool Parser::expand(PackUse use, const std::function<void(Parser&)>& parse) {
             angles -= closed;
         }
         if (angles) continue;
+        if (capture && op == ",") break;
         if (op == ",") return false;
-        if (op == "..." && (!length || peek(length - 1).text != "sizeof")) break;
+        if (op == "..." && (!length || peek(length - 1).text != "sizeof")) {
+            if (capture) fail(token, "unexpected trailing ellipsis in init-capture");
+            break;
+        }
     }
     Tokens pattern = Tokens(tokens).subspan(pos, length);
     auto count = packSize(pattern);
     if (!count) fail(peek(length), "expansion contains no parameter pack");
-    pos += length + 1;
+    pos += length + !capture;
     std::optional<Token> suffix;
     std::vector<std::string>* parameters = nullptr;
     if (use == PackUse::parameter && peek().kind == TokenKind::identifier) {
