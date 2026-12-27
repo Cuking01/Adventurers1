@@ -46,6 +46,7 @@ Value Generator::comparison(Id mask, bool invert) {
 
 Value Generator::scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit) {
     auto fn = conversionOperator(unit, {value.type, value.lvalue()}, to, allowExplicit, &at);
+    tx.synchronize(); // lookup may have instantiated the class of a reference parameter
     auto receiver = adjust(value, *unit.base(value.type, fn->owner), at);
     Token name = at;
     name.text = fn->name.text;

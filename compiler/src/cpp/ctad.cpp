@@ -192,6 +192,7 @@ Ty Parser::deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& 
     if (args.size() == 1 && args[0].first->tag == Tag::Record &&
         unit.record(args[0].first).primary == primary.name.text)
         return unit.types.plain(args[0].first);
+    if (primary.tokens.empty()) fail(e->token, "cannot deduce an incomplete class template");
     if (!primary.guidesReady) {
         primary.guidesReady = true;
         Parser parser(unit, primary.tokens);

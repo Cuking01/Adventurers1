@@ -270,6 +270,151 @@ void Parser::templateFormals(Pattern& decl) {
     }
 }
 
+namespace {
+// Parameters in a redeclaration need not have the same spelling. Map
+// references by slot before comparing partial patterns or inheriting defaults.
+std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const Pattern& to) {
+    bool qualified = false;
+    for (auto& token : tokens) {
+        if (!qualified && token.kind == TokenKind::identifier) {
+            for (std::size_t i = 0; i < from.parameters.size(); ++i) {
+                if (token.text != from.parameters[i].name.text) continue;
+                token.text = to.parameters[i].name.text;
+                break;
+            }
+        }
+        qualified = token.text == "::";
+    }
+    return tokens;
+}
+
+bool sameHead(const Pattern& a, const Pattern& b) {
+    if (a.parameters.size() != b.parameters.size() || a.parameterPack != b.parameterPack ||
+        a.formals.size() != b.formals.size())
+        return false;
+    auto equal = [&](const auto& x, const auto& y) {
+        return std::ranges::equal(rename(x, a, b), y, {}, &Token::text, &Token::text);
+    };
+    for (std::size_t i = 0; i < a.parameters.size(); ++i) {
+        auto& x = a.parameters[i];
+        auto& y = b.parameters[i];
+        if (x.valueType != y.valueType || x.typeParameter != y.typeParameter || x.pack != y.pack ||
+            !equal(x.dependentType, y.dependentType))
+            return false;
+    }
+    for (std::size_t i = 0; i < a.formals.size(); ++i)
+        if (!equal(a.formals[i], b.formals[i])) return false;
+    return true;
+}
+
+void mergeDefaults(Pattern& to, const Pattern* from) {
+    bool hasDefault = false;
+    for (std::size_t i = 0; i < to.parameters.size(); ++i) {
+        auto& param = to.parameters[i];
+        if (from && !from->parameters[i].fallback.empty()) {
+            if (!param.fallback.empty()) fail(param.name, "duplicate template parameter default");
+            param.fallback = rename(from->parameters[i].fallback, *from, to);
+        }
+        if (!param.fallback.empty())
+            hasDefault = true;
+        else if (hasDefault && !param.pack)
+            fail(param.name, "missing template parameter default");
+    }
+}
+} // namespace
+
+void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
+                           std::vector<TemplateArgument> arguments) {
+    auto key = decl.name.text;
+    auto found = unit.classTemplates.find(key);
+    if (!explicitSpecialization && decl.formals.empty()) {
+        if (found == unit.classTemplates.end()) {
+            if (unit.aliases.contains(key)) fail(start, "conflicting class template declaration");
+            mergeDefaults(decl, nullptr);
+            unit.classTemplates.emplace(key, std::move(decl));
+            return;
+        }
+        auto& primary = found->second;
+        if (!primary.record || !sameHead(primary, decl))
+            fail(start, "conflicting class template declaration");
+        if (primary.access != decl.access) fail(start, "class template redeclared with different access");
+        if (decl.tokens.empty()) {
+            mergeDefaults(primary, &decl);
+            return;
+        }
+        if (!primary.tokens.empty()) fail(start, "redefinition of class template");
+        mergeDefaults(decl, &primary);
+        // Keep the original map node, cached type identities and specializations.
+        primary.context = std::move(decl.context);
+        primary.parameters = std::move(decl.parameters);
+        primary.tokens = std::move(decl.tokens);
+        return;
+    }
+    if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
+    auto& primary = found->second;
+    if (primary.alias) fail(start, "cannot specialize an alias template");
+    if (primary.owner != decl.owner)
+        fail(start, "specialization of a nested class template is not supported");
+    decl.space = primary.space;
+    if (!explicitSpecialization) {
+        if (decl.formals.size() < primary.fixed() ||
+            (!primary.variadic() && (decl.parameterPack || decl.formals.size() != primary.fixed())))
+            fail(start, "wrong number of partial specialization arguments");
+        bool primaryPattern = decl.parameters.size() == primary.parameters.size() &&
+                              decl.formals.size() == primary.parameters.size() &&
+                              decl.parameterPack == primary.variadic();
+        for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
+            const auto& param = decl.parameters[i];
+            if (!param.fallback.empty()) fail(param.name, "default argument in partial specialization");
+            if (std::ranges::none_of(decl.formals, [&](const auto& arg) {
+                    return std::ranges::find(arg, param.name.text, &Token::text) != arg.end();
+                }))
+                fail(param.name, "unused partial specialization parameter");
+            primaryPattern = primaryPattern && decl.formals[i].size() == 1 &&
+                             decl.formals[i].front().text == param.name.text &&
+                             param.valueType == primary.parameters[i].valueType;
+        }
+        if (primaryPattern) fail(start, "partial specialization matches the primary template");
+        for (auto& prior : primary.partials) {
+            if (!sameHead(prior, decl)) continue;
+            if (decl.tokens.empty()) return;
+            if (!prior.tokens.empty()) fail(start, "duplicate partial specialization");
+            prior = std::move(decl);
+            return;
+        }
+        for (auto& prior : primary.instances) {
+            if (unit.declaration(prior.type).pending) continue;
+            if (std::ranges::any_of(primary.specializations,
+                                    [&](const auto& s) { return s.arguments == prior.arguments; }))
+                continue;
+            if (partialMatch(unit, decl, prior)) fail(start, "specialization after instantiation");
+        }
+        primary.partials.push_back(std::move(decl));
+        return;
+    }
+    if ((!primary.variadic() && arguments.size() > primary.fixed()) ||
+        (primary.variadic() && arguments.size() > primary.fixed() + 256))
+        fail(start, "wrong number of specialization arguments");
+    auto keyArguments = bindings(unit, primary, arguments).arguments;
+    for (auto& prior : primary.specializations) {
+        if (prior.arguments != keyArguments) continue;
+        if (decl.tokens.empty()) return;
+        if (!prior.definition.empty()) fail(start, "duplicate explicit specialization");
+        prior.definition = std::move(decl.tokens);
+        prior.context = std::move(decl.context);
+        instantiate(unit, primary, std::move(keyArguments));
+        return;
+    }
+    for (auto& prior : primary.instances)
+        if (prior.arguments == keyArguments && !unit.declaration(prior.type).pending)
+            fail(start, "specialization after instantiation");
+    // A full specialization is a concrete class definition. Validate its
+    // body here even when the class is never used.
+    const bool defined = !decl.tokens.empty();
+    primary.specializations.push_back({keyArguments, std::move(decl.tokens), std::move(decl.context)});
+    if (defined) instantiate(unit, primary, std::move(keyArguments));
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
 void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated) {
@@ -301,14 +446,23 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     std::vector<TemplateArgument> keyArguments;
     std::size_t body = 0;
     std::size_t headEnd = 0;
+    std::optional<Token> unqualified;
+    bool forward = false;
     decl.record = at("struct") || at("class");
     if (decl.record) {
         if (owner && special)
             fail(start, "explicit specialization of a nested class template is not supported");
         take();
         attributes();
-        decl.name = identifier();
         headEnd = pos;
+        decl.name = qualifiedName();
+        if (pos != headEnd + 1) {
+            if (owner || !at("<")) fail(decl.name, "expected a namespace-scope class specialization");
+            // Replay just the class-key and local name in the primary's
+            // namespace, as for a specialization written inside that namespace.
+            unqualified = tokens[pos - 1];
+        } else
+            headEnd = pos;
         if (special) {
             keyArguments = templateArguments();
             body = pos;
@@ -323,7 +477,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             }
             body = pos;
         }
-        while (!at("{")) {
+        forward = at(";");
+        while (!forward && !at("{")) {
             if (at(";")) fail(start, "template definition required");
             take();
         }
@@ -399,7 +554,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             take();
         }
     }
-    if (!decl.record && eat("=")) {
+    if (forward) {
+        expect(";");
+    } else if (!decl.record && eat("=")) {
         // A deleted overload participates in deduction like any other.
         // Diagnose only if overload resolution actually selects it.
         expect("delete");
@@ -415,43 +572,19 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         if (decl.record) expect(";");
     }
-    if (body) {
-        decl.tokens.assign(tokens.begin() + first, tokens.begin() + headEnd);
-        decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
-    } else
-        decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
-    decl.tokens.push_back(eof(start));
+    if (!forward) {
+        if (body) {
+            decl.tokens.assign(tokens.begin() + first, tokens.begin() + headEnd);
+            if (unqualified) decl.tokens.push_back(*unqualified);
+            decl.tokens.insert(decl.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
+        } else
+            decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
+        decl.tokens.push_back(eof(start));
+    }
     auto key = decl.name.text = (owner ? owner->type->name + "::" : space) + decl.name.text;
     if (!owner || decl.record) unit.names.insert(key);
-    if (body) {
-        auto found = unit.classTemplates.find(key);
-        if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
-        auto& primary = found->second;
-        if (primary.alias) fail(start, "cannot specialize an alias template");
-        if (!special) {
-            if (decl.formals.size() < primary.fixed() ||
-                (!primary.variadic() && (decl.parameterPack || decl.formals.size() != primary.fixed())))
-                fail(start, "wrong number of partial specialization arguments");
-            for (auto& prior : primary.instances)
-                if (partialMatch(unit, decl, prior)) fail(start, "specialization after instantiation");
-            primary.partials.push_back(std::move(decl));
-            return;
-        }
-        if (keyArguments.size() < primary.fixed() ||
-            (!primary.variadic() && keyArguments.size() != primary.fixed()))
-            fail(start, "wrong number of specialization arguments");
-        for (std::size_t i = 0; i < keyArguments.size(); ++i) {
-            keyArguments[i] = normalizedArgument(types, primary.parameter(i), keyArguments, keyArguments[i]);
-        }
-        for (auto& prior : primary.specializations)
-            if (prior.arguments == keyArguments) fail(start, "duplicate explicit specialization");
-        for (auto& prior : primary.instances)
-            if (prior.arguments == keyArguments) fail(start, "specialization after instantiation");
-        primary.specializations.push_back(
-            {std::move(keyArguments), std::move(decl.tokens), std::move(decl.context)});
-    } else if (decl.record) {
-        if (!unit.classTemplates.emplace(key, std::move(decl)).second)
-            fail(start, "redefinition of class template");
+    if (decl.record) {
+        classTemplate(std::move(decl), start, special, std::move(keyArguments));
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
         auto& group = unit.functionTemplates[key];
@@ -621,8 +754,30 @@ Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<Tem
     return item;
 }
 
+// Reading class metadata (e.g. for deduction) uses declaration(). Member
+// lookup and layout need the selected definition, which may have appeared
+// after the first pointer, reference or alias naming this specialization.
+Record& Unit::record(Ty type) {
+    auto& rec = records.at(type->name);
+    if (rec.pending) Parser::instantiate(*this, classTemplates.at(rec.primary), rec.arguments);
+    return rec;
+}
+
+void Unit::requireDefinition(Ty type, const Token& at) {
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    if (type->tag == Tag::Record && record(type).pending)
+        fail(at, "incomplete class template specialization '" + declaration(type).primary + "'");
+}
+
+void Unit::requireSignature(const Function& fn) {
+    requireDefinition(fn.type->sub, fn.name);
+    for (const auto& p : fn.parameters)
+        requireDefinition(p.type, p.name);
+}
+
 Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
-                              bool substituting) {
+                              bool substituting, bool deferRecord) {
     if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
     if (decl.variadic() && arguments.size() > decl.fixed() + 256)
         fail(decl.name, "parameter pack size limit exceeded");
@@ -633,17 +788,38 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
 
     auto item = bindings(unit, decl, arguments, substituting);
-    for (auto& existing : decl.instances) {
-        if (existing.arguments != item.arguments) continue;
-        if (existing.rejected) {
+    auto cached = std::ranges::find(decl.instances, item.arguments, &Instance::arguments);
+    if (cached != decl.instances.end()) {
+        if (cached->rejected) {
             if (substituting) throw SubstitutionFailure(decl.name.location, "invalid dependent type");
             fail(decl.name, "invalid dependent type for '" + decl.name.text + "'");
         }
-        return existing;
+        if (!decl.record || !unit.declaration(cached->type).pending) return *cached;
+    } else {
+        if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
+        item.name = decl.name.text + "$" + std::to_string(unit.instanceCount++);
+        decl.instances.emplace_back(std::move(item));
+        cached = std::prev(decl.instances.end());
+        if (decl.record) {
+            auto& shell = *cached;
+            shell.type = unit.types.get({Tag::Record, nullptr, false, 0, shell.name});
+            auto tag = decl.name;
+            if (auto split = tag.text.rfind("::"); split != std::string::npos) tag.text.erase(0, split + 2);
+            auto& rec = unit.records.try_emplace(shell.name, tag, shell.type).first->second;
+            rec.primary = decl.name.text;
+            rec.arguments = shell.arguments;
+            rec.enclosing = decl.owner;
+            rec.pending = true;
+            unit.aliases.emplace(shell.name, shell.type);
+        }
     }
-    if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
-    item.name = decl.name.text + "$" + std::to_string(unit.instanceCount++);
-    auto& result = decl.instances.emplace_back(std::move(item));
+    auto& result = *cached; // deque references survive recursive substitutions
+    if (decl.record) {
+        if (deferRecord) return result;
+        // Pointers back to this class must find the shell, not enter the
+        // same body recursively. A by-value cycle still has size zero.
+        unit.records.at(result.name).pending = false;
+    }
     auto it =
         std::ranges::find_if(decl.specializations, [&](auto& s) { return s.arguments == result.arguments; });
     bool explicitMatch = it != decl.specializations.end();
@@ -664,7 +840,13 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
             if (other != selected && orderPatterns(*selected, *other, result.arguments.size(), false) >= 0)
                 fail(decl.name, "ambiguous partial specialization");
     }
-    Parser parser(unit, explicitMatch ? it->definition : selected->tokens);
+    auto& definition = explicitMatch ? it->definition : selected->tokens;
+    if (decl.record && definition.empty()) {
+        // A forward specialization hides both primary and partial definitions.
+        unit.records.at(result.name).pending = true;
+        return result;
+    }
+    Parser parser(unit, definition);
     parser.pattern = &decl;
     parser.instance = &result;
     if (!explicitMatch)
@@ -735,6 +917,7 @@ bool Parser::completeBody(Unit& unit, const Function& fn) {
         parser.space = pending.space;
         parser.pattern = pending.pattern;
         parser.instance = pending.instance;
+        unit.requireSignature(fn);
         auto body = parser.functionBody();
         if (!parser.end()) fail(parser.peek(), "unexpected tokens in template body");
         *fn.body = std::move(*body);
@@ -760,8 +943,16 @@ Ty Parser::specializeClass(const Token& name) {
         id->arguments = std::move(args);
         return unit.query(id);
     }
-    auto& result = instantiate(unit, decl, std::move(args), substituting && decl.alias);
+    bool deferRecord = (!at("::") || peek(1).text == "*") && !at("{") && !at("(");
+    // The declarator might still add a pointer or reference. Only a
+    // qualified member lookup or a temporary needs the definition here.
+    auto& result = instantiate(unit, decl, std::move(args), substituting && decl.alias, deferRecord);
     if (!result.type) fail(name, "recursive incomplete specialization");
+    if (!deferRecord) {
+        if (substituting && result.type->tag == Tag::Record && unit.record(result.type).pending)
+            throw SubstitutionFailure(name.location, "incomplete dependent type");
+        unit.requireDefinition(result.type, name);
+    }
     return result.type;
 }
 

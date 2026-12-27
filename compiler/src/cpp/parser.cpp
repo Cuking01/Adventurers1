@@ -597,6 +597,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             }
             if (spec.attributes && spec.attributes->nodiscard)
                 unit.warn(d.name, "attributes", "nodiscard ignored on variable");
+            if (!spec.external || at("=") || at("{")) unit.requireDefinition(d.type, d.name);
             Variable v{d.name, d.type, initializer(), spec};
             v.local = binding;
             if (d.type->deducedClass()) deducedInitializer(v);

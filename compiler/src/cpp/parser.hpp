@@ -66,6 +66,8 @@ class Parser {
     void instantiateGuide();
     void implicitGuides(Pattern& primary);
     void deducedInitializer(Variable& var);
+    void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
+                       std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);
     bool genericLambda() const;
     void lambdaTemplate(Lambda& lambda);
@@ -169,6 +171,7 @@ class Parser {
     E allocation();
     E primary();
     E cookedLiteral(Token value, std::string suffix);
+    void requireOperand(E operand, const Token& op);
     E nameExpression(Token name);
     E postfix(E value);
     std::vector<E> arguments(std::string_view close);
@@ -186,7 +189,7 @@ class Parser {
     void run();
     static bool completeBody(Unit& unit, const Function& fn);
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
-                                 bool substituting = false);
+                                 bool substituting = false, bool deferRecord = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);
     static Ty deduceClass(Unit& unit, E e, const std::vector<std::pair<Ty, bool>>& args);
     static Ty listType(Unit& unit, Ty element, const Token& at);

@@ -238,10 +238,13 @@ E Parser::prefix() {
             take();
             auto type = typeId();
             expect(")");
+            unit.requireDefinition(type->reference() ? type->sub : type, op);
             return unit.make(form, op, {}, type);
         }
         if (form == Form::align) fail(op, "alignof expects a type");
-        return unit.make(form, op, {prefix()});
+        auto operand = prefix();
+        requireOperand(operand, op);
+        return unit.make(form, op, {operand});
     }
     if (at("(") && hasPacks())
         if (auto value = fold()) return postfix(value);
@@ -249,6 +252,7 @@ E Parser::prefix() {
         auto op = take();
         auto type = typeId();
         expect(")");
+        unit.requireDefinition(type, op);
         return unit.make(type->tag == Tag::Record ? Form::construct : Form::convert, op, {prefix()}, type);
     }
     return postfix(primary());
@@ -304,6 +308,7 @@ E Parser::primary() {
         expect(")");
         // Casting to a class value creates a prvalue. A reference cast
         // instead preserves the source object and changes its category.
+        unit.requireDefinition(type, token);
         auto form = token.text == "static_cast" && type->tag == Tag::Record ? Form::construct : Form::convert;
         return unit.make(form, token, {value}, type);
     }
@@ -329,6 +334,7 @@ E Parser::primary() {
             fail(token, "invalid construction type");
         auto open = take();
         if (open.text != "(" && open.text != "{") fail(open, "expected initializer after type");
+        unit.requireDefinition(type, open);
         return unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
     }
     if (auto suffix = literalSuffix(token); !suffix.empty())
@@ -383,6 +389,33 @@ bool Parser::memberArguments() {
     return false;
 }
 
+// For a named object or pointer the declaration already tells us whether
+// member access or sizeof needs a class body here. Waiting for lowering
+// would incorrectly let a later definition or specialization affect it.
+void Parser::requireOperand(E operand, const Token& op) {
+    if (pattern) return; // dependent expressions are checked at instantiation
+    bool indirect = op.text == "->";
+    if (!indirect && operand->form == Form::unary && operand->token.text == "*") {
+        indirect = true;
+        operand = operand->args.front();
+    }
+    if (operand->form != Form::name) return;
+    Ty type = nullptr;
+    if (operand->local)
+        type = operand->local->type;
+    else if (!enclosingClass()) {
+        for (auto it = unit.globals.rbegin(); it != unit.globals.rend(); ++it)
+            if (it->name.text == operand->token.text) {
+                type = it->type;
+                break;
+            }
+    }
+    if (!type) return;
+    if (type->reference()) type = type->sub;
+    if (indirect && type->pointer()) type = type->sub;
+    unit.requireDefinition(type, op);
+}
+
 E Parser::postfix(E value) {
     for (;;) {
         if (at("(")) {
@@ -397,6 +430,7 @@ E Parser::postfix(E value) {
             value = unit.make(Form::index, op, std::move(indices));
         } else if (at(".") || at("->")) {
             auto op = take();
+            requireOperand(value, op);
             value = unit.make(Form::member, op, {value});
             if (eat("~")) {
                 auto type = identifier();

@@ -77,6 +77,8 @@ void Parser::record(Ty enclosing) {
     auto attrs = attributes();
     auto name = identifier();
     auto type = types.get({Tag::Record, nullptr, false, 0, instance ? instance->name : space + name.text});
+    if (!instance && unit.classTemplates.contains(type->name))
+        fail(name, "conflicting class template declaration");
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
     if (attrs) unit.annotated[type] = unit.merge(unit.typeAttributes(type), attrs);
@@ -551,6 +553,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (!at("{")) fail(peek(), "expected constructor body");
     }
     if (!at("{")) return false;
+    // An ordinary declaration may mention an incomplete class by value.
+    // A template's selected definition performs this check with its body.
+    if (!pattern) unit.requireSignature(fn);
     fn.body =
         pattern && !pattern->record && instance && instance->function == &fn && special == Special::ordinary
             ? deferBody()

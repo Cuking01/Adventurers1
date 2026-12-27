@@ -22,6 +22,7 @@ E Parser::allocation() {
         while (eat("*"))
             type = types.qualified(types.pointer(type), eat("const"));
     }
+    unit.requireDefinition(type, token);
     E length = nullptr;
     bool array = eat("[");
     if (array) {

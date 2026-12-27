@@ -232,6 +232,7 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
 
 void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
     auto& rec = unit.record(type);
+    tx.synchronize();
     // A dependent class-id may become the destination type. Resolve it
     // before testing for direct construction so an immovable prvalue never
     // takes the temporary-and-copy path.

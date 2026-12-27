@@ -65,7 +65,7 @@ struct Deduction {
         auto primary = tokens.front();
         if (unit.classTemplates.contains(alias.space + primary.text))
             primary.text = alias.space + primary.text;
-        if (primary.text != unit.record(actual).primary) return false;
+        if (primary.text != unit.declaration(actual).primary) return false;
         std::vector<Token> pattern{primary};
         for (std::size_t i = 1; i + 1 < tokens.size(); ++i) {
             const auto& token = tokens[i];
@@ -181,7 +181,7 @@ struct Deduction {
             return bind(head, {actual});
         }
         if (actual->tag != Tag::Record) return throughAlias(head, nested, actual);
-        auto& rec = unit.record(actual);
+        auto& rec = unit.declaration(actual);
         if (rec.primary != head && rec.primary != decl.space + head)
             return throughAlias(head, nested, actual);
         bool tail = !nested.back().empty() && nested.back().back().text == "...";

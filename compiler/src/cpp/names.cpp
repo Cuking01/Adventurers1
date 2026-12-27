@@ -154,7 +154,7 @@ std::string Parser::templateName(const std::string& name) const {
         auto alias = it->aliases.find(name);
         if (alias == it->aliases.end()) continue;
         if (auto type = alias->second; type->tag == Tag::Record) {
-            auto& record = unit.record(type);
+            auto& record = unit.declaration(type);
             if (record.name.text == name && !record.primary.empty()) return record.primary;
         }
         break;
@@ -300,6 +300,8 @@ Ty Parser::alias(bool local) {
         name = d.name;
         type = d.type;
     }
+    if (!local && unit.classTemplates.contains(space + name.text))
+        fail(name, "conflicting class template declaration");
     auto& table = local ? names.back().aliases : unit.aliases;
     auto [it, inserted] = table.emplace(local ? name.text : space + name.text, type);
     if (!inserted && it->second != type) fail(name, "type alias redefinition");

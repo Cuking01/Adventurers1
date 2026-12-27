@@ -328,6 +328,7 @@ struct Record {
     std::vector<Function*> virtuals{};
     Index depth = 1;
     std::string primary{};
+    bool pending{}; // stable type identity, no class definition selected yet
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     std::vector<Function*> callOperators{};
@@ -458,7 +459,11 @@ struct Unit {
     std::map<std::string, std::deque<Pattern>> functionTemplates;
     std::set<std::string> memberTemplateNames;
     std::size_t instanceCount{}, templateDepth{}, queryDepth{}, uniqueName{}, packTokens{};
-    Record& record(Ty type) { return records.at(type->name); }
+    std::size_t layoutCount{};
+    const Record& declaration(Ty type) const { return records.at(type->name); }
+    Record& record(Ty type);
+    void requireDefinition(Ty type, const Token& at);
+    void requireSignature(const Function& fn);
     const Record& record(Ty type) const { return records.at(type->name); }
 
     std::set<std::string> names;
@@ -498,7 +503,8 @@ struct Unit {
         return &statements.back();
     }
 
-    Index cells(Ty type, const Location& where) const;
+    Index cells(Ty type, const Location& where);
+    std::optional<Base> base(Ty derived, Ty target);
     std::optional<Base> base(Ty derived, Ty target) const;
     Ty memberClass(Ty member) const { return records.at(member->name).type; }
     std::optional<Literal> memberAddress(E name, const Function* active, Ty context);

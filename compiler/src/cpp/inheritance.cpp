@@ -27,6 +27,12 @@ Base combine(Base enclosing, Base part) {
 }
 } // namespace
 
+std::optional<Base> Unit::base(Ty derived, Ty target) {
+    if (derived->tag == Tag::Record && target->tag == Tag::Record && derived->name != target->name)
+        record(derived); // a conversion through bases needs the derived definition
+    return static_cast<const Unit&>(*this).base(derived, target);
+}
+
 std::optional<Base> Unit::base(Ty derived, Ty target) const {
     if (derived->tag != Tag::Record || target->tag != Tag::Record) return {};
     if (derived->name == target->name) return Base{record(target).type, 0, Access::public_};
@@ -126,6 +132,7 @@ void Unit::layout(Record& owner) {
     for (auto& field : owner.fields)
         append(field.var.type, field.offset, field.var.name);
     owner.size = std::max(Index(size), Index(1));
+    ++layoutCount;
 }
 
 // Every table entry is a pair (one-based function pointer, signed this delta).
@@ -134,7 +141,7 @@ void Unit::layout(Record& owner) {
 void Translation::dispatchTables() {
     auto& data = result.module.globals;
     for (auto& [name, mostDerived] : unit.records) {
-        if (!layoutDone.insert(name).second) continue;
+        if (!mostDerived.size || !layoutDone.insert(name).second) continue;
         std::vector<std::pair<Record*, Index>> path;
         auto build = [&](auto& visit, Record& part, Index pos) -> void {
             path.emplace_back(&part, pos);
@@ -200,6 +207,7 @@ Id Generator::adjustPointer(Id pointer, Word delta) {
 
 std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {
     const auto& rec = unit.record(type);
+    tx.synchronize();
     if (auto split = name.rfind("::"); split != std::string::npos) {
         auto it = unit.aliases.find(name.substr(0, split));
         if (it == unit.aliases.end()) return {};

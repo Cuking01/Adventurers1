@@ -57,8 +57,11 @@ void Generator::finishInitializer() {
 void Translation::synchronize() {
     while (declared < unit.functions.size())
         declare(unit.functions[declared++]);
-    allocate();
-    if (layoutDone.size() != unit.records.size()) dispatchTables();
+    // Looking up a late class may re-enter here while deducing a global
+    // initializer. Do not start later globals until that deduction returns.
+    // Named dependencies can still request individual declarations.
+    if (pending.empty()) allocate();
+    if (layoutDone.size() != unit.layoutCount) dispatchTables();
 }
 
 void Translation::define(Callable target) {

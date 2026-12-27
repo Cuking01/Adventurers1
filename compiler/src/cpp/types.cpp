@@ -116,7 +116,7 @@ std::string describe(Ty type) {
     throw std::logic_error("unknown type");
 }
 
-Index Unit::cells(Ty type, const Location& where) const {
+Index Unit::cells(Ty type, const Location& where) {
     if (type->tag == Tag::Void || type->tag == Tag::Auto || type->tag == Tag::Query ||
         type->tag == Tag::Function)
         throw Error(where, "incomplete object type '" + describe(type) + "'");
