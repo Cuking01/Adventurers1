@@ -310,7 +310,7 @@ struct Pattern {
     std::size_t required{};
     bool record = false;
     bool alias = false;
-    std::deque<Pattern> partials;
+    std::vector<Pattern> partials;
     Ty owner{};
     Access access = Access::public_;
 };
