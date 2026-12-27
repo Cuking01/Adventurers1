@@ -317,7 +317,9 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             unit.memberTemplateNames.insert(decl.name.text);
         }
         auto prefixEnd = pos;
+        decl.head.open = prefixEnd - first;
         templateFormals(decl);
+        decl.head.close = pos - first - 1;
         // Reject non-member and static qualifiers even on unused templates.
         eat("const");
         auto where = peek();
@@ -346,10 +348,16 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         TemplateNesting suffix;
         while (!suffix.at(0) || (!at("{") && !(at("=") && peek(1).text == "delete"))) {
-            if (at(";")) fail(start, "template function requires a definition");
+            if (at(";")) {
+                if (!suffix.at(0)) fail(start, "unbalanced trailing return type");
+                forward = true;
+                break;
+            }
             suffix.accept(take().text);
             if (!suffix.valid()) fail(start, "unbalanced trailing return type");
         }
+        decl.head.prototype = forward;
+        decl.head.end = pos - first;
     }
     if (forward) {
         expect(";");
@@ -369,7 +377,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         if (decl.record) expect(";");
     }
-    if (!forward) {
+    if (!forward || !decl.record) {
         if (body) {
             decl.tokens.assign(tokens.begin() + first, tokens.begin() + headEnd);
             if (unqualified) decl.tokens.push_back(*unqualified);
@@ -384,13 +392,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         classTemplate(std::move(decl), start, special, std::move(keyArguments));
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
-        auto& group = unit.functionTemplates[key];
-        if (owner) {
-            for (const auto& prior : group)
-                if (prior.refQualified != decl.refQualified && sameTemplateParameters(prior, decl))
-                    fail(decl.name, "cannot mix ref-qualified and unqualified member overloads");
-        }
-        group.push_back(std::move(decl));
+        functionTemplate(std::move(decl));
     }
 }
 

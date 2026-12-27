@@ -516,9 +516,18 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         std::vector<Ty> signature;
         for (const auto& param : d.parameters)
             signature.push_back(param.type);
-        prior = &unit.functions.emplace_back(d.name, types.function(result, std::move(signature)),
-                                             std::move(d.parameters), nullptr, spec,
-                                             owner ? owner->type : nullptr, special);
+        auto type = types.function(result, std::move(signature));
+        if (pattern && !pattern->record && instance && instance->function) {
+            prior = instance->function;
+            if (prior->type != type || prior->refQualifier != ref || prior->body || prior->flags.deleted)
+                fail(d.name, "conflicting function template definition");
+            prior->name = d.name;
+            prior->parameters = std::move(d.parameters);
+            spec.attributes = unit.merge(prior->flags.attributes, spec.attributes);
+            prior->flags = spec;
+        } else
+            prior = &unit.functions.emplace_back(d.name, type, std::move(d.parameters), nullptr, spec,
+                                                 owner ? owner->type : nullptr, special);
         prior->refQualifier = ref;
         if (instance) {
             instance->function = prior;

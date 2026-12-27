@@ -204,7 +204,7 @@ template<class T> add_rvalue_reference_t<T> declval() noexcept;
 
 // Check the implicit conversion of an argument in an unevaluated context.
 // Avoid ever forming a parameter of type void or a decayed return type.
-template<class T> void __adv_accept(T) {}
+template<class T> void __adv_accept(T);
 template<class F, class T, class = void> struct __adv_convertible : false_type {};
 template<class F, class T>
 struct __adv_convertible<F, T, void_t<decltype(std::__adv_accept<T>(std::declval<F>()))>> : true_type {};

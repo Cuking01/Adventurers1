@@ -465,6 +465,10 @@ struct Pattern {
     bool guidesReady = false;
     bool implicitGuide = false; // class template parameters are not forwarding references
     bool refQualified = false;
+    struct FunctionHeader {
+        std::size_t open{}, close{}, end{};
+        bool prototype{};
+    } head{};
     Ty owner{};
     Access access = Access::public_;
 };

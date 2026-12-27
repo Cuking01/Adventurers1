@@ -149,3 +149,18 @@ static_assert(score(9) == 9);
 ```
 
 仍需等待局部 auto 推导或函数上下文的条件留给后续阶段求值。这时某些在解析阶段就需要具体类型或数值的声明，仍可能在未选分支中被过早检查。对未选分支内非依赖名的诊断也尚未覆盖完整的两阶段查找。测试位于 compiler/tests/corpus/discarded。
+
+## 函数模板的前置声明
+
+普通函数模板可以先声明再定义。原型足够完成重载选择、decltype 探测和取址。编译器保留已实例化签名的身份，读到定义时为它补上延迟解析的函数体。只在未求值操作数中使用的声明允许缺少定义。运行时调用或实际存储的回调地址最终需要可用的实现。
+
+```cpp
+template<class T> T step(T value, T delta = T(1));
+constexpr auto advance = &step<int>;
+template<class U> U step(U x, U n) { return x + n; }
+int main() { return advance(2, 3) + step(4); }
+```
+
+模板参数名和常见形参名可在定义中改变，函数默认实参留在首次声明中。重新声明不能添加或重复函数默认实参。支持相互递归、在主模板定义前显式特化、常见尾置返回类型和简写模板。复杂依赖表达式按参数改名后的记号比对，未覆盖完整的等价判断、跨命名空间定义和类外成员模板定义。声明和定义应处于同一个翻译单元，常用做法是将实现放在头文件里。内存链接器接收已实例化的普通函数。
+
+Clang 18 和 GCC 13 对先取址、后定义再经该地址常量调用的结果有分歧。advcc 允许在定义可见后常量调用，单独在 compiler/tests/cpp_test.cpp 检查，交叉验证使用 compiler/tests/corpus/function_templates/forward_table.cpp 的地址身份与运行时调用。

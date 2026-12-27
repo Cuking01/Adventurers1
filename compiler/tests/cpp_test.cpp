@@ -592,6 +592,18 @@ void constantOperators() {
 }
 
 void constantPointers() {
+    // A specialization addressed before its body is parsed retains its
+    // identity. Clang 18 rejects the constant call even after the definition.
+    check(R"cpp(
+        template<class T> constexpr T add(T, T step=T(1));
+        constexpr auto raise = &add<int>;
+        template<class U> constexpr U add(U x, U delta) { return x + delta; }
+        static_assert(raise(5, 4)==9);
+        static_assert(raise==&add<int>);
+        int main(){return add(8)+raise(2,1);}
+    )cpp",
+          12);
+
     // Full-expression temporaries can be used by a nested call but cannot
     // supply the target of a later dereference. Alias checks follow the
     // pointee, including when a pointer was passed to a reference helper.

@@ -101,6 +101,7 @@ class Parser {
     void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                        std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);
+    void functionTemplate(Pattern decl);
     bool genericLambda() const;
     void lambdaTemplate(Lambda& lambda);
     void instantiateLambda(Record& closure);

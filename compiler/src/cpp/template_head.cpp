@@ -1,3 +1,4 @@
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -47,7 +48,7 @@ std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const 
     return tokens;
 }
 
-bool sameHead(const Pattern& a, const Pattern& b) {
+bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true) {
     if (a.parameters.size() != b.parameters.size() || a.parameterPack != b.parameterPack ||
         a.formals.size() != b.formals.size())
         return false;
@@ -59,12 +60,13 @@ bool sameHead(const Pattern& a, const Pattern& b) {
         auto& y = b.parameters[i];
         if (!x.sameKind(y) || !equal(x.dependentType, y.dependentType)) return false;
     }
+    if (!checkFormals) return true;
     for (std::size_t i = 0; i < a.formals.size(); ++i)
         if (!equal(a.formals[i], b.formals[i])) return false;
     return true;
 }
 
-void mergeDefaults(Pattern& to, const Pattern* from) {
+void mergeDefaults(Pattern& to, const Pattern* from, bool sequential = true) {
     bool hasDefault = false;
     for (std::size_t i = 0; i < to.parameters.size(); ++i) {
         auto& param = to.parameters[i];
@@ -74,7 +76,7 @@ void mergeDefaults(Pattern& to, const Pattern* from) {
         }
         if (!param.fallback.empty())
             hasDefault = true;
-        else if (hasDefault && !param.pack)
+        else if (sequential && hasDefault && !param.pack)
             fail(param.name, "missing template parameter default");
     }
 }
@@ -177,6 +179,179 @@ std::vector<TemplateArgument> Parser::boundArguments(const Token& name, std::vec
             break;
     }
     return args;
+}
+
+namespace {
+using Span = std::span<const Token>;
+
+Span functionPrefix(const Pattern& fn) {
+    return Span(fn.tokens).first(fn.head.open);
+}
+
+// Locate simple declarator names, including array references and callback
+// pointers. Never strip the last component of a qualified type.
+std::optional<std::size_t> parameterName(Span formal) {
+    TemplateNesting nesting;
+    for (std::size_t i = 0; i < formal.size(); ++i) {
+        const auto& token = formal[i];
+        if (nesting.at(0) && i && token.kind == TokenKind::identifier &&
+            (i + 1 == formal.size() || formal[i + 1].text == "[")) {
+            const auto& previous = formal[i - 1].text;
+            if (previous != "::" && previous != "const" && previous != "struct" && previous != "class" &&
+                previous != "enum" && previous != "typename" && token.text != "const" &&
+                token.text != "int" && token.text != "long" && token.text != "short" &&
+                token.text != "char" && token.text != "double")
+                return i;
+        }
+        if (nesting.at(0) && i && token.text == "(" && i + 3 < formal.size() &&
+            (formal[i + 1].text == "*" || formal[i + 1].text == "&" || formal[i + 1].text == "&&") &&
+            formal[i + 2].kind == TokenKind::identifier && formal[i + 3].text == ")" &&
+            formal[i - 1].text != "decltype")
+            return i + 2;
+        nesting.accept(token.text);
+    }
+    return {};
+}
+
+// Keep dependent return types distinct for substitution, but match the
+// parameters in decltype expressions by position, independent of spelling.
+std::vector<Token> functionSuffix(const Pattern& fn) {
+    std::vector<Token> result(fn.tokens.begin() + fn.head.close + 1, fn.tokens.begin() + fn.head.end);
+    if (result.empty()) return result;
+    std::map<std::string, std::string> parameters;
+    for (std::size_t i = 0; i < fn.formals.size(); ++i)
+        if (auto name = parameterName(fn.formals[i]))
+            parameters.emplace(fn.formals[i][*name].text, "$arg" + std::to_string(i));
+    bool qualified = false;
+    for (auto& token : result) {
+        if (!qualified)
+            if (auto it = parameters.find(token.text); it != parameters.end()) token.text = it->second;
+        qualified = token.text == "::" || token.text == "." || token.text == "->";
+    }
+    return result;
+}
+
+bool sameFunctionHead(const Pattern& a, const Pattern& b) {
+    auto equal = [&](Span x, Span y) {
+        auto renamed = rename({x.begin(), x.end()}, a, b);
+        return std::ranges::equal(renamed, y, {}, &Token::text, &Token::text);
+    };
+    if (!sameTemplateParameters(a, b)) {
+        if (!sameHead(a, b, false)) return false;
+        auto unnamed = [](std::vector<Token> value) {
+            if (auto name = parameterName(value)) value.erase(value.begin() + *name);
+            return value;
+        };
+        for (std::size_t i = 0; i < a.formals.size(); ++i)
+            if (!equal(unnamed(a.formals[i]), unnamed(b.formals[i]))) return false;
+    }
+    auto result = [](const Pattern& p) {
+        auto part = functionPrefix(p);
+        while (!part.empty() && (part.front().text == "inline" || part.front().text == "constexpr" ||
+                                 part.front().text == "consteval" || part.front().text == "static" ||
+                                 part.front().text == "extern"))
+            part = part.subspan(1);
+        return part;
+    };
+    return equal(result(a), result(b)) && equal(functionSuffix(a), functionSuffix(b));
+}
+
+struct ParameterRange {
+    std::size_t init, last;
+};
+
+std::vector<ParameterRange> parametersOf(const Pattern& p) {
+    std::vector<ParameterRange> result;
+    auto start = p.head.open + 1;
+    if (start == p.head.close) return result;
+    auto init = p.head.close;
+    TemplateNesting nesting;
+    for (auto i = start; i <= p.head.close; ++i) {
+        auto& op = p.tokens[i].text;
+        if (nesting.at(0) && (op == "," || i == p.head.close)) {
+            result.push_back({std::min(i, init), i});
+            init = p.head.close;
+        } else {
+            if (nesting.at(0) && op == "=" && init == p.head.close) init = i;
+            nesting.accept(op);
+        }
+    }
+    return result;
+}
+
+// Default arguments belong to the declarations, while parameter names and
+// the lexical scope used for a body must come from the definition.
+void mergeFunctionDefaults(Pattern& to, const Pattern& from) {
+    mergeDefaults(to, &from, false);
+    if (from.required + from.parameterPack == from.formals.size()) return;
+    auto old = parametersOf(from), fresh = parametersOf(to);
+    if (old.size() != fresh.size() || old.size() != to.formals.size())
+        fail(to.name, "inconsistent function template parameter list");
+    for (std::size_t i = old.size(); i-- > 0;) {
+        const auto& a = old[i];
+        const auto& b = fresh[i];
+        if (a.init == a.last) continue;
+        if (b.init != b.last) fail(to.tokens[b.init], "repeated default argument");
+        auto init = rename({from.tokens.begin() + a.init, from.tokens.begin() + a.last}, from, to);
+        to.tokens.insert(to.tokens.begin() + b.last, init.begin(), init.end());
+        to.head.close += init.size();
+        to.head.end += init.size();
+    }
+    to.required = std::min(to.required, from.required);
+}
+} // namespace
+
+void Parser::functionTemplate(Pattern decl) {
+    auto& group = unit.functionTemplates[decl.name.text];
+    for (auto& primary : group) {
+        if (decl.owner && primary.refQualified != decl.refQualified && sameTemplateParameters(primary, decl))
+            fail(decl.name, "cannot mix ref-qualified and unqualified member overloads");
+        if (!primary.head.open || !sameFunctionHead(primary, decl)) continue;
+        if (!primary.head.prototype && !decl.head.prototype)
+            fail(decl.name, "duplicate function template definition");
+        if (decl.required + decl.parameterPack < decl.formals.size())
+            fail(decl.name, "default argument on function template redeclaration");
+        for (auto keyword : {"constexpr", "consteval"}) {
+            auto has = [&](const Pattern& p) {
+                auto span = functionPrefix(p);
+                return std::ranges::find(span, keyword, &Token::text) != span.end();
+            };
+            if (has(primary) != has(decl)) fail(decl.name, "inconsistent constexpr specifier");
+        }
+        if (decl.head.prototype) {
+            mergeDefaults(primary, &decl, false);
+            return;
+        }
+        if (decl.tokens[decl.head.end].text == "=")
+            fail(decl.name, "deleted definition must be the first declaration");
+        mergeFunctionDefaults(decl, primary);
+        primary.head = decl.head;
+        primary.context = std::move(decl.context);
+        primary.parameters = std::move(decl.parameters);
+        primary.formals = std::move(decl.formals);
+        primary.required = decl.required;
+        primary.tokens = std::move(decl.tokens);
+        // Early address-taking and decltype can instantiate a signature.
+        // Retain its identity, including the symbolic function number in
+        // already frozen constant tables. Do not replace specializations.
+        const auto count = primary.instances.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            auto& item = primary.instances[i];
+            if (item.rejected || !item.function || item.function->body || item.function->flags.deleted)
+                continue;
+            Parser replay(unit, primary.tokens);
+            replay.pattern = &primary;
+            replay.instance = &item;
+            replay.bindParameters(primary, item);
+            if (primary.owner)
+                replay.member(unit.record(primary.owner), primary.access);
+            else
+                replay.global();
+            if (!replay.end()) fail(replay.peek(), "unexpected tokens in template definition");
+        }
+        return;
+    }
+    group.push_back(std::move(decl));
 }
 
 void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
