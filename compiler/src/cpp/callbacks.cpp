@@ -36,8 +36,12 @@ Value Generator::contextual(E expr, Ty expected) {
     E source = functionName(expr);
     if (!source) return eval(expr);
     resolveTemplate(source);
+    return callbackAddress(source, expected);
+}
+
+Value Generator::callbackAddress(E source, Ty expected) {
     auto& at = source->token;
-    auto signature = expected->sub;
+    auto signature = expected ? expected->sub : nullptr;
     std::vector<Function*> group;
     if (source->arguments.empty() && tx.functions.contains(at.text))
         for (auto& item : tx.functions.at(at.text))
@@ -51,7 +55,8 @@ Value Generator::contextual(E expr, Ty expected) {
                                       return fn.type->sub;
                                   });
     auto id = functionConstant(pointer.bits, at);
-    return expected->reference() ? Value{signature, id, true} : Value{t.plain(expected), id};
+    if (!expected || expected->reference()) return {pointer.type->sub, id, true};
+    return {t.plain(expected), id};
 }
 
 Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*> group,
@@ -62,7 +67,8 @@ Literal selectCallback(Unit& unit, E source, Ty signature, std::vector<Function*
         if (signature)
             for (Ty p : signature->parameters)
                 types.emplace_back(p->reference() ? p->sub : p, p->tag == Tag::Reference);
-        auto instances = Parser::specialize(unit, at, source->arguments, types);
+        auto instances = signature ? Parser::specialize(unit, at, source->arguments, types)
+                                   : addressSpecializations(unit, at, source->arguments);
         group.insert(group.end(), instances.begin(), instances.end());
     }
     struct Candidate {

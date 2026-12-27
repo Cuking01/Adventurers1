@@ -261,7 +261,9 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     }
     const std::vector<E> empty;
     const auto& values = init ? init->args : empty;
-    if (values.size() == 1 && values[0]->form != Form::list) {
+    // An overloaded function has no type until we know the field or
+    // constructor parameter that receives its address.
+    if (values.size() == 1 && values[0]->form != Form::list && !functionName(values[0])) {
         auto source = t.plain(typeOf(values.front()));
         if (source == rec.type || (init->token.text == "static_cast" && unit.base(source, rec.type)))
             return construct(dest, type, values[0], at);

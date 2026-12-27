@@ -243,6 +243,7 @@ class Generator {
     void list(Id dest, const Record& rec, E init, const Token& at);
     E functionName(E expr) const;
     Value contextual(E expr, Ty expected);
+    Value callbackAddress(E source, Ty expected);
     Value argument(E expr, Ty param);
     std::vector<Callable> specialize(const Token& name, std::span<const Value> args,
                                      const std::vector<TemplateArgument>& explicitArgs = {});

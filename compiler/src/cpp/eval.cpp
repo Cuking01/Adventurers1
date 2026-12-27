@@ -274,6 +274,8 @@ Value Generator::evaluate(E e) {
     case Form::deleteArray:
         return release(e);
     case Form::name:
+        if (!e->arguments.empty() && unit.functionTemplates.contains(at.text) && functionName(e))
+            return callbackAddress(e, nullptr);
         return lookup(at);
     case Form::literal: {
         if (at.kind == TokenKind::string) {

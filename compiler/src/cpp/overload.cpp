@@ -364,6 +364,28 @@ Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* cons
     return resolveOverload(unit, name, candidates, args, receiver);
 }
 
+// Taking &f<Args...> without a target signature supplies no function
+// arguments. All template parameters must be explicit, defaulted or packs.
+std::vector<Function*> addressSpecializations(Unit& unit, const Token& name,
+                                              const std::vector<TemplateArgument>& arguments) {
+    std::vector<Function*> result;
+    for (auto& pattern : unit.functionTemplates.at(name.text)) {
+        if (!pattern.variadic() && arguments.size() > pattern.fixed()) continue;
+        bool available = true;
+        for (std::size_t i = 0; i < arguments.size(); ++i)
+            available &= pattern.parameter(i).accepts(arguments[i]);
+        for (std::size_t i = arguments.size(); i < pattern.fixed(); ++i)
+            available &= !pattern.parameters[i].fallback.empty();
+        if (!available) continue;
+        try {
+            auto& instance = Parser::instantiate(unit, pattern, arguments, true);
+            if (instance.function) result.push_back(instance.function);
+        } catch (const SubstitutionFailure&) {
+        }
+    }
+    return result;
+}
+
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,
                                            const std::vector<TemplateArgument>& explicitArgs, bool deduce) {
@@ -393,22 +415,8 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
                 for (auto fn : Parser::specialize(unit, key, explicitArgs, actual))
                     add(fn);
             } else if (!explicitArgs.empty()) {
-                // &C::f<int> without a target type supplies no call arguments
-                // from which to deduce any remaining parameters.
-                for (auto& pattern : it->second) {
-                    if (!pattern.variadic() && explicitArgs.size() > pattern.fixed()) continue;
-                    bool available = true;
-                    for (std::size_t i = 0; i < explicitArgs.size(); ++i)
-                        available &= pattern.parameter(i).accepts(explicitArgs[i]);
-                    for (std::size_t i = explicitArgs.size(); i < pattern.fixed(); ++i)
-                        available &= !pattern.parameters[i].fallback.empty();
-                    if (!available) continue;
-                    try {
-                        auto& instance = Parser::instantiate(unit, pattern, explicitArgs, true);
-                        if (instance.function) add(instance.function);
-                    } catch (const SubstitutionFailure&) {
-                    }
-                }
+                for (auto fn : addressSpecializations(unit, key, explicitArgs))
+                    add(fn);
             }
         }
         auto inherited = rec.usingMethods.find(name.text);

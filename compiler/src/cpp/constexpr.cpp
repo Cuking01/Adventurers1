@@ -1201,7 +1201,14 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
         return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at);
     if (!record.constructors && init && init->args.size() == 1 && init->args.front()->form != Form::list) {
         auto item = init->args.front();
-        if (unit.base(argument(item, frame, false).type(), record.type))
+        auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
+        // Defer overload resolution until the field supplies the signature.
+        bool function = source->form == Form::name && !source->local &&
+                        (unit.functionTemplates.contains(source->token.text) ||
+                         std::ranges::any_of(unit.functions, [&](const auto& fn) {
+                             return fn.name.text == source->token.text;
+                         }));
+        if (!function && unit.base(argument(item, frame, false).type(), record.type))
             return transfer(dest, asBase(argument(item, frame, true), record.type, frame, at, Slice::copy),
                             at);
     }
