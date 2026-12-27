@@ -146,12 +146,24 @@ ctest --test-dir build/core --output-on-failure
 ./build/core/simulator --seed 1
 ```
 
+### 独立脚本工具链
+
+advcc 可以单独构建。下例用模拟宿主运行一支有状态的队伍，实际游戏仍使用内置战术。构建和验证见 docs/advcc.md。宿主接入示例见 docs/advcc-host.md。
+
+```sh
+cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/advcc --target advcc advcc_host
+./build/advcc/advcc_host
+```
+
 ## 项目地图
 
 | 目录 | 职责 |
 | --- | --- |
 | [core](core) | 纯 C++ 规则，包括技能点、阵型和无窗口战斗 |
 | [simulator](simulator) | 命令行入口、测试英雄和内置战术 |
+| [vm](vm) | 确定性战术虚拟机和装载校验 |
+| [compiler](compiler) | advcc 前端、脚本库、优化器、后端和宿主运行时 |
 | [client](client) | raylib 窗口、输入和绘制 |
 | [tests](tests) | 无窗口规则测试 |
 | [docs/design.md](docs/design.md) | 构筑、行动调度、战术信息与待定问题 |

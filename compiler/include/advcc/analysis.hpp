@@ -4,6 +4,16 @@
 
 namespace advcc::ir {
 
+// All potentially faulting arithmetic opcodes. A fault observes earlier
+// writes even if the result of this instruction is never used.
+constexpr bool integerDivision(Op op) {
+    using enum Op;
+    return op == UDIV || op == SDIV || op == UREM || op == SREM;
+}
+constexpr bool mayFault(Op op) {
+    return integerDivision(op) || op == Op::F2I || op == Op::F2U;
+}
+
 // All edges from reachable blocks. A predecessor is recorded once per edge.
 // idom[0] == 0; idom and position for unreachable blocks are none.
 struct CFG {

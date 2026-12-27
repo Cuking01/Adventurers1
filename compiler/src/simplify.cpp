@@ -405,7 +405,6 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
 }
 
 bool necessary(const Module& m, const Function& f, const Node& n) {
-    using enum Op;
     switch (n.kind) {
     case Kind::call:
     case Kind::callIndirect:
@@ -418,20 +417,11 @@ bool necessary(const Module& m, const Function& f, const Node& n) {
     case Kind::system:
         return !m.systems[n.data].stable;
     case Kind::compute:
-        switch (n.op) {
-        case SDIV:
-        case UDIV:
-        case SREM:
-        case UREM: {
+        if (integerDivision(n.op)) {
             const auto& rhs = f.nodes[n.inputs[1]];
             return rhs.kind != Kind::constant || !rhs.data;
         }
-        case F2I:
-        case F2U:
-            return true;
-        default:
-            return false;
-        }
+        return mayFault(n.op);
     default:
         return false;
     }

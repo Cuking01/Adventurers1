@@ -15,8 +15,21 @@ function(advcc_target target)
     endif()
 endfunction()
 
-add_library(advcc_ir STATIC src/ir.cpp src/dump.cpp src/backend.cpp src/promote.cpp
-    src/optimize.cpp src/simplify.cpp src/inline.cpp src/cfg.cpp src/licm.cpp src/scalarize.cpp src/combine.cpp src/image.cpp)
+add_library(advcc_ir STATIC
+    src/backend.cpp
+    src/cfg.cpp
+    src/combine.cpp
+    src/dump.cpp
+    src/image.cpp
+    src/inline.cpp
+    src/ir.cpp
+    src/licm.cpp
+    src/memory.cpp
+    src/optimize.cpp
+    src/promote.cpp
+    src/scalarize.cpp
+    src/simplify.cpp
+)
 target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
@@ -26,8 +39,28 @@ target_include_directories(advcc_source PUBLIC include)
 advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
-    src/cpp/types.cpp src/cpp/parser.cpp src/cpp/names.cpp src/cpp/templates.cpp src/cpp/deduction.cpp src/cpp/decltype.cpp src/cpp/classes.cpp src/cpp/expressions.cpp src/cpp/numeric.cpp src/cpp/constexpr.cpp
-    src/cpp/inheritance.cpp src/cpp/objects.cpp src/cpp/lifetime.cpp src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/lists.cpp src/cpp/lambda.cpp src/cpp/range.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
+    src/cpp/calls.cpp
+    src/cpp/classes.cpp
+    src/cpp/compile.cpp
+    src/cpp/constexpr.cpp
+    src/cpp/decltype.cpp
+    src/cpp/deduction.cpp
+    src/cpp/eval.cpp
+    src/cpp/expressions.cpp
+    src/cpp/inheritance.cpp
+    src/cpp/lambda.cpp
+    src/cpp/lifetime.cpp
+    src/cpp/lists.cpp
+    src/cpp/names.cpp
+    src/cpp/numeric.cpp
+    src/cpp/objects.cpp
+    src/cpp/parser.cpp
+    src/cpp/range.cpp
+    src/cpp/statements.cpp
+    src/cpp/templates.cpp
+    src/cpp/types.cpp
+    src/cpp/values.cpp
+)
 target_link_libraries(advcc_cpp PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_cpp)
 
@@ -63,8 +96,13 @@ if(BUILD_TESTING)
     advcc_test(combine advcc_ir)
     advcc_test(cfg advcc_ir)
     advcc_test(licm advcc_ir)
+    advcc_test(memory advcc_ir)
     advcc_test(scalarize advcc_ir)
     advcc_test(runtime advcc_runtime)
+    add_executable(advcc_host examples/host.cpp)
+    target_link_libraries(advcc_host PRIVATE advcc_cpp advcc_runtime)
+    advcc_target(advcc_host)
+    add_test(NAME advcc_host_check COMMAND advcc_host --check)
     add_executable(advcc_bench bench/advcc_bench.cpp)
     target_link_libraries(advcc_bench PRIVATE advcc_cpp advcc_runtime)
     advcc_target(advcc_bench)

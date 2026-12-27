@@ -19,7 +19,8 @@ cmake -S . -B build/android/arm64-v8a -G Ninja -DCMAKE_BUILD_TYPE=Release \
 
 for dir in build/advcc build/win build/android/arm64-v8a; do
     cmake --build "$dir" --parallel 6 --target advcc \
-        advcc_{source,cpp,ir,simplify,image,backend,promote,inline,runtime}_test
+        advcc_{source,cpp,diagnostics,ir,simplify,image,backend,promote,inline,runtime}_test \
+        advcc_{combine,cfg,scalarize,licm,memory}_test advcc_host advcc_bench
 done
 ```
 
@@ -39,6 +40,6 @@ python3 tools/test-advcc-targets.py --host-dir build/adv-clang --skip-android --
 
 ## 验证范围
 
-三个平台各自用 -O0、-O1、-O2 编译同一个带头文件的用例，覆盖动态全局初始化、init、数组、循环、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
+三个平台各自用 -O0、-O1、-O2 编译同一个带头文件的用例，覆盖动态全局初始化、init、数组引用转发、模板、闭包、范围循环、非虚多继承、虚分派、整数位运算和浮点换算。每个实例连续调用三次 decide，要求输出依次为 -222、-217、-212。每个目标还要执行 Linux 生成的映像，Linux 也执行目标生成的映像。同档位直接逐字节比较 ADVM，另打印 SHA256 便于核对日志。
 
 这里的映像一致性检查只覆盖这个回归用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。

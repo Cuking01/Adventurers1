@@ -18,7 +18,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ("source", "cpp", "diagnostics", "ir", "simplify", "image", "backend", "promote",
-         "inline", "combine", "cfg", "scalarize", "licm", "runtime")
+         "inline", "combine", "cfg", "scalarize", "licm", "memory", "runtime", "host", "bench")
 LEVELS = (0, 1, 2)
 SOURCE = """#include "weights.hpp"
 unsigned pattern = 0x123456789abcdef0u;
@@ -31,6 +31,10 @@ struct Rule { virtual int score(int x) const = 0; };
 struct Weighted final : Config, Rule {
     int score(int x) const override { return (int)(scale * x) + bonus - 1; }
 };
+template<class T>
+decltype(auto) pass(T&& value) {
+    return static_cast<T&&>(value);
+}
 template<class F, int N>
 int total(int (&slots)[N], F weight) {
     int value = 0;
@@ -42,7 +46,7 @@ int decide(int x) {
     Weighted rule;
     const Rule& active = rule;
     int sign = 1;
-    int sum = total(values, [sign](int v){return sign * v;});
+    int sum = total(pass(values), [sign](int v){return sign * v;});
     state += active.score(sum);
     return state - (int)(pattern & 255u);
 }
@@ -127,9 +131,15 @@ def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
         device("shell", "-T", "rm", "-rf", remote)
 
 
+def command(name: str) -> tuple[str, ...]:
+    if name in ("host", "bench"):
+        return f"advcc_{name}", "--check"
+    return (f"advcc_{name}_test",)
+
+
 def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=None) -> None:
     for name in options.tests:
-        invoke(f"advcc_{name}_test")
+        invoke(*command(name))
         print(f"{label}: {name} passed", flush=True)
     if options.skip_cli:
         return
@@ -173,7 +183,7 @@ def main() -> None:
     if not options.tests and options.skip_cli:
         parser.error("no checks selected")
 
-    names = [f"advcc_{name}_test" for name in options.tests]
+    names = [command(name)[0] for name in options.tests]
     if not options.skip_cli:
         names.append("advcc")
     paths = binaries(options.host_dir, names)

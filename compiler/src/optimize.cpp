@@ -42,6 +42,16 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
             if (simplifyCFG(f)) reports.push_back({f.name, "cfg", n, size(f)});
         }
         verify(m);
+        const auto beforeMemory = reports.size();
+        for (auto& f : m.functions) {
+            auto n = size(f);
+            if (simplifyMemory(f)) reports.push_back({f.name, "memory", n, size(f)});
+        }
+        if (reports.size() != beforeMemory) {
+            verify(m);
+            simplify(m, reports);
+            verify(m);
+        }
         combine(m, reports);
         verify(m);
         for (auto& f : m.functions) {

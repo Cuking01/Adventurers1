@@ -20,6 +20,7 @@ void combine(Module& m, std::vector<PassReport>& reports);
 bool scalarize(Function& f);
 bool simplifyCFG(Function& f);
 bool hoistInvariants(Function& f);
+bool simplifyMemory(Function& f);
 std::vector<PassReport> optimize(Module& m, unsigned level);
 
 } // namespace advcc::ir
