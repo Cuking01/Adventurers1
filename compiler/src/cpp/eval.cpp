@@ -286,14 +286,30 @@ Value Generator::evaluate(E e) {
         }
         if (s == "&&" || s == "||") return logical(e);
         if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
-            auto rhs = s == "=" && functionName(args[1]) ? read(contextual(args[1], typeOf(args[0])), at)
-                                                         : rvalue(args[1]);
+            auto target = typeOf(args[0]);
+            if (target->tag == Tag::Record) {
+                auto op = at;
+                op.text = "operator" + s;
+                if (auto owner = memberOwner(target, op.text, true)) {
+                    if (owner->offset == none) fail(at, "ambiguous base class");
+                    auto type = t.qualified(owner->type, target->readOnly);
+                    op.text = type->name + "::" + op.text;
+                    return callNamed(op, std::span(args).subspan(1), {type, none, true}, {},
+                                     CallMode::dynamic, {}, args[0]);
+                }
+                if (s == "=") {
+                    auto rhs = args[1]->form == Form::list ? materialize(target, args[1], at) : eval(args[1]);
+                    if (!unit.base(rhs.type, target)) rhs = convertObject(rhs, target, at);
+                    auto lhs = eval(args[0]);
+                    assign(lhs, rhs, at);
+                    return lhs;
+                }
+            }
+            auto rhs =
+                s == "=" && functionName(args[1]) ? read(contextual(args[1], target), at) : rvalue(args[1]);
             // Built-in assignment evaluates the right operand, including a
             // potentially stateful conversion, before evaluating the left.
-            if (s == "=" && rhs.type->tag == Tag::Record) {
-                auto target = typeOf(args[0]);
-                if (!target->object()) rhs = convert(rhs, target, at);
-            }
+            if (s == "=" && rhs.type->tag == Tag::Record && !target->object()) rhs = convert(rhs, target, at);
             auto lhs = eval(args[0]);
             if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
             if (s != "=") {

@@ -220,7 +220,7 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
 
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
                            Value destination, CallMode mode,
-                           const std::vector<TemplateArgument>& explicitArgs) {
+                           const std::vector<TemplateArgument>& explicitArgs, E delayedReceiver) {
     std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
         std::vector<Value> shapes;
@@ -234,15 +234,25 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
     std::vector<Value> prefix;
     if (receiver.type && choices.front().syntax->method())
         prefix.push_back({t.pointer(receiver.type), receiver.id});
-    return callSet(name, choices, expressions, std::move(prefix), destination, mode);
+    return callSet(name, choices, expressions, std::move(prefix), destination, mode, delayedReceiver);
 }
 
 // Determine the signature without emitting effects. A by-value argument must
 // be read or constructed before any later argument gets to change its source.
 Value Generator::callSet(const Token& name, const std::vector<Callable>& choices,
                          std::span<const E> expressions, std::vector<Value> prefix, Value destination,
-                         CallMode mode) {
+                         CallMode mode, E delayedReceiver) {
     auto call = [&](Callable target) {
+        // Operator notation evaluates the RHS of assignment before its
+        // receiver. The signature already tells us whether to preserve
+        // the RHS as a reference or copy it before evaluating the LHS.
+        if (delayedReceiver) {
+            if (!target.syntax->method()) fail(name, "assignment operator requires a receiver");
+            auto receiver = eval(delayedReceiver);
+            auto base = unit.base(receiver.type, target.syntax->owner);
+            if (!base) fail(name, "invalid assignment operator receiver");
+            prefix.front().id = adjust(receiver, *base, name).id;
+        }
         if (mode == CallMode::copyList && target.syntax->flags.explicit_)
             fail(name, "explicit constructor in copy-list initialization");
         return invokeSelected(target, name, std::move(prefix), destination, mode == CallMode::dynamic);

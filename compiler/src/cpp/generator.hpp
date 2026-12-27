@@ -217,9 +217,10 @@ class Generator {
     enum class CallMode { ordinary, dynamic, copyList };
     Value callNamed(const Token& name, std::span<const E> expressions, Value receiver = {},
                     Value destination = {}, CallMode mode = CallMode::ordinary,
-                    const std::vector<TemplateArgument>& explicitArgs = {});
+                    const std::vector<TemplateArgument>& explicitArgs = {}, E delayedReceiver = nullptr);
     Value callSet(const Token& name, const std::vector<Callable>& choices, std::span<const E> expressions,
-                  std::vector<Value> prefix, Value destination = {}, CallMode mode = CallMode::ordinary);
+                  std::vector<Value> prefix, Value destination = {}, CallMode mode = CallMode::ordinary,
+                  E delayedReceiver = nullptr);
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
     std::vector<Callable> associated(const Token& name, std::span<const Value> args);
     Value direct(Token name, std::vector<Value> args, Value destination = {}, bool dispatch = false);
