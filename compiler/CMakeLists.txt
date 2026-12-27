@@ -25,6 +25,12 @@ add_library(advcc_source STATIC src/source.cpp)
 target_include_directories(advcc_source PUBLIC include)
 advcc_target(advcc_source)
 
+add_library(advcc_cpp STATIC
+    src/cpp/types.cpp src/cpp/parser.cpp src/cpp/expressions.cpp src/cpp/numeric.cpp
+    src/cpp/values.cpp src/cpp/eval.cpp src/cpp/calls.cpp src/cpp/statements.cpp src/cpp/compile.cpp)
+target_link_libraries(advcc_cpp PUBLIC advcc_ir advcc_source)
+advcc_target(advcc_cpp)
+
 if(BUILD_TESTING)
     function(advcc_test name library)
         set(target advcc_${name}_test)
@@ -35,6 +41,7 @@ if(BUILD_TESTING)
     endfunction()
 
     advcc_test(source advcc_source)
+    advcc_test(cpp advcc_cpp)
     advcc_test(ir advcc_ir)
     advcc_test(simplify advcc_ir)
     advcc_test(image advcc_ir)

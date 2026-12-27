@@ -1,0 +1,108 @@
+#pragma once
+#include "numeric.hpp"
+
+namespace advcc::cpp {
+
+struct Callable {
+    Function* syntax;
+    Id id = none;
+    bool system = false;
+};
+struct Global {
+    Ty type;
+    Index address;
+};
+struct Translation {
+    Unit& unit;
+    const CompileOptions& options;
+    Compilation result;
+    std::map<std::string, std::vector<Callable>> functions;
+    std::map<std::string, Global> globals;
+
+    Translation(Unit& unit, const CompileOptions& options) : unit(unit), options(options) {}
+    void declare(Function& f);
+    void allocate();
+    void build();
+};
+
+// Scalar expressions hold a value or the address of a place. Records and
+// arrays are backed by storage even when they are temporaries.
+struct Value {
+    Ty type;
+    Id id;
+    bool place = false;
+};
+
+class Generator {
+    friend struct Translation;
+    Translation& tx;
+    Unit& unit;
+    Types& t;
+    ir::Function f;
+    Ty result;
+    Id block = 0;
+    Id returnAddress = none;
+    std::vector<std::unordered_map<std::string, Value>> scopes{1};
+    std::vector<Id> breaks, continues;
+    struct Switch {
+        Id fallback = none;
+        std::map<Word, Id> cases;
+    };
+    std::vector<Switch> switches;
+    std::size_t depth{};
+
+    ir::Module& module() { return tx.result.module; }
+    Id constant(Word value, Ty type) { return f.constant(block, value, wordType(type)); }
+    Id op(Op code, ir::Type type, std::vector<Id> args) {
+        return f.compute(block, code, type, std::move(args));
+    }
+    Id op(Op code, Ty type, std::vector<Id> args) { return op(code, wordType(type), std::move(args)); }
+    Id address(Index index, bool global = false);
+    Id offset(Id pointer, Index delta);
+    Id load(Id pointer, Ty type);
+    void store(Id pointer, Id value);
+    Id temporary(Ty type, const Token& at);
+    Value read(Value value, const Token& at);
+    Value asBool(Value value, const Token& at, bool flip = false);
+    Value comparison(Id mask, bool invert = false);
+    Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
+    Id bind(Value value, Ty ref, const Token& at);
+    Value lookup(const Token& token);
+    void define(const Token& name, Value value);
+    void assign(Value lhs, Value rhs, const Token& token);
+    void initialize(Id dest, Ty type, E init, const Token& at);
+    void local(const Variable& var);
+    void global(const Variable& var);
+
+    Value binary(const Token& op, Value lhs, Value rhs);
+    Value increment(Value place, const Token& op, bool postfix);
+    Value conditional(E expr);
+    Value logical(E expr);
+    Value unary(E expr);
+    Value call(E expr);
+    Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args);
+    Callable select(const Token& name, const std::vector<Value>& args);
+    Value eval(E expr);
+    Value evaluate(E expr);
+    Ty typeOf(E expr);
+    Value rvalue(E expr) { return read(eval(expr), expr->token); }
+
+    bool open() const { return f.blocks[block].end.kind == ir::End::missing; }
+    void go(Id to) {
+        if (open()) f.jump(block, to);
+    }
+    void emit(S stmt);
+    void scoped(S stmt);
+    void loop(S stmt);
+    void switchStatement(S stmt);
+    void exit(E expr, const Token& token);
+
+  public:
+    Generator(Translation& tx, std::string name, Ty result)
+        : tx(tx), unit(tx.unit), t(unit.types),
+          f(std::move(name), result->object() ? ir::Type::unit : wordType(result)), result(result) {}
+    ir::Function body(const Function& syntax);
+    void initializeGlobals();
+};
+
+} // namespace advcc::cpp

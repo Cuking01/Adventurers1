@@ -177,6 +177,9 @@ class Machine {
     std::span<Word> entryFrame();
     std::span<const Word> memory() const { return memory_; }
     [[nodiscard]] Result execute();
+    // A host may run a separate initializer over the same memory. The caller
+    // owns phase policy and ABI, including setting up any arguments.
+    [[nodiscard]] Result invoke(Index function, Index budget);
 
   private:
     struct Return {

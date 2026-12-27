@@ -1,0 +1,340 @@
+#include "parser.hpp"
+
+#include <algorithm>
+#include <array>
+
+namespace advcc::cpp {
+namespace {
+bool oneOf(std::string_view value, std::initializer_list<std::string_view> set) {
+    return std::find(set.begin(), set.end(), value) != set.end();
+}
+
+bool builtin(std::string_view s) {
+    return oneOf(s, {"bool", "char", "int", "unsigned", "signed", "long", "double", "void", "auto"});
+}
+
+bool keyword(std::string_view s) {
+    return builtin(s) || oneOf(s, {"if",           "else",       "for",           "while",
+                                   "do",           "case",       "default",       "switch",
+                                   "return",       "continue",   "break",         "class",
+                                   "struct",       "enum",       "union",         "namespace",
+                                   "using",        "const",      "volatile",      "static",
+                                   "thread_local", "extern",     "constexpr",     "consteval",
+                                   "constinit",    "inline",     "typename",      "typedef",
+                                   "new",          "delete",     "static_assert", "sizeof",
+                                   "alignof",      "this",       "true",          "false",
+                                   "nullptr",      "template",   "virtual",       "public",
+                                   "protected",    "private",    "friend",        "operator",
+                                   "try",          "catch",      "throw",         "goto",
+                                   "asm",          "requires",   "noexcept",      "mutable",
+                                   "auto",         "explicit",   "static_cast",   "reinterpret_cast",
+                                   "dynamic_cast", "const_cast", "decltype",      "float",
+                                   "short",        "typeid",     "concept"});
+}
+} // namespace
+
+Token Parser::take() {
+    if (end()) fail(peek(), "unexpected end of file");
+    return tokens[pos++];
+}
+bool Parser::eat(std::string_view text) {
+    if (!at(text)) return false;
+    ++pos;
+    return true;
+}
+Token Parser::expect(std::string_view text) {
+    if (!at(text)) fail(peek(), "expected '" + std::string(text) + "', got '" + peek().text + "'");
+    return take();
+}
+Token Parser::identifier() {
+    if (peek().kind != TokenKind::identifier || keyword(peek().text)) fail(peek(), "expected an identifier");
+    return take();
+}
+Token Parser::qualifiedName() {
+    eat("::");
+    auto name = identifier();
+    while (eat("::"))
+        name.text += "::" + identifier().text;
+    return name;
+}
+
+bool Parser::startsType(std::size_t offset) const {
+    auto& s = peek(offset).text;
+    if (builtin(s) || oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
+        return true;
+    if (s == "::") ++offset;
+    if (peek(offset).kind != TokenKind::identifier) return false;
+    auto name = peek(offset++).text;
+    while (peek(offset).text == "::" && peek(offset + 1).kind == TokenKind::identifier) {
+        name += "::" + peek(offset + 1).text;
+        offset += 2;
+    }
+    return unit.aliases.contains(name);
+}
+
+bool Parser::startsDeclaration() const {
+    return startsType() ||
+           oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
+}
+
+Ty Parser::specifier() {
+    bool isConst = eat("const");
+    Ty type = nullptr;
+    if (eat("auto"))
+        type = types.deduced;
+    else if (eat("void"))
+        type = types.unit;
+    else if (eat("bool"))
+        type = types.boolean;
+    else if (eat("double"))
+        type = types.real;
+    else if (eat("char"))
+        type = types.character;
+    else if (at("short") || at("float") || at("volatile"))
+        fail(peek(), "unsupported type specifier '" + peek().text + "'");
+    else if (builtin(peek().text)) {
+        int longs = 0;
+        bool sign = false, uns = false, integer = false;
+        while (oneOf(peek().text, {"unsigned", "signed", "int", "long", "const"})) {
+            auto token = take();
+            if (token.text == "long" && ++longs <= 2) continue;
+            if (token.text == "int" && !std::exchange(integer, true)) continue;
+            if (token.text == "unsigned" && !sign && !std::exchange(uns, true)) continue;
+            if (token.text == "signed" && !uns && !std::exchange(sign, true)) continue;
+            if (token.text == "const" && !std::exchange(isConst, true)) continue;
+            fail(token, "invalid combination of integer specifiers");
+        }
+        type = uns ? types.natural : types.integer;
+    } else {
+        if (at("struct") || at("class") || at("enum")) take();
+        auto name = qualifiedName();
+        const auto it = unit.aliases.find(name.text);
+        if (it == unit.aliases.end()) fail(name, "unknown type '" + name.text + "'");
+        type = it->second;
+    }
+    if (eat("const")) {
+        if (isConst) fail(peek(), "duplicate const qualifier");
+        isConst = true;
+    }
+    return isConst ? types.qualified(type) : type;
+}
+
+Ty Parser::typeId() {
+    return declarator(specifier(), true, true).type;
+}
+
+Flags Parser::flags() {
+    Flags f;
+    while (true) {
+        if (eat("static"))
+            f.internal = true;
+        else if (eat("constexpr"))
+            f.constant = true;
+        else if (eat("inline"))
+            f.inlined = true;
+        else if (eat("extern"))
+            f.external = true;
+        else if (at("thread_local") || at("constinit") || at("consteval"))
+            fail(peek(), "unsupported declaration specifier '" + peek().text + "'");
+        else
+            break;
+    }
+    if (f.internal && f.external) fail(peek(), "conflicting storage classes");
+    return f;
+}
+
+std::vector<Variable> Parser::parameters() {
+    std::vector<Variable> args;
+    if (eat(")")) return args;
+    if (at("void") && peek(1).text == ")") {
+        pos += 2;
+        return args;
+    }
+    do {
+        if (at("...")) fail(peek(), "C variadic functions are not supported");
+        auto d = declarator(specifier(), true);
+        if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
+        if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
+        if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
+        E init = eat("=") ? expr(2) : nullptr;
+        args.push_back({std::move(d.name), d.type, init});
+    } while (eat(","));
+    expect(")");
+    return args;
+}
+
+// Collect from the declared name outwards. Applying layers in reverse
+// distinguishes arrays of pointers from pointers to arrays, including holes in
+// abstract type names like int (*)(int).
+std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool abstract) {
+    Depth guard(*this);
+    std::vector<Layer> left, result;
+    while (at("*") || at("&") || at("&&")) {
+        auto op = take();
+        Tag tag = op.text == "*" ? Tag::Pointer : op.text == "&" ? Tag::Reference : Tag::RReference;
+        left.push_back({tag, op, tag == Tag::Pointer && eat("const")});
+        if (left.size() > 128) fail(op, "too many pointer declarators");
+    }
+    if (at("(") && !(allowUnnamed && (startsType(1) || peek(1).text == ")"))) {
+        take();
+        result = layers(name, allowUnnamed, abstract);
+        expect(")");
+    } else if (!abstract && peek().kind == TokenKind::identifier && !keyword(peek().text)) {
+        name = qualifiedName();
+    } else if (!allowUnnamed)
+        fail(peek(), "expected declarator name");
+
+    while (true) {
+        if (at("[")) {
+            auto op = take();
+            Index count = 0;
+            if (!at("]")) {
+                const auto n = evaluateConstant(unit, expr(2));
+                if (!n.type->integral() || !n.bits || n.bits >= none) fail(op, "invalid array bound");
+                count = Index(n.bits);
+            }
+            expect("]");
+            result.push_back({Tag::Array, op, false, count});
+        } else if (at("(") && (startsType(1) || peek(1).text == ")" || peek(1).text == "...")) {
+            auto op = take();
+            result.push_back({Tag::Function, op, false, 0, parameters()});
+        } else
+            break;
+        if (result.size() > 128) fail(peek(), "too many declarator layers");
+    }
+    result.insert(result.end(), left.rbegin(), left.rend());
+    if (result.size() > 128) fail(peek(), "too many declarator layers");
+    return result;
+}
+
+Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract) {
+    Decl d;
+    d.name.location = peek().location;
+    auto parts = layers(d.name, allowUnnamed, abstract);
+    for (auto i = parts.rbegin(); i != parts.rend(); ++i) {
+        if (base->reference() && i->tag != Tag::Function)
+            fail(i->token, "invalid declarator applied to reference");
+        switch (i->tag) {
+        case Tag::Pointer:
+            base = types.qualified(types.pointer(base), i->constant);
+            break;
+        case Tag::Reference:
+        case Tag::RReference:
+            if (base->tag == Tag::Void) fail(i->token, "reference to void");
+            base = types.reference(base, i->tag == Tag::RReference);
+            break;
+        case Tag::Array:
+            if (base->tag == Tag::Void || base->tag == Tag::Function)
+                fail(i->token, "invalid array element type");
+            base = types.array(base, i->count);
+            break;
+        case Tag::Function: {
+            if (base->tag == Tag::Array || base->tag == Tag::Function)
+                fail(i->token, "invalid function return type");
+            std::vector<Ty> args;
+            for (const auto& arg : i->parameters)
+                args.push_back(arg.type);
+            base = types.function(base, std::move(args));
+            break;
+        }
+        default:
+            throw std::logic_error("unknown declarator layer");
+        }
+    }
+    if (!parts.empty() && parts.front().tag == Tag::Function)
+        d.parameters = std::move(parts.front().parameters);
+    d.type = base;
+    return d;
+}
+
+void Parser::alias() {
+    Token name;
+    Ty type;
+    if (eat("using")) {
+        name = identifier();
+        expect("=");
+        type = typeId();
+    } else {
+        expect("typedef");
+        auto d = declarator(specifier());
+        name = d.name;
+        type = d.type;
+    }
+    auto [it, inserted] = unit.aliases.emplace(name.text, type);
+    if (!inserted && it->second != type) fail(name, "type alias redefinition");
+    expect(";");
+}
+
+E Parser::initializer() {
+    if (eat("=")) return expr(2);
+    if (at("{") || at("(")) {
+        auto token = take();
+        auto values = arguments(token.text == "{" ? "}" : ")");
+        return unit.make(Form::list, token, std::move(values));
+    }
+    return nullptr;
+}
+
+S Parser::declarations(bool globalScope) {
+    auto start = peek();
+    auto spec = flags();
+    auto base = specifier();
+    S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
+    do {
+        auto d = declarator(base);
+        if (d.type->tag == Tag::Function) {
+            if (!globalScope) fail(d.name, "function declaration in block scope");
+            if (eat("->")) {
+                if (d.type->sub != types.deduced) fail(d.name, "trailing return type requires auto");
+                d.type = types.function(typeId(), d.type->parameters);
+            }
+            auto& func = unit.functions.emplace_back(d.name, d.type, std::move(d.parameters), nullptr, spec);
+            if (at("{")) {
+                func.body = compound();
+                return nullptr;
+            }
+        } else {
+            if (d.type->tag == Tag::Void) fail(d.name, "variable has void type");
+            if (spec.constant) d.type = types.qualified(d.type);
+            Variable v{d.name, d.type, initializer(), spec};
+            if (globalScope) {
+                if (spec.constant && v.init) unit.constants[v.name.text] = evaluateConstant(unit, v.init);
+                unit.globals.push_back(v);
+            } else
+                locals->variables.push_back(v);
+        }
+    } while (eat(","));
+    expect(";");
+    return locals;
+}
+
+void Parser::global() {
+    if (eat(";")) return;
+    if (at("using") || at("typedef")) return alias();
+    if (at("static_assert")) {
+        unit.assertions.push_back(assertion());
+        return;
+    }
+    declarations(true);
+}
+
+void Parser::run() {
+    for (auto& token : tokens) {
+        if (token.kind != TokenKind::identifier) continue;
+        static const std::unordered_map<std::string, std::string> words = {
+            {"and", "&&"},    {"or", "||"},    {"not", "!"},    {"not_eq", "!="},
+            {"bitand", "&"},  {"bitor", "|"},  {"xor", "^"},    {"compl", "~"},
+            {"and_eq", "&="}, {"or_eq", "|="}, {"xor_eq", "^="}};
+        if (auto it = words.find(token.text); it != words.end()) {
+            token.kind = TokenKind::symbol;
+            token.text = it->second;
+        }
+    }
+    while (!end())
+        global();
+}
+
+void parse(Unit& unit, std::vector<Token> tokens) {
+    Parser(unit, std::move(tokens)).run();
+}
+} // namespace advcc::cpp

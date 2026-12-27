@@ -106,6 +106,10 @@ std::span<Word> Machine::entryFrame() {
 }
 
 Result Machine::execute() {
+    return invoke(program_.entry, options_.budget);
+}
+
+Result Machine::invoke(Index function, Index budget) {
     using enum Op;
     if (running_) return {Fault::reentry, 0, 0};
     running_ = true;
@@ -118,10 +122,9 @@ Result Machine::execute() {
     } reset{*this};
     detail::Environment environment;
     const auto& functions = program_.functions;
-    Index function = program_.entry;
-    Index pc = functions[function].entry;
+    Index pc = functions.at(function).entry;
     Index frame = base();
-    Index remaining = options_.budget;
+    Index remaining = budget;
     Word trapCode = 0;
     auto* const data = memory_.data();
 

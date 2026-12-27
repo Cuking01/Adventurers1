@@ -1,0 +1,197 @@
+#pragma once
+
+#include "advcc/compile.hpp"
+
+#include <compare>
+#include <deque>
+#include <map>
+#include <set>
+#include <unordered_map>
+
+namespace advcc::cpp {
+using ir::Id;
+using ir::Index;
+using ir::none;
+using ir::Op;
+using ir::Word;
+using Signed = std::int64_t;
+
+// Types are interned for one translation unit. CV qualifiers belong to a
+// specific declarator layer: const T* and T* const have different trees.
+enum class Tag {
+    Void,
+    Bool,
+    Char,
+    Int,
+    UInt,
+    Double,
+    Null,
+    Auto,
+    Pointer,
+    Reference,
+    RReference,
+    Array,
+    Function,
+    Record,
+    Enum
+};
+struct Type;
+using Ty = const Type*;
+struct Type {
+    Tag tag;
+    Ty sub{}; // pointee, element, referenced type or function result
+    bool readOnly{};
+    Index count{};
+    std::string name{};
+    std::vector<Ty> parameters{};
+    auto operator<=>(const Type&) const = default;
+
+    bool reference() const { return tag == Tag::Reference || tag == Tag::RReference; }
+    bool integral() const {
+        return tag == Tag::Int || tag == Tag::UInt || tag == Tag::Bool || tag == Tag::Char;
+    }
+    bool numeric() const { return integral() || tag == Tag::Double; }
+    bool pointer() const { return tag == Tag::Pointer; }
+    bool object() const { return tag == Tag::Record || tag == Tag::Array; }
+};
+
+class Types {
+    std::set<Type> pool;
+
+  public:
+    Ty get(Type type) { return &*pool.insert(std::move(type)).first; }
+    Ty unit = get({Tag::Void});
+    Ty boolean = get({Tag::Bool});
+    Ty character = get({Tag::Char});
+    Ty integer = get({Tag::Int});
+    Ty natural = get({Tag::UInt});
+    Ty real = get({Tag::Double});
+    Ty null = get({Tag::Null});
+    Ty deduced = get({Tag::Auto});
+    Ty pointer(Ty to) { return get({Tag::Pointer, to}); }
+    Ty reference(Ty to, bool rv = false);
+    Ty qualified(Ty type, bool readOnly = true);
+    Ty plain(Ty type) { return qualified(type, false); }
+    Ty array(Ty element, Index count) { return get({Tag::Array, element, false, count}); }
+    Ty function(Ty result, std::vector<Ty> parameters);
+};
+
+ir::Type wordType(Ty type);
+std::string describe(Ty type);
+
+struct Expr;
+struct Statement;
+using E = Expr*;
+using S = Statement*;
+
+enum class Form {
+    literal,
+    name,
+    unary,
+    postfix,
+    binary,
+    conditional,
+    call,
+    index,
+    member,
+    convert,
+    list,
+    construct,
+    size,
+    align
+};
+
+struct Expr {
+    Form form;
+    Token token; // operator, literal or name
+    std::vector<E> args{};
+    Ty type{}; // explicit target type, when present
+    std::string member{};
+};
+
+struct Flags {
+    bool constant = false;
+    bool internal = false;
+    bool external = false;
+    bool inlined = false;
+};
+
+struct Variable {
+    Token name;
+    Ty type = nullptr;
+    E init = nullptr;
+    Flags flags{};
+};
+
+enum class Stmt {
+    block,
+    declarations,
+    expression,
+    ret,
+    test,
+    loop,
+    doWhile,
+    stop,
+    next,
+    switch_,
+    case_,
+    assertion
+};
+struct Statement {
+    Stmt kind;
+    Token token;
+    E expr = nullptr;
+    E update = nullptr;
+    S init = nullptr;
+    std::vector<S> body{};
+    std::vector<Variable> variables{};
+};
+
+struct Function {
+    Token name;
+    Ty type; // function type
+    std::vector<Variable> parameters;
+    S body = nullptr;
+    Flags flags{};
+};
+
+struct Literal {
+    Ty type;
+    Word bits;
+};
+
+struct Unit {
+    Types types;
+    std::deque<Expr> expressions;
+    std::deque<Statement> statements;
+    std::deque<Function> functions;
+    std::deque<Variable> globals;
+    std::vector<S> assertions;
+
+    std::unordered_map<std::string, Ty> aliases;
+    std::unordered_map<std::string, Literal> constants;
+
+    E make(Form kind, Token token, std::vector<E> args = {}, Ty type = nullptr) {
+        expressions.push_back({kind, std::move(token), std::move(args), type});
+        return &expressions.back();
+    }
+
+    S make(Stmt kind, Token token) {
+        statements.push_back({kind, std::move(token)});
+        return &statements.back();
+    }
+
+    Index cells(Ty type, const Location& where) const;
+};
+
+[[noreturn]] inline void fail(const Token& token, std::string message) {
+    throw Error(token.location, std::move(message));
+}
+
+Literal literal(Types& types, const Token& token);
+std::vector<Word> characters(const Token& token);
+Literal evaluateConstant(Unit& unit, E expr);
+void parse(Unit& unit, std::vector<Token> tokens);
+Compilation generate(Unit& unit, const CompileOptions& options);
+
+} // namespace advcc::cpp

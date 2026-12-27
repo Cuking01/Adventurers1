@@ -1,0 +1,234 @@
+#include "generator.hpp"
+
+namespace advcc::cpp {
+
+Value Generator::binary(const Token& token, Value a, Value b) {
+    const auto& s = token.text;
+    if (a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null) {
+        if (s == "+" && a.type->integral()) std::swap(a, b);
+        if (a.type->pointer() && (s == "+" || s == "-") && b.type->integral()) {
+            auto stride = unit.cells(a.type->sub, token.location);
+            Id index = b.id;
+            if (stride != 1) index = op(Op::MUL, t.integer, {index, constant(stride, t.integer)});
+            return {a.type, op(s == "+" ? Op::ADD : Op::SUB, a.type, {a.id, index})};
+        }
+        if (s == "-" && a.type->pointer() && b.type->pointer() &&
+            t.plain(a.type->sub) == t.plain(b.type->sub)) {
+            auto stride = unit.cells(a.type->sub, token.location);
+            Id delta = op(Op::SUB, t.integer, {a.id, b.id});
+            if (stride != 1) delta = op(Op::SDIV, t.integer, {delta, constant(stride, t.integer)});
+            return {t.integer, delta};
+        }
+        if (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">=") {
+            if (a.type != t.null && !a.type->pointer()) a = convert(a, b.type, token);
+            if (b.type != t.null && !b.type->pointer()) b = convert(b, a.type, token);
+            auto plan = arithmetic(t, token, t.natural, t.natural);
+            if (plan.swap) std::swap(a, b);
+            return comparison(op(plan.op, ir::Type::mask, {a.id, b.id}));
+        }
+        fail(token, "invalid pointer operands for '" + s + "'");
+    }
+    auto plan = arithmetic(t, token, a.type, b.type);
+    auto x = convert(a, plan.lhs, token).id;
+    auto y = convert(b, plan.rhs, token).id;
+    if (plan.swap) std::swap(x, y);
+    if (plan.result == t.boolean) return comparison(op(plan.op, ir::Type::mask, {x, y}), plan.invert);
+    return {plan.result, op(plan.op, plan.result, {x, y})};
+}
+
+Value Generator::increment(Value place, const Token& token, bool postfix) {
+    if (t.plain(place.type) == t.boolean) fail(token, "cannot increment or decrement bool");
+    auto before = read(place, token);
+    auto sign = token;
+    sign.text.resize(1);
+    Value after = binary(sign, before, {t.integer, constant(1, t.integer)});
+    assign(place, after, token);
+    return postfix ? before : place;
+}
+
+Value Generator::logical(E e) {
+    const auto& at = e->token;
+    const bool any = at.text == "||";
+    auto lhs = asBool(eval(e->args[0]), at);
+    auto next = f.addBlock(), join = f.addBlock();
+    ir::Edge done{join, {lhs.id}};
+    if (any)
+        f.branch(block, lhs.id, done, {next});
+    else
+        f.branch(block, lhs.id, {next}, done);
+    block = next;
+    auto rhs = asBool(eval(e->args[1]), at);
+    f.jump(block, join, {rhs.id});
+    block = join;
+    return {t.boolean, f.parameter(block, ir::Type::i64)};
+}
+
+Value Generator::conditional(E e) {
+    const auto& at = e->token;
+    auto condition = asBool(eval(e->args[0]), at);
+    auto left = f.addBlock(), right = f.addBlock(), join = f.addBlock();
+    f.branch(block, condition.id, {left}, {right});
+    block = left;
+    auto a = eval(e->args[1]);
+    left = block;
+    block = right;
+    auto b = eval(e->args[2]);
+    right = block;
+    if (a.type == t.unit && b.type == t.unit) {
+        f.jump(left, join);
+        f.jump(right, join);
+        block = join;
+        return {t.unit, none};
+    }
+    bool place = a.place && b.place && t.plain(a.type) == t.plain(b.type);
+    Ty type = a.type;
+    if (place) {
+        if (b.type->readOnly) type = t.qualified(type);
+    } else {
+        block = left;
+        a = read(a, at);
+        block = right;
+        b = read(b, at);
+        type = a.type;
+        if (a.type != b.type) {
+            if (a.type->numeric() && b.type->numeric())
+                type = common(t, a.type, b.type);
+            else if (b.type->pointer() && (a.type == t.null || b.type->sub->readOnly))
+                type = b.type;
+        }
+        block = left;
+        a = convert(a, type, at);
+        block = right;
+        b = convert(b, type, at);
+    }
+    f.jump(left, join, {a.id});
+    f.jump(right, join, {b.id});
+    block = join;
+    return {type, f.parameter(block, place ? ir::Type::pointer : wordType(type)), place};
+}
+
+Value Generator::unary(E e) {
+    const auto& at = e->token;
+    auto v = eval(e->args.front());
+    if (at.text == "&") {
+        if (!v.place && v.type->tag != Tag::Function) fail(at, "address of a temporary");
+        return {t.pointer(v.type), v.id};
+    }
+    if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
+    if (at.text == "!") return asBool(v, at, true);
+    v = read(v, at);
+    if (at.text == "*") {
+        if (!v.type->pointer() || v.type->sub == t.unit) fail(at, "expected pointer to object or function");
+        return {v.type->sub, v.id, v.type->sub->tag != Tag::Function};
+    }
+    if (!v.type->numeric()) fail(at, "expected numeric expression");
+    auto type = common(t, v.type, t.integer);
+    if (at.text == "+") return {type, v.id};
+    if (at.text == "-") return {type, op(type == t.real ? Op::FNEG : Op::NEG, type, {v.id})};
+    if (at.text == "~" && type != t.real) return {type, op(Op::NOT, type, {v.id})};
+    fail(at, "invalid unary operator");
+}
+
+// Evaluate in a detached block to use the exact same overload and conversion
+// rules. Discard the speculative instructions, including any scratch objects.
+Ty Generator::typeOf(E e) {
+    auto old = block;
+    auto nodes = f.nodes.size(), slots = f.scalars.size();
+    auto locals = f.locals;
+    auto first = f.addBlock();
+    block = first;
+    auto type = eval(e).type;
+    f.nodes.resize(nodes);
+    f.scalars.resize(slots);
+    f.locals = locals;
+    f.blocks.resize(first);
+    block = old;
+    return type;
+}
+
+Value Generator::eval(E e) {
+    if (++depth > 512) fail(e->token, "expression nesting limit exceeded");
+    auto value = evaluate(e);
+    --depth;
+    return value;
+}
+
+Value Generator::evaluate(E e) {
+    const auto& at = e->token;
+    const auto& s = at.text;
+    const auto& args = e->args;
+    switch (e->form) {
+    case Form::name:
+        return lookup(at);
+    case Form::literal: {
+        if (at.kind == TokenKind::string) {
+            auto chars = characters(at);
+            auto& data = module().globals;
+            auto start = data.size() + 1;
+            if (start + chars.size() >= none) fail(at, "string literal does not fit");
+            data.insert(data.end(), chars.begin(), chars.end());
+            data.push_back(0);
+            return {t.array(t.qualified(t.character), Index(chars.size() + 1)), address(Index(start), true),
+                    true};
+        }
+        auto [type, bits] = literal(t, at);
+        return {type, constant(bits, type)};
+    }
+    case Form::unary:
+    case Form::postfix:
+        return unary(e);
+    case Form::conditional:
+        return conditional(e);
+    case Form::binary: {
+        if (s == ",") {
+            eval(args[0]);
+            return eval(args[1]);
+        }
+        if (s == "&&" || s == "||") return logical(e);
+        if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
+            auto rhs = rvalue(args[1]);
+            auto lhs = eval(args[0]);
+            if (s != "=") {
+                auto base = at;
+                base.text.pop_back();
+                rhs = binary(base, read(lhs, at), rhs);
+            }
+            assign(lhs, rhs, at);
+            return lhs;
+        }
+        auto a = rvalue(args[0]);
+        auto b = rvalue(args[1]);
+        return binary(at, a, b);
+    }
+    case Form::size:
+    case Form::align: {
+        auto type = e->type ? e->type : typeOf(args[0]);
+        auto cells = unit.cells(type->reference() ? type->sub : type, at.location);
+        return {t.natural, constant(e->form == Form::size ? cells : 1, t.natural)};
+    }
+    case Form::index: {
+        auto a = rvalue(args[0]);
+        auto b = rvalue(args[1]);
+        auto add = at;
+        add.text = "+";
+        auto p = binary(add, a, b);
+        if (!p.type->pointer()) fail(at, "subscript requires a pointer or array");
+        return {p.type->sub, p.id, true};
+    }
+    case Form::call:
+        return call(e);
+    case Form::convert:
+        return convert(eval(args[0]), e->type, at, true);
+    case Form::construct:
+        if (args.empty()) return {e->type, constant(0, e->type)};
+        if (args.size() == 1) return convert(eval(args[0]), e->type, at, true);
+        fail(at, "too many arguments to scalar conversion");
+    case Form::list:
+        if (args.size() == 1) return eval(args[0]);
+        fail(at, "initializer list requires a target type");
+    case Form::member:
+        fail(at, "member access requires a record type");
+    }
+    throw std::logic_error("invalid expression kind");
+}
+} // namespace advcc::cpp

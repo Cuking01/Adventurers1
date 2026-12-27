@@ -1,0 +1,73 @@
+#pragma once
+#include "ast.hpp"
+
+namespace advcc::cpp {
+
+class Parser {
+    Unit& unit;
+    Types& types;
+    std::vector<Token> tokens;
+    std::size_t pos{};
+    std::size_t depth{};
+    struct Depth {
+        Parser& parser;
+        explicit Depth(Parser& p) : parser(p) {
+            if (++p.depth > 256) fail(p.peek(), "excessive nesting");
+        }
+        ~Depth() { --parser.depth; }
+    };
+
+    const Token& peek(std::size_t n = 0) const {
+        return pos + n < tokens.size() ? tokens[pos + n] : tokens.back();
+    }
+    bool at(std::string_view text) const { return peek().text == text; }
+    bool end() const { return peek().kind == TokenKind::end; }
+    Token take();
+    bool eat(std::string_view text);
+    Token expect(std::string_view text);
+    Token identifier();
+    Token qualifiedName();
+
+    struct Decl {
+        Token name;
+        Ty type = nullptr;
+        std::vector<Variable> parameters;
+    };
+    struct Layer {
+        Tag tag;
+        Token token;
+        bool constant = false;
+        Index count = 0;
+        std::vector<Variable> parameters{};
+    };
+
+    bool startsType(std::size_t offset = 0) const;
+    bool startsDeclaration() const;
+    Ty specifier();
+    Ty typeId();
+    Flags flags();
+    Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false);
+    std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract);
+    std::vector<Variable> parameters();
+    void alias();
+    S declarations(bool global);
+    void global();
+    E initializer();
+
+    E expr(int minPrecedence = 1);
+    E prefix();
+    E primary();
+    E postfix(E value);
+    std::vector<E> arguments(std::string_view close);
+    S statement();
+    S compound();
+    S simple();
+    S assertion();
+
+  public:
+    Parser(Unit& unit, std::vector<Token> tokens)
+        : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
+    void run();
+};
+
+} // namespace advcc::cpp
