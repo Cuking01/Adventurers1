@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(Adventurers LANGUAGES CXX)
 
 include(CTest)
+add_subdirectory(vm)
 option(ADVENTURERS_CLIENT "Build the raylib desktop client" ON)
 
 add_library(adventure_core STATIC core/battle.cpp core/damage.cpp
@@ -20,6 +21,9 @@ add_executable(simulator simulator/main.cpp)
 target_link_libraries(simulator PRIVATE training)
 
 if(BUILD_TESTING)
+    add_executable(vm_replay_test tests/vm_replay_test.cpp)
+    target_link_libraries(vm_replay_test PRIVATE strategy_vm training)
+    add_test(NAME vm_replay COMMAND vm_replay_test)
     add_executable(heroes_test tests/heroes_test.cpp)
     target_link_libraries(heroes_test PRIVATE training)
     add_test(NAME heroes COMMAND heroes_test)
