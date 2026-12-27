@@ -73,8 +73,41 @@ class Reader {
             pointer.children.push_back(std::move(result));
             result = std::move(pointer);
         }
-        if (eat("&") || eat("&&")) {
-            Shape reference{std::string(tokens[pos - 1])};
+        // Array dimensions nest from right to left. Model a written
+        // bound as a separate argument, so T[N][N] requires equal extents.
+        // Parenthesized references retain their qualifier outside the array.
+        std::string enclosing;
+        if (eat("(")) {
+            if (!(eat("&") || eat("&&") || eat("*"))) return {};
+            enclosing = tokens[pos - 1];
+            if (!eat(")")) {
+                if (pos == tokens.size()) return {};
+                ++pos; // parameter name
+                if (!eat(")")) return {};
+            }
+            if (pos == tokens.size() || tokens[pos] != "[") return {};
+        }
+        std::vector<Shape> dimensions;
+        while (eat("[")) {
+            if (dimensions.size() + depth > 64) return {};
+            Shape array{"[]"};
+            if (!eat("]")) {
+                if (pos + 1 >= tokens.size() || tokens[pos + 1] != "]") return {};
+                auto extent = shape(depth + 1);
+                if (!extent || !eat("]")) return {};
+                array.name = "[N]";
+                array.children.push_back(std::move(*extent));
+            }
+            dimensions.push_back(std::move(array));
+        }
+        while (!dimensions.empty()) {
+            Shape array = std::move(dimensions.back());
+            dimensions.pop_back();
+            array.children.push_back(std::move(result));
+            result = std::move(array);
+        }
+        if (!enclosing.empty() || eat("&") || eat("&&")) {
+            Shape reference{enclosing.empty() ? std::string(tokens[pos - 1]) : std::move(enclosing)};
             reference.children.push_back(std::move(result));
             return reference;
         }

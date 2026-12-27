@@ -30,6 +30,9 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"template<class T,unsigned I>struct K{};template<class T,unsigned N>struct K<T[N],0>{};"
+     "template<unsigned N,unsigned I>struct K<int[N],I>{};K<int[2],0> x;int main(){}",
+     "ambiguous partial specialization"},
     {"template<class T>int f(){if constexpr(true)return 1;else return 2+;}int main(){return f<int>();}",
      "expected an expression"},
     {"template<class T>int f(){if constexpr(false)return 1;else{using U=typename T::bad;return 2;}}"

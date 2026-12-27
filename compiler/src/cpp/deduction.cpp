@@ -152,18 +152,39 @@ struct Deduction {
             }
         }
         bool pointer = false;
+        // Walk an array declarator outwards from its name. Suffixes bind
+        // first within each parenthesis group, then pointer prefixes in
+        // reverse order. T*[N] and T(*)[N] therefore peel different layers.
+        struct Prefix {
+            std::size_t at, depth;
+        };
+        std::vector<Prefix> prefixes;
+        std::size_t depth = 0;
+        auto peel = [&] {
+            while (!prefixes.empty() && prefixes.back().depth == depth) {
+                auto i = prefixes.back().at;
+                prefixes.pop_back();
+                if (i >= pos + 2 && pattern[i - 1].text == "::") {
+                    if (!actual->memberPointer() || !bind(pattern[i - 2].text, {unit.memberClass(actual)}))
+                        return false;
+                } else if (!actual->pointer()) {
+                    return false;
+                }
+                actual = actual->sub;
+            }
+            return true;
+        };
         for (std::size_t i = pos; i < pattern.size(); ++i) {
             auto& op = pattern[i].text;
             if (op == "const" && !pointer) cv = true;
-            if (op == "*" && i >= pos + 2 && pattern[i - 1].text == "::") {
-                if (!actual->memberPointer() || !bind(pattern[i - 2].text, {unit.memberClass(actual)}))
-                    return false;
+            if (op == "(") ++depth;
+            if (op == ")") {
+                if (!depth || !peel()) return false;
+                --depth;
+            }
+            if (op == "*") {
                 pointer = true;
-                actual = actual->sub;
-            } else if (op == "*") {
-                if (!actual->pointer()) return false;
-                pointer = true;
-                actual = actual->sub;
+                prefixes.push_back({i, depth});
             }
             if (op == "[" && i + 1 < pattern.size() && pattern[i + 1].text == "]") {
                 // Zero is the internal marker for an unknown bound. It
@@ -178,6 +199,7 @@ struct Deduction {
                 i += 2;
             }
         }
+        if (depth || !peel()) return false;
         if (cv && (actual->reference() || (!top && actual->tag == Tag::Function))) return false;
         if (cv) actual = t.plain(actual);
         if (nested.empty()) {
