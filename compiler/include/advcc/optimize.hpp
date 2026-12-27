@@ -21,6 +21,7 @@ bool scalarize(Function& f);
 bool simplifyCFG(Function& f);
 bool hoistInvariants(Function& f);
 bool simplifyMemory(Function& f);
+bool simplifyRanges(Function& f);
 std::vector<PassReport> optimize(Module& m, unsigned level);
 
 } // namespace advcc::ir

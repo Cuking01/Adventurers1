@@ -18,7 +18,7 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ("source", "cpp", "diagnostics", "ir", "simplify", "image", "backend", "promote",
-         "inline", "combine", "cfg", "scalarize", "licm", "memory", "runtime", "host", "bench")
+         "inline", "combine", "cfg", "scalarize", "licm", "memory", "ranges", "runtime", "host", "bench")
 LEVELS = (0, 1, 2)
 SOURCE = """#include "weights.hpp"
 unsigned pattern = 0x123456789abcdef0u;

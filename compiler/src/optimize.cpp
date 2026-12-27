@@ -10,24 +10,28 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
     verify(m);
     std::vector<PassReport> reports;
     if (!level) return reports;
-    auto cleanup = [&] {
+    auto local = [&](const char* name, auto pass) {
+        auto count = reports.size();
         for (auto& f : m.functions) {
-            const auto before = size(f);
-            if (promote(f)) reports.push_back({f.name, "promote", before, size(f)});
+            auto n = size(f);
+            if (pass(f)) reports.push_back({f.name, name, n, size(f)});
         }
+        if (count == reports.size()) return false;
         verify(m);
+        return true;
+    };
+    auto fold = [&] {
         simplify(m, reports);
         verify(m);
+    };
+    auto cleanup = [&] {
+        local("promote", promote);
+        fold();
     };
     cleanup();
     if (level > 1) {
         auto aggregates = [&] {
-            const auto count = reports.size();
-            for (auto& f : m.functions) {
-                auto n = size(f);
-                if (scalarize(f)) reports.push_back({f.name, "scalarize", n, size(f)});
-            }
-            if (reports.size() != count) cleanup();
+            if (local("scalarize", scalarize)) cleanup();
         };
         aggregates();
         const auto count = reports.size();
@@ -37,28 +41,15 @@ std::vector<PassReport> optimize(Module& m, unsigned level) {
             cleanup();
             aggregates();
         }
-        for (auto& f : m.functions) {
-            auto n = size(f);
-            if (simplifyCFG(f)) reports.push_back({f.name, "cfg", n, size(f)});
-        }
-        verify(m);
-        const auto beforeMemory = reports.size();
-        for (auto& f : m.functions) {
-            auto n = size(f);
-            if (simplifyMemory(f)) reports.push_back({f.name, "memory", n, size(f)});
-        }
-        if (reports.size() != beforeMemory) {
-            verify(m);
-            simplify(m, reports);
-            verify(m);
+        local("cfg", simplifyCFG);
+        if (local("memory", simplifyMemory)) fold();
+        if (local("ranges", simplifyRanges)) {
+            fold();
+            local("cfg", simplifyCFG);
         }
         combine(m, reports);
         verify(m);
-        for (auto& f : m.functions) {
-            auto n = size(f);
-            if (hoistInvariants(f)) reports.push_back({f.name, "licm", n, size(f)});
-        }
-        verify(m);
+        local("licm", hoistInvariants);
     }
     return reports;
 }

@@ -27,6 +27,7 @@ add_library(advcc_ir STATIC
     src/memory.cpp
     src/optimize.cpp
     src/promote.cpp
+    src/ranges.cpp
     src/scalarize.cpp
     src/simplify.cpp
 )
@@ -97,6 +98,7 @@ if(BUILD_TESTING)
     advcc_test(cfg advcc_ir)
     advcc_test(licm advcc_ir)
     advcc_test(memory advcc_ir)
+    advcc_test(ranges advcc_ir)
     advcc_test(scalarize advcc_ir)
     advcc_test(runtime advcc_runtime)
     add_executable(advcc_host examples/host.cpp)
