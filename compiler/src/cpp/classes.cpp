@@ -96,6 +96,10 @@ void Parser::record(Ty enclosing) {
             friendDeclaration(owner);
             continue;
         }
+        if (at("using") && peek(1).text != "enum" && peek(1).text != "namespace" && peek(2).text != "=") {
+            memberUsing(owner, visibility);
+            continue;
+        }
         if (at("using") || at("typedef") || enumStart() || recordStart()) {
             auto previous = std::exchange(space, type->name + "::");
             if (at("using") || at("typedef"))
@@ -114,6 +118,80 @@ void Parser::record(Ty enclosing) {
     }
     instance = outerInstance;
     unit.layout(owner);
+    expect(";");
+}
+
+// Keep an overload set attached to the derived type. A using-declaration
+// changes name lookup and access, but does not create forwarding functions.
+void Parser::memberUsing(Record& owner, Access visibility) {
+    expect("using");
+    auto import = [&](Parser& p) {
+        bool typeOnly = p.eat("typename");
+        auto name = p.qualifiedName();
+        Ty base = nullptr;
+        if (p.at("<") && unit.classTemplates.contains(p.templateName(name.text))) {
+            base = p.specializeClass(name);
+            p.expect("::");
+            name = p.at("operator") ? p.operatorName() : p.identifier();
+        } else {
+            auto split = name.text.rfind("::");
+            if (split == std::string::npos) fail(name, "expected a base member in using-declaration");
+            base = p.findType(name.text.substr(0, split));
+            name.text.erase(0, split + 2);
+        }
+        if (!base || base->tag != Tag::Record || base == owner.type)
+            fail(name, "expected a base class in using-declaration");
+        auto path = unit.base(owner.type, base);
+        if (!path || path->offset == none) fail(name, "expected an unambiguous base in using-declaration");
+        auto full = base->name + "::" + name.text;
+        if (auto it = unit.aliases.find(full); it != unit.aliases.end()) {
+            auto [alias, added] = unit.aliases.emplace(owner.type->name + "::" + name.text, it->second);
+            if (!added && alias->second != it->second) fail(name, "type alias redefinition");
+            return;
+        }
+        if (typeOnly) fail(name, "expected a type in using-declaration");
+
+        // Resolve an indirect base now, before template deduction or overload
+        // resolution. Two inherited groups require two distinct declarations.
+        auto lookup = [&](auto&& visit, Ty type) -> Ty {
+            const auto& rec = unit.record(type);
+            auto key = type->name + "::" + name.text;
+            bool found = rec.lambda && name.text == "operator()";
+            auto check = [&](Access access) {
+                if (!unit.accessible(type, access, nullptr, owner.type))
+                    fail(name, "inaccessible member in using-declaration");
+                found = true;
+            };
+            for (auto fn : rec.methods)
+                if (fn->special == Special::ordinary && fn->name.text == key) check(fn->flags.access);
+            if (auto it = unit.functionTemplates.find(key); it != unit.functionTemplates.end())
+                for (auto& pattern : it->second)
+                    check(pattern.access);
+            if (auto it = rec.usingMethods.find(name.text); it != rec.usingMethods.end())
+                for (auto& group : it->second)
+                    check(group.access);
+            if (found) return type;
+            Ty result = nullptr;
+            for (auto parent : rec.bases) {
+                if (auto src = visit(visit, parent.type)) {
+                    if (result) fail(name, "ambiguous member in using-declaration");
+                    if (parent.access == Access::private_)
+                        fail(name, "inaccessible base in using-declaration");
+                    result = src;
+                }
+            }
+            return result;
+        };
+        auto source = lookup(lookup, base);
+        if (!source) fail(name, "unknown member in using-declaration");
+        auto& entries = owner.usingMethods[name.text];
+        if (std::ranges::any_of(entries, [&](auto entry) { return entry.type == source; }))
+            fail(name, "duplicate member using-declaration");
+        entries.push_back({source, visibility});
+    };
+    do {
+        if (!expand(PackUse::argument, import)) import(*this);
+    } while (eat(","));
     expect(";");
 }
 

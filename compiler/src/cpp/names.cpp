@@ -97,7 +97,7 @@ namespace {
 bool hasMember(const Unit& unit, Ty owner, const std::string& name) {
     const auto& rec = unit.record(owner);
     auto qualified = owner->name + "::" + name;
-    if (unit.functionTemplates.contains(qualified)) return true;
+    if (rec.usingMethods.contains(name) || unit.functionTemplates.contains(qualified)) return true;
     for (auto fn : rec.methods)
         if (fn->special == Special::ordinary && fn->name.text == qualified) return true;
     for (const auto& field : rec.fields)

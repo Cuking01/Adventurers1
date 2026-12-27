@@ -24,7 +24,7 @@ int main() {
 
 模板定义保留词法作用域和令牌，选定类型或数值后重新解析并缓存实例。每个包元素对应一个内部类型别名、常量或形参名，包括引用折叠后的完整类型。展开时优先处理内层展开所属的名字。折叠按指定结合顺序生成普通二元表达式树，沿用已有短路、重载及常量求值逻辑。相关实现位于 compiler/src/cpp/templates.cpp、compiler/src/cpp/deduction.cpp 和 compiler/src/cpp/packs.cpp。
 
-每组模板形参和函数形参只支持一个末尾参数包。同一模式里同时展开的包必须等长。尚未覆盖 using 声明的展开、模板模板形参、完整的重载偏序和 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
+每组模板形参和函数形参只支持一个末尾参数包。同一模式里同时展开的包必须等长。尚未覆盖模板模板形参、完整的重载偏序和 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
 
 每个包最多 256 个元素，单个翻译单元最多生成 100 万个展开令牌、4096 个模板实例，模板实例化深度上限为 64。普通解析、常量求值以及最终 VM 程序仍有各自的限制。回归样例位于 compiler/tests/corpus/packs 和 compiler/tests/corpus/modern/auto_pack.cpp。
 
@@ -78,3 +78,23 @@ int main() {
 基类列表和构造初始化器可展开参数包，包括 `struct Row : Cell<T>...` 和 `Row(T... v) : Cell<T>{v}... {}`。空包可以不贡献基类。构造和析构沿用原有的基类次序，重复直接基类、final 类和虚基类仍会诊断。见 compiler/tests/corpus/packs/base_specializations.cpp 和 compiler/tests/corpus/packs/base_lifetime.cpp。
 
 CTAD 的隐式指引中，如果 T 是当前类的模板参数，构造函数的 T&& 是右值引用。显式编写的指引有它自己的模板参数，仍允许以转发引用推导出左值引用。
+
+## 合并基类重载
+
+```cpp
+template<class... F> struct Score : F... {
+    using F::operator()...;
+};
+template<class... F> Score(F...) -> Score<F...>;
+
+int main() {
+    int bonus = 8;
+    auto score = Score{[](int hp) { return hp + 1; },
+                       [bonus](double mp) { return int(mp * 2) + bonus; }};
+    return 100 * score(4) + score(3.5);
+}
+```
+
+示例返回 515。运行时可以用一条或多条 using 声明合并普通函数、成员模板、运算符和 Lambda 的调用运算符。先比较实参与隐式对象的限定，再按选中的基类偏移调整 this。选择阶段无需生成转发函数，也不会调用未选中的闭包。基类使用 protected 或私有继承时，可以通过公开的 using 声明调整可见性。
+
+派生类同签名的成员隐藏原声明。两个兄弟基类的等价候选仍有歧义。测试还覆盖重载赋值、虚调用、可变与只读闭包，位于 compiler/tests/corpus/using_methods。当前不支持用 using 继承构造函数、导入同名数据成员或处理重复的基类子对象。重复的类型别名遵循当前方言的名字查找规则。

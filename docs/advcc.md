@@ -112,3 +112,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 通过调用关系识别不会读写调用者栈帧的函数，恢复部分跨调用的本地聚合优化。独立 26 项 CTest、549 个三档程序通过。额外核对 8192 个 IR 程序及 512 份连续决策策略。数据见 docs/advcc-sroa.md。
 - 2026-12-28，跨平台脚本增加带冷却状态、编译期排序与函数引用的轮换策略。使用 6c18d2f 构建的 Linux GCC、Linux Clang、MinGW x64（Wine）和 Android arm64 平板，五组策略在各自相同的优化档逐字节一致，三次轮换返回 2181、4122、3183。见 docs/advcc-targets.md。
 - 2026-12-28，脚本库增加 functional 和 memory，支持 ref、cref、invoke、not_fn、常见函数对象和 addressof。make_pair 和 make_tuple 能解包引用，回归覆盖同时存在可写拷贝与只读拷贝的元素。独立 26 项 CTest、572 个三档程序通过。边界见 docs/advcc-functional.md。
+- 2026-12-28，支持类成员 using 声明和参数包展开，可由不同闭包组成重载。新增 14 个正例与 8 个诊断，独立 26 项 CTest、586 个三档程序通过。另有 130 个 GCC 和 Clang UBSan 对照，含 34 个脚本头测试。示例见 docs/advcc-templates.md。

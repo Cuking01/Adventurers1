@@ -136,18 +136,30 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
 struct Candidate {
     Function* fn;
     std::vector<Rank> ranks;
+    // Static functions do not participate in implicit object ranking.
+    std::optional<bool> addsConst{};
 };
 
 // A lower sum is insufficient: a candidate must not lose on any argument.
 // If no argument distinguishes the functions, prefer a non-template.
 bool better(Unit& unit, const Candidate& a, const Candidate& b) {
     bool wins = false;
+    if (a.addsConst && b.addsConst) {
+        if (*a.addsConst && !*b.addsConst) return false;
+        wins = !*a.addsConst && *b.addsConst;
+    }
     for (std::size_t i = 0; i < a.ranks.size(); ++i) {
         int order = compare(unit, a.ranks[i], b.ranks[i]);
         if (order > 0) return false;
         wins |= order < 0;
     }
     if (wins) return true;
+    if (a.addsConst || b.addsConst) {
+        // A non-generic closure also uses lazy code generation, but it is
+        // an ordinary overload. Its lack of captures can elide the VM 'this'.
+        if (bool(a.fn->origin) != bool(b.fn->origin)) return !a.fn->origin;
+        return a.fn->origin && orderPatterns(*a.fn->origin, *b.fn->origin, a.ranks.size(), true) < 0;
+    }
     return preferredTemplate(*a.fn, *b.fn, a.ranks.size());
 }
 
@@ -245,18 +257,34 @@ E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {
     return nullptr;
 }
 
-Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                         std::span<const ArgumentType> args) {
+namespace {
+std::optional<bool> memberConst(Unit& unit, const Function& fn) {
+    if (fn.method()) return fn.parameters[0].type->sub->readOnly;
+    if (auto lambda = unit.record(fn.owner).lambda) return !lambda->mutable_;
+    return {};
+}
+
+Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
+                          std::span<const ArgumentType> args, Ty receiver) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
-        if (fn->parameters.size() < args.size()) continue;
+        const std::size_t skip = receiver && fn->method();
+        if (fn->parameters.size() < args.size() + skip) continue;
         bool complete = true;
-        for (auto i = args.size(); i < fn->parameters.size(); ++i)
+        for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
             if (!defaultArgument(unit, *fn, i)) complete = false;
         if (!complete) continue;
         Candidate candidate{fn, {}};
+        if (receiver) {
+            // using makes the object conversion refer to the derived class
+            // for every overload. Only its cv-qualification can distinguish them.
+            if (auto isConst = memberConst(unit, *fn)) {
+                if (receiver->readOnly && !*isConst) continue;
+                candidate.addsConst = *isConst && !receiver->readOnly;
+            }
+        }
         for (std::size_t i = 0; i < args.size(); ++i) {
-            auto step = rank(unit, args[i], fn->parameters[i].type);
+            auto step = rank(unit, args[i], fn->parameters[i + skip].type);
             if (!step) break;
             candidate.ranks.push_back(*step);
         }
@@ -276,5 +304,68 @@ Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* cons
         if (&candidate != best && !better(unit, *best, candidate))
             fail(name, "ambiguous call to '" + name.text + "'");
     return *best->fn;
+}
+
+bool hides(Unit& unit, const Function& derived, const Function& inherited) {
+    if (bool(derived.origin) != bool(inherited.origin)) return false;
+    auto a = std::span(derived.type->parameters).subspan(derived.method());
+    auto b = std::span(inherited.type->parameters).subspan(inherited.method());
+    return memberConst(unit, derived) == memberConst(unit, inherited) && std::ranges::equal(a, b);
+}
+} // namespace
+
+Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
+                         std::span<const ArgumentType> args) {
+    return resolveOverload(unit, name, candidates, args, nullptr);
+}
+
+MemberChoice chooseImported(Unit& unit, Ty receiver, const Token& name, std::span<const ArgumentType> args,
+                            const std::vector<TemplateArgument>& explicitArgs,
+                            const std::function<void()>& synchronize) {
+    std::vector<std::pair<Ty, bool>> actual;
+    for (auto& a : args)
+        actual.emplace_back(a.type, a.lvalue);
+    std::vector<MemberChoice> group;
+    auto collect = [&](auto&& visit, Ty type, std::optional<Access> visibility) -> void {
+        auto& rec = unit.record(type);
+        auto key = name;
+        key.text = type->name + "::" + name.text;
+        auto start = group.size();
+        auto add = [&](Function* fn) {
+            auto subobject = unit.base(receiver, type);
+            if (!subobject || subobject->offset == none) fail(name, "ambiguous base class");
+            subobject->access = visibility.value_or(fn->flags.access);
+            group.push_back({fn, *subobject});
+        };
+        if (explicitArgs.empty()) {
+            for (auto fn : rec.methods)
+                if (fn->special == Special::ordinary && fn->name.text == key.text) add(fn);
+            if (rec.lambda && !rec.lambda->generic && name.text == "operator()")
+                add(&ordinaryClosureCall(unit, rec, name));
+        }
+        if (unit.functionTemplates.contains(key.text))
+            for (auto fn : Parser::specialize(unit, key, explicitArgs, actual))
+                add(fn);
+        auto inherited = rec.usingMethods.find(name.text);
+        if (inherited == rec.usingMethods.end()) return;
+        auto end = group.size();
+        for (auto from : inherited->second)
+            visit(visit, from.type, visibility.value_or(from.access));
+        // Declarations in this class hide matching base signatures. Keep
+        // equal signatures imported from siblings so that a tie is diagnosed.
+        auto hidden = [&](const MemberChoice& item) {
+            for (auto i = start; i < end; ++i)
+                if (hides(unit, *group[i].fn, *item.fn)) return true;
+            return false;
+        };
+        group.erase(std::remove_if(group.begin() + end, group.end(), hidden), group.end());
+    };
+    collect(collect, receiver, std::nullopt);
+    if (synchronize) synchronize();
+    std::vector<Function*> candidates;
+    for (auto& item : group)
+        candidates.push_back(item.fn);
+    auto& winner = resolveOverload(unit, name, candidates, args, receiver);
+    return *std::ranges::find(group, &winner, &MemberChoice::fn);
 }
 } // namespace advcc::cpp

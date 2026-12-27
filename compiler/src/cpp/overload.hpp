@@ -2,6 +2,7 @@
 
 #include "ast.hpp"
 
+#include <functional>
 #include <span>
 
 namespace advcc::cpp {
@@ -28,6 +29,13 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
 Function* conversionOperator(Unit& unit, Ty from, Ty to, bool allowExplicit, const Token* at = nullptr);
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                          std::span<const ArgumentType> args);
+struct MemberChoice {
+    Function* fn;
+    Base receiver; // subobject offset and access through the using-declaration
+};
+MemberChoice chooseImported(Unit& unit, Ty receiver, const Token& name, std::span<const ArgumentType> args,
+                            const std::vector<TemplateArgument>& explicitArgs,
+                            const std::function<void()>& synchronize = {});
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index);
 
 } // namespace advcc::cpp

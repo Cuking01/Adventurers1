@@ -237,6 +237,9 @@ class Generator {
     Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
                  Value destination = {});
     Callable select(const Token& name, const std::vector<Value>& args, const std::vector<Callable>& group);
+    Callable requireSelected(const Token& name, Callable target, Ty owner, Access access);
+    std::pair<Callable, Base> importedTarget(Ty receiver, const Token& name, std::span<const Value> args,
+                                             const std::vector<TemplateArgument>& explicitArgs = {});
     Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,
                          bool dispatch);
     Value eval(E expr);

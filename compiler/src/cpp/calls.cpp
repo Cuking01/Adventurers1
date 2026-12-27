@@ -112,10 +112,14 @@ Callable Generator::select(const Token& name, const std::vector<Value>& args,
         candidates.push_back(c.syntax);
     auto& winner = chooseOverload(unit, name, candidates, types);
     auto best = std::ranges::find_if(group, [&](auto& c) { return c.syntax == &winner; });
-    if (best->syntax->flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
-    if (best->syntax->owner && !accessible(best->syntax->owner, best->syntax->flags.access))
-        fail(name, "inaccessible function '" + name.text + "'");
-    auto selected = !unevaluated || winner.type->sub->undeduced() ? tx.require(*best) : *best;
+    return requireSelected(name, *best, winner.owner, winner.flags.access);
+}
+
+Callable Generator::requireSelected(const Token& name, Callable target, Ty owner, Access access) {
+    auto& winner = *target.syntax;
+    if (winner.flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
+    if (owner && !accessible(owner, access)) fail(name, "inaccessible function '" + name.text + "'");
+    auto selected = !unevaluated || winner.type->sub->undeduced() ? tx.require(target) : target;
     if (selected.id == none && !winner.flags.pure && !unevaluated)
         fail(name, "no definition for function '" + name.text + "'");
     return selected;
@@ -218,9 +222,44 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
     return candidates;
 }
 
+std::pair<Callable, Base> Generator::importedTarget(Ty receiver, const Token& name,
+                                                    std::span<const Value> args,
+                                                    const std::vector<TemplateArgument>& explicitArgs) {
+    std::vector<ArgumentType> types;
+    for (auto& arg : args)
+        types.push_back({arg.type, arg.lvalue(), arg.nullConstant});
+    auto [fn, subobject] =
+        chooseImported(unit, receiver, name, types, explicitArgs, [&] { tx.synchronize(); });
+    auto& group = tx.functions.at(fn->name.text);
+    auto match = std::ranges::find(group, fn, &Callable::syntax);
+    if (match == group.end()) fail(name, "missing declaration for imported member");
+    auto target = requireSelected(name, *match, receiver, subobject.access);
+    // Access was checked on the using-declaration. The original method
+    // can be protected, or exposed through a privately inherited base.
+    subobject.access = Access::public_;
+    return {target, subobject};
+}
+
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
                            Value destination, CallMode mode,
                            const std::vector<TemplateArgument>& explicitArgs, E delayedReceiver) {
+    if (receiver.type && !unit.record(receiver.type).usingMethods.empty()) {
+        auto member = name;
+        member.text.erase(0, receiver.type->name.size() + 2);
+        if (unit.record(receiver.type).usingMethods.contains(member.text)) {
+            std::vector<Value> shapes;
+            for (auto e : expressions)
+                shapes.push_back(e->form == Form::list ? Value{deduceList(e)} : inspect(e));
+            auto [target, subobject] = importedTarget(receiver.type, member, shapes, explicitArgs);
+            std::vector<Value> args;
+            if (target.syntax->method())
+                args.push_back({t.pointer(t.qualified(subobject.type, receiver.type->readOnly)), none});
+            arguments(args, expressions, target.syntax->type);
+            if (delayedReceiver) receiver = resolve(eval(delayedReceiver), member, true);
+            if (target.syntax->method()) args.front().id = adjust(receiver, subobject, name).id;
+            return invokeSelected(target, name, std::move(args), destination, mode == CallMode::dynamic);
+        }
+    }
     std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
         std::vector<Value> shapes;
@@ -328,6 +367,14 @@ bool Generator::hasMethod(Ty owner, const std::string& name) const {
 Value Generator::method(Value base, Token name, std::vector<Value> args, Value destination) {
     bool dispatch = name.text.find("::") == std::string::npos;
     base = resolve(base, name, true);
+    if (unit.record(base.type).usingMethods.contains(name.text)) {
+        auto [target, subobject] = importedTarget(base.type, name, args);
+        if (target.syntax->method()) {
+            base = adjust(base, subobject, name);
+            args.insert(args.begin(), {t.pointer(base.type), base.id});
+        }
+        return invokeSelected(target, name, std::move(args), destination, dispatch);
+    }
     name.text = base.type->name + "::" + name.text;
     if (unit.functionTemplates.contains(name.text)) {
         auto choices = specialize(name, args);

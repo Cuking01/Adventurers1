@@ -30,6 +30,19 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct B{int f();};struct D{using B::f;};int main(){}", "unambiguous base"},
+    {"struct B{};struct D:B{using B::f;};int main(){}", "unknown member in using"},
+    {"class B{int f();};struct D:B{using B::f;};int main(){}", "inaccessible member in using"},
+    {"struct B{int f(){return 4;}};class D:public B{using B::f;};int main(){D d;return d.f();}",
+     "inaccessible function"},
+    {"struct B{int f();};struct D:B{using B::f;using B::f;};int main(){}", "duplicate member using"},
+    {"struct A{int f(int);};struct B{int f(int);};struct D:A,B{using A::f,B::f;};int main(){D d;return "
+     "d.f(1);}",
+     "ambiguous call"},
+    {"struct A{int f(int)=delete;};struct B:A{using A::f;};int main(){B d;return d.f(1);}",
+     "use of deleted function"},
+    {"struct A{int f(int);};struct B:A{using A::f;};int main(){const B d{};return d.f(1);}",
+     "no matching call"},
     {"template<class T> int ref(const T&&) = delete; template<class T> int ref(const T&){return 1;} int "
      "main(){return ref(3);}",
      "use of deleted function"},

@@ -107,6 +107,7 @@ class Parser {
     void friendDeclaration(Record& owner);
     Ty qualifier(const Token& name) const;
     void member(Record& owner, Access visibility);
+    void memberUsing(Record& owner, Access visibility);
 
     struct Decl {
         Token name;

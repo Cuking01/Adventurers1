@@ -257,6 +257,11 @@ struct Base {
     Access access;
 };
 
+struct MethodImport {
+    Ty type; // class selected by the qualified using-declaration
+    Access access;
+};
+
 struct LexicalType {
     Ty type;     // expression type, possibly const for a copy capture default
     Ty declared; // original declaration, including references
@@ -267,6 +272,7 @@ struct Record {
     Ty type;
     std::vector<Field> fields{};
     std::vector<Function*> methods{};
+    std::map<std::string, std::vector<MethodImport>> usingMethods{};
     std::vector<Base> bases{};
     Index size{};
     bool final_ = false;
