@@ -91,3 +91,9 @@ python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++
 ```
 
 原始 1932 组有 14 组不适合作为共同判据。Clang 18 在一个聚合基类与私有继承组合上崩溃。GCC 13 和 Clang 18 对其余 13 组结论不同。涉及引用绑定时，当前方言在这三组显式转换上与 GCC 13 一致，另十组聚合临时对象与 Clang 18 一致，均未计入交叉验证。
+
+## 赋值和析构
+
+`is_assignable<T, U>`、`is_copy_assignable<T>`、`is_move_assignable<T>` 和 `is_destructible<T>` 都可通过 `_v` 直接取布尔值。赋值运算的左操作数保留类型和值类别，通常查询 `is_assignable_v<Item&, Source>`。默认赋值会检查成员数组、引用和只读字段。隐式析构在所属类的访问上下文中检查子对象，引用本身不销毁所指对象。
+
+compiler/tests/trait_differential.py 还检查 1890 组赋值和析构类型组合，连同构造检查共 3808 组。正例见 compiler/tests/corpus/type_traits/assignable.cpp、compiler/tests/corpus/type_traits/destructible.cpp。复杂的转换链及隐式特殊成员与自定义模板同时竞争时的完整排序尚未覆盖。

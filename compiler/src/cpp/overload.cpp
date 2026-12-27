@@ -382,12 +382,6 @@ struct Initialization {
         return true;
     }
 
-    bool destructible(const Record& r) const {
-        for (auto fn : r.methods)
-            if (fn->special == Special::destructor && !usable(*fn)) return false;
-        return true;
-    }
-
     // Implicit copy and move need usable special members on every base
     // and field. A declared body owns its own initialization decisions.
     bool copy(const Record& r, ArgumentType arg, bool direct = false) const {
@@ -423,7 +417,7 @@ struct Initialization {
             if (type->tag == Tag::RReference) return !arg.lvalue && !readOnly(arg.type);
             if (type->tag != Tag::Record) return true;
             auto& record = unit.record(type);
-            return inner.destructible(record) &&
+            return destructible(unit, record.type, inner.active, inner.context) &&
                    inner.copy(record,
                               {unit.types.qualified(type, readOnly(arg.type) || readOnly(type)), arg.lvalue});
         };
@@ -450,6 +444,28 @@ struct Initialization {
 };
 } // namespace
 
+bool destructible(Unit& unit, Ty type, const Function* active, Ty context) {
+    while (type->tag == Tag::Array) {
+        if (!type->count) return false;
+        type = type->sub;
+    }
+    if (type->tag == Tag::Void || type->tag == Tag::Function) return false;
+    if (type->tag != Tag::Record) return true;
+    auto& rec = unit.record(type);
+    if (!rec.size) return false;
+    for (auto fn : rec.methods) {
+        if (fn->special != Special::destructor) continue;
+        if (fn->flags.deleted || !unit.accessible(rec.type, fn->flags.access, active, context)) return false;
+        if (!fn->flags.defaulted && !rec.implicitDestructor) return true;
+    }
+    // Access for an implicitly generated destructor belongs to its owner.
+    for (auto b : rec.bases)
+        if (!destructible(unit, b.type, nullptr, rec.type)) return false;
+    for (auto& f : rec.fields)
+        if (!destructible(unit, f.var.type, nullptr, rec.type)) return false;
+    return true;
+}
+
 bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, const Function* active,
                    Ty context, bool directCopy) {
     auto step = rank(unit, arg, parameter);
@@ -469,7 +485,7 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
     bool direct = unit.base(arg.type, to).has_value();
     if (direct && !check.path(arg.type, to)) return false;
     if (direct && parameter->reference()) return true;
-    if (rec.abstract() || !check.destructible(rec)) return false;
+    if (rec.abstract() || !destructible(unit, rec.type, active, context)) return false;
     if (!direct) return check.constructor(rec, arg) != nullptr;
     // Guaranteed elision is different from moving out of a T&&.
     if (prvalue && unit.types.plain(arg.type) == rec.type) return true;

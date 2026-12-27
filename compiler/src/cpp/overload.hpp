@@ -32,6 +32,8 @@ bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
 bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
+bool destructible(Unit& unit, Ty type, const Function* active = nullptr, Ty context = nullptr);
+
 // Check the selected lambda call operator, including deduced results.
 bool validClosureConversion(Unit& unit, Ty closure, Ty target, const Function* active, Ty context);
 

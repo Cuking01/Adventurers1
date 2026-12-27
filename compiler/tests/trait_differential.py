@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare direct-initialization queries in C++20 with native compilers."""
+"""Compare C++20 initialization, assignment and destruction with native compilers."""
 from __future__ import annotations
 
 import argparse
@@ -57,6 +57,11 @@ def expressions() -> list[str]:
                  for target in TYPES for source in TYPES if comparable(target, source))
     cases.extend(f"std::is_{op}_constructible_v<{target}>"
                  for op in ("move", "copy", "default") for target in TYPES)
+    cases.extend(f"std::is_assignable_v<{target}, {source}>"
+                 for target in TYPES for source in TYPES)
+    cases.extend(f"std::is_{op}_assignable_v<{target}>"
+                 for op in ("move", "copy") for target in TYPES)
+    cases.extend(f"std::is_destructible_v<{target}>" for target in TYPES)
     return cases
 
 
@@ -110,7 +115,7 @@ def main() -> None:
             src.write_text(DECLARATIONS + "".join(checks) + "int main() { return 0; }\n",
                            encoding="utf-8")
             run([args.advcc, "--check", str(src)])
-    print(f"{len(cases)} construction queries passed")
+    print(f"{len(cases)} trait queries passed")
 
 
 if __name__ == "__main__":
