@@ -16,8 +16,7 @@ class InterfaceType {
 
     void record(Ty type) {
         const auto& r = unit.record(type);
-        if (!r.size || r.lambda || r.enclosing || !r.bases.empty() || !r.virtuals.empty() || r.constructors ||
-            r.destructor)
+        if (!r.size || r.lambda || r.enclosing || !r.virtuals.empty() || r.constructors || r.destructor)
             fail(site, "module interface requires a complete, non-polymorphic data record");
         const auto [it, first] = records.emplace(r.type, records.size());
         key += "#" + std::to_string(it->second);
@@ -33,6 +32,13 @@ class InterfaceType {
             key += ",";
         }
         key += ">:" + std::to_string(r.size);
+        // Non-virtual bases have fixed offsets, including repeated bases
+        // via distinct paths. Member pointer receivers rely on this layout.
+        for (const auto& base : r.bases) {
+            key += "^" + std::to_string(base.offset);
+            key += base.access == Access::public_ ? '+' : base.access == Access::protected_ ? '#' : '-';
+            append(base.type);
+        }
         for (auto& field : r.fields) {
             key += ";" + field.var.name.text + "@" + std::to_string(field.offset);
             if (field.var.flags.mutable_) key += "m";

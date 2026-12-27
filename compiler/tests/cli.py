@@ -267,6 +267,14 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
 
     # Resolve module paths relative to the plan and compile a repeated policy
     # only once. All three optimization levels must yield the same decisions.
+    callbacks = Path(__file__).resolve().parent / "targets/callbacks/callbacks.advlink"
+    for level in range(3):
+        image = root / "callbacks.advm"
+        flags = ["--run", "--arg", 5, "--repeat", 3]
+        expected = "100812\n141016\n181220\n"
+        output(expected, *flags, f"-O{level}", callbacks, "-o", image)
+        output(expected, *flags, image)
+
     team = root / "团队 链接"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/team", team)
     plan = team / "team.advlink"

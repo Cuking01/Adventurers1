@@ -60,6 +60,7 @@ CASES = {
     "check": ("check.cpp", "-222\n-217\n-212\n"),
     **SCRIPT_CASES,
     "team": ("team/team.advlink", "10802\n10904\n21106\n"),
+    "callbacks": ("callbacks/callbacks.advlink", "100812\n141016\n181220\n"),
 }
 Invoke = Callable[..., str]
 
@@ -220,6 +221,8 @@ def main() -> None:
                 fixtures.append(tmp / name)
             shutil.copytree(ROOT / "compiler/examples/team", tmp / "team")
             fixtures.append(tmp / "team")
+            shutil.copytree(ROOT / "compiler/tests/targets/callbacks", tmp / "callbacks")
+            fixtures.append(tmp / "callbacks")
             fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
         if options.peer_dir:

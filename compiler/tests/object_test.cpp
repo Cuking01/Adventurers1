@@ -64,6 +64,7 @@ void interfaces() {
     rejects([] { object("struct A{virtual int f(){return 0;}}; A x;", {"x"}); }, "data record");
     rejects([] { compile({"closed.cpp", "extern int x;int main(){return x;}"}); }, "external storage");
 
+    rejects([] { object("struct A{A(){}}; struct B:A{}; B x;", {"x"}); }, "data record");
     // IR word types alone are insufficient to describe these interfaces.
     auto mismatch = [](std::string producer, std::string consumer) {
         auto a = object(producer, {"f"});
@@ -89,6 +90,11 @@ void interfaces() {
     CHECK(a.symbols.front().type == b.symbols.front().type);
     mismatch("struct Bid{int score,slot;}; int Bid::*f;", "struct Bid{int slot,score;}; extern int Bid::*g;");
     mismatch("struct Bid{int score;}; int Bid::*f;", "struct Bid{int score;}; extern const int Bid::*g;");
+    std::string bases = "struct A{int a;};struct B{int b;};";
+    mismatch(bases + "struct P:A,B{}; P f;", bases + "struct P:B,A{}; extern P g;");
+    mismatch(bases + "struct P:A{}; P f;", bases + "struct P:private A{}; extern P g;");
+    mismatch(bases + "struct P:A,B{}; int(P::*f)()const;",
+             bases + "struct P:B,A{}; extern int(P::*g)()const;");
 }
 
 const std::string contract = "struct Bid { int slot; int score; };\n";
