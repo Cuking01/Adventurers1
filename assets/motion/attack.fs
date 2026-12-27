@@ -1,5 +1,6 @@
 #version 330
 in vec2 fragTexCoord;
+in vec4 fragColor;
 out vec4 finalColor;
 uniform sampler2D texture0;
 uniform sampler2D firstPose;
@@ -40,5 +41,5 @@ void main() {
     float disagreement = smoothstep(.24,.75,length(left-right));
     float weight = mix(smoothstep(.45,.55,phase),phase,confidence*(1.-disagreement));
     vec4 color = mix(left, right, weight);
-    finalColor = vec4(color.rgb/max(color.a,.001),color.a);
+    finalColor = vec4(color.rgb/max(color.a,.001),color.a)*fragColor;
 }

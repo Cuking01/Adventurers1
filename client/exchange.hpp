@@ -30,6 +30,21 @@ constexpr float phase(float time, float start, float end) {
 
 constexpr float ease(float t) { return t*t*(3 - 2*t); }
 
+// Both position and facing switch only during the fully invisible intervals.
+struct ShadowStep {
+    bool behind;
+    float opacity;
+    float lunge;
+};
+
+constexpr ShadowStep shadowStep(float age) {
+    const bool behind = age >= -.235f && age < .245f;
+    const float opacity = behind
+        ? ease(phase(age,-.205f,-.085f)) * (1-ease(phase(age,.115f,.22f)))
+        : 1-ease(phase(age,-contact,-.265f)) + ease(phase(age,.27f,.41f));
+    return {behind,opacity,ease(phase(age,-.115f,0))};
+}
+
 struct CastMotion {
     float tilt; // Degrees toward the casting side
     float lift; // Fraction of sprite height

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <raylib.h>
-#include "exchange.hpp"
+#include "match.hpp"
 #include <array>
 
 class Preview {
@@ -18,6 +18,7 @@ public:
 private:
     Texture2D map_{};
     Texture2D icePop_{};
+    Texture2D copperActions_{};
     struct Pose {
         Texture2D texture;
         float heightRatio; // Cropped pose height relative to the idle sprite
@@ -33,9 +34,14 @@ private:
     int firstPose_, lastPose_, firstFrame_, lastFrame_, fraction_;
     bool interpolationAvailable_ = false;
     bool smooth_ = true;
-    void drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt, bool flip) const;
+    void drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt, bool flip, Color tint = WHITE) const;
     Shader flash_{};
-    Font damageFont_{};
+    Font damageFont_{}, matchFont_{};
+    std::optional<adventure::mixed::Lineup> lineup_;
+    std::optional<demo::Match> match_;
+    bool draggingSpeed_ = false;
+    void updateSpeed();
+    void drawMatch(Camera2D canvas) const;
     demo::Teams teams_{};
     demo::Playback playback_{};
     float idleTime_ = 0;

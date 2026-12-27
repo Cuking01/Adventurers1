@@ -8,6 +8,13 @@ int main() {
     static_assert(castMotion(charge + .3f).tilt < 0 && castMotion(charge + .3f).lift > 0);
     static_assert(castMotion(release).tilt > 0);
     static_assert(castMotion(recovered).tilt == 0 && castMotion(recovered).lift == 0);
+    static_assert(!shadowStep(-contact).behind && shadowStep(-contact).opacity == 1);
+    static_assert(shadowStep(0).behind && shadowStep(0).opacity == 1 && shadowStep(0).lunge == 1);
+    static_assert(!shadowStep(.42f).behind && shadowStep(.42f).opacity == 1);
+    for (float age : {-.235f, .245f}) {
+        if (shadowStep(age-.01f).behind == shadowStep(age+.01f).behind ||
+            shadowStep(age-.01f).opacity != 0 || shadowStep(age+.01f).opacity != 0) return 23;
+    }
     using enum AttackPose;
     constexpr AttackPose sequence[]{idle, ready, windup, sink, crouch, push, slash, push, windup, ready, idle};
     for (int fps : {30, 60, 144}) {

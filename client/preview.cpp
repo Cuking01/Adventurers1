@@ -1,105 +1,18 @@
 #include "preview.hpp"
+#include "field.hpp"
 #include "effects/common.hpp"
 #include "effects/ice_stick.hpp"
 #include "effects/sunshine_ice.hpp"
 #include <raymath.h>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <string>
 
 namespace fx = demo::effects;
+using namespace demo::field;
 
 namespace {
-// Layout depends only on initial team size. A death never changes the coordinates.
-struct Slot {
-    Vector2 feet;
-    float height;
-    std::array<float, 3> resources;
-    int hero;
-    bool alive;
-    Vector2 chest() const { return {feet.x, feet.y - height*.49f}; }
-};
-
-struct Board {
-    std::array<std::array<Slot, 5>, 2> rows{};
-    const demo::Teams& teams;
-
-    Board(const demo::Teams& t, int rotation) : teams(t) {
-        constexpr std::array<float, 3> values[] = {
-            {.85f,.52f,.46f}, {.72f,.65f,.28f}, {.94f,.43f,.89f},
-            {.58f,.48f,.85f}, {.76f,.72f,.35f}
-        };
-        for (bool enemy : {false, true}) {
-            const int count = teams[enemy].size;
-            const float step = count == 5 ? 204 : count == 4 ? 240 : 280;
-            const float base = count == 5 ? 224 : count == 4 ? 240 : 257;
-            for (int i=0; i<count; ++i) {
-                const float offset = i - (count-1)*.5f;
-                const float x = (enemy ? 1260 : 610) + offset*step;
-                const float y = (enemy ? 536 : 790) + offset*step*.47f;
-                int hero = (i + rotation + int(enemy))%3;
-                if (count == 3 && enemy) hero = ((i==0 ? 1 : i==1 ? 0 : 2) + rotation)%3;
-                rows[enemy][i] = {{x,y}, base + offset*6, values[(i+3*enemy)%5],
-                                  hero, teams[enemy].alive(i)};
-            }
-        }
-    }
-
-    // Only the preview may substitute an available actor in a small lineup.
-    int find(bool enemy, int hero, int preferred = -1) const {
-        if (teams[enemy].alive(preferred) && rows[enemy][preferred].hero == hero)
-            return preferred;
-        int fallback = -1;
-        for (int i=0; i<teams[enemy].size; ++i) {
-            const auto& s = rows[enemy][i];
-            if (!s.alive) continue;
-            if (s.hero == hero) return i;
-            if (fallback < 0) fallback = i;
-        }
-        return fallback;
-    }
-
-    Vector2 center(bool enemy) const {
-        const auto& row = rows[enemy];
-        return Vector2Lerp(row[0].feet, row[teams[enemy].size-1].feet, .5f);
-    }
-};
-
-using Mode = demo::Playback::Mode;
-enum Direction { side, northeast, southwest };
-struct Facing {
-    Direction direction;
-    bool flip;
-};
-
-constexpr Facing face(Vector2 from, Vector2 target) {
-    const float dx = target.x - from.x;
-    const float dy = target.y - from.y;
-    // Switch at about 31 degrees in screen space, independent of resolution.
-    const float limit = 0.6f * (dx < 0 ? -dx : dx);
-    if (dy < -limit) return {northeast, dx < 0};
-    if (dy > limit) return {southwest, dx > 0};
-    return {side, dx < 0};
-}
-
-void drawBars(int x, int y, float scale, const Slot& slot, bool enemy) {
-    const Color colors[]{enemy ? Color{241, 93, 78, 255} : Color{105, 219, 99, 255},
-                         {62, 192, 249, 255}, {255, 202, 69, 255}};
-    // Round each logical dimension separately so no shared integer unit jumps.
-    const auto px = [scale](int size) { return std::max(1, int(std::round(size * scale))); };
-    const int width = px(120);
-    const int gap = px(2);
-    const int heights[]{px(11), px(7), px(7)};
-    const int total = heights[0] + heights[1] + heights[2] + 4 * gap;
-    const int left = x - width / 2;
-    DrawRectangle(left - gap, y - gap, width + 2 * gap, total, {26, 30, 46, 255});
-    for (int i = 0; i < 3; ++i) {
-        DrawRectangle(left, y, width, heights[i], {55, 64, 82, 255});
-        DrawRectangle(left, y, int(width * std::clamp(slot.resources[i], 0.f, 1.f)), heights[i], colors[i]);
-        y += heights[i] + gap;
-    }
-}
-
 Texture2D loadArt(const char* path, bool sprite) {
     auto file = std::string(GetApplicationDirectory()) + "assets/" + path;
     Image image = LoadImage(file.c_str());
@@ -116,8 +29,25 @@ Texture2D loadArt(const char* path, bool sprite) {
 } // namespace
 
 bool Preview::load() {
+    const auto dir = std::string(GetApplicationDirectory());
+    std::ifstream config(dir + "skills.txt");
+    if (!config) return false;
+    try {
+        lineup_.emplace(adventure::heroes::Tuning(config));
+    } catch (const std::invalid_argument& error) {
+        TraceLog(LOG_ERROR, "skills.txt: %s", error.what());
+        return false;
+    }
+    match_.emplace(*lineup_);
+    int count = 0;
+    int* chars = LoadCodepoints("0123456789:. /×+-PGRFEnter王者铜冰棍阳光加普通攻击冲锋斩陷阵战气罡风寒箭雨术真是天下之大！刺杀隐匿最终追猎我方敌胜利平局暂停继续倍速重播预览跳过结算潜能破甲坚韧嘲讽暴混编对决第回合", &count);
+    matchFont_ = LoadFontEx((dir+"assets/fonts/BattleSC.otf").c_str(), 72, chars, count);
+    UnloadCodepoints(chars);
+    if (!IsFontValid(matchFont_) || matchFont_.texture.id == GetFontDefault().texture.id) return false;
+    SetTextureFilter(matchFont_.texture, TEXTURE_FILTER_BILINEAR);
     map_ = loadArt("maps/old-bridge.png", false);
     icePop_ = loadArt("effects/giant-ice-pop.png", true);
+    copperActions_ = loadArt("heroes/copper-actions.png", false);
     auto pose = [](const char* file, float anchor, float heightRatio = 1.f) {
         return Pose{loadArt(file, true), heightRatio, anchor};
     };
@@ -175,7 +105,7 @@ bool Preview::load() {
                               lastFrame_ >= 0 && fraction_ >= 0 &&
                               std::ranges::all_of(motion_, IsTextureValid);
     if (!interpolationAvailable_) TraceLog(LOG_WARNING, "Attack interpolation unavailable, using key poses");
-    return IsTextureValid(map_) && IsTextureValid(icePop_) && valid(attack_) && valid(iceCast_) &&
+    return IsTextureValid(map_) && IsTextureValid(copperActions_) && IsTextureValid(icePop_) && valid(attack_) && valid(iceCast_) &&
            std::ranges::all_of(idle_, valid);
 }
 
@@ -187,12 +117,14 @@ Preview::~Preview() {
     for (auto field : motion_) UnloadTexture(field);
     UnloadShader(interpolate_);
     UnloadFont(damageFont_);
+    UnloadFont(matchFont_);
     UnloadShader(flash_);
     UnloadTexture(icePop_);
+    UnloadTexture(copperActions_);
     UnloadTexture(map_);
 }
 
-void Preview::drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt, bool flip) const {
+void Preview::drawTransition(demo::Transition blend, Vector2 feet, float height, float tilt, bool flip, Color tint) const {
     auto index = [](demo::AttackPose frame) {
         return frame == demo::AttackPose::idle ? 0 : 1 + static_cast<int>(frame);
     };
@@ -214,62 +146,55 @@ void Preview::drawTransition(demo::Transition blend, Vector2 feet, float height,
     SetShaderValue(interpolate_, fraction_, &blend.fraction, SHADER_UNIFORM_FLOAT);
     const float unit = height / 320;
     DrawTexturePro(field, {0,0,flip ? -float(field.width) : float(field.width),float(field.height)},
-                   {feet.x,feet.y,512*unit,384*unit}, {(flip ? 304 : 208)*unit,352*unit}, tilt, WHITE);
+                   {feet.x,feet.y,512*unit,384*unit}, {(flip ? 304 : 208)*unit,352*unit}, tilt, tint);
     EndShaderMode();
 }
 
-namespace {
-Camera2D fieldCamera() {
-    const float zoom = std::min(GetScreenWidth() / 1920.f, GetScreenHeight() / 1080.f);
-    return {{(GetScreenWidth() - 1920*zoom)/2, (GetScreenHeight() - 1080*zoom)/2},
-            {}, 0, zoom};
-}
-
-// These offsets are measured from the boots in units of cropped sprite height.
-Vector2 wandTip(const Slot& caster, Facing facing, float tilt, float lift) {
-    constexpr Vector2 tips[]{{.30f,-.81f}, {.38f,-.92f}, {-.29f,-.29f}};
-    auto tip = tips[facing.direction];
-    if (facing.flip) tip.x = -tip.x;
-    tip = Vector2Rotate(tip, tilt * DEG2RAD);
-    tip.y -= lift;
-    return Vector2Add(caster.feet, Vector2Scale(tip, caster.height));
-}
-
-// Prefer a shallow arc. For long cross-field shots, choose the curve with
-// the most clearance through the two ranks. This never changes who is hit.
-fx::ice_stick::IcePath icePath(Vector2 wand, Vector2 target, const Slot& caster, const Slot& victim, const Board& board) {
-    const float span = std::abs(target.x - wand.x);
-    fx::ice_stick::IcePath best{wand, target, std::min(42.f, span*.075f)};
-    if (span < 450) return best;
-    float bestClearance = -1;
-    for (float lift : {best.lift, 0.f, -65.f, 110.f, -125.f}) {
-        fx::ice_stick::IcePath path{wand, target, lift};
-        float clearance = 1;
-        for (const auto& team : board.rows) {
-            for (const auto& other : team) {
-                if (!other.alive) continue;
-                if (&other == &caster || &other == &victim) continue;
-                const auto feet = other.feet;
-                for (int k = 1; k < 20; ++k) {
-                    const auto p = path.at(k/20.f);
-                    const float x = (p.x - feet.x)/110;
-                    const float y = (p.y - feet.y + other.height*.5f)/(other.height*.5f + 35);
-                    clearance = std::min(clearance, x*x + y*y);
-                }
-            }
-        }
-        if (clearance > bestClearance) {
-            best = path;
-            bestClearance = clearance;
-        }
-        if (clearance >= 1) break;
+void Preview::updateSpeed() {
+    auto& speed = match_->speed;
+    const auto mouse = GetScreenToWorld2D(GetMousePosition(), fieldCamera());
+    const bool over = CheckCollisionPointRec(mouse, speedBounds);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) draggingSpeed_ = over;
+    if (draggingSpeed_) {
+        float pos = (mouse.x - speedStart.x) / speedWidth;
+        const float tick = std::round(pos * 4) / 4;
+        if (std::abs(pos - tick) * speedWidth <= 7) pos = tick;
+        speed = demo::SpeedScale::at(pos);
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) draggingSpeed_ = false;
     }
-    return best;
+    if (over && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) speed = 1;
+    if (IsKeyPressed(KEY_F)) speed = speed < 1 ? 1 : speed < 2 ? 2 : speed < 4 ? 4 : 1;
 }
-} // namespace
 
 void Preview::update() {
     const float dt = GetFrameTime();
+    if (IsKeyPressed(KEY_G)) {
+        const float speed = match_ ? match_->speed : 1.f;
+        match_.emplace(*lineup_);
+        match_->speed = speed;
+        draggingSpeed_ = false;
+        playback_ = {};
+        view_ = 0;
+        mirror_ = bars_ = true;
+    }
+    if (match_) {
+        if (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressed(KEY_ZERO)) {
+            draggingSpeed_ = false;
+            match_.reset();
+            return;
+        }
+        if (IsKeyPressed(KEY_P) || IsKeyPressed(KEY_SPACE)) match_->paused = !match_->paused;
+        updateSpeed();
+        if (IsKeyPressed(KEY_T) && interpolationAvailable_) smooth_ = !smooth_;
+        if (IsKeyPressed(KEY_ENTER)) {
+            if (IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT)) match_->finish();
+            else match_->skipAction();
+        }
+        const auto elapsed = std::min(dt, .1f);
+        if (!match_->paused) idleTime_ += elapsed * match_->speed;
+        match_->advance(elapsed);
+        return;
+    }
     if (!playback_.clock.paused)
         idleTime_ = std::fmod(idleTime_ + dt, 2*PI/2.8f);
     if (view_ == 0 && IsKeyPressed(KEY_R)) {
@@ -354,6 +279,7 @@ void Preview::draw() const {
     DrawTexturePro(map_, {0, 0, float(map_.width), float(map_.height)},
                    {dx, dy, 1920 * scale, 1080 * scale}, {}, 0, WHITE);
 
+    if (match_) return drawMatch(canvas);
     if (view_ == 4) return;
 
     Board board(teams_, rotation_);

@@ -13,7 +13,7 @@ if(MSVC)
 endif()
 
 configure_file(core/heroes/skills.txt skills.txt COPYONLY)
-add_library(training STATIC simulator/training.cpp simulator/legacy.cpp simulator/sunshine.cpp)
+add_library(training STATIC simulator/training.cpp simulator/legacy.cpp simulator/sunshine.cpp simulator/mixed.cpp)
 target_link_libraries(training PUBLIC adventure_core)
 target_include_directories(training PUBLIC simulator)
 add_executable(simulator simulator/main.cpp)
@@ -35,6 +35,10 @@ if(BUILD_TESTING)
     add_executable(skill_points_test tests/skill_points_test.cpp)
     target_link_libraries(skill_points_test PRIVATE adventure_core)
     add_test(NAME skill_points COMMAND skill_points_test)
+    add_executable(match_test tests/match_test.cpp client/match.cpp)
+    target_include_directories(match_test PRIVATE client)
+    target_link_libraries(match_test PRIVATE training)
+    add_test(NAME match COMMAND match_test)
     add_executable(exchange_test tests/exchange_test.cpp)
     target_include_directories(exchange_test PRIVATE client)
     target_link_libraries(exchange_test PRIVATE adventure_core)
@@ -54,7 +58,10 @@ if(ADVENTURERS_CLIENT)
     add_executable(adventurers
         client/main.cpp
         client/preview.cpp
+        client/match.cpp
+        client/match_view.cpp
         client/effects/common.cpp
+        client/effects/copper.cpp
         client/effects/ice_stick.cpp
         client/effects/sunshine_ice.cpp
     )
@@ -64,5 +71,5 @@ if(ADVENTURERS_CLIENT)
         VERBATIM
     )
     add_dependencies(adventurers preview_assets)
-    target_link_libraries(adventurers PRIVATE adventure_core raylib)
+    target_link_libraries(adventurers PRIVATE training raylib)
 endif()
