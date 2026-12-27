@@ -89,6 +89,10 @@ void Generator::destroy(Value object, const Token& at) {
     if (!nontrivial(unit, object.type)) return;
     if (object.type->tag == Tag::Array) {
         auto stride = unit.cells(object.type->sub, at.location);
+        if (largeArray(object.type->count, stride)) {
+            return arrayLoop(constant(object.type->count, t.natural), true,
+                             [&](Id i) { destroy({object.type->sub, element(object.id, i, stride)}, at); });
+        }
         for (auto i = object.type->count; i; --i)
             destroy({object.type->sub, offset(object.id, (i - 1) * stride)}, at);
         return;

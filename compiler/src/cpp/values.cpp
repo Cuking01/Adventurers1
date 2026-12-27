@@ -213,22 +213,7 @@ Ty arrayBound(Types& t, const Variable& var) {
 
 void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at);
-    if (type->tag == Tag::Array) {
-        if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
-            auto text = decodeLiteral(init->token);
-            if (text.size() >= type->count) fail(at, "string does not fit including its terminator");
-            for (Index i = 0; i < type->count; ++i)
-                store(offset(dest, i), constant(i < text.size() ? text[i] : 0, t.character));
-            return;
-        }
-        if (init && (init->form != Form::list || init->args.size() > type->count))
-            fail(at, "invalid array initializer");
-        Index stride = unit.cells(type->sub, at.location);
-        for (Index i = 0; i < type->count; ++i)
-            initialize(offset(dest, i * stride), type->sub,
-                       init && i < init->args.size() ? init->args[i] : nullptr, at);
-        return;
-    }
+    if (type->tag == Tag::Array) return initializeArray(dest, type, init, at);
     while (init && init->form == Form::list) {
         if (init->args.size() > 1) fail(at, "too many scalar initializers");
         init = init->args.empty() ? nullptr : init->args[0];
@@ -259,6 +244,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     globals.resize(globals.size() + n);
     auto target = address(start, true);
     if (!type->reference()) define(var.name, {type, target, true});
+    if (staticArray(start, type, var.init, var.name)) return;
     if (!var.init && !type->object()) {
         if (type->reference() || type->readOnly) fail(var.name, "object requires an initializer");
         return;

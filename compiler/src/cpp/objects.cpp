@@ -54,6 +54,12 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         fail(at, "cannot copy '" + describe(from.type) + "' into '" + describe(type) + "'");
     if (type->tag == Tag::Array) {
         auto stride = unit.cells(type->sub, at.location);
+        if (largeArray(type->count, stride)) {
+            return arrayLoop(constant(type->count, t.natural), false, [&](Id i) {
+                copy(element(dest, i, stride), type->sub,
+                     {from.type->sub, element(from.id, i, stride), true, !from.lvalue()}, at, assignment);
+            });
+        }
         for (Index i = 0; i < type->count; ++i) {
             copy(offset(dest, i * stride), type->sub,
                  {from.type->sub, offset(from.id, i * stride), true, !from.lvalue()}, at, assignment);
@@ -272,6 +278,11 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
     auto compare = [&](auto& visit, Ty type, Id a, Id b) -> void {
         if (type->tag == Tag::Array) {
             auto stride = unit.cells(type->sub, at.location);
+            if (largeArray(type->count, stride)) {
+                return arrayLoop(constant(type->count, t.natural), false, [&](Id i) {
+                    visit(visit, type->sub, element(a, i, stride), element(b, i, stride));
+                });
+            }
             for (Index i = 0; i < type->count; ++i)
                 visit(visit, type->sub, offset(a, i * stride), offset(b, i * stride));
             return;

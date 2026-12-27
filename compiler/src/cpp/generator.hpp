@@ -140,6 +140,11 @@ class Generator {
     void define(const Token& name, Value value);
     void assign(Value lhs, Value rhs, const Token& token);
     void initialize(Id dest, Ty type, E init, const Token& at);
+    bool staticArray(Index index, Ty type, E init, const Token& at);
+    Id element(Id base, Id index, Index stride);
+    void arrayLoop(Id count, bool reverse, const std::function<void(Id)>& emit);
+    static bool largeArray(Index count, Index stride);
+    void initializeArray(Id dest, Ty type, E init, const Token& at);
     void local(const Variable& var);
     void staticLocal(const Variable& var, Ty type);
     Ty storageType(const Variable& var, Ty pattern);

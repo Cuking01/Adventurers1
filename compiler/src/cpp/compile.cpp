@@ -23,7 +23,9 @@ void Generator::initializeGlobal(const Variable& global) {
         if (cells.size() != unit.cells(global.type, global.name.location))
             fail(global.name, "inconsistent constant object size");
         std::copy(cells.begin(), cells.end(), module().globals.begin() + (index - 1));
-    } else if (auto value = staticValue(unit, global))
+    } else if (staticArray(index, global.type, global.init, global.name))
+        return;
+    else if (auto value = staticValue(unit, global))
         module().globals[index - 1] = value->bits;
     else if (global.type->reference())
         store(address(index, true), staticReference(global.init, global.type, global.name));

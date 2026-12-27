@@ -41,6 +41,7 @@ target_include_directories(advcc_source PUBLIC include)
 advcc_target(advcc_source)
 
 add_library(advcc_cpp STATIC
+    src/cpp/arrays.cpp
     src/cpp/calls.cpp
     src/cpp/classes.cpp
     src/cpp/compile.cpp
@@ -128,7 +129,7 @@ if(BUILD_TESTING)
                     --suite advanced --suite lambda --suite numeric_library --suite modern --suite initializer_list
                     --suite decltype --suite move --suite forwarding
                     --suite elision --suite special_members --suite sequencing --suite algorithms --suite globals
-                    --suite constexpr_tables)
+                    --suite constexpr_tables --suite arrays)
             endif()
         endif()
     endif()
