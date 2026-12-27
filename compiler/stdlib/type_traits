@@ -80,4 +80,17 @@ template<class T> inline constexpr bool is_void_v = is_void<T>::value;
 template<class T> inline constexpr bool is_integral_v = is_integral<T>::value;
 template<class T> inline constexpr bool is_floating_point_v = is_floating_point<T>::value;
 template<class T> inline constexpr bool is_arithmetic_v = is_arithmetic<T>::value;
+
+// Once top-level cv and references are removed, only function types
+// remain unchanged when const is added. Pass those by pointer.
+template<class T> struct __adv_decay {
+    using Base = remove_cv_t<T>;
+    using type = conditional_t<is_same_v<Base, const Base>, Base*, Base>;
+};
+template<class T, size_t N> struct __adv_decay<T[N]> { using type = T*; };
+template<class T> struct decay {
+    using Base = remove_reference_t<T>;
+    using type = typename __adv_decay<Base>::type;
+};
+template<class T> using decay_t = typename decay<T>::type;
 }

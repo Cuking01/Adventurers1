@@ -30,6 +30,12 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{int a;}; struct B:A{int b;}; int main(){B obj{};auto& [x,y]=obj;}",
+     "members must come from one subobject"},
+    {"struct A{int a;}; struct B{int b;}; struct C:A,B{}; int main(){C obj{};auto& [x,y]=obj;}",
+     "members must come from one subobject"},
+    {"struct A{int a;}; struct B:private A{}; int main(){B obj{};auto& [x]=obj;}", "inaccessible base"},
+    {"struct A{int a;}; int main(){A a{};auto& [x]=static_cast<A&&>(a);}", "reference to temporary"},
     {"template<class T> int f(T){return 1;} template<class T> int f(const T&){return 2;} int main(){int "
      "i=2;return f(i);}",
      "ambiguous call"},

@@ -94,4 +94,14 @@ struct __adv_array_length {
 };
 template<class T, class... U>
 array(T, U...) -> array<T, __adv_array_length<T, U...>::value>;
+
+template<class T, size_t N>
+struct tuple_size<array<T, N>> : integral_constant<size_t, N> {};
+template<size_t I, class T, size_t N>
+struct tuple_element<I, array<T, N>> {
+    static_assert(I < N, "array index out of range");
+    using type = T;
+    template<class A>
+    static constexpr auto& read(A& value) { return value[I]; }
+};
 }

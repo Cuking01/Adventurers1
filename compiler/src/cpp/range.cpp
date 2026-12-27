@@ -8,7 +8,7 @@ void Generator::decompose(const Variable& var) {
     if (!source.type->object()) fail(var.name, "expected an array or record for structured binding");
     bool ref = var.type->reference();
     bool immutable = ref ? var.type->sub->readOnly : var.type->readOnly;
-    if (ref && var.type->tag == Tag::Reference && !source.place && !immutable)
+    if (ref && var.type->tag == Tag::Reference && !source.lvalue() && !immutable)
         fail(var.name, "cannot bind non-const reference to temporary");
     auto type = t.qualified(source.type, immutable || (ref && source.type->readOnly));
     Value object{type, source.id, true};
@@ -35,12 +35,54 @@ void Generator::decompose(const Variable& var) {
             define(var.bindings[i], {type->sub, offset(object.id, i * stride), true});
         return;
     }
-    auto& rec = unit.record(type);
-    if (!rec.bases.empty()) fail(var.name, "structured binding of base subobjects is not supported");
-    if (rec.fields.size() != var.bindings.size()) fail(var.name, "member binding count mismatch");
+    auto bindMember = [&](const Token& name, Value member) {
+        // A binding is a named lvalue. Its unparenthesized decltype keeps
+        // the element type, including an actual reference element.
+        member.expiring = false;
+        if (!member.declared || !member.declared->reference()) member.declared = member.type;
+        define(name, member);
+    };
+    if (unit.record(type).primary == "std::tuple") {
+        // The script header stores a head and a tail. Walk that chain
+        // once, also at O0, rather than compiling N recursive get<I> calls.
+        if (unit.record(type).arguments.size() != var.bindings.size())
+            fail(var.name, "tuple binding count mismatch");
+        for (auto& name : var.bindings) {
+            auto member = name;
+            member.text = "head";
+            auto head = field(object, member);
+            member.text = "tail";
+            auto tail = field(object, member);
+            if (!head || !tail || tail->type->tag != Tag::Record ||
+                unit.record(tail->type).primary != "std::tuple")
+                fail(name, "invalid std::tuple storage");
+            bindMember(name, *head);
+            object = *tail;
+        }
+        return;
+    }
+
+    // Empty bases do not contribute bindings. All data members must be
+    // declared in the same subobject, reachable by one accessible path.
+    Ty owner = nullptr;
+    std::vector<Ty> pending{type};
+    while (!pending.empty()) {
+        auto current = pending.back();
+        pending.pop_back();
+        const auto& rec = unit.record(current);
+        if (!rec.fields.empty()) {
+            if (owner) fail(var.name, "structured binding members must come from one subobject");
+            owner = current;
+        }
+        for (auto base : rec.bases)
+            pending.push_back(base.type);
+    }
+    if (!owner || unit.record(owner).fields.size() != var.bindings.size())
+        fail(var.name, "member binding count mismatch");
+    if (owner != type) object = adjust(object, *unit.base(type, owner), var.name);
     for (std::size_t i = 0; i < var.bindings.size(); ++i) {
-        const auto& member = rec.fields[i].var.name;
-        define(var.bindings[i], *field(object, member));
+        const auto& member = unit.record(owner).fields[i].var.name;
+        bindMember(var.bindings[i], *field(object, member));
     }
 }
 

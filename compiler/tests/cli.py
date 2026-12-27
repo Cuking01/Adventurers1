@@ -109,6 +109,14 @@ int decide(int n) {
     return x.value();
 }
 """)
+    bounds = Path(__file__).resolve().parent / "corpus" / "tuple" / "bounds.cpp"
+    for cases, message in (
+        ((1, 2, 3, 4, 8), "index out of range"),
+        ((5, 6), "requires exactly one"),
+        ((7,), "modifiable lvalue"),
+    ):
+        for case in cases:
+            run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     file = root / "test.advm"

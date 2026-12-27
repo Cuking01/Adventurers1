@@ -29,6 +29,8 @@ void swap(T& a, T& b) {
 
 template<class T, class U>
 struct pair {
+    using first_type = T;
+    using second_type = U;
     T first;
     U second;
 };
@@ -83,4 +85,65 @@ using index_sequence_for = make_index_sequence<sizeof...(T)>;
 namespace std {
 template<class T, class U>
 pair(T, U) -> pair<T, U>;
+
+// Shared access for pair, array and tuple. Each tuple_element supplies an
+// lvalue reader. get reapplies the caller's value category exactly once.
+template<class T> struct tuple_size {};
+template<class T> struct tuple_size<const T> : tuple_size<T> {};
+template<class T> inline constexpr size_t tuple_size_v = tuple_size<T>::value;
+
+template<size_t I, class T> struct tuple_element {};
+template<size_t I, class T> using tuple_element_t = typename tuple_element<I, T>::type;
+template<size_t I, class T>
+struct tuple_element<I, const T> { using type = const tuple_element_t<I, T>; };
+
+template<size_t I, class Tuple>
+constexpr decltype(auto) get(Tuple&& value) {
+    using Base = remove_cvref_t<Tuple>;
+    using Access = tuple_element<I, Base>;
+    if constexpr (I >= tuple_size_v<Base>) {
+        static_assert(I < tuple_size_v<Base>, "tuple index out of range");
+    } else if constexpr (is_lvalue_reference_v<Tuple>) {
+        return Access::read(value);
+    } else {
+        using Element = tuple_element_t<I, remove_reference_t<Tuple>>;
+        return std::forward<Element>(Access::read(value));
+    }
+}
+
+template<class Wanted, class... Types>
+struct __adv_unique_index {
+    static_assert((0 + ... + is_same_v<Wanted, Types>) == 1,
+                  "get<T> requires exactly one element of type T");
+    static constexpr size_t find() {
+        bool matches[] = {is_same_v<Wanted, Types>..., false};
+        for (size_t i = 0; i < sizeof...(Types); ++i)
+            if (matches[i]) return i;
+        return 0;
+    }
+};
+
+template<class Wanted, class Tuple>
+struct __adv_index { using type = __adv_unique_index<Wanted>; };
+template<class Wanted, class A, class B>
+struct __adv_index<Wanted, pair<A, B>> { using type = __adv_unique_index<Wanted, A, B>; };
+
+template<class Wanted, class Tuple>
+constexpr decltype(auto) get(Tuple&& value) {
+    using Index = typename __adv_index<Wanted, remove_cvref_t<Tuple>>::type;
+    return std::get<Index::find()>(std::forward<Tuple>(value));
+}
+
+template<class A, class B>
+struct tuple_size<pair<A, B>> : integral_constant<size_t, 2> {};
+template<size_t I, class A, class B>
+struct tuple_element<I, pair<A, B>> {
+    static_assert(I < 2, "pair index out of range");
+    using type = conditional_t<(I == 0), A, B>;
+    template<class P>
+    static constexpr auto& read(P& value) {
+        if constexpr (I == 0) return value.first;
+        else return value.second;
+    }
+};
 }
