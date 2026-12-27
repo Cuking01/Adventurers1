@@ -257,23 +257,6 @@ Integer number(const Token& token) {
     return {result, uns || result > std::uint64_t(std::numeric_limits<std::int64_t>::max())};
 }
 
-Integer character(const Token& token) {
-    const std::string_view text(token.text);
-    if (text.size() == 3 && text.front() == '\'') return {static_cast<unsigned char>(text[1])};
-    if (text.starts_with("'\\")) {
-        if (text.size() == 4) {
-            auto i = std::string_view("'\"?\\abfnrtv").find(text[2]);
-            if (i != std::string_view::npos)
-                return {static_cast<unsigned char>("'\"?\\\a\b\f\n\r\t\v"[i])};
-        }
-        const bool hex = text[2] == 'x';
-        std::uint64_t v = 0;
-        auto [end, ec] = std::from_chars(text.data() + (hex ? 3 : 2), text.data() + text.size() - 1, v, hex ? 16 : 8);
-        if (ec == std::errc{} && end == text.data() + text.size() - 1) return {v};
-    }
-    throw Error(token.location, "unsupported character literal in #if");
-}
-
 int precedence(std::string_view op) {
     if (op == "?") return 1;
     if (op == "||") return 2;
@@ -360,7 +343,7 @@ class Condition {
             if (token.text == "~") left.bits = ~left.bits;
             if (token.text == "-") left.bits = 0 - left.bits;
         } else if (token.kind == TokenKind::number) left = number(token);
-        else if (token.kind == TokenKind::character) left = character(token);
+        else if (token.kind == TokenKind::character) left = {decodeLiteral(token).front()};
         else if (token.kind == TokenKind::identifier) left = {token.text == "true"};
         else throw Error(token.location, "expected expression in #if");
 

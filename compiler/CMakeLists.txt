@@ -34,7 +34,7 @@ target_include_directories(advcc_ir PUBLIC include)
 target_link_libraries(advcc_ir PUBLIC strategy_vm)
 advcc_target(advcc_ir)
 
-add_library(advcc_source STATIC src/source.cpp)
+add_library(advcc_source STATIC src/source.cpp src/literals.cpp)
 target_include_directories(advcc_source PUBLIC include)
 advcc_target(advcc_source)
 

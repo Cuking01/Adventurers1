@@ -98,6 +98,16 @@ int main() {
         stateful(level);
         reentrantStatic(level);
     }
+    check(R"cpp(
+        #define TOWN "镇"
+        const char name[] = "冰" TOWN "\0" u8"\U0001F9CA";
+        int main() {
+            const char* p = R"raw(寒\n)raw" "a";
+            return sizeof(name) == 5 && name[0] == '冰' && name[1] == '\u9547'
+                && name[2] == 0 && name[3] == 0x1f9ca && name[4] == 0
+                && p[0] == '寒' && p[1] == '\\' && p[2] == 'n' && p[3] == 'a';
+        }
+    )cpp", 1);
     check("int main(){int i=0; return i++ * 10 + ++i;}", 2);
     check("int main(){int x=1; if (0 && 3 / 0) return 1; return x ? 42 : 1/0;}", 42);
     check("int main(){double x=-0.0; return !x + (0.0/0.0 != x) * 2 + (1.0/x < 0);}", 4);

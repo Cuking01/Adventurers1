@@ -93,7 +93,9 @@ void Translation::build() {
 namespace advcc {
 Compilation compile(Source source, const CompileOptions& options) {
     cpp::Unit unit;
-    cpp::parse(unit, preprocess(std::move(source), options.include, options.limits));
+    auto tokens = preprocess(std::move(source), options.include, options.limits);
+    concatenateStrings(tokens);
+    cpp::parse(unit, std::move(tokens));
     cpp::Translation translation(unit, options);
     translation.build();
     return std::move(translation.result);

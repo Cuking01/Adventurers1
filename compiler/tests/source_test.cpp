@@ -62,6 +62,95 @@ void lex() {
     fails("R\"(a)", "unterminated");
 }
 
+using Cells = std::vector<std::uint64_t>;
+
+Cells literal(std::string text) {
+    auto tokens = preprocess({"literal", std::move(text)});
+    CHECK(tokens.size() == 2);
+    return decodeLiteral(tokens[0]);
+}
+
+void rejectLiteral(std::string text, std::string_view reason) {
+    try {
+        (void)literal(std::move(text));
+    } catch (const Error& e) {
+        CHECK(e.location.file == "literal" && e.location.line == 1 && e.location.column == 1);
+        CHECK(std::string_view(e.what()).contains(reason));
+        return;
+    }
+    throw std::runtime_error("expected a literal diagnostic");
+}
+
+void literals() {
+    CHECK(literal("\"\"").empty());
+    CHECK(literal("\"Aé冰😀\"") == Cells({65, 0xe9, 0x51b0, 0x1f600}));
+    CHECK(literal("u8'冰'") == Cells({0x51b0}));
+    CHECK(literal(R"cpp(u8"\u51B0\U0001F600")cpp") == Cells({0x51b0, 0x1f600}));
+    CHECK(literal(R"cpp("\'\"\\\?\a\b\f\n\r\t\v")cpp") == Cells({39, 34, 92, 63, 7, 8, 12, 10, 13, 9, 11}));
+    CHECK(literal(R"cpp("\0007\101\777\x10ffff")cpp") == Cells({0, '7', 'A', 511, 0x10ffff}));
+    CHECK(literal(R"cpp(u8R"tag(冰\n"\\)tag")cpp") == Cells({0x51b0, '\\', 'n', '"', '\\', '\\'}));
+    CHECK(literal("\"a\\\r\nb\"") == Cells({'a', 'b'}));
+    CHECK(literal("R\"(a\\\r\nb)\"") == Cells({'a', '\\', '\n', 'b'}));
+    CHECK(run("#if '冰' == 0x51b0 && '\\U0001F600' == u8'😀'\nok\n#endif") == "ok");
+    fails("#if 'ab'\n#endif", "exactly one");
+    rejectLiteral("''", "exactly one");
+    rejectLiteral("'ab'", "exactly one");
+    rejectLiteral("'e\xcc\x81'", "exactly one"); // base letter and combining mark
+    rejectLiteral("U'x'", "wide");
+    rejectLiteral("u\"x\"", "wide");
+    rejectLiteral("LR\"(x)\"", "wide");
+    rejectLiteral("\"\\q\"", "unsupported");
+    rejectLiteral("\"\\x\"", "digit count");
+    rejectLiteral("\"\\u123\"", "digit count");
+    rejectLiteral("'\\uD800'", "scalar");
+    rejectLiteral("\"\\U00110000\"", "range");
+    rejectLiteral("\"\\xFFFFFFFFFFFFFFFFFFFFFFFF\"", "range");
+    rejectLiteral("\"\x80\"", "leading");
+    rejectLiteral("\"\xe0\x80\x80\"", "overlong");
+    rejectLiteral("\"\xed\xa0\x80\"", "scalar");
+    rejectLiteral("\"\xf4\x90\x80\x80\"", "scalar");
+    rejectLiteral("\"\xf0\x9f\"", "truncated");
+    rejectLiteral("\"\xc2!\"", "continuation");
+}
+
+void adjacentStrings() {
+    Include resolve = [](auto name, auto from, bool angled) -> std::optional<Source> {
+        CHECK(name == "dir\\part" && from == "root" && !angled);
+        return Source{"part", R"cpp("f" u8"冰" R"(\n)")cpp"};
+    };
+    auto tokens = preprocess({"root", R"cpp(#define HEAD "\x41"
+#define U8(s) u8 ## s
+#define SPELL(s) #s
+HEAD
+#include "dir\part"
+"\0" /* split escape */ "7";
+U8("😀") SPELL("中") "";
+'x' "y" 'z'
+)cpp"}, resolve);
+    CHECK(tokens.front().text == "\"\\x41\"" && tokens[1].location.file == "part");
+    concatenateStrings(tokens);
+    CHECK(tokens.size() == 8);
+    CHECK(tokens[0].location.file == "root" && tokens[0].location.line == 4);
+    CHECK(decodeLiteral(tokens[0]) == Cells({'A', 'f', 0x51b0, '\\', 'n', 0, '7'}));
+    CHECK(decodeLiteral(tokens[2]) == Cells({0x1f600, '"', 0x4e2d, '"'}));
+    CHECK(tokens[4].text == "'x'" && tokens[5].text == "\"y\"" && tokens[6].text == "'z'");
+    CHECK(tokens.back().kind == TokenKind::end);
+    concatenateStrings(tokens);
+    CHECK(tokens.size() == 8 && literal(tokens[0].text) == decodeLiteral(tokens[0]));
+    for (const auto& code : {"\"ok\"\n#line 80 \"generated\"\n\"\\uD800\"",
+                             "#line 80 \"generated\"\nstatic_assert(true, U\"wide\");",
+                             "#line 80 \"generated\"\n'\\q'"}) {
+        auto bad = preprocess({"root", code});
+        try {
+            concatenateStrings(bad);
+        } catch (const Error& e) {
+            CHECK(e.location.file == "generated" && e.location.line == 80);
+            continue;
+        }
+        throw std::runtime_error("expected a literal error after preprocessing");
+    }
+}
+
 void macros() {
     CHECK(run(R"cpp(
 #define M 3
@@ -290,6 +379,8 @@ __FILE__ __LINE__
 
 int main() {
     lex();
+    literals();
+    adjacentStrings();
     macros();
     conditions();
     headers();

@@ -194,7 +194,7 @@ Ty arrayBound(Types& t, const Variable& var) {
     if (!var.init) fail(var.name, "missing array bound");
     auto n = var.init->args.size();
     if (var.init->token.kind == TokenKind::string)
-        n = characters(var.init->token).size() + 1;
+        n = decodeLiteral(var.init->token).size() + 1;
     else if (var.init->form != Form::list)
         fail(var.name, "expected an array initializer");
     if (!n || n >= none) fail(var.name, "invalid array bound");
@@ -206,7 +206,7 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at);
     if (type->tag == Tag::Array) {
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
-            auto text = characters(init->token);
+            auto text = decodeLiteral(init->token);
             if (text.size() >= type->count) fail(at, "string does not fit including its terminator");
             for (Index i = 0; i < type->count; ++i)
                 store(offset(dest, i), constant(i < text.size() ? text[i] : 0, t.character));

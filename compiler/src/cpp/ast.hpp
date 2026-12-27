@@ -334,7 +334,6 @@ struct Unit {
 }
 
 Literal literal(Types& types, const Token& token);
-std::vector<Word> characters(const Token& token);
 Literal evaluateConstant(Unit& unit, E expr);
 void parse(Unit& unit, std::vector<Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);

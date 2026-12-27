@@ -193,7 +193,7 @@ Value Generator::evaluate(E e) {
         return lookup(at);
     case Form::literal: {
         if (at.kind == TokenKind::string) {
-            auto chars = characters(at);
+            auto chars = decodeLiteral(at);
             if (unevaluated)
                 return {t.array(t.qualified(t.character), Index(chars.size() + 1)),
                         constant(0, t.pointer(t.character)), true};

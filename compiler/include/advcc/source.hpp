@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -50,5 +51,14 @@ struct SourceLimits {
 };
 
 std::vector<Token> preprocess(Source source, Include include = {}, SourceLimits limits = {});
+
+// One cell per Unicode scalar value. Characters produce exactly one cell.
+// Strings omit their implicit trailing zero so callers can size the object.
+std::vector<std::uint64_t> decodeLiteral(const Token& token);
+
+// Invoke after preprocessing, before parsing. Validate surviving literals and
+// merge adjacent strings. Each fragment is decoded independently so an escape
+// cannot absorb digits from the next fragment.
+void concatenateStrings(std::vector<Token>& tokens);
 
 } // namespace advcc

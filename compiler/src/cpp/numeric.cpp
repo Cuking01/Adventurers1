@@ -21,55 +21,11 @@ int digit(char c) {
 }
 } // namespace
 
-std::vector<Word> characters(const Token& token) {
-    std::string_view text(token.text);
-    if (text.starts_with("u8")) text.remove_prefix(2);
-    const bool raw = text.starts_with("R");
-    if (raw) {
-        const auto start = text.find('(');
-        text = text.substr(start + 1, text.size() - 2 * start - 1);
-    } else {
-        if (text.front() != '"' && text.front() != '\'') fail(token, "wide characters are not supported");
-        text.remove_prefix(1);
-        text.remove_suffix(1);
-    }
-    std::vector<Word> result;
-    for (std::size_t i = 0; i < text.size(); ++i) {
-        auto ch = text[i];
-        if (ch != '\\' || raw) {
-            result.push_back(static_cast<unsigned char>(ch));
-            continue;
-        }
-        if (++i == text.size()) fail(token, "incomplete escape sequence");
-        ch = text[i];
-        constexpr std::string_view escapes = "'\"?\\abfnrtv";
-        auto e = escapes.find(ch);
-        if (e != escapes.npos) {
-            result.push_back(static_cast<unsigned char>("'\"?\\\a\b\f\n\r\t\v"[e]));
-            continue;
-        }
-        const int base = ch == 'x' ? 16 : 8;
-        if (base == 16) ++i;
-        if (i == text.size() || digit(text[i]) >= base) fail(token, "unsupported escape sequence");
-        auto first = i;
-        Word n = 0;
-        while (i < text.size() && digit(text[i]) < base && (base == 16 || i - first < 3)) {
-            if (n > UINT64_MAX / Word(base)) fail(token, "escape exceeds one cell");
-            n = n * base + digit(text[i++]);
-        }
-        --i;
-        result.push_back(n);
-    }
-    return result;
-}
-
 Literal literal(Types& types, const Token& token) {
     if (token.text == "true" || token.text == "false") return {types.boolean, token.text == "true"};
     if (token.text == "nullptr") return {types.null, 0};
     if (token.kind == TokenKind::character) {
-        auto cells = characters(token);
-        if (cells.size() != 1) fail(token, "expected exactly one character");
-        return {types.character, cells[0]};
+        return {types.character, decodeLiteral(token).front()};
     }
     if (token.kind != TokenKind::number) fail(token, "expected a scalar literal");
     std::string s = token.text;
