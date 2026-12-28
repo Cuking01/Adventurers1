@@ -48,7 +48,7 @@ Op numericCast(Ty from, Ty to);
 // The destination is known only after overload resolution or aggregate layout.
 // Supply an already evaluated value when inside constant evaluation.
 void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word> known = {},
-                         Ty context = nullptr, const Function* active = nullptr);
+                         Ty context = nullptr, const Function* active = nullptr, bool substituting = false);
 std::optional<Literal> intrinsicConstant(Types& types, std::string_view name);
 Literal castConstant(Types& types, const Token& token, Literal input, Ty to);
 } // namespace advcc::cpp

@@ -48,7 +48,8 @@ struct Construction {
                              nullptr, context, true);
     }
 
-    bool check(Ty target, const std::vector<ArgumentType>& args, Ty context = nullptr, bool base = false) {
+    bool check(Ty target, const std::vector<ArgumentType>& args, Ty context = nullptr, bool base = false,
+               const Function** selected = nullptr) {
         if (target->tag == Tag::Void || target->tag == Tag::Function) return false;
         if (target->tag == Tag::Array) {
             if (!target->count || args.size() > target->count) return false;
@@ -92,6 +93,7 @@ struct Construction {
             try {
                 const auto* chosen = &chooseOverload(unit, at, candidates, args, {rec.type, true}, true);
                 if (!accessible(*chosen, context)) return false;
+                if (selected) *selected = chosen;
                 for (std::size_t i = 0; i < args.size(); ++i) {
                     if (!validArgument(unit, args[i], chosen->parameters[i + 1].type, false, nullptr,
                                        context))
@@ -143,7 +145,8 @@ struct Assignment {
     Unit& unit;
     const Token& at;
 
-    bool check(ArgumentType lhs, ArgumentType rhs, Ty context = nullptr) {
+    bool check(ArgumentType lhs, ArgumentType rhs, Ty context = nullptr,
+               const Function** selected = nullptr) {
         auto target = lhs.type;
         if (target->tag == Tag::Void || rhs.type->tag == Tag::Void || target->tag == Tag::Array ||
             target->tag == Tag::Function)
@@ -162,7 +165,10 @@ struct Assignment {
             return false;
         if (auto fn = choice.fn) {
             if (!unit.accessible(fn->owner, fn->flags.access, nullptr, context)) return false;
-            if (!fn->flags.defaulted) return true;
+            if (!fn->flags.defaulted) {
+                if (selected) *selected = fn;
+                return true;
+            }
         }
         if (readOnly(target) || (rec.lambda && (rec.lambda->captureDefault || !rec.lambda->captures.empty())))
             return false;
@@ -210,6 +216,18 @@ bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
     return r.aggregate();
 }
 } // namespace
+
+bool canConstruct(Unit& unit, const Token& at, Ty type, const std::vector<ArgumentType>& args, Ty context,
+                  const Function*& selected) {
+    if (type->tag == Tag::Record && !unit.record(type).size) return false;
+    return Construction{unit, at}.check(type, args, context, false, &selected);
+}
+
+bool canAssign(Unit& unit, const Token& at, ArgumentType lhs, ArgumentType rhs, Ty context,
+               const Function*& selected) {
+    if (lhs.type->tag == Tag::Record && !unit.record(lhs.type).size) return false;
+    return Assignment{unit, at}.check(lhs, rhs, context, &selected);
+}
 
 E Parser::typeTrait() {
     static constexpr std::string_view traits[] = {"__is_class",         "__is_enum",

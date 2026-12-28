@@ -299,9 +299,12 @@ class Evaluator {
     };
 
     bool truth(E e, Frame& frame, bool execute = true) {
-        if (!execute) return false;
-        auto x = operand(e, frame, true, t.boolean, true);
-        return cast(e->token, x, t.boolean).bits != 0;
+        if (!execute && !substituting) return false;
+        auto x = operand(e, frame, execute, t.boolean, true);
+        if (!execute && !x.type->numeric() && !x.type->pointer() && !x.type->memberPointer() &&
+            x.type != t.null)
+            mismatch(e->token, "invalid contextual conversion to bool");
+        return execute && cast(e->token, x, t.boolean).bits != 0;
     }
 
     Place storage(Ty type, const Token& at);
@@ -434,6 +437,7 @@ class Evaluator {
     std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
     Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
     Argument probeValue(Ty result);
+    void checkConstruction(E e, Frame& frame);
     Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
     Argument invoke(Target target, const Frame& frame, const Token& name, const std::vector<Argument>& args,
@@ -2020,11 +2024,74 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
     mismatch(at, "unknown member '" + e->member + "'");
 }
 
+void Evaluator::checkConstruction(E e, Frame& frame) {
+    const auto& at = e->token;
+    auto type = e->type;
+    if (type->deducedClass() || type == t.unit) return;
+    if (at.text == "(" && type->tag == Tag::Array && !e->args.empty())
+        mismatch(at, "array functional cast requires an empty argument list");
+    auto probe = [&](E arg) { return argumentType(callShape(arg, frame)); };
+    auto narrow = [&](std::size_t i, Ty from, Ty to) {
+        if (from && !from->object() && !to->object())
+            checkListConversion(unit, e->args[i], from, to, {}, frame.context(), frame.active, true);
+    };
+    if (at.text == "{" && type->tag == Tag::Record) {
+        auto& rec = unit.record(type);
+        if (!rec.size || rec.abstract() || !destructible(unit, type, frame.active, frame.context()))
+            mismatch(at, "invalid list construction");
+        if (rec.aggregate() || listElement(unit, type)) {
+            auto items = inspectList(e, probe);
+            if (items->size() == 1 && unit.base(items->front().type, type)) {
+                if (!validArgument(unit, items->front(), type, false, frame.active, frame.context(), true))
+                    mismatch(at, "invalid list copy");
+            } else if (!acceptsList(unit, rec, items))
+                mismatch(at, "invalid aggregate initialization");
+            else if (rec.bases.empty() && !rec.union_ && items->size() <= rec.fields.size()) {
+                for (std::size_t i = 0; i < items->size(); ++i) {
+                    auto field = rec.fields[i].var.type;
+                    if (field->tag == Tag::Array || !(*items)[i].designator.empty()) break;
+                    narrow(i, (*items)[i].type, field);
+                }
+            }
+            return;
+        }
+        if (auto fn = listConstructor(unit, rec, e, probe)) {
+            if (fn->flags.deleted ||
+                !unit.accessible(fn->owner, fn->flags.access, frame.active, frame.context()))
+                mismatch(at, "inaccessible list constructor");
+            return;
+        }
+    }
+    // A single parenthesized scalar uses explicit cast semantics.
+    if (at.text == "(" && !type->object() && !type->memberPointer() && e->args.size() == 1) {
+        argument(e->args.front(), frame, false);
+        return;
+    }
+    std::vector<ArgumentType> shapes;
+    for (auto arg : e->args)
+        shapes.push_back(probe(arg));
+    if (at.text == "{" && !type->object() && shapes.size() == 1) {
+        auto from = shapes.front().type;
+        narrow(0, from, type);
+        if (type->tag == Tag::Enum && unit.fixedEnums.contains(t.plain(type)) && from->integral()) return;
+    }
+    const Function* selected = nullptr;
+    if (!canConstruct(unit, at, type, shapes, frame.context(), selected))
+        mismatch(at, "invalid direct initialization");
+    if (at.text == "{" && (selected || type->tag == Tag::Array))
+        for (std::size_t i = 0; i < shapes.size(); ++i)
+            narrow(i, shapes[i].type, selected ? selected->parameters[i + 1].type : type->sub);
+}
+
 Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
     if (pending(e)) {
         Step step(*this, e->token);
         auto copy = resolved(e, frame);
         return argument(&copy, frame, execute, callbackType);
+    }
+    if (!execute && substituting && e->form == Form::construct && !e->type->deducedClass()) {
+        checkConstruction(e, frame);
+        if (e->type->tag == Tag::Array) return {{}, {e->type, none, {}, Category::temporary}};
     }
     if (e->form == Form::name && e->token.text == "this")
         return {pointer(requireThis(frame, e->token, execute), e->token, execute)};
@@ -2371,6 +2438,14 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         }
     }
     auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute, callbackType);
+    if (!execute && substituting && at.text == "=") {
+        auto receiver = argument(lhs, frame, false);
+        const Function* selected = nullptr;
+        if (!canAssign(unit, at, argumentType(receiver), argumentType(value), frame.context(), selected))
+            mismatch(at, "invalid assignment");
+        if (selected) return invoke({selected, receiver.place, true}, frame, at, {value}, false);
+        return {{}, {receiver.type()}};
+    }
     if (at.text == "=" && value.type()->tag == Tag::Record) {
         auto receiver = argument(lhs, frame, false);
         auto target = receiver.type();
@@ -2422,7 +2497,16 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         if (auto result = overloaded(at, at.text, left, std::move(rest), frame, execute)) return *result;
         value = converted(value, frame, at, execute, nullptr);
     }
-    if (increment && left.type()->tag == Tag::Record) left = converted(left, frame, at, execute, nullptr);
+    if (at.text != "=" && left.type()->tag == Tag::Record)
+        left = converted(left, frame, at, execute, nullptr);
+    if (!execute && substituting && !increment && at.text != "=") {
+        if (!left.lvalue() || readOnly(left.type()) || left.type()->object() || left.type()->tag == Tag::Enum)
+            mismatch(at, "invalid compound assignment target");
+        auto op = at;
+        op.text.pop_back();
+        auto result = binary(op, {t.plain(left.type()), 0}, scalar(value, at, false), false);
+        if (!canPass(unit, {result.type}, left.type())) mismatch(at, "invalid compound assignment result");
+    }
     auto slot = left.place;
     if (execute && (slot.constObject || (slot.type && readOnly(slot.type))))
         fail(lhs->token, "modification of const variable");
@@ -2632,8 +2716,13 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return scalar(converted(arg, frame, at, execute, nullptr), at, execute);
     };
     auto boolean = [&](Argument arg) {
-        if (!execute) return false;
-        auto x = scalar(converted(arg, frame, at, true, t.boolean, true), at, true);
+        if (!execute && !substituting) return false;
+        auto x = scalar(converted(arg, frame, at, execute, t.boolean, true), at, execute);
+        if (!execute) {
+            if (!x.type->numeric() && !x.type->pointer() && !x.type->memberPointer() && x.type != t.null)
+                mismatch(at, "invalid contextual conversion to bool");
+            return false;
+        }
         return cast(at, x, t.boolean).bits != 0;
     };
     if (e->form != Form::binary) {
@@ -2658,6 +2747,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
             return capture(dereference(ptr, at, execute), at, execute);
         }
         auto x = number(first);
+        if (op == "+" && x.type->pointer()) return {x};
         if (x.type->numeric()) {
             auto promoted = common(t, x.type, t.integer);
             if (op == "+") return {{promoted, x.bits}};
@@ -2666,7 +2756,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
                     {promoted, *adventure::vm::evaluate(promoted == t.real ? Op::FNEG : Op::NEG, x.bits)}};
             if (op == "~" && promoted != t.real) return {{promoted, ~x.bits}};
         }
-        fail(at, "not a constant expression");
+        mismatch(at, "not a constant expression");
     }
     if (op == ",") {
         auto second = argument(e->args[1], frame, execute);
@@ -2690,6 +2780,10 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
             }
         }
         bool lhs = boolean(first);
+        if (!execute && substituting) {
+            boolean(argument(e->args[1], frame, false));
+            return {{t.boolean, 0}};
+        }
         if (lhs == (op == "||")) return {{t.boolean, lhs}};
         return {{t.boolean, truth(e->args[1], frame, execute)}};
     }

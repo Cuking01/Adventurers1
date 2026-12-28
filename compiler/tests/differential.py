@@ -113,7 +113,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            modern = ("modern", "bit", "views", "string_view", "constant_pointers",
+            modern = ("modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23"):

@@ -328,6 +328,7 @@ E Parser::userLiteral(Token value, std::string suffix) {
 }
 
 E Parser::primary() {
+    if (at("requires")) return requiresExpression();
     if (peek().text.starts_with("__"))
         if (auto query = typeTrait()) return query;
     if (at("[")) return lambda();

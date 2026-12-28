@@ -178,7 +178,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         return {to, bits.id};
     }
     if (to == t.boolean) return asBool(x, at);
-    if (x.type->numeric() && to->numeric()) {
+    if (x.type->numeric() && to->numeric() && to->tag != Tag::Enum) {
         Op code = numericCast(x.type, to);
         if (code == Op::MOV && wordType(x.type) == wordType(to)) return {to, x.id};
         return {to, op(code, to, {x.id})};

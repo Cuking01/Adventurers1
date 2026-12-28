@@ -1,5 +1,6 @@
 #include "numeric.hpp"
 #include "opcodes.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -166,7 +167,7 @@ std::optional<Literal> intrinsicConstant(Types& t, std::string_view name) {
 }
 
 void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word> known, Ty context,
-                         const Function* active) {
+                         const Function* active, bool substituting) {
     if (!to) return;
     while (init->form == Form::list && init->args.size() == 1)
         init = init->args.front();
@@ -176,7 +177,7 @@ void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word>
     if (t.plain(to) == t.plain(from)) return;
     if (to->tag == Tag::Enum) {
         if (!unit.fixedEnums.contains(t.plain(to)))
-            fail(init->token, "list conversion requires a fixed enum underlying type");
+            rejectOperand(substituting, init->token, "list conversion requires a fixed enum underlying type");
         to = to->sub;
     }
     if (from->tag == Tag::Enum && !from->count) from = from->sub;
@@ -219,8 +220,9 @@ void checkListConversion(Unit& unit, E init, Ty from, Ty to, std::optional<Word>
             if (valid) return;
         }
     }
-    fail(init->token, "narrowing conversion from '" + describe(from) + "' to '" + describe(to) +
-                          "' in list initialization");
+    rejectOperand(substituting, init->token,
+                  "narrowing conversion from '" + describe(from) + "' to '" + describe(to) +
+                      "' in list initialization");
 }
 
 Op numericCast(Ty from, Ty to) {
@@ -247,7 +249,8 @@ Literal castConstant(Types& t, const Token& token, Literal x, Ty to) {
     if (to->memberPointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (to->pointer() && (x.type == t.null || (x.type->integral() && x.bits == 0))) return {to, 0};
     if (t.plain(x.type) == to) return {to, x.bits};
-    if (!x.type->numeric() || !to->numeric()) fail(token, "invalid constant conversion");
+    if (!x.type->numeric() || !to->numeric() || to->tag == Tag::Enum)
+        fail(token, "invalid constant conversion");
     auto result = adventure::vm::evaluate(numericCast(x.type, to), x.bits);
     if (!result) fail(token, "undefined arithmetic in constant expression");
     return {to, *result};

@@ -425,7 +425,7 @@ Variable Parser::parameter() {
     auto d = declarator(specifier(), true);
     if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
     if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
-    if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
+    if (d.type->tag == Tag::Void) rejectOperand(substituting, d.name, "parameter has void type");
     if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
     E init{};
     if (eat("=")) {

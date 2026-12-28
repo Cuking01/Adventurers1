@@ -44,7 +44,7 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
     if (from == to) return result;
     result.grade = Grade::conversion;
     if (unit.base(from, to)) return result;
-    if (from->numeric() && to->numeric()) {
+    if (from->numeric() && to->numeric() && to->tag != Tag::Enum) {
         if ((from == t.boolean || from == t.character ||
              (from->tag == Tag::Enum && from->sub == t.integer)) &&
             to == t.integer)

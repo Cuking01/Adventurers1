@@ -232,6 +232,8 @@ class Parser {
     E allocation();
     E primary();
     E typeTrait();
+    E requiresExpression();
+    bool requirements();
     E userLiteral(Token value, std::string suffix);
     void requireOperand(E operand, const Token& op);
     E nameExpression(Token name, bool global = false, bool templateKeyword = false);

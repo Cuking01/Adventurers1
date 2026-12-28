@@ -156,6 +156,63 @@ def expressions() -> list[str]:
     return cases
 
 
+def requirements() -> tuple[str, list[str]]:
+    # The same syntax must work both for a valid expression and when
+    # substitution fails. Include no-storage parameters, non-const proxies,
+    # unrelated records, inaccessible and deleted functions and arrays.
+    declarations = """
+struct Empty {};
+struct Entry { using Key = int; int id; int fetch(int); };
+struct Hidden { private: using Key = int; int id; int fetch(int); };
+struct Ignore { void fetch(int)=delete; };
+struct Proxy { operator int&(); };
+struct Boolean { explicit operator bool() const; };
+struct Token { explicit Token(int); };
+struct Accept { Accept(int); };
+struct Never { Never(int)=delete; };
+struct Const { const int id; };
+struct Ptr { int* operator->(); int& operator*(); Ptr& operator++(); };
+struct Callable { double operator()(int) const; };
+struct Cursor { Cursor& operator++(); Cursor operator++(int); int& operator*(); int& operator[](int); };
+struct Capture { int& operator=(int); };
+struct Box { int id; };
+using Data = int Box::*;
+using Fn = int(*)(int);
+enum Color { red, blue };
+enum class Phase { day, night };
+using Triple = int[3];
+int fetch(const Entry&);
+"""
+    types = (
+        "int", "const int", "unsigned", "bool", "double", "char", "int*", "const int*", "void*",
+        "Triple", "Data", "Fn", "Color", "Phase", "Empty", "Entry", "Hidden", "Ignore", "Proxy",
+        "Boolean", "Token", "Accept", "Never", "Const", "Ptr", "Callable", "Cursor", "Capture", "Box",
+        "void",
+    )
+    expressions = (
+        "typename T::Key", "a.id", "a.fetch(1)", "a.fetch()", "fetch(a)", "a(1)",
+        "a()", "a[0]", "a[b]", "*a", "&a", "!a",
+        "~a", "+a", "-a", "++a", "a++", "--a",
+        "a--", "a+b", "a-b", "a*b", "a/b", "a%b",
+        "a&b", "a^b", "a|b", "a<<b", "a==b", "a!=b",
+        "a<b", "a+b*2", "a+1", "1+a", "a=b", "a=1",
+        "a=0", "a+=1", "a-=b", "a*=1", "a&&b", "a||b",
+        "a && true", "false || a", "a?0:1", "true?a:b", "a,b", "(void)a",
+        "T{}", "T{1}", "T{1.5}", "T{a}", "T{a,b}", "T{nullptr}",
+        "T(1)", "T(a)", "T(1,2)", "sizeof(a)", "sizeof(T)", "alignof(T)",
+        "requires sizeof(T)>0", "requires requires {a.id;}", "{a.id}", "{++a}", "a->id",
+    )
+    cases = []
+    for i, expr in enumerate(expressions):
+        declarations += (f"template<class T> constexpr bool probe{i} = "
+                         f"requires (T& a, T& b) {{ {expr}; }};\n")
+        for t in types:
+            # GCC 13 and Clang 18 disagree on this array functional cast.
+            if (expr, t) != ("T(1)", "Triple"):
+                cases.append(f"probe{i}<{t}>")
+    return declarations, cases
+
+
 def run(argv: list[str]) -> str:
     proc = subprocess.run(argv, text=True, capture_output=True, timeout=60)
     if proc.returncode:
@@ -163,10 +220,10 @@ def run(argv: list[str]) -> str:
     return proc.stdout
 
 
-def reference(cases: list[str], work: Path, cxx: str, script: bool) -> str:
+def reference(declarations: str, cases: list[str], work: Path, cxx: str, script: bool) -> str:
     src = work / "traits.cpp"
     exe = work / "native.exe"
-    src.write_text(DECLARATIONS + 'extern "C" int putchar(int);\nint main(){\n' +
+    src.write_text(declarations + 'extern "C" int putchar(int);\nint main(){\n' +
                    "".join(f"putchar({case} ? '1' : '0');\n" for case in cases) +
                    "}\n", encoding="utf-8")
     args = [cxx, "-std=c++20", "-pedantic-errors"]
@@ -179,19 +236,13 @@ def reference(cases: list[str], work: Path, cxx: str, script: bool) -> str:
     return bits
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--advcc", required=True)
-    parser.add_argument("--cxx", action="append")
-    parser.add_argument("--check-headers", action="store_true")
-    args = parser.parse_args()
-    cases = expressions()
+def verify(args: argparse.Namespace, declarations: str, cases: list[str]) -> int:
     with tempfile.TemporaryDirectory(prefix="advcc-traits-") as directory:
         work = Path(directory)
         expected = ""
         for cxx in args.cxx or ["c++"]:
             for script in range(1 + args.check_headers):
-                bits = reference(cases, work, cxx, bool(script))
+                bits = reference(declarations, cases, work, cxx, bool(script))
                 if expected and expected != bits:
                     diff = [case for case, a, b in zip(cases, expected, bits) if a != b]
                     raise RuntimeError(f"{cxx}, script headers={bool(script)} disagrees on {diff}")
@@ -203,10 +254,21 @@ def main() -> None:
         for start in range(0, len(cases), 64):
             checks = [f'static_assert({case} == {bit}, "{case}");\n'
                       for case, bit in zip(cases[start:start + 64], expected[start:start + 64])]
-            src.write_text(DECLARATIONS + "".join(checks) + "int main() { return 0; }\n",
+            src.write_text(declarations + "".join(checks) + "int main() { return 0; }\n",
                            encoding="utf-8")
             run([args.advcc, "--check", str(src)])
-    print(f"{len(cases)} trait queries passed")
+    return len(cases)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--advcc", required=True)
+    parser.add_argument("--cxx", action="append")
+    parser.add_argument("--check-headers", action="store_true")
+    args = parser.parse_args()
+    traits = verify(args, DECLARATIONS, expressions())
+    probes = verify(args, *requirements())
+    print(f"{traits} trait queries and {probes} requirements passed")
 
 
 if __name__ == "__main__":

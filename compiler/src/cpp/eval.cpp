@@ -217,6 +217,7 @@ Value Generator::unary(E e, Value v) {
         return closurePointer(v, nullptr, at);
     if (v.type->tag == Tag::Record) v = scalarConversion(v, nullptr, at);
     v = read(v, at);
+    if (at.text == "+" && v.type->pointer()) return v;
     if (at.text == "*") {
         if (!v.type->pointer() || v.type->sub == t.unit) fail(at, "expected pointer to object or function");
         return {v.type->sub, v.id, true};
@@ -396,6 +397,7 @@ Value Generator::evaluate(E e) {
             auto lhs = eval(args[0]);
             if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
             if (s != "=") {
+                if (lhs.type->tag == Tag::Record) lhs = scalarConversion(lhs, nullptr, at);
                 auto base = at;
                 base.text.pop_back();
                 rhs = binary(base, read(lhs, at), rhs);
