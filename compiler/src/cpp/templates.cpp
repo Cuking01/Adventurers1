@@ -236,10 +236,29 @@ void Parser::templateBody(const Token& start, bool record) {
     if (record) expect(";");
 }
 
+std::optional<std::size_t> Parser::constructorInitializers() {
+    eat("noexcept");
+    auto first = pos;
+    if (!eat(":")) return {};
+    do {
+        qualifiedName();
+        if (!at("(") && !at("{")) fail(peek(), "expected member initializer");
+        auto open = take().text;
+        auto close = open == "(" ? ")" : "}";
+        unsigned depth = 1;
+        while (depth) {
+            auto item = take();
+            if (item.text == open) ++depth;
+            if (item.text == close) --depth;
+        }
+    } while (eat(","));
+    return first;
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
 void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated,
-                                 const TemplateEnvironment* outer) {
+                                 const MemberTemplateDefinition* outer) {
     auto start = peek();
     if (!abbreviated) {
         expect("template");
@@ -254,14 +273,17 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     if (!special && !abbreviated) templateHead(decl);
     if (!abbreviated) closeAngle();
     if (outer) {
-        for (const auto& inner : decl.parameters)
+        for (const auto& inner : decl.parameters) {
+            if (inner.name.text == outer->qualifier)
+                fail(inner.name, "member qualifier is shadowed by a template parameter");
             if (std::ranges::any_of(outer->parameters,
                                     [&](auto& p) { return p.name.text == inner.name.text; }))
                 fail(inner.name, "template parameter shadows an enclosing parameter");
+        }
     }
     bool explicitOwner = false;
     if (!owner && !abbreviated && at("template")) {
-        if (!special) return memberClassTemplate(std::move(decl), start);
+        if (!special) return memberTemplateDefinition(std::move(decl), start);
         take();
         expect("<");
         if (!eat(">")) fail(peek(), "specializing only the enclosing class is not supported");
@@ -386,22 +408,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         // A constructor's braced member initializers precede the body.
         std::optional<std::size_t> constructorInit;
-        if (owner && decl.name.text == owner->name.text) {
-            eat("noexcept");
-            if (at(":")) constructorInit = pos;
-            if (eat(":")) do {
-                    qualifiedName();
-                    if (!at("(") && !at("{")) fail(peek(), "expected member initializer");
-                    auto open = take().text;
-                    auto close = open == "(" ? ")" : "}";
-                    unsigned depth = 1;
-                    while (depth) {
-                        auto item = take();
-                        if (item.text == open) ++depth;
-                        if (item.text == close) --depth;
-                    }
-                } while (eat(","));
-        }
+        if (owner && decl.name.text == owner->name.text) constructorInit = constructorInitializers();
         TemplateNesting suffix;
         while (!suffix.at(0) || (!at("{") && !(at("=") && peek(1).text == "delete"))) {
             if (at(";")) {
@@ -446,7 +453,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         classTemplate(std::move(decl), start, special, std::move(keyArguments));
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
-        functionTemplate(std::move(decl), body != 0);
+        functionTemplate(std::move(decl), body != 0 || outer, outer);
     }
 }
 

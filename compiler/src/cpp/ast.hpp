@@ -504,8 +504,10 @@ struct TemplateEnvironment {
 };
 // The outer parameters are bound before parsing the inner template-head.
 // Its own non-type parameters can depend on those concrete types.
-struct MemberClassDefinition : TemplateEnvironment {
+struct MemberTemplateDefinition : TemplateEnvironment {
+    std::string qualifier;
     std::vector<Token> tokens;
+    bool record{};
     bool partial{};
 };
 struct Pattern : TemplateEnvironment {
@@ -521,7 +523,8 @@ struct Pattern : TemplateEnvironment {
     // A member's default arguments can refer to the outer template's
     // original parameters even if the definition renames both heads.
     std::shared_ptr<const TemplateEnvironment> defaults{};
-    std::map<std::string, std::vector<MemberClassDefinition>> memberClasses;
+    std::map<std::string, std::vector<MemberTemplateDefinition>> memberClasses;
+    std::vector<MemberTemplateDefinition> memberFunctions;
     std::vector<Pattern> partials;
     std::string deductionTarget; // guides never produce a runtime function
     bool guidesReady = false;

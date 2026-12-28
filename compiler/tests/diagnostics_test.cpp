@@ -462,6 +462,54 @@ constexpr Invalid cases[] = {
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::missing(V v)const{return 1;}int main(){}",
+     "missing member function template"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::read(V* v)const{return 1;}int "
+     "main(){OutlineBox<int> b;}",
+     "no matching member function template declaration"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<int N>template<class V>int OutlineBox<N>::read(V v)const{return 1;}int main(){}",
+     "conflicting enclosing template parameters"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X*>::read(V v)const{return 1;}int main(){}",
+     "expected the enclosing primary template"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class X>int OutlineBox<X>::read(X v)const{return 1;}int "
+     "main(){OutlineBox<int> b;}",
+     "template parameter shadows an enclosing parameter"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class OutlineBox>template<class V>int OutlineBox<OutlineBox>::read(V v)const{return 1;}int "
+     "main(){}",
+     "member qualifier is shadowed by a template parameter"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class OutlineBox>int OutlineBox<X>::read(OutlineBox v)const{return 1;}"
+     "int main(){OutlineBox<int> b;}",
+     "member qualifier is shadowed by a template parameter"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::read(V v)const;int main(){}",
+     "member function template requires a definition"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V=int>int OutlineBox<X>::read(V v)const{return 1;}int main(){}",
+     "default argument on member template definition"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::read(V v=7)const{return 1;}int "
+     "main(){OutlineBox<int> b;}",
+     "default argument on function template redeclaration"},
+    {"template<class T>struct OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::read(V v)const{return 1;}"
+     "template<class X>template<class V>int OutlineBox<X>::read(V v)const{return 2;}int "
+     "main(){OutlineBox<int> b;}",
+     "duplicate function template definition"},
+    {"template<class T>class OutlineBox{template<class U>int read(U)const;};"
+     "template<class X>template<class V>int OutlineBox<X>::read(V v)const{return 1;}int main(){return "
+     "OutlineBox<int>{}.read(5);}",
+     "inaccessible function"},
+    {"template<class T>struct OutlineBox{using Key=T;template<class U>Key read(U);};"
+     "template<class X>template<class V>typename OutlineBox<double>::Key OutlineBox<X>::read(V v){return 1;}"
+     "int main(){OutlineBox<int> b;}",
+     "no matching member function template declaration"},
     {"struct Outline{template<class T>int read(T)const;};"
      "template<class U>int Outline::missing(U v)const{return 3;}int main(){}",
      "no matching member function template declaration"},

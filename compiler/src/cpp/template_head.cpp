@@ -31,29 +31,38 @@ bool compatible(const Parameters& formal, const Parameters& actual) {
     return !wantPack || !hasPack || match(formal.back(), actual.back());
 }
 
-// Parameters in a redeclaration need not have the same spelling. Map
-// references by slot before comparing partial patterns or inheriting defaults.
-std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const Pattern& to) {
+// Remap both heads in one pass. In template<class U> template<class T>
+// the new spellings can even exchange the two original parameter names.
+struct EnclosingNames {
+    const TemplateEnvironment* declared{};
+    const TemplateEnvironment* defined{};
+};
+
+std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const Pattern& to,
+                          EnclosingNames outer = {}) {
+    auto replace = [](Token& token, const TemplateEnvironment& a, const TemplateEnvironment& b) {
+        for (std::size_t i = 0; i < a.parameters.size(); ++i) {
+            if (token.text != a.parameters[i].name.text) continue;
+            token.text = b.parameters[i].name.text;
+            return true;
+        }
+        return false;
+    };
     bool qualified = false;
     for (auto& token : tokens) {
-        if (!qualified && token.kind == TokenKind::identifier) {
-            for (std::size_t i = 0; i < from.parameters.size(); ++i) {
-                if (token.text != from.parameters[i].name.text) continue;
-                token.text = to.parameters[i].name.text;
-                break;
-            }
-        }
+        if (!qualified && token.kind == TokenKind::identifier && !replace(token, from, to) && outer.declared)
+            replace(token, *outer.declared, *outer.defined);
         qualified = token.text == "::";
     }
     return tokens;
 }
 
-bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true) {
+bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true, EnclosingNames outer = {}) {
     if (a.parameters.size() != b.parameters.size() || a.parameterPack != b.parameterPack ||
         a.formals.size() != b.formals.size())
         return false;
     auto equal = [&](const auto& x, const auto& y) {
-        return std::ranges::equal(rename(x, a, b), y, {}, &Token::text, &Token::text);
+        return std::ranges::equal(rename(x, a, b, outer), y, {}, &Token::text, &Token::text);
     };
     for (std::size_t i = 0; i < a.parameters.size(); ++i) {
         auto& x = a.parameters[i];
@@ -66,13 +75,13 @@ bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true) {
     return true;
 }
 
-void mergeDefaults(Pattern& to, const Pattern* from, bool sequential = true) {
+void mergeDefaults(Pattern& to, const Pattern* from, bool sequential = true, EnclosingNames outer = {}) {
     bool hasDefault = false;
     for (std::size_t i = 0; i < to.parameters.size(); ++i) {
         auto& param = to.parameters[i];
         if (from && !from->parameters[i].fallback.empty()) {
             if (!param.fallback.empty()) fail(param.name, "duplicate template parameter default");
-            param.fallback = rename(from->parameters[i].fallback, *from, to);
+            param.fallback = rename(from->parameters[i].fallback, *from, to, outer);
         }
         if (!param.fallback.empty())
             hasDefault = true;
@@ -231,35 +240,57 @@ std::vector<Token> functionSuffix(const Pattern& fn) {
     return result;
 }
 
-// A member type is often written Key in the declaration and Table::Key
-// on the out-of-class return type. Only elide the declaring owner's
-// qualification on known types, without hiding a template parameter.
-std::vector<Token> memberTypes(const Unit& unit, const Pattern& fn, Span tokens) {
+// A direct member type may be Key in the declaration and
+// typename Table<X>::Key at the definition. Recognize only the exact
+// enclosing arguments in order, never an arbitrary Table<Other>.
+std::vector<Token> memberTypes(const Unit& unit, const Pattern& fn, Span tokens,
+                               const TemplateEnvironment* outer) {
     const auto& owner = unit.declaration(fn.owner);
+    auto shadowed = [&](const Token& key) {
+        return std::ranges::any_of(fn.parameters, [&](auto& p) { return p.name.text == key.text; });
+    };
+    auto ownerEnd = [&](std::size_t i) -> std::size_t {
+        if (i == tokens.size() || tokens[i].text != owner.name.text || shadowed(tokens[i])) return 0;
+        auto k = i + 1;
+        if (k == tokens.size() || tokens[k].text != "<") return k;
+        if (!outer) return 0;
+        ++k;
+        for (std::size_t p = 0; p < outer->parameters.size(); ++p) {
+            auto& param = outer->parameters[p];
+            if (p && (k == tokens.size() || tokens[k++].text != ",")) return 0;
+            if (k == tokens.size() || tokens[k++].text != param.name.text) return 0;
+            if (param.pack && (k == tokens.size() || tokens[k++].text != "...")) return 0;
+        }
+        return k < tokens.size() && tokens[k].text == ">" ? k + 1 : 0;
+    };
     std::vector<Token> result;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
-        if (i + 2 < tokens.size() && tokens[i].text == owner.name.text && tokens[i + 1].text == "::" &&
-            (!i || tokens[i - 1].text != "::") &&
-            unit.aliases.contains(fn.owner->name + "::" + tokens[i + 2].text) &&
-            std::ranges::none_of(fn.parameters, [&](auto& p) {
-                return p.name.text == tokens[i].text || p.name.text == tokens[i + 2].text;
-            }))
-            i += 2;
+        auto name = i + (tokens[i].text == "typename");
+        auto end = i && tokens[i - 1].text == "::" ? 0 : ownerEnd(name);
+        if (end && end + 1 < tokens.size() && tokens[end].text == "::" && !shadowed(tokens[end + 1]) &&
+            unit.aliases.contains(fn.owner->name + "::" + tokens[end + 1].text)) {
+            i = end + 1;
+        } else if (end && name == i) {
+            result.push_back(tokens[i]);
+            i = end - 1;
+            continue;
+        }
         result.push_back(tokens[i]);
     }
     return result;
 }
 
-bool sameFunctionHead(const Unit& unit, const Pattern& a, const Pattern& b, bool constructor) {
+bool sameFunctionHead(const Unit& unit, const Pattern& a, const Pattern& b, bool constructor,
+                      EnclosingNames outer) {
     auto equal = [&](Span x, Span y) {
-        auto renamed = rename({x.begin(), x.end()}, a, b);
+        auto renamed = rename({x.begin(), x.end()}, a, b, outer);
         if (std::ranges::equal(renamed, y, {}, &Token::text, &Token::text)) return true;
         if (!a.owner) return false;
-        return std::ranges::equal(rename(memberTypes(unit, a, x), a, b), memberTypes(unit, b, y), {},
-                                  &Token::text, &Token::text);
+        return std::ranges::equal(rename(memberTypes(unit, a, x, outer.declared), a, b, outer),
+                                  memberTypes(unit, b, y, outer.defined), {}, &Token::text, &Token::text);
     };
-    if (!sameTemplateParameters(a, b)) {
-        if (!sameHead(a, b, false)) return false;
+    if (outer.declared || !sameTemplateParameters(a, b)) {
+        if (!sameHead(a, b, false, outer)) return false;
         auto unnamed = [](std::vector<Token> value) {
             if (auto name = parameterName(value)) value.erase(value.begin() + *name);
             return value;
@@ -303,8 +334,8 @@ std::vector<ParameterRange> parametersOf(const Pattern& p) {
 
 // Default arguments belong to the declarations, while parameter names and
 // the lexical scope used for a body must come from the definition.
-void mergeFunctionDefaults(Pattern& to, const Pattern& from) {
-    mergeDefaults(to, &from, false);
+void mergeFunctionDefaults(Pattern& to, const Pattern& from, EnclosingNames outer) {
+    mergeDefaults(to, &from, false, outer);
     if (from.required + from.parameterPack == from.formals.size()) return;
     auto old = parametersOf(from), fresh = parametersOf(to);
     if (old.size() != fresh.size() || old.size() != to.formals.size())
@@ -314,7 +345,7 @@ void mergeFunctionDefaults(Pattern& to, const Pattern& from) {
         const auto& b = fresh[i];
         if (a.init == a.last) continue;
         if (b.init != b.last) fail(to.tokens[b.init], "repeated default argument");
-        auto init = rename({from.tokens.begin() + a.init, from.tokens.begin() + a.last}, from, to);
+        auto init = rename({from.tokens.begin() + a.init, from.tokens.begin() + a.last}, from, to, outer);
         to.tokens.insert(to.tokens.begin() + b.last, init.begin(), init.end());
         to.head.close += init.size();
         to.head.end += init.size();
@@ -370,7 +401,9 @@ Record& Parser::functionTemplateOwner(Pattern& decl, std::size_t qualifier, std:
     return owner;
 }
 
-void Parser::functionTemplate(Pattern decl, bool outOfClass) {
+void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvironment* outer) {
+    EnclosingNames enclosing;
+    if (outer) enclosing = {&unit.classTemplates.at(unit.declaration(decl.owner).primary), outer};
     bool constructor =
         decl.owner && decl.name.text == decl.owner->name + "::" + unit.declaration(decl.owner).name.text;
     if (outOfClass) {
@@ -389,7 +422,7 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass) {
         if (decl.owner && primary.refQualified != decl.refQualified && sameTemplateParameters(primary, decl))
             fail(decl.name, "cannot mix ref-qualified and unqualified member overloads");
         if (!primary.head.open || primary.owner != decl.owner ||
-            !sameFunctionHead(unit, primary, decl, constructor))
+            !sameFunctionHead(unit, primary, decl, constructor, enclosing))
             continue;
         if (!primary.head.prototype && !decl.head.prototype)
             fail(decl.name, "duplicate function template definition");
@@ -408,7 +441,7 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass) {
         }
         if (decl.tokens[decl.head.end].text == "=")
             fail(decl.name, "deleted definition must be the first declaration");
-        mergeFunctionDefaults(decl, primary);
+        mergeFunctionDefaults(decl, primary, enclosing);
         if (outOfClass) {
             // static and explicit are written only on the declaration.
             // Keep the defining parameter names and any constructor
@@ -418,7 +451,7 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass) {
             if (constructor || marker != prefix.end()) {
                 std::vector<Token> saved;
                 if (constructor)
-                    saved = rename({prefix.begin(), prefix.end()}, primary, decl);
+                    saved = rename({prefix.begin(), prefix.end()}, primary, decl, enclosing);
                 else
                     saved.push_back(*marker);
                 auto removed = constructor ? decl.head.open : 0;
@@ -495,25 +528,55 @@ const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local,
 // Bind the outer parameters by position before registering the inner
 // template. Keep the declaring class and the out-of-class definition's
 // lexical context. Never overwrite another binding's non-type constants.
-void Parser::replayMemberClass(const MemberClassDefinition& definition, Record& owner) {
-    auto key = owner.type->name + "::" + definition.name.text;
-    auto found = unit.classTemplates.find(key);
-    if (found == unit.classTemplates.end() || !found->second.record)
-        fail(definition.name, "missing nested class template");
+void Parser::replayMemberTemplate(const MemberTemplateDefinition& definition, Record& owner) {
+    Access access = Access::public_;
+    if (definition.record) {
+        auto key = owner.type->name + "::" + definition.name.text;
+        auto found = unit.classTemplates.find(key);
+        if (found == unit.classTemplates.end() || !found->second.record)
+            fail(definition.name, "missing nested class template");
+        access = found->second.access;
+    }
     chargeExpansion(definition.name, definition.tokens.size() + owner.arguments.size());
     Parser replay(unit, definition.tokens);
     Instance arguments{owner.arguments, "$enclosing" + std::to_string(unit.uniqueName++)};
     replay.bindParameters(definition, arguments);
     replay.names.back().aliases[owner.name.text] = owner.type;
     replay.names.emplace_back().owner = owner.type;
-    replay.templateDeclaration(&owner, found->second.access, false, &definition);
-    if (!replay.end()) fail(replay.peek(), "unexpected tokens in member class template");
+    replay.templateDeclaration(&owner, access, false, &definition);
+    if (!replay.end()) fail(replay.peek(), "unexpected tokens in member template");
+}
+
+// Scan a dependent function prefix without interpreting its return type.
+// This is only a name check. Matching the complete signature requires the
+// actual enclosing type and all of its overloads.
+std::optional<std::size_t> Parser::functionTemplateName() {
+    auto first = pos;
+    TemplateNesting nesting;
+    while (!end()) {
+        if (nesting.at(0)) {
+            if (at(";") || at("{") || at("}") || at("=")) break;
+            if (at("operator")) return pos;
+            if (at("(")) {
+                if (pos > first && tokens[pos - 1].kind == TokenKind::identifier) return pos - 1;
+                break;
+            }
+            if (at("decltype") || (at("explicit") && peek(1).text == "(")) {
+                take();
+                skipParentheses();
+                continue;
+            }
+        }
+        nesting.accept(take().text);
+        if (!nesting.valid()) break;
+    }
+    return {};
 }
 
 // template<class T> template<class U> struct Outer<T>::Inner { ... };
 // Retain the second template-head verbatim. For example, template<T N>
 // cannot be parsed as a non-type parameter until Outer<T> is instantiated.
-void Parser::memberClassTemplate(Pattern outer, const Token& start) {
+void Parser::memberTemplateDefinition(Pattern outer, const Token& start) {
     auto skipHead = [](Parser& parser, bool declaration) {
         parser.expect("<");
         TemplateNesting nesting{1};
@@ -528,10 +591,20 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
     expect("template");
     if (peek(1).text == ">") fail(peek(), "cannot specialize a member in an unspecialized class");
     skipHead(*this, false);
-    if (!eat("struct") && !eat("class") && !eat("union")) fail(peek(), "expected a nested class template");
+    bool record = eat("struct") || eat("class") || eat("union");
     attributes();
     auto qualifier = pos;
+    if (!record) {
+        auto member = functionTemplateName();
+        if (!member) fail(start, "expected a member function template");
+        qualifier = memberQualifier(qualifier, *member);
+        if (qualifier == *member) fail(start, "expected a qualified member function template");
+        pos = qualifier;
+    }
+    if (std::ranges::any_of(outer.parameters, [&](auto& p) { return p.name.text == tokens[qualifier].text; }))
+        fail(tokens[qualifier], "member qualifier is shadowed by a template parameter");
     auto owner = qualifiedName();
+    auto shortName = tokens[pos - 1].text;
     auto found = unit.classTemplates.find(templateName(owner.text));
     if (found == unit.classTemplates.end() || !found->second.record || found->second.tokens.empty())
         fail(owner, "enclosing class template requires a definition");
@@ -549,17 +622,31 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
     }
     expect("::");
     auto body = pos;
-    auto local = identifier();
-    bool partial = at("<");
-    if (partial) specializationArguments();
-    if (at("::")) fail(peek(), "expected a member class definition");
-    if (!partial && at(";")) fail(local, "qualified class template requires a definition");
-    if (!eat(";")) {
-        while (!at("{")) {
-            if (at(";")) fail(peek(), "expected a member class definition");
-            take();
+    auto local = !record && at("operator") ? operatorName() : identifier();
+    bool partial = record && at("<");
+    if (record) {
+        if (partial) specializationArguments();
+        if (at("::")) fail(peek(), "expected a member class definition");
+        if (!partial && at(";")) fail(local, "qualified class template requires a definition");
+        if (!eat(";")) {
+            while (!at("{")) {
+                if (at(";")) fail(peek(), "expected a member class definition");
+                take();
+            }
+            templateBody(start, true);
         }
-        templateBody(start, true);
+    } else {
+        skipParentheses();
+        eat("const");
+        refQualifier();
+        if (local.text == shortName) constructorInitializers();
+        TemplateNesting suffix;
+        while (!suffix.at(0) || !at("{")) {
+            if (at(";") || at("=")) fail(local, "member function template requires a definition");
+            suffix.accept(take().text);
+            if (!suffix.valid()) fail(start, "unbalanced member template return type");
+        }
+        templateBody(start, false);
     }
 
     // Reject a misspelt member even if the outer template is never used.
@@ -574,20 +661,31 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
         if (token.text == "}") --braces;
         if (braces != 1 || token.text != "template" || !source.at("<")) continue;
         skipHead(source, true);
-        if (!source.eat("struct") && !source.eat("class") && !source.eat("union")) continue;
+        bool nestedClass = source.eat("struct") || source.eat("class") || source.eat("union");
+        if (record != nestedClass) continue;
         source.attributes();
+        if (!record) {
+            auto candidate = source.functionTemplateName();
+            if (candidate && (source.tokens[*candidate].text == local.text ||
+                              (source.at("operator") && local.text.starts_with("operator")))) {
+                declared = true;
+                break;
+            }
+            continue;
+        }
         if (source.at(local.text) && source.peek(1).text != "<") {
             if (!partial && source.peek(1).text != ";") fail(local, "redefinition of class template");
             declared = true;
         }
     }
-    if (!declared) fail(local, "missing nested class template");
+    if (!declared) fail(local, record ? "missing nested class template" : "missing member function template");
     outer.space = primary.space;
     outer.name = local;
-    auto& definitions = primary.memberClasses[local.text];
-    if (!partial && std::ranges::any_of(definitions, [](auto& d) { return !d.partial; }))
+    auto& definitions = record ? primary.memberClasses[local.text] : primary.memberFunctions;
+    if (record && !partial && std::ranges::any_of(definitions, [](auto& d) { return !d.partial; }))
         fail(local, "redefinition of class template");
-    auto& member = definitions.emplace_back(std::move(outer), std::vector<Token>{}, partial);
+    auto& member = definitions.emplace_back(std::move(outer), tokens[qualifier].text, std::vector<Token>{},
+                                            record, partial);
     member.tokens.assign(tokens.begin() + first, tokens.begin() + qualifier);
     member.tokens.insert(member.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
     member.tokens.push_back({TokenKind::end, {}, start.location});
@@ -596,7 +694,7 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
     auto count = primary.instances.size();
     for (std::size_t i = 0; i < count; ++i) {
         auto& existing = unit.records.at(primary.instances[i].name);
-        if (existing.origin == Record::Origin::primary) replayMemberClass(member, existing);
+        if (existing.origin == Record::Origin::primary) replayMemberTemplate(member, existing);
     }
 }
 
@@ -615,7 +713,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
                     auto member = pattern->memberClasses.find(key.substr(key.rfind("::") + 2));
                     if (member != pattern->memberClasses.end())
                         for (auto& definition : member->second)
-                            replayMemberClass(definition, owner);
+                            replayMemberTemplate(definition, owner);
                 }
             }
             return;

@@ -106,20 +106,22 @@ class Parser {
     void implicitGuides(Pattern& primary);
     void deducedInitializer(Variable& var);
     const Pattern& qualifiedClassTemplate(Pattern& decl, const Token& local, bool explicitOwner);
-    void memberClassTemplate(Pattern outer, const Token& start);
-    void replayMemberClass(const MemberClassDefinition& decl, Record& owner);
+    void memberTemplateDefinition(Pattern outer, const Token& start);
+    void replayMemberTemplate(const MemberTemplateDefinition& decl, Record& owner);
     void templateBody(const Token& start, bool record);
     void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                        std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);
     std::size_t memberQualifier(std::size_t first, std::size_t member) const;
     Record& functionTemplateOwner(Pattern& decl, std::size_t qualifier, std::size_t member);
-    void functionTemplate(Pattern decl, bool outOfClass = false);
+    void functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvironment* outer);
+    std::optional<std::size_t> functionTemplateName();
+    std::optional<std::size_t> constructorInitializers();
     bool genericLambda() const;
     void lambdaTemplate(Lambda& lambda);
     void instantiateLambda(Record& closure);
     void templateDeclaration(Record* owner = nullptr, Access visibility = Access::public_,
-                             bool abbreviated = false, const TemplateEnvironment* outer = nullptr);
+                             bool abbreviated = false, const MemberTemplateDefinition* outer = nullptr);
     bool memberArguments();
     void closeAngle();
     std::vector<TemplateArgument> templateArguments(const Pattern* expected = nullptr);

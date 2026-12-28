@@ -170,6 +170,10 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     }
     instance = outerInstance;
     unit.layout(owner);
+    // Match definitions only once every overload declared by the class is known.
+    if (owner.origin == Record::Origin::primary && pattern && owner.primary == pattern->name.text)
+        for (const auto& definition : pattern->memberFunctions)
+            replayMemberTemplate(definition, owner);
     for (auto v : delayed)
         staticConstant(unit, type, *v);
     expect(";");

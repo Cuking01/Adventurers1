@@ -247,6 +247,23 @@ template<class Points> int Policy::score(Points x) const {
 
 限定名必须指向直接声明此成员的类。支持简单嵌套类、命名空间、常见成员类型别名、构造函数模板、调用运算符和引用限定符。返回类型及形参建议沿用声明中的写法。验证见 compiler/tests/corpus/member_definitions。
 
+外围类是主模板时，类和成员函数各写一层模板头。定义可以分别改名，甚至交换同一对名字。系统按两层形参的位置同时对应，默认实参仍采用类内声明的含义。
+
+```cpp
+template<class T> struct Policy {
+    T base;
+    template<class U> T score(U x, T bonus = T{1}) const;
+};
+template<class X> template<class V>
+X Policy<X>::score(V n, X bonus) const {
+    return base + X(n) + bonus;
+}
+```
+
+编译器先确认成员名确实在外围类中声明，等外围实参确定且同名重载收集完毕后再核对签名。已有的函数地址和显式特化仍指向原来的实例。内层模板头可用外层类型定义非类型形参，两层均可带尾部参数包。类内未声明的名字、增加的默认实参、重复定义和不匹配的已实例化签名会报错。两层模板头和已实例化成员的重放共用展开预算。
+
+目前限定一层外围主模板，暂不支持为整族外围偏特化在类外定义成员。尚未用到的外围类的签名错误可能不会提前报告。类内静态常量初始化器依赖尚未就绪的类外成员模板时，可把计算移到类定义之后。验证见 compiler/tests/corpus/dependent_members。
+
 Clang 18 和 GCC 13 对先取址、后定义再经该地址常量调用的结果有分歧。advcc 允许在定义可见后常量调用，单独在 compiler/tests/cpp_test.cpp 检查，交叉验证使用 compiler/tests/corpus/function_templates/forward_table.cpp 的地址身份与运行时调用。
 
 ## 显式空实参
