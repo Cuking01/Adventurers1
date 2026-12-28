@@ -292,6 +292,8 @@ void dependencyGraphs() {
 void cycle() {
     auto obj = anchor();
     placeholder(obj, "neighbor", Type::unit, "void()");
+    obj.module.globals = {2}; // one callback to the imported neighbor per copy
+    obj.functionCells = {0};
     std::vector<LinkInstance> instances;
     constexpr unsigned count = 4096;
     for (unsigned i = 0; i < count; ++i)
@@ -299,6 +301,18 @@ void cycle() {
             {std::to_string(i), &obj, {{"neighbor", {std::to_string((i + 1) % count), "ready"}}}});
     const auto result = advcc::link(instances, {"0", "ready"}, 0);
     CHECK(result.initializer == none && result.module.functions.size() == count);
+    CHECK(result.functionCells.size() == count && result.module.globals.size() == count);
+    for (unsigned i = 0; i < count; ++i)
+        CHECK(result.module.globals[i] == 1 + (i + 1) % count);
+
+    // Sharing verification never shares bindings or outlives a link call.
+    auto& last = instances.back().bindings;
+    last.clear();
+    auto build = [&] { return advcc::link(instances, {"0", "ready"}, 0); };
+    rejects("unresolved import", build);
+    last["neighbor"] = {"0", "ready"};
+    obj.module.functions.front().blocks.front().end = {};
+    rejects("unterminated", build);
 }
 
 void systems() {

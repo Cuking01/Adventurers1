@@ -3,6 +3,8 @@
 #include "closed.hpp"
 
 #include <algorithm>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -108,14 +110,16 @@ struct Layout {
         return local->second->index;
     }
 
-    Layout(const LinkInstance& input, Module& out) : source(input) {
+    Layout(const LinkInstance& input, Module& out, bool firstCopy) : source(input) {
         const auto& obj = *source.object;
         const auto& m = obj.module;
-        if (!sameSystems(out, m)) fail("SYS table mismatch");
-        try {
-            verifyObject(m);
-        } catch (const std::invalid_argument& e) {
-            fail(e.what());
+        if (firstCopy) {
+            if (!sameSystems(out, m)) fail("SYS table mismatch");
+            try {
+                verifyObject(m);
+            } catch (const std::invalid_argument& e) {
+                fail(e.what());
+            }
         }
         functions.resize(m.functions.size());
         globals.resize(m.globals.size());
@@ -192,10 +196,11 @@ struct Layout {
         }
         for (Id i = first; i < last; ++i) {
             auto& f = out.functions[i];
-            const CFG cfg(f);
+            std::optional<CFG> cfg;
+            if (f.blocks.size() > 1) cfg.emplace(f);
             for (Id b = 0; b < f.blocks.size(); ++b) {
                 auto& block = f.blocks[b];
-                if (cfg.position[b] == none) {
+                if (cfg && cfg->position[b] == none) {
                     block = {};
                     continue;
                 }
@@ -330,13 +335,16 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
     auto& m = result.module;
     std::vector<Layout> layouts;
     std::map<std::string_view, Id> names;
+    // Source IR is immutable for the duration of this call. A repeated
+    // instance still needs its own bindings, storage and relocations.
+    std::set<const Object*> verified;
     layouts.reserve(instances.size());
     for (const auto& instance : instances) {
         if (instance.name.empty() || !names.emplace(instance.name, Id(layouts.size())).second)
             invalid("empty or duplicate instance '" + instance.name + "'");
         if (!instance.object) invalid("missing object for '" + instance.name + "'");
         if (layouts.empty()) m.systems = instance.object->module.systems;
-        layouts.emplace_back(instance, m);
+        layouts.emplace_back(instance, m, verified.insert(instance.object).second);
     }
     auto resolve = [&](const LinkTarget& target) -> std::pair<Id, const Symbol&> {
         auto instance = names.find(target.instance);
