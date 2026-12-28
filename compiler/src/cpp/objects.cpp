@@ -143,8 +143,11 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
     for (auto b : rec.bases)
         part(b.type, b.offset);
     if (!assignment) installTables({rec.type, dest});
-    for (auto& [var, position] : rec.fields)
+    for (auto& [var, position] : rec.fields) {
+        if (var.type->tag == Tag::RReference && !assignment && (from.lvalue() || readOnly(from.type)))
+            fail(at, "cannot copy an rvalue reference member");
         part(var.type, position);
+    }
 }
 
 void Generator::defaultMember(Id dest, const Variable& var, Value parent, Id lifetimeOwner) {

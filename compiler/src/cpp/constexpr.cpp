@@ -58,6 +58,21 @@ struct Lifetime {
     bool alive = true;
     bool bound = false;
     Index cursors = 0;
+    // A braced aggregate can keep directly bound temporary objects alive.
+    // Each has a unique owner. Copying a reference copies no lifetime edges.
+    Index child = none, sibling = none;
+    void release(std::vector<Lifetime>& lives) {
+        while (child != none) {
+            auto& object = lives[child];
+            child = object.sibling;
+            object.alive = false;
+            object.release(lives);
+        }
+    }
+    void end(std::vector<Lifetime>& lives) {
+        alive = false;
+        release(lives);
+    }
 };
 
 struct Argument {
@@ -82,6 +97,7 @@ struct Local {
 struct Initialization {
     bool zero = true;
     bool persistLists = false;
+    bool extendReferences = false;
 };
 
 struct Frame {
@@ -117,7 +133,7 @@ struct Frame {
             // Return conversion and by-value copy run before scope exit.
             if (frame.result && !function) return;
             for (auto i = mark; i < frame.owned.size(); ++i)
-                lives[frame.owned[i]].alive = false;
+                lives[frame.owned[i]].end(lives);
             frame.owned.resize(mark);
         }
     };
@@ -227,7 +243,7 @@ class Evaluator {
         ~Expression() {
             for (auto i = start; i < ev.temporaries.size(); ++i) {
                 auto& life = ev.lives[ev.temporaries[i]];
-                if (!life.bound) life.alive = false;
+                if (!life.bound) life.end(ev.lives);
             }
             ev.temporaries.resize(start);
         }
@@ -319,6 +335,7 @@ class Evaluator {
     void relocate(Place dest, Place source, Index width, const Token& at);
     void transfer(Place dest, Argument source, const Token& at, bool assign = false);
     Place byValue(Ty type, Argument source, const Token& at);
+    void initializeReference(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
     void initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode = {});
     void declare(const Variable& var, Frame& frame);
     Argument capture(Place place, const Token& at, bool execute);
@@ -1325,8 +1342,10 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         if (field.var.flags.mutable_) fail(at, "unsupported mutable constexpr member");
         // Copying a reference member copies its address and its borrow.
         // Ordinary memberwise assignment of a reference remains deleted.
-        if (field.var.type->tag == Tag::Reference) {
+        if (field.var.type->reference()) {
             if (assign) fail(at, "assignment to a reference member requires a user-defined operator");
+            if (!moving && field.var.type->tag == Tag::RReference)
+                fail(at, "cannot copy an rvalue reference member");
             continue;
         }
         checkCopy(field.var.type, at, assign, moving, immutable || readOnly(field.var.type));
@@ -1340,9 +1359,16 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
 void Evaluator::relocate(Place dest, Place source, Index width, const Token& at) {
     if (source.lifetime == none || source.lifetime == dest.lifetime) return;
     auto& from = lives[source.lifetime];
-    if (!from.cursors) return;
+    if (!from.cursors && from.child == none) return;
     if (dest.lifetime == none || from.bound) fail(at, "invalid constexpr temporary relocation");
     auto& to = lives[dest.lifetime];
+    while (from.child != none) {
+        auto id = from.child;
+        auto& object = lives[id];
+        from.child = object.sibling;
+        object.sibling = to.child;
+        to.child = id;
+    }
     while (from.cursors) {
         charge(at);
         auto id = from.cursors;
@@ -1479,7 +1505,8 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
         mode.zero |= init != nullptr;
         // Parenthesized aggregate initialization does not extend the
         // lifetime of temporaries bound to its members.
-        mode.persistLists &= init && init->token.text == "{";
+        mode.extendReferences = init && init->token.text == "{";
+        mode.persistLists &= mode.extendReferences;
         return members(dest, init, frame, at, mode, nullptr);
     }
     const Function* ctor = nullptr;
@@ -1556,8 +1583,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
         const auto& var = member.var;
-        if (var.flags.mutable_ || var.type->tag == Tag::RReference)
-            fail(var.name, "unsupported constexpr member");
+        if (var.flags.mutable_) fail(var.name, "unsupported constexpr member");
         if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
         auto place = part(dest, var.type, member.offset, var.name);
         if (ctor) {
@@ -1600,20 +1626,59 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     }
 }
 
+void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
+    if (!init) fail(at, "missing initializer for constexpr reference element");
+    auto ref = dest.type;
+    auto type = ref->sub;
+    auto first = lives.size();
+    Argument value;
+    auto single = init->form == Form::list ? singleArgument(init, frame) : ArgumentType{};
+    if (init->form == Form::list && type->object() &&
+        (!single.type || (t.plain(single.type) != t.plain(type) && !unit.base(single.type, type)))) {
+        auto temp = storage(type, at);
+        initialize(temp, init, frame, at);
+        temp.category = Category::temporary;
+        value = {{}, temp};
+    } else {
+        if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
+        if (init->form == Form::list && init->args.empty() && !type->object())
+            value = {{type, 0}};
+        else
+            value = converted(argument(init, frame, true), frame, at, true, ref);
+    }
+    bool direct = value.place.type && t.plain(value.type()) == t.plain(type);
+    if (ref->tag == Tag::Reference && !readOnly(type) &&
+        (!direct || !value.lvalue() || readOnly(value.type())))
+        fail(at, "constexpr reference element requires a matching lvalue");
+    if (direct) {
+        if (!readOnly(type) && readOnly(value.type())) fail(at, "reference discards const");
+        if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
+    } else {
+        if (type->object()) fail(at, "invalid constexpr reference element");
+        auto x = scalar(value, at, true);
+        checkListConversion(unit, init, x.type, type, x.bits, frame.context(), frame.active);
+        auto temp = storage(type, at);
+        cells[temp.first] = Cell::scalar(cast(at, x, type, &frame));
+        temp.category = Category::temporary;
+        value = {{}, temp};
+    }
+    auto id = value.place.lifetime;
+    if (mode.extendReferences && dest.lifetime != none && id != none && id >= first &&
+        !value.place.temporaryReference && !value.place.viaReference && !lives[id].bound) {
+        auto& owner = lives[dest.lifetime];
+        auto& child = lives[id];
+        child.sibling = owner.child;
+        owner.child = id;
+        child.bound = true;
+    }
+    auto address = pointer(value.place, at, true);
+    cells[dest.first] = {address.bits, true, Borrow::element};
+}
+
 void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
     Step step(*this, at);
     auto type = dest.type;
-    if (type->tag == Tag::Reference) {
-        if (!init) fail(at, "missing initializer for constexpr reference element");
-        if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
-        auto value = argument(init, frame, true);
-        if (!value.lvalue() || t.plain(type->sub) != t.plain(value.type()) ||
-            (!readOnly(type->sub) && readOnly(value.type())))
-            fail(at, "constexpr reference element requires a matching lvalue");
-        auto address = pointer(value.place, at, true);
-        cells[dest.first] = {address.bits, true, Borrow::element};
-        return;
-    }
+    if (type->reference()) return initializeReference(dest, init, frame, at, mode);
     if (type->tag == Tag::Array) {
         if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
             auto source = string(init).frozen;
@@ -2846,6 +2911,9 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
         result = deduceAutoType(t, result, child.result->type(), child.result->lvalue(), name);
     if (result->tag == Tag::Record) {
         auto value = byValue(result, converted(*child.result, child, name, true, result), name);
+        // A return statement does not extend the lifetime of a temporary
+        // bound to a reference member of the returned object.
+        if (value.lifetime != none) lives[value.lifetime].release(lives);
         value.category = Category::temporary;
         return {{}, value};
     }

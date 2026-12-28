@@ -30,6 +30,26 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct V{const int& n;};constexpr V make(){return V{3};}static_assert(make().n==3);int main(){}",
+     "dangling pointer"},
+    {"struct V{const int& n;};constexpr int f(){V v(3);return v.n;}static_assert(f()==3);int main(){}",
+     "dangling pointer"},
+    {"struct V{const int& n;};constexpr int f(){const int* p;{V v{3};p=&v.n;}return "
+     "*p;}static_assert(f()==3);int main(){}",
+     "dangling pointer"},
+    {"struct V{const int& n;};constexpr int f(){const int& n=V{3}.n;return n;}static_assert(f()==3);int "
+     "main(){}",
+     "dangling constexpr reference"},
+    {"struct V{const int& n;};constexpr const int& via(const int&n){return n;}constexpr int f(){V "
+     "v{via(3)};return v.n;}static_assert(f()==3);int main(){}",
+     "dangling pointer"},
+    {"struct R{int&& n;};int main(){R r{3};R other=r;return other.n;}",
+     "cannot copy an rvalue reference member"},
+    {"struct R{int&& n;};constexpr int f(){R r{3};R other=r;return other.n;}static_assert(f()==3);int "
+     "main(){}",
+     "cannot copy an rvalue reference member"},
+    {"struct R{int&& n;};constexpr int f(){int n=3;R r{n};return r.n;}static_assert(f()==3);int main(){}",
+     "cannot bind rvalue reference to lvalue"},
     {"namespace N{struct R{};}int* begin(N::R&);int* end(N::R&);int main(){N::R r;for(int x:r){}}",
      "range requires a begin/end pair"},
     {"struct R{int* begin();};int* end(R&);int main(){R r;for(int x:r){}}",
