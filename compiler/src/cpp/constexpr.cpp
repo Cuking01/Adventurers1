@@ -282,7 +282,7 @@ class Evaluator {
         // keeps more host state than a scalar expression, even when its
         // callee only executes one statement.
         static constexpr unsigned limit = 512;
-        static constexpr unsigned operation = 2, call = 2, invocation = 2, initialization = 3;
+        static constexpr unsigned operation = 2, call = 2, invocation = 2, initialization = 3, range = 4;
         unsigned weight;
         Step(Evaluator& ev, const Token& at, unsigned weight = 1) : evaluator(ev), weight(weight) {
             ev.charge(at);
@@ -456,8 +456,8 @@ class Evaluator {
 
     // Unevaluated operands need a type without reads, writes or a function call.
     Literal expr(E e, Frame& frame, bool execute = true);
-    // Inlining either scratch-heavy case makes every recursive statement
-    // reserve its maximum frame, even a block containing a single return.
+    // Keep expression and statement scratch space off the common
+    // recursive paths, even in optimized builds.
 #if defined(_MSC_VER)
 #define ADVCC_NOINLINE __declspec(noinline)
 #elif defined(__GNUC__)
@@ -465,6 +465,8 @@ class Evaluator {
 #else
 #define ADVCC_NOINLINE
 #endif
+    ADVCC_NOINLINE Argument resolvedArgument(E e, Frame& frame, bool execute, Ty callbackType);
+    ADVCC_NOINLINE Argument materializeArgument(E e, Frame& frame, bool execute, Ty callbackType);
     ADVCC_NOINLINE void returnValue(S s, Frame& frame);
     ADVCC_NOINLINE Flow range(S s, Frame& frame);
 #undef ADVCC_NOINLINE
@@ -2279,11 +2281,25 @@ void Evaluator::checkConstruction(E e, Frame& frame, ConstructionSite site) {
 }
 
 Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
-    if (pending(e)) {
-        Step step(*this, e->token);
-        auto copy = resolved(e, frame);
-        return argument(&copy, frame, execute, callbackType);
-    }
+    // Forward directly to other recursive evaluators. The temporary
+    // expression, conversion and storage machinery is only needed below.
+    if (pending(e)) return resolvedArgument(e, frame, execute, callbackType);
+    if (e->form == Form::call) return call(e, frame, execute);
+    if (e->form == Form::index) return subscript(e, frame, execute);
+    if (e->form == Form::conditional) return conditional(e, frame, execute);
+    if (e->form == Form::binary || e->form == Form::postfix ||
+        (e->form == Form::unary && !dereferencesThis(e)))
+        return operation(e, frame, execute, callbackType);
+    return materializeArgument(e, frame, execute, callbackType);
+}
+
+Argument Evaluator::resolvedArgument(E e, Frame& frame, bool execute, Ty callbackType) {
+    Step step(*this, e->token);
+    auto copy = resolved(e, frame);
+    return argument(&copy, frame, execute, callbackType);
+}
+
+Argument Evaluator::materializeArgument(E e, Frame& frame, bool execute, Ty callbackType) {
     if (!execute && substituting && e->form == Form::construct && !e->type->deducedClass()) {
         checkConstruction(e, frame);
         if (e->type->tag == Tag::Array) return {{}, {e->type, none, {}, Category::temporary}};
@@ -2297,9 +2313,6 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
         auto value = memberValue(e, frame, execute, callbackType);
         return value.place.type ? capture(value.place, e->token, execute) : value;
     }
-    if (e->form == Form::call) return call(e, frame, execute);
-    if (e->form == Form::index) return subscript(e, frame, execute);
-    if (e->form == Form::conditional) return conditional(e, frame, execute);
     if (e->form == Form::convert && e->token.text == "reinterpret_cast" && execute)
         fail(e->token, "reinterpret_cast in constant expression");
     if (e->form == Form::convert && e->token.text == "const_cast") {
@@ -2355,8 +2368,6 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
         (e->form == Form::construct && (e->type->tag == Tag::Record || e->type->deducedClass()))) {
         return capture(address(e, frame, execute), e->token, execute);
     }
-    if (e->form == Form::binary || e->form == Form::unary || e->form == Form::postfix)
-        return operation(e, frame, execute, callbackType);
     Argument result{expr(e, frame, execute)};
     result.nullConstant = e->form == Form::literal && e->token.kind == TokenKind::number &&
                           result.value.type->integral() && !result.value.bits;
@@ -3677,7 +3688,9 @@ void Evaluator::returnValue(S s, Frame& frame) {
 }
 
 Flow Evaluator::statement(S s, Frame& frame) {
-    Step step(*this, s->token);
+    // A range-for keeps the range, iterators and synthesized expressions
+    // alive throughout every statement in its body.
+    Step step(*this, s->token, s->kind == Stmt::range ? Step::range : 1);
     auto branch = [&](S body) {
         Frame::Scope scope{frame, lives};
         return statement(body, frame);

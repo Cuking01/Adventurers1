@@ -1413,6 +1413,9 @@ constexpr Invalid cases[] = {
     {"constexpr int f(int x){int (*cb)(int)=f;return cb(x);}constexpr int n=f(0);int main(){}", "too deep"},
     {"constexpr int f(){int a[2]={1,2};for(int x:a)return f();return 0;}constexpr int n=f();int main(){}",
      "too deep"},
+    {"constexpr int f(){int a[]={1};for(int x:a)for(int y:a)for(int z:a)return f();return 0;}"
+     "constexpr int n=f();int main(){}",
+     "too deep"},
     {"struct S{constexpr int operator+(int n)const{return *this+n;}};constexpr int n=S{}+1;int main(){}",
      "too deep"},
     {"struct R{int n;constexpr R(int x):n(R{x}.n){}};constexpr R r{0}; int main(){}", "too deep"},

@@ -263,7 +263,7 @@ int main() { return ready(7); }
 
 支持显式捕获、默认值捕获和默认引用捕获，包括嵌套闭包及初始化捕获。按值捕获保留创建时的内容，带 mutable 的闭包可独立修改自己的副本。引用捕获保留原对象的身份，副本也会引用同一对象。advcc 按捕获列表的书写顺序完成初始化。为了让原生 C++ 编译器也得到一致结果，建议先把有先后依赖的表达式分开求值。
 
-可以按值返回闭包，保存在全局 constexpr 变量中，也可以在同一次求值里返回引用调用方存储的闭包。引用捕获的目标有静态存储期时，闭包也可以写入常量表。若引用指向局部变量，即使包在另一层闭包里也不能逃逸。求值器会拒绝通过引用读取已离开作用域的变量。暂不支持将 Lambda 转成函数指针后间接调用。
+可以按值返回闭包，保存在全局 constexpr 变量中，也可以在同一次求值里返回引用调用方存储的闭包。引用捕获的目标有静态存储期时，闭包也可以写入常量表。若引用指向局部变量，即使包在另一层闭包里也不能逃逸。求值器会拒绝通过引用读取已离开作用域的变量。无捕获 Lambda 可转换为兼容签名的函数指针并在常量求值中间接调用。
 
 在成员函数中，`[this]` 捕获当前对象的指针，`[*this]` 捕获对象的副本。默认捕获也可以隐式引用当前对象。嵌套 Lambda 的 this 仍指向它的外层代码所访问的对象。下例中 preview 修改自己的副本，apply 修改原对象。
 
@@ -342,7 +342,7 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段的用户记录。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。常量表可以保存函数引用和有静态存储期的数据引用成员。单独的 constinit 左值引用可指向静态对象。记录的普通赋值只支持丢弃结果的场景。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
-每次独立求值最多消耗 100,000 步。同时活跃的求值操作另有 512 单位的嵌套预算。普通语句和标量求值占 1，运算符、调用表达式和实际调用函数各占 2，初始化占 3，退出相应操作就释放。该限制考虑宿主栈使用量，函数指针、重载运算符等隐式调用路径同样计入。MinGW Release 的诊断测试使用 1 MiB 栈覆盖无限递归和正常递归。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
+每次独立求值最多消耗 100,000 步。同时活跃的求值操作另有 512 单位的嵌套预算。普通语句和标量求值占 1，运算符、调用表达式和实际调用函数各占 2，初始化占 3，持有迭代器及合成表达式的范围循环占 4，退出相应操作就释放。该限制考虑宿主栈使用量，函数指针、重载运算符等隐式调用路径同样计入。MinGW Release 的诊断测试使用 1 MiB 栈覆盖无限递归和正常递归。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
 compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance、compiler/tests/corpus/constant_captures 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
 
