@@ -202,7 +202,14 @@ void largeRecursive(bool reverse) {
             CHECK(rejected);
             ++opts.maxInstructions;
         } else {
-            if (level == 1) CHECK(p.code.size() == opts.maxInstructions);
+            if (level == 1) {
+                // Direct argument placement saves the MOV before the
+                // recursive call. A final unreachable RET fills the limit.
+                auto full = p;
+                full.code.emplace_back(Op::RET);
+                CHECK(full.code.size() == opts.maxInstructions);
+                vm::validate(full, opts, {});
+            }
             vm::Machine tiny(p, {.words = 64, .budget = 1000000});
             tiny.entryFrame()[1] = count + 64;
             CHECK(tiny.execute().fault == vm::Fault::stack);
@@ -396,6 +403,51 @@ void rotatedLoop() {
     }
 }
 
+void initialTest() {
+    using enum Type;
+    enum class Test { enter, inverted, skip, visible, effect, fault };
+    for (auto test : {Test::enter, Test::inverted, Test::skip, Test::visible, Test::effect, Test::fault}) {
+        Module m;
+        m.globals = {0};
+        auto& f = m.functions.emplace_back("known first trip", u64);
+        const Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        const Id zero = f.constant(0, 0, u64), one = f.constant(0, 1, u64);
+        const Id counter = f.emit(0, {Kind::global, pointer, 1});
+        f.jump(0, head, {zero, zero});
+        const Id i = f.parameter(head, u64), sum = f.parameter(head, u64);
+        const Id limit = f.constant(head, test == Test::skip ? 0 : 4, u64);
+        if (test == Test::effect) {
+            const Id old = f.emit(head, {Kind::load, u64, 0, {counter}});
+            const Id next = f.compute(head, Op::ADD, u64, {old, one});
+            f.emit(head, {Kind::store, unit, 0, {counter, next}});
+        }
+        if (test == Test::fault) f.compute(head, Op::UDIV, u64, {limit, i});
+        const bool inverted = test == Test::inverted;
+        const Id more = inverted ? f.compute(head, Op::ULE, mask, {limit, i})
+                                 : f.compute(head, Op::ULT, mask, {i, limit});
+        f.branch(head, more, {inverted ? done : body}, {inverted ? body : done});
+        const Id next = f.compute(body, Op::ADD, u64, {i, one});
+        const Id add = test == Test::visible ? more : next;
+        f.jump(body, head, {next, f.compute(body, Op::ADD, u64, {sum, add})});
+        f.ret(done, sum);
+        for (bool optimize : {false, true}) {
+            auto p = lower(m, optimize);
+            if (optimize && (test == Test::enter || inverted))
+                CHECK(std::ranges::count(p.code, Op::JMP, &vm::Instruction::op) == 0);
+            vm::Machine machine(p);
+            const auto result = machine.execute();
+            if (test == Test::fault) {
+                CHECK(result.fault == vm::Fault::divideByZero);
+                continue;
+            }
+            CHECK(result && machine.memory()[1] == (test == Test::effect ? 5u : 0u));
+            CHECK(machine.entryFrame()[0] == (test == Test::skip      ? 0
+                                              : test == Test::visible ? Word(-4)
+                                                                      : 10));
+        }
+    }
+}
+
 void frameOffsets() {
     Module m;
     auto& f = m.functions.emplace_back("aliased fields", Type::u64);
@@ -476,6 +528,80 @@ void fusedAccesses() {
     Id value = f.emit(0, {Kind::load, Type::u64, 0, {bad}});
     f.ret(0, f.compute(0, Op::SEL, Type::u64, {yes, yes, value}));
     CHECK(vm::Machine(lower(m)).execute().fault == vm::Fault::address);
+}
+
+void fixedInputs() {
+    using enum Type;
+    Module m;
+    m.globals = {11, 23};
+    auto& f = m.functions.emplace_back("three direct sources", u64);
+    f.locals = 1;
+    const Id slot = f.emit(0, {Kind::local, pointer});
+    const Id left = f.emit(0, {Kind::global, pointer, 1});
+    const Id right = f.emit(0, {Kind::global, pointer, 2});
+    const Id target = f.parameter(0, pointer);
+    auto load = [&](Id p) { return f.emit(0, {Kind::load, u64, 0, {p}}); };
+    f.emit(0, {Kind::store, unit, 0, {slot, f.constant(0, 9, u64)}});
+    const Id old = load(left);
+    f.emit(0, {Kind::store, unit, 0, {target, f.constant(0, 7, u64)}});
+    const Id sum = f.compute(0, Op::IMAD, u64, {load(left), load(slot), load(right)});
+    f.ret(0, f.compute(0, Op::ADD, u64, {old, sum}));
+    for (bool optimize : {false, true}) {
+        const auto p = lower(m, optimize);
+        if (optimize) {
+            const auto it = std::ranges::find(p.code, Op::IMAD, &vm::Instruction::op);
+            CHECK(it != p.code.end() && it->mode(1) == vm::Mode::absolute &&
+                  it->mode(3) == vm::Mode::absolute);
+            CHECK(it->mode(2) == vm::Mode::local && it->value[2] == 2);
+        }
+        for (Word address : {0, 1, 2, 5}) {
+            vm::Machine machine(p);
+            machine.entryFrame()[1] = address;
+            if (!address) {
+                CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 11);
+                continue;
+            }
+            const auto expected =
+                11 + (address == 1 ? 7 : 11) * (address == 5 ? 7 : 9) + (address == 2 ? 7 : 23);
+            CHECK(machine.execute() && machine.entryFrame()[0] == Word(expected));
+        }
+    }
+}
+
+void argumentArea() {
+    using enum Type;
+    Module m;
+    auto& f = m.functions.emplace_back("outgoing area", u64);
+    f.locals = 2;
+    const Id offset = f.parameter(0, u64), x = f.parameter(0, u64);
+    const Id target = f.emit(0, {Kind::function, pointer, 1});
+    const Id first = f.emit(0, {Kind::local, pointer});
+    f.emit(0, {Kind::callIndirect, unit, 0, {target, first, x}});
+    // The previous address still has one ordinary use. It must survive
+    // the second call overwriting the whole outgoing argument area.
+    const Id second = f.emit(0, {Kind::local, pointer, 1});
+    const Id doubled = f.compute(0, Op::ADD, u64, {x, x});
+    f.emit(0, {Kind::call, unit, 1, {second, doubled}});
+    const Id address = f.compute(0, Op::ADD, pointer, {first, offset});
+    f.ret(0, f.emit(0, {Kind::load, u64, 0, {address}}));
+    auto& write = m.functions.emplace_back("write");
+    const Id dest = write.parameter(0, pointer), value = write.parameter(0, u64);
+    write.emit(0, {Kind::store, unit, 0, {dest, value}});
+    write.ret(0);
+    for (bool optimize : {false, true}) {
+        auto p = lower(m, optimize);
+        if (optimize) {
+            const auto site = std::ranges::find(p.code, Op::CALL, &vm::Instruction::op);
+            CHECK(site != p.code.end() && site - p.code.begin() >= 2);
+            CHECK(site[-2].op == Op::ADD && site[-2].value[0] == site->value[0] + 1);
+            CHECK(site[-1].op == Op::LEA && site[-1].value[0] == site->value[0]);
+        }
+        vm::Machine machine(p);
+        machine.entryFrame()[2] = 103;
+        CHECK(machine.execute() && machine.entryFrame()[0] == 103);
+        machine.entryFrame()[1] = 1;
+        CHECK(machine.execute() && machine.entryFrame()[0] == 206);
+    }
 }
 
 void callResults() {
@@ -580,8 +706,11 @@ int main() {
     wideLoop();
     scan();
     rotatedLoop();
+    initialTest();
     frameOffsets();
     fusedAccesses();
+    fixedInputs();
+    argumentArea();
     callResults();
     randomLoops();
     for (bool optimize : {false, true}) {

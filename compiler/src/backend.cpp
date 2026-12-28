@@ -21,6 +21,10 @@ Index checked(Word n) {
     return Index(n);
 }
 
+bool isCall(Kind k) {
+    return k == Kind::call || k == Kind::callIndirect || k == Kind::system;
+}
+
 // The reserved prefix (ABI cells and addressable objects) cannot be recycled.
 // The middle holds transient values. The suffix is shared by successive calls,
 // parallel copy cycles, and instructions dereferencing a pointer literal.
@@ -93,6 +97,9 @@ struct Frame {
                     const auto input = n.inputs[i];
                     if (i == 0 && (n.kind == Kind::load || n.kind == Kind::store) && local(input) != none)
                         continue; // direct frame access needs no address materialization
+                    if (optimize && isCall(n.kind) && (i != 0 || n.kind != Kind::callIndirect) &&
+                        local(input) != none)
+                        continue; // directly materialized in the call's argument area
                     read(input);
                 }
                 ++position;
@@ -240,8 +247,13 @@ class Emitter {
         const auto args = std::span(node.inputs).subspan(node.kind == Kind::callIndirect ? 1 : 0);
         const Index base = frame.scratch;
         frame.reserve(returns + args.size());
-        for (std::size_t i = 0; i < args.size(); ++i)
-            move(vm::local(Word(base) + returns + i), frame.value[args[i]]);
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const auto arg = vm::local(Word(base) + returns + i);
+            if (optimize && frame.local(args[i]) != none)
+                emit({Op::LEA, arg, dereference(args[i])});
+            else
+                move(arg, frame.value[args[i]]);
+        }
         if (node.kind == Kind::callIndirect)
             emit(I::callIndirect(frame.value[node.inputs[0]], base));
         else if (node.kind == Kind::system)
@@ -289,6 +301,28 @@ class Emitter {
         }
     }
 
+    // A direct object cell cannot alias a recycled temporary. Its read is
+    // total and can be delayed across a few other reads and computations,
+    // including another field used by the same comparison. Stop before
+    // every possible write, even through an apparently unrelated pointer.
+    bool fixedSource(const Block& block, std::size_t pos, Id id) const {
+        Id address = fn.nodes[id].inputs[0];
+        if (frame.local(address) == none && fn.nodes[address].kind != Kind::global) return false;
+        for (unsigned steps = 0; steps < 8; ++steps, ++pos) {
+            if (pos == block.code.size()) {
+                const auto& t = block.end;
+                return t.value == id && (t.kind == End::branch || t.kind == End::ret);
+            }
+            const auto& n = fn.nodes[block.code[pos]];
+            if (n.kind == Kind::store) return false;
+            const bool call = isCall(n.kind);
+            if ((call || n.kind == Kind::compute) && std::ranges::find(n.inputs, id) != n.inputs.end())
+                return true;
+            if (call) return false;
+        }
+        return false;
+    }
+
     void instructions(const Block& block) {
         for (std::size_t i = 0; i < block.code.size(); ++i) {
             const Id id = block.code[i];
@@ -305,7 +339,8 @@ class Emitter {
                 if (n.kind == Kind::load &&
                     ((next && next->kind == Kind::compute &&
                       std::ranges::find(next->inputs, id) != next->inputs.end()) ||
-                     (!next && block.end.kind == End::branch && block.end.value == id))) {
+                     (!next && block.end.kind == End::branch && block.end.value == id) ||
+                     fixedSource(block, j, id))) {
                     frame.value[id] = dereference(n.inputs[0]);
                     continue;
                 }
@@ -316,6 +351,18 @@ class Emitter {
                     if (frame.local(address) != none || fn.nodes[address].kind == Kind::global) {
                         dest = dereference(address);
                         i = j;
+                    }
+                }
+                // The outgoing argument area is disjoint from every
+                // ordinary slot. The next call has exclusive use of it
+                // until it returns. Never place CALLR's target there. The
+                // local addresses rematerialized by call() are not counted
+                // as uses, so their sole ordinary use might be much later.
+                if (frame.local(id) == none && next && isCall(next->kind)) {
+                    const auto args = std::span(next->inputs).subspan(next->kind == Kind::callIndirect);
+                    if (auto arg = std::ranges::find(args, id); arg != args.end()) {
+                        const auto offset = (next->type != Type::unit) + std::size_t(arg - args.begin());
+                        dest = frame.value[id] = vm::local(frame.scratch + offset);
                     }
                 }
             }
@@ -371,6 +418,53 @@ class Emitter {
         }
     }
 
+    // On this edge the first loop condition can be known even if the
+    // latch still needs the comparison. Use the incoming arguments, not
+    // the current contents of their destination slots. A computed test
+    // must be the sole instruction and have no other use.
+    bool knownEntry(const Edge& edge, bool enterOnTrue) const {
+        const auto& header = fn.blocks[edge.block];
+        const auto condition = header.end.value;
+        const auto& test = fn.nodes[condition];
+        bool computed = false;
+        for (Id id : header.code) {
+            const auto kind = fn.nodes[id].kind;
+            if (kind == Kind::constant || kind == Kind::global || kind == Kind::function) continue;
+            if (id != condition || kind != Kind::compute || frame.uses[id] != 1 || mayFault(test.op))
+                return false;
+            computed = true;
+        }
+        auto incoming = [&](Id id) {
+            const auto& n = fn.nodes[id];
+            if (n.kind == Kind::parameter && n.data < header.parameters.size() &&
+                header.parameters[n.data] == id)
+                id = edge.arguments[n.data];
+            return id;
+        };
+        if (!computed) {
+            const auto& value = fn.nodes[incoming(condition)];
+            return value.kind == Kind::constant && (value.data != 0) == enterOnTrue;
+        }
+        // Strength reduction can turn i < count into p != base + size.
+        // For the initial p == base this holds even on unsigned wrap.
+        if (test.op == Op::NE && enterOnTrue) {
+            const auto& bound = fn.nodes[incoming(test.inputs[1])];
+            if (bound.kind == Kind::compute && bound.op == Op::ADD &&
+                bound.inputs[0] == incoming(test.inputs[0])) {
+                const auto& delta = fn.nodes[bound.inputs[1]];
+                if (delta.kind == Kind::constant) return delta.data != 0;
+            }
+        }
+        Word v[3]{};
+        for (std::size_t i = 0; i < test.inputs.size(); ++i) {
+            const auto& arg = fn.nodes[incoming(test.inputs[i])];
+            if (arg.kind != Kind::constant) return false;
+            v[i] = arg.data;
+        }
+        const auto result = vm::evaluate(test.op, v[0], v[1], v[2], Index(test.data));
+        return result && (*result != 0) == enterOnTrue;
+    }
+
     void jump(const Edge& edge, Id next) {
         copies(edge);
         if (edge.block != next) {
@@ -386,13 +480,15 @@ class Emitter {
             };
             if (optimize && next != none && test.kind == End::branch &&
                 cfg.predecessors[edge.block].size() == 2 &&
-                (test.yes.block == next || test.no.block == next) &&
-                std::ranges::all_of(header.code, immediate) && !needsCopies(test.yes) &&
-                !needsCopies(test.no)) {
+                (test.yes.block == next || test.no.block == next)) {
                 const bool yes = test.yes.block == next;
-                fixups.emplace_back(pc(), yes ? test.no.block : test.yes.block);
-                emit(I::branch(yes ? Op::JZ : Op::JNZ, frame.value[test.value], 0));
-                return;
+                if (!needsCopies(yes ? test.yes : test.no) && knownEntry(edge, yes)) return;
+                if (std::ranges::all_of(header.code, immediate) && !needsCopies(test.yes) &&
+                    !needsCopies(test.no)) {
+                    fixups.emplace_back(pc(), yes ? test.no.block : test.yes.block);
+                    emit(I::branch(yes ? Op::JZ : Op::JNZ, frame.value[test.value], 0));
+                    return;
+                }
             }
             fixups.emplace_back(pc(), edge.block);
             emit(I::jump(0));

@@ -145,7 +145,10 @@ bool unroll(Function& f, const std::vector<Word>& globals) {
     };
     const auto [code, slots] = cost(g);
     const auto [oldCode, oldSlots] = cost(f);
-    if (code >= oldCode || slots > oldSlots) return false;
+    // Skipping the first loop test can make a compact counted loop tie
+    // the straight-line form. Keep the latter if it needs a smaller
+    // frame. Neither resource may grow and one must strictly decrease.
+    if (code > oldCode || slots > oldSlots || (code == oldCode && slots == oldSlots)) return false;
     f = std::move(g);
     return true;
 }

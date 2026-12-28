@@ -32,11 +32,11 @@ enum class Case {
     host
 };
 
-Module loop(Case mode) {
+Module loop(Case mode, unsigned count = 5, int products = 12) {
     Module m;
     m.globals = {9};
     auto& f = m.functions.emplace_back("sum", Type::u64);
-    const unsigned n = mode == Case::longLoop ? 10 : 5;
+    const unsigned n = mode == Case::longLoop ? 10 : count;
     f.locals = n;
     Id x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
     Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
@@ -83,7 +83,7 @@ Module loop(Case mode) {
         updated = f.compute(body, Op::UDIV, Type::u64, {updated, d});
     }
     if (mode == Case::expensive)
-        for (int j = 0; j < 12; ++j)
+        for (int j = 0; j < products; ++j)
             updated = f.compute(body, Op::MUL, Type::u64, {updated, j % 2 ? updated : b});
     Id score = f.compute(body, Op::ADD, Type::u64, {sum, updated});
     Id next = f.compute(body, Op::ADD, Type::u64, {i, one});
@@ -120,6 +120,33 @@ void aliasesAndState() {
             CHECK(vm->entryFrame()[0] == sum);
             CHECK(vm->memory()[1] == state);
         }
+    }
+}
+
+void sameSize() {
+    // The backend can skip the first guard. The straight-line form now
+    // ties the original code size but removes both the array and loop.
+    auto m = loop(Case::expensive, 2, 16);
+    auto original = m;
+    std::vector<PassReport> reports;
+    unrollLocalLoops(m, reports);
+    CHECK(reports.size() == 1 && reports[0].pass == "unroll");
+    auto finish = [&](Module& source) {
+        combine(source, reports);
+        hoistInvariants(source.functions[0]);
+        return lower(source);
+    };
+    const auto a = finish(original), b = finish(m);
+    CHECK(a.code.size() >= b.code.size() && a.functions[0].slots > b.functions[0].slots);
+    vm::Machine before(a), after(b);
+    for (Word i = 0; i < 128; ++i) {
+        for (auto* machine : {&before, &after}) {
+            machine->entryFrame()[1] = i * 19;
+            machine->entryFrame()[2] = Word(-3) - i;
+        }
+        const auto x = before.execute(), y = after.execute();
+        CHECK(x && y && y.remaining > x.remaining);
+        CHECK(before.entryFrame()[0] == after.entryFrame()[0] && before.memory()[1] == after.memory()[1]);
     }
 }
 
@@ -180,6 +207,7 @@ void faults() {
 
 int main() {
     aliasesAndState();
+    sameSize();
     unchanged();
     indirectAlias();
     faults();
