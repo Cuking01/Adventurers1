@@ -29,7 +29,7 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
         result.reference = true;
         result.rvalueBinding = parameter->tag == Tag::RReference;
         to = parameter->sub;
-        const bool direct = t.plain(from) == t.plain(to) || unit.base(from, to);
+        const bool direct = referenceRelated(unit, from, to);
         if (result.rvalueBinding && arg.lvalue && direct && from->tag != Tag::Function) return {};
         if (!result.rvalueBinding && !readOnly(to) && (!arg.lvalue || !direct)) return {};
         if (direct && readOnly(from) && !readOnly(to)) return {};
@@ -101,6 +101,9 @@ std::optional<Rank> rankList(Unit& unit, const BracedElements& elements, Ty para
     auto element = listElement(unit, target);
     result.initializerList = element != nullptr;
     if (target->tag == Tag::Array) {
+        if (parameter->reference() && items.size() == 1 && items.front().designator.empty() &&
+            referenceRelated(unit, items.front().type, target))
+            return rank(unit, items.front(), parameter);
         if (!target->count || items.size() > target->count) return {};
         element = target->sub;
     }

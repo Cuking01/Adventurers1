@@ -229,22 +229,22 @@ Value Generator::argument(E expr, Ty param) {
         if (!type->object() && !expr->args.empty() && expr->args.front()->form == Form::list &&
             !expr->args.front()->member.empty())
             fail(expr->token, "designators require an aggregate class");
+        // A single related object can bind directly through braces. Copying
+        // it to a new aggregate here would lose both identity and mutability.
+        if (param->reference() && type->object() && expr->args.size() == 1) {
+            auto item = expr->args.front();
+            if (item->form != Form::list && !functionName(item)) {
+                auto source = typeOf(item);
+                if (referenceRelated(unit, source, type)) return argument(item, param);
+                if (expr->token.text == "(" && type->tag == Tag::Record && source->tag == Tag::Record)
+                    return convertObject(eval(item), param, expr->token, none, true);
+            }
+        }
         if (type->tag == Tag::Array) {
             if (!type->count) fail(expr->token, "braced array argument requires a known bound");
             auto value = materialize(type, expr, expr->token);
             value.place = value.expiring = true;
             return value;
-        }
-        // A single related object can bind directly through braces. Copying
-        // it to a new aggregate here would lose both identity and mutability.
-        if (param->reference() && type->tag == Tag::Record && expr->args.size() == 1) {
-            auto item = expr->args.front();
-            if (item->form != Form::list && !functionName(item)) {
-                auto source = typeOf(item);
-                if (unit.base(source, type)) return argument(item, param);
-                if (expr->token.text == "(" && source->tag == Tag::Record)
-                    return convertObject(eval(item), param, expr->token, none, true);
-            }
         }
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};

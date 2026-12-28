@@ -72,3 +72,9 @@ constexpr Action first = Choice{2};
 复制聚合对象时，引用仍指向同一处，副本不会延长原对象的寿命。圆括号聚合初始化、new 初始化及通过函数返回引用也不提供这种延长。在初始化表达式结束后，使用这些已经悬空的引用属于未定义行为。脚本运行时不追踪所有引用的有效期。
 
 正例见 compiler/tests/corpus/lifetime/reference_members.cpp 和 compiler/tests/corpus/lifetime/reference_static.cpp。compiler/tests/corpus/modern/reference_parentheses.cpp 用析构计数验证不同的结束时机，避免读取已经悬空的引用。
+
+## 用花括号绑定数组引用
+
+若花括号中只有一个同类型数组，函数参数、构造函数成员初始化、聚合字段和局部引用都直接绑定到原对象。能否加入 const、绑定右值仍取决于引用类型。已知上界的数组引用还可用元素列表创建临时数组。构造函数内直接绑定到临时数组不能让它在构造结束后继续存活。
+
+compiler/tests/corpus/arrays/reference_list.cpp、compiler/tests/corpus/arrays/reference_matrix.cpp 和 compiler/tests/corpus/tuple/array_reference.cpp 覆盖同一数组的不同视图、嵌套数组、常量求值、按引用保存及带副作用的初始化。348 个组合中 GCC 13 和 Clang 18 对 318 个意见相同。其余 30 个通过构造函数保存临时数组并在构造后访问，常量求值采用 Clang 的拒绝结果。

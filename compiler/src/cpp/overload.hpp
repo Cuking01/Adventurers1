@@ -10,6 +10,13 @@ namespace advcc::cpp {
 // Dependent conversion types have no concrete operator name until deduction.
 inline constexpr char conversionTemplate[] = "operator $conversion";
 
+// A single reference-related initializer names the original object,
+// including an array. The usual binding checks still enforce cv and
+// value category. Do not decay an array before trying this rule.
+inline bool referenceRelated(Unit& unit, Ty source, Ty target) {
+    return source && (unit.types.plain(source) == unit.types.plain(target) || unit.base(source, target));
+}
+
 // A type probe is shared by the constant evaluator and the IR generator.
 // No expression is executed, even for competing overloads.
 template <class Inspect> BracedElements inspectList(E list, Inspect inspect) {

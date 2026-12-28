@@ -1855,8 +1855,7 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
     auto first = lives.size();
     Argument value;
     auto single = init->form == Form::list ? singleArgument(init, frame) : ArgumentType{};
-    if (init->form == Form::list && type->object() &&
-        (!single.type || (t.plain(single.type) != t.plain(type) && !unit.base(single.type, type)))) {
+    if (init->form == Form::list && type->object() && !referenceRelated(unit, single.type, type)) {
         auto temp = storage(type, at);
         initialize(temp, init, frame, at);
         temp.category = Category::temporary;
@@ -2151,9 +2150,9 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
             fail(e->token, "designators require an aggregate class");
         return argument(e->args.front(), frame, true, type->codePointer() ? type : nullptr);
     }
-    if (param->reference() && type->tag == Tag::Record) {
+    if (param->reference() && type->object()) {
         auto source = singleArgument(e, frame);
-        if (source.type && unit.base(source.type, type)) return argument(e->args.front(), frame, true);
+        if (referenceRelated(unit, source.type, type)) return argument(e->args.front(), frame, true);
     }
     if (type->tag == Tag::Array && !type->count)
         fail(e->token, "braced array argument requires a known bound");
