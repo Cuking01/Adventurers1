@@ -332,6 +332,126 @@ void skippedCounters() {
     }
 }
 
+struct Masked {
+    Module m;
+    Id head, guard, body, latch, done;
+    Id i, sum, condition, shift, bit, recorded, step;
+
+    Masked(Word count, Op op, bool useIndex = true, bool signedIndex = false) {
+        using enum Type;
+        m.globals = {13};
+        m.systems.push_back({"observe", {u64}, u64});
+        auto& f = m.functions.emplace_back("mask", u64);
+        head = f.addBlock();
+        guard = f.addBlock();
+        body = f.addBlock();
+        latch = f.addBlock();
+        done = f.addBlock();
+        const auto type = signedIndex ? i64 : u64;
+        const Id input = f.parameter(0, u64), divisor = f.parameter(0, u64);
+        const Id address = f.emit(0, {Kind::global, pointer, 1});
+        Id zero = f.constant(0, 0, type), one = f.constant(0, 1, u64);
+        f.jump(0, head, {zero, one});
+        i = f.parameter(head, type);
+        sum = f.parameter(head, u64);
+        condition =
+            f.compute(head, signedIndex ? Op::SLT : Op::ULT, mask, {i, f.constant(head, count, type)});
+        f.branch(head, condition, {guard}, {done});
+        shift = f.compute(guard, op, u64, {op == Op::SHL ? one : input, i});
+        bit = f.compute(guard, Op::AND, u64, {op == Op::SHL ? input : one, shift});
+        f.branch(guard, bit, {body}, {latch, {sum}});
+        recorded = f.compute(body, Op::IMAD, u64, {sum, f.constant(body, 17), useIndex ? i : one});
+        f.emit(body, {Kind::store, unit, 0, {address, recorded}});
+        Id tick = f.emit(body, {Kind::system, u64, 0, {recorded}});
+        f.jump(body, latch, {f.compute(body, Op::UDIV, u64, {tick, divisor})});
+        Id result = f.parameter(latch, u64);
+        step = f.compute(latch, Op::ADD, type, {i, f.constant(latch, 1, type)});
+        f.jump(latch, head, {step, result});
+        f.ret(done, sum);
+    }
+};
+
+void checkMaskLoop(Word n, Op op, bool indexed, bool sign, std::mt19937_64& rng) {
+    Masked c(n, op, indexed, sign);
+    const auto before = lower(c.m), after = optimized(c.m);
+    auto& f = c.m.functions[0];
+    CHECK(!hoistInvariants(f));
+    CHECK(f.blocks[c.head].parameters.size() == (indexed ? 3u : 2u));
+    if (indexed && n == 64) CHECK(f.blocks[0].end.yes.arguments.back() == f.blocks[0].parameters.front());
+    CHECK(f.nodes[c.step].op == (indexed ? Op::ADD : Op::SHR));
+    Word oldCost = 0, newCost = 0;
+    for (int t = 0; t < 32; ++t) {
+        constexpr Word edges[]{0, 1, ~Word{}, Word{1} << 63};
+        const Word bits = t < 4 ? edges[t] : rng(), divisor = t % 5 != 1;
+        std::vector<Word> expected;
+        Word sum = 1;
+        for (Word i = 0; i < n; ++i)
+            if ((bits >> i) & 1) {
+                sum = sum * 17 + (indexed ? i : 1);
+                expected.push_back(sum);
+                if (!divisor) break;
+            }
+        for (const auto* p : {&before, &after}) {
+            std::vector<Word> calls;
+            vm::SystemCall binding{1, 1, 3, [&](auto in, auto out) {
+                                       calls.push_back(in[0]);
+                                       out[0] = in[0];
+                                       return true;
+                                   }};
+            vm::Machine machine(*p, {}, {binding});
+            auto frame = machine.entryFrame();
+            frame[1] = bits;
+            frame[2] = divisor;
+            const auto result = machine.execute();
+            CHECK(calls == expected && machine.memory()[1] == (calls.empty() ? 13 : sum));
+            if (divisor || calls.empty()) {
+                CHECK(result && frame[0] == sum);
+                (p == &before ? oldCost : newCost) += vm::Options{}.budget - result.remaining;
+            } else
+                CHECK(result.fault == vm::Fault::divideByZero);
+        }
+    }
+    CHECK(newCost < oldCost);
+}
+
+void maskLoops() {
+    std::mt19937_64 rng(809);
+    for (Word n : {4, 5, 31, 63, 64})
+        for (Op op : {Op::SHL, Op::SHR})
+            for (bool indexed : {false, true})
+                for (bool sign : {false, true})
+                    checkMaskLoop(n, op, indexed, sign, rng);
+}
+
+void retainedMaskLoops() {
+    for (Word n : {0, 3, 65}) {
+        Masked c(n, Op::SHL);
+        optimized(c.m, false);
+    }
+    for (int reason = 0; reason < 10; ++reason) {
+        Masked c(5, Op::SHL);
+        auto& f = c.m.functions[0];
+        // Counter escape, a loop-carried mask, or an inactive edge
+        // changing state all make the shortened loop invalid.
+        if (reason == 0) f.blocks[c.done].end.value = c.i;
+        if (reason == 1) f.nodes[c.bit].inputs[0] = c.sum;
+        if (reason == 2) f.blocks[c.guard].end.no.arguments[0] = c.i;
+        if (reason == 3) f.nodes[f.nodes[c.step].inputs[1]].data = 2;
+        if (reason == 4) f.nodes[f.blocks[0].end.yes.arguments[0]].data = 1;
+        if (reason == 5) f.nodes[c.recorded].inputs[2] = c.condition;
+        if (reason == 6) f.nodes[c.recorded].inputs[2] = c.shift;
+        if (reason == 7) f.nodes[c.recorded].inputs[2] = c.bit;
+        if (reason == 8) f.nodes[c.shift].op = Op::SAR;
+        if (reason == 9) {
+            auto& block = f.blocks[c.latch];
+            auto end = std::exchange(block.end, {});
+            f.compute(c.latch, Op::UDIV, Type::u64, {c.sum, c.i});
+            block.end = std::move(end);
+        }
+        optimized(c.m, false);
+    }
+}
+
 void counterFaults() {
     Module m;
     m.globals = {10, 20, 0, 40, 50};
@@ -381,6 +501,8 @@ int main() {
     pressure();
     counters();
     skippedCounters();
+    maskLoops();
+    retainedMaskLoops();
     counterFaults();
     std::cout << "Loop invariant code motion checks passed\n";
 }

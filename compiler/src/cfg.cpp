@@ -1,6 +1,7 @@
 #include "advcc/optimize.hpp"
 
 #include <algorithm>
+#include <optional>
 
 namespace advcc::ir {
 namespace {
@@ -26,6 +27,33 @@ void refreshOrder(Function& f, std::vector<Id>& previous) {
     previous = std::move(order);
 }
 
+bool comparisonOnly(const Function& f, const Block& block) {
+    if (block.code.size() != 1 || block.code.front() != block.end.value) return false;
+    const auto& test = f.nodes[block.end.value];
+    using enum Op;
+    return test.kind == Kind::compute && (test.op == EQ || test.op == NE || test.op == ULT ||
+                                          test.op == ULE || test.op == SLT || test.op == SLE);
+}
+
+// On one incoming edge, a rejected candidate can have a known score of
+// zero. It cannot beat any unsigned best score, even a loop-carried one.
+std::optional<bool> compareOnEdge(const Function& f, Op op, Id x, Id y) {
+    using enum Op;
+    if (x == y) return op == EQ || op == ULE || op == SLE;
+    const bool a = f.nodes[x].kind == Kind::constant;
+    const bool b = f.nodes[y].kind == Kind::constant;
+    if (!a && !b) return {};
+    const Word sign = (op == SLT || op == SLE) ? Word(1) << 63 : 0;
+    const Word left = f.nodes[x].data ^ sign, right = f.nodes[y].data ^ sign;
+    if (a && b) {
+        if (op == EQ || op == NE) return (left == right) == (op == EQ);
+        return op == ULT || op == SLT ? left < right : left <= right;
+    }
+    if ((op == ULT || op == SLT) && ((a && left == ~Word{}) || (b && !right))) return false;
+    if ((op == ULE || op == SLE) && ((a && !left) || (b && right == ~Word{}))) return true;
+    return {};
+}
+
 bool bypassForwarders(Function& f, std::vector<Id>& order) {
     enum State : unsigned char { keep, candidate, active, forward, test };
     std::vector<State> state(f.blocks.size(), keep);
@@ -33,28 +61,32 @@ bool bypassForwarders(Function& f, std::vector<Id>& order) {
     bool hasTest = false;
     for (Id b : order) {
         const auto& block = f.blocks[b];
-        if (!b || !block.code.empty()) continue;
-        if (block.end.kind == End::jump && block.end.yes.block != b)
+        if (!b) continue;
+        if (block.code.empty() && block.end.kind == End::jump && block.end.yes.block != b)
             state[b] = candidate;
-        else if (block.end.kind == End::branch) {
+        else if (block.end.kind == End::branch && (block.code.empty() || comparisonOnly(f, block))) {
             state[b] = test;
             hasTest = true;
+            if (!block.code.empty()) owner[block.end.value] = b;
         } else
             continue;
         for (Id p : block.parameters)
             owner[p] = b;
     }
-    // A block parameter can be used directly by a dominated block. Only
-    // parameters confined to this terminator can disappear by composition.
+    // A parameter used by a dominated block must still be defined here.
+    // A comparison can be eliminated on an edge only if nothing else
+    // needs its result, including this block's own outgoing arguments.
     for (Id b : order) {
-        auto use = [&](Id id) {
-            if (id != none && owner[id] != none && owner[id] != b) state[owner[id]] = keep;
+        auto use = [&](Id id, bool condition = false) {
+            if (id == none || owner[id] == none) return;
+            if (owner[id] != b || (!condition && f.nodes[id].kind != Kind::parameter))
+                state[owner[id]] = keep;
         };
         const auto& block = f.blocks[b];
         for (Id id : block.code)
             for (Id input : f.nodes[id].inputs)
                 use(input);
-        use(block.end.value);
+        use(block.end.value, true);
         for (auto edge : {&block.end.yes, &block.end.no})
             for (Id arg : edge->arguments)
                 use(arg);
@@ -106,9 +138,8 @@ bool bypassForwarders(Function& f, std::vector<Id>& order) {
     });
     if (!hasTest) return removed != 0;
 
-    // On the short-circuit edge of a && b or a || b, the result of
-    // testing a again is already known. Skip just that edge's empty test.
-    // The other predecessor still evaluates b, including any side effects.
+    // Short-circuit or compare on a known incoming value. Other edges
+    // still evaluate the original test, including any prior side effects.
     // Visit successors first where possible, without chasing cycles.
     bool threaded = false;
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
@@ -116,14 +147,22 @@ bool bypassForwarders(Function& f, std::vector<Id>& order) {
         for (Edge* e : {&end.yes, &end.no}) {
             if (e->block == none || e->block == *it || state[e->block] != test) continue;
             const auto& next = f.blocks[e->block].end;
-            Id condition = resolve(*e, next.value);
             bool taken;
-            if (end.kind == End::branch && condition == end.value)
-                taken = e == &end.yes;
-            else if (f.nodes[condition].kind == Kind::constant)
-                taken = f.nodes[condition].data != 0;
-            else
-                continue;
+            if (f.blocks[e->block].code.empty()) {
+                const Id condition = resolve(*e, next.value);
+                if (end.kind == End::branch && condition == end.value)
+                    taken = e == &end.yes;
+                else if (f.nodes[condition].kind == Kind::constant)
+                    taken = f.nodes[condition].data != 0;
+                else
+                    continue;
+            } else {
+                const auto& cmp = f.nodes[next.value];
+                const auto result =
+                    compareOnEdge(f, cmp.op, resolve(*e, cmp.inputs[0]), resolve(*e, cmp.inputs[1]));
+                if (!result) continue;
+                taken = *result;
+            }
             const auto& out = taken ? next.yes : next.no;
             if (out.block == e->block || out.arguments.size() > e->arguments.size() + 8) continue;
             redirect(*e, out);

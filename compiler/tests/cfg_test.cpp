@@ -248,8 +248,51 @@ void partialShortcut() {
     CHECK(f.blocks[0].end.yes.block == yes && f.blocks[0].end.no.block == test);
 }
 
+void edgeComparisons() {
+    using enum Op;
+    // The first edge is unknown on purpose. The second has a single
+    // known outcome (or -1 when it cannot safely skip the comparison).
+    struct Case {
+        Op op;
+        unsigned left, right;
+        int taken;
+    };
+    constexpr Case cases[]{{EQ, 0, 0, 1},  {NE, 0, 0, 0},   {ULE, 0, 0, 1},  {SLT, 0, 0, 0}, {ULT, 0, 2, 0},
+                           {ULT, 3, 0, 0}, {ULE, 2, 0, 1},  {ULE, 0, 3, 1},  {SLT, 0, 4, 0}, {SLT, 5, 0, 0},
+                           {SLE, 4, 0, 1}, {SLE, 0, 5, 1},  {SLT, 4, 2, 1},  {ULT, 4, 2, 0}, {NE, 5, 3, 1},
+                           {EQ, 2, 5, 0},  {SLT, 0, 2, -1}, {ULE, 0, 2, -1}, {FEQ, 0, 0, -1}};
+    constexpr Word sign = Word{1} << 63;
+    constexpr Word inputs[]{0, 1, sign, sign - 1, ~Word{}, 0x7ff800000000002aULL};
+    for (auto [op, left, right, taken] : cases) {
+        Module m;
+        auto& f = m.functions.emplace_back("score on a known edge", Type::i64);
+        const auto test = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        Id flag = f.parameter(0, Type::i64);
+        Id values[]{f.parameter(0, Type::i64), f.parameter(0, Type::i64), f.constant(0, 0),
+                    f.constant(0, ~Word{}),    f.constant(0, sign),       f.constant(0, sign - 1)};
+        f.branch(0, flag, {test, {values[0], values[1]}}, {test, {values[left], values[right]}});
+        Id a = f.parameter(test, Type::i64), b = f.parameter(test, Type::i64);
+        Id cmp = f.compute(test, op, Type::mask, {a, b});
+        f.branch(test, cmp, {yes, {b, a}}, {no, {a, b}});
+        for (Id arm : {yes, no}) {
+            Id p = f.parameter(arm, Type::i64), q = f.parameter(arm, Type::i64);
+            f.ret(arm, f.compute(arm, arm == yes ? ADD : SUB, Type::i64, {p, q}));
+        }
+        auto before = lower(m, false);
+        CHECK(simplifyCFG(f) == (taken >= 0));
+        verify(m);
+        CHECK(f.blocks[0].end.yes.block == test);
+        CHECK(f.blocks[0].end.no.block == (taken < 0 ? test : taken ? yes : no));
+        auto after = lower(m);
+        for (Word take : {0, 1})
+            for (Word x : inputs)
+                for (Word y : inputs)
+                    CHECK(run(before, {take, x, y}) == run(after, {take, x, y}));
+    }
+}
+
 void retainedTests() {
-    for (int reason = 0; reason < 3; ++reason) {
+    for (int reason = 0; reason < 5; ++reason) {
         Module m;
         auto& f = m.functions.emplace_back("cannot skip test", Type::i64);
         Id test = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
@@ -257,19 +300,29 @@ void retainedTests() {
         f.branch(0, input, {test, {input}}, {test, {other}});
         Id p = f.parameter(test, Type::i64);
         Edge positive{yes};
-        Id result = input;
+        Id result = input, condition = p;
         if (reason == 0) {
             result = p; // used outside its defining block
         } else if (reason == 1) {
             f.compute(test, Op::UDIV, Type::i64, {p, other}); // may trap
-        } else {
+        } else if (reason == 2) {
             // A narrow edge may not duplicate an arbitrarily wide copy.
             for (int i = 0; i < 10; ++i) {
                 result = f.parameter(yes, Type::i64);
                 positive.arguments.push_back(p);
             }
+        } else {
+            // Even when the result is provable, the value must still
+            // reach the successor, via an edge or a dominated direct use.
+            condition = f.compute(test, Op::EQ, Type::mask, {p, p});
+            Id value = condition;
+            if (reason == 3) {
+                positive.arguments.push_back(value);
+                value = f.parameter(yes, Type::mask);
+            }
+            result = f.compute(yes, Op::MOV, Type::i64, {value});
         }
-        f.branch(test, p, std::move(positive), {no});
+        f.branch(test, condition, std::move(positive), {no});
         f.ret(yes, result);
         f.ret(no, other);
         verify(m);
@@ -425,7 +478,7 @@ void randomGraphs() {
         return machine.entryFrame()[0];
     };
     std::mt19937 rng(0xadcc);
-    for (int trial = 0; trial < 512; ++trial) {
+    for (int trial = 0; trial < 1024; ++trial) {
         Module m;
         auto& f = m.functions.emplace_back("generated CFG", Type::i64);
         constexpr Id count = 20;
@@ -446,7 +499,14 @@ void randomGraphs() {
                 f.jump(b, e.block, std::move(e.arguments));
             } else {
                 auto yes = edge();
-                f.branch(b, y, std::move(yes), edge());
+                const Op ops[]{Op::EQ, Op::NE, Op::SLT, Op::SLE, Op::ULT, Op::ULE};
+                Id cond = y;
+                if (trial >= 512) {
+                    Op op = ops[rng() % 6];
+                    auto a = values[rng() % 4], z = values[rng() % 4];
+                    cond = f.compute(b, op, Type::mask, {a, z});
+                }
+                f.branch(b, cond, std::move(yes), edge());
             }
         }
         auto original = lower(m, false);
@@ -506,6 +566,7 @@ int main() {
     shortCircuit();
     branchArguments();
     partialShortcut();
+    edgeComparisons();
     retainedTests();
     mergedParameterInSuccessor();
     valueChoices();

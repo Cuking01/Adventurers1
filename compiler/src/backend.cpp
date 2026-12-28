@@ -4,6 +4,7 @@
 #include "opcodes.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <functional>
 #include <map>
 #include <queue>
@@ -418,6 +419,38 @@ class Emitter {
         return false;
     }
 
+    // At each loop entry the mask has at most count significant bits
+    // left, less one per increment of index. Only a nonempty mask can
+    // reach the callback, so index is always less than count.
+    bool maskBounds(Id h, Id mask, Id index, Word count) const {
+        const auto& params = fn.blocks[h].parameters;
+        auto parameter = [&](Id id) {
+            auto i = fn.nodes[id].data;
+            return i < params.size() && params[i] == id;
+        };
+        if (!parameter(mask) || !parameter(index) || cfg.predecessors[h].size() != 2) return false;
+        auto step = [&](const Node& n, Op op, Id prior) {
+            if (n.kind != Kind::compute || n.op != op || n.inputs[0] != prior) return false;
+            const auto& amount = fn.nodes[n.inputs[1]];
+            return amount.kind == Kind::constant && amount.data == 1;
+        };
+        for (Id p : cfg.predecessors[h]) {
+            const auto& edge = fn.blocks[p].end;
+            if (edge.kind != End::jump) return false;
+            const auto& i = fn.nodes[edge.yes.arguments[fn.nodes[index].data]];
+            const auto& bits = fn.nodes[edge.yes.arguments[fn.nodes[mask].data]];
+            if (i.kind == Kind::constant && !i.data) {
+                if (count >= 64) continue;
+                if (bits.kind != Kind::compute || bits.op != Op::AND) return false;
+                const auto& limit = fn.nodes[bits.inputs[1]];
+                if (limit.kind != Kind::constant || Word(std::bit_width(limit.data)) > count) return false;
+            } else if (!step(i, Op::ADD, index) || !step(bits, Op::SHR, mask)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Delaying a callback-table load until CALLR crosses the stores
     // staging its arguments. Prove the source is inside the globals, not
     // in that scratch area. Nothing here assumes the table is immutable.
@@ -435,6 +468,7 @@ class Emitter {
             const auto& test = fn.blocks[cfg.idom[b]].end;
             if (test.kind != End::branch || test.yes.block != b) continue;
             const auto& cmp = fn.nodes[test.value];
+            if (cmp.kind == Kind::parameter && maskBounds(cfg.idom[b], test.value, index, count)) return true;
             if (cmp.kind != Kind::compute || cmp.op != Op::ULT || cmp.inputs[0] != index) continue;
             const auto& bound = fn.nodes[cmp.inputs[1]];
             if (bound.kind == Kind::constant && bound.data <= count) return true;

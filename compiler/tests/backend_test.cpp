@@ -818,6 +818,67 @@ void callbackTable() {
     }
 }
 
+void maskedCallbacks() {
+    using enum Type;
+    enum class Mode { two, fullWord, wide, raw, offset, stride, arithmetic };
+    for (Mode mode :
+         {Mode::two, Mode::fullWord, Mode::wide, Mode::raw, Mode::offset, Mode::stride, Mode::arithmetic}) {
+        Module m;
+        m.globals = {2, 3};
+        if (mode == Mode::fullWord) m.globals.resize(64, 2);
+        auto& f = m.functions.emplace_back("shifting table bound", u64);
+        const Id input = f.parameter(0, u64), offset = f.parameter(0, u64);
+        const Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        const Id init = mode == Mode::offset ? offset : f.constant(0, 0, u64);
+        const Id bound = f.constant(0, mode == Mode::wide ? 7 : 3, u64);
+        const Id bits =
+            mode == Mode::raw || mode == Mode::fullWord ? input : f.compute(0, Op::AND, u64, {input, bound});
+        f.jump(0, head, {init, bits, f.constant(0, 4, u64)});
+        const Id i = f.parameter(head, u64), mask = f.parameter(head, u64), total = f.parameter(head, u64);
+        f.branch(head, mask, {body}, {done});
+        const Id table = f.emit(body, {Kind::global, pointer, 1});
+        const Id addr = f.compute(body, Op::ADD, pointer, {table, i});
+        const Id target = f.emit(body, {Kind::load, pointer, 0, {addr}});
+        const Id result = f.emit(body, {Kind::callIndirect, u64, 0, {target, total}});
+        const Id next = f.compute(body, Op::ADD, u64, {i, f.constant(body, mode == Mode::stride ? 2 : 1)});
+        const auto shift = mode == Mode::arithmetic ? Op::SAR : Op::SHR;
+        const Id remaining = f.compute(body, shift, u64, {mask, f.constant(body, 1)});
+        f.jump(body, head, {next, remaining, result});
+        f.ret(done, total);
+        for (Word add : {11, 19}) {
+            auto& g = m.functions.emplace_back("replace second callback", u64);
+            const Id x = g.parameter(0, u64);
+            const Id cell = g.emit(0, {Kind::global, pointer, 2});
+            const Id first = g.emit(0, {Kind::function, pointer, 1});
+            g.emit(0, {Kind::store, unit, 0, {cell, first}});
+            g.ret(0, g.compute(0, Op::ADD, u64, {x, g.constant(0, add)}));
+        }
+        const bool bounded = mode == Mode::two || mode == Mode::fullWord;
+        for (bool optimize : {false, true}) {
+            auto p = lower(m, optimize);
+            const auto call = std::ranges::find(p.code, Op::CALLR, &vm::Instruction::op);
+            CHECK(call != p.code.end());
+            CHECK((call->mode(0) == vm::Mode::indirect) == (bounded && optimize));
+            vm::Machine machine(p);
+            auto frame = machine.entryFrame();
+            CHECK(machine.execute() && frame[0] == 4);
+            frame[1] = bounded ? ~Word{} : 1;
+            if (mode == Mode::offset) {
+                // A variable initial index can name the outgoing argument.
+                const auto slot = call->value[1] + 1;
+                frame[slot] = 2;
+                frame[2] = p.globals.size() + slot;
+            }
+            CHECK(machine.execute() && frame[0] == 4 + 11 * (bounded ? p.globals.size() : 1));
+            CHECK(machine.memory()[2] == 2);
+            p.globals[0] = 0;
+            vm::Machine broken(p);
+            broken.entryFrame()[1] = 1;
+            CHECK(broken.execute().fault == vm::Fault::functionPointer);
+        }
+    }
+}
+
 void argumentArea() {
     using enum Type;
     Module m;
@@ -1075,6 +1136,7 @@ int main() {
     fixedInputs();
     pointerCells();
     callbackTable();
+    maskedCallbacks();
     argumentArea();
     stagedArguments();
     callResults();

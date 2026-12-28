@@ -291,8 +291,144 @@ struct Counters {
         f.nodes[derived] = {Kind::parameter, result, pos};
         return true;
     }
-};
 
+    bool validMaskUses(Id h, Id input, Id shift, Id step, bool& keepIndex) const {
+        // The mask must be available at entry. The only additional uses of i
+        // allowed are inside the body, never after the unsigned/signed test
+        // has failed (the rewritten loop may stop at a smaller i).
+        bool available = false;
+        const auto& cfg = motion.cfg;
+        const Id pre = cfg.idom[h], guard = f.blocks[h].end.yes.block;
+        const Id condition = f.blocks[h].end.value, bit = f.blocks[guard].end.value;
+        const Id i = f.nodes[condition].inputs[0];
+        for (Id b : cfg.order) {
+            const auto& block = f.blocks[b];
+            auto allowed = [&](Id user, Id v) {
+                if (v == bit || v == condition) return false;
+                if (v == shift) return user == bit;
+                if (v != i || user == condition || user == step || user == shift) return true;
+                keepIndex = true;
+                return cfg.dominates(guard, b);
+            };
+            if (cfg.dominates(b, pre) && std::ranges::find(block.parameters, input) != block.parameters.end())
+                available = true;
+            for (Id id : block.code) {
+                if (id == input && cfg.dominates(b, pre)) available = true;
+                for (Id v : f.nodes[id].inputs)
+                    if (!allowed(id, v)) return false;
+            }
+            if (b != h && b != guard && !allowed(none, block.end.value)) return false;
+            for (const auto* e : {&block.end.yes, &block.end.no})
+                for (Id v : e->arguments)
+                    if (!allowed(none, v)) return false;
+        }
+        return available;
+    }
+
+    // If an inactive slot only advances i, no operation is observable after
+    // the last set bit of the input. A shifting word becomes the loop guard.
+    bool maskedLoop(Id h, unsigned& scans) {
+        const auto& cfg = motion.cfg;
+        auto& head = f.blocks[h];
+        const auto& preds = cfg.predecessors[h];
+        if (!scans || preds.size() != 2 || head.end.kind != End::branch || head.parameters.empty() ||
+            head.parameters.size() > 32 || f.nodes.size() > none - 5)
+            return false;
+        const Id pre = cfg.idom[h], guard = head.end.yes.block;
+        if (pre == guard || cfg.predecessors[guard].size() != 1 || (preds[0] != pre && preds[1] != pre))
+            return false;
+        const Id latch = preds[0] == pre ? preds[1] : preds[0];
+        auto& entry = f.blocks[pre].end;
+        auto& test = f.blocks[guard];
+        auto& back = f.blocks[latch];
+        if (entry.kind != End::jump || back.end.kind != End::jump || test.end.kind != End::branch ||
+            test.end.no.block != latch || !cfg.dominates(guard, latch) || !test.parameters.empty())
+            return false;
+
+        const Id condition = head.end.value, bit = test.end.value;
+        const auto& cmp = f.nodes[condition];
+        if (cmp.kind != Kind::compute || (cmp.op != Op::ULT && cmp.op != Op::SLT) ||
+            f.nodes[bit].kind != Kind::compute || f.nodes[bit].op != Op::AND)
+            return false;
+        const Id i = cmp.inputs[0], bound = cmp.inputs[1];
+        const auto n = f.nodes[bound].data;
+        const auto pos = f.nodes[i].data;
+        const Type type = f.nodes[i].type;
+        if ((type != Type::i64 && type != Type::u64) || f.nodes[bound].kind != Kind::constant || n < 4 ||
+            n > 64 || pos >= head.parameters.size() || head.parameters[pos] != i)
+            return false;
+        const auto literal = [&](Id v, Word c) {
+            return f.nodes[v].kind == Kind::constant && f.nodes[v].data == c;
+        };
+        const Id step = back.end.yes.arguments[pos];
+        const auto& inc = f.nodes[step];
+        if (!literal(entry.yes.arguments[pos], 0) || inc.kind != Kind::compute || inc.op != Op::ADD ||
+            inc.inputs[0] != i || !literal(inc.inputs[1], 1))
+            return false;
+        // Recognize both bits & (1 << i) and (bits >> i) & 1.
+        Id shift = f.nodes[bit].inputs[0], input = f.nodes[bit].inputs[1];
+        auto shifted = [&](Id v) {
+            const auto& s = f.nodes[v];
+            return s.kind == Kind::compute && (s.op == Op::SHL || s.op == Op::SHR) && s.inputs[1] == i;
+        };
+        if (!shifted(shift)) std::swap(shift, input);
+        if (!shifted(shift)) return false;
+        Id one = f.nodes[shift].inputs[0];
+        if (f.nodes[shift].op == Op::SHR) std::swap(one, input);
+        if (!literal(one, 1)) return false;
+
+        auto only = [&](const Block& block, Id a, Id b = none) {
+            unsigned missing = b == none ? 1 : 2;
+            for (Id id : block.code) {
+                if (id == a || id == b)
+                    --missing;
+                else if (f.nodes[id].kind != Kind::constant)
+                    return false;
+            }
+            return missing == 0;
+        };
+        if (!only(head, condition) || !only(test, shift, bit) || !only(back, step)) return false;
+        // Follow the false edge through the latch's simultaneous assignments.
+        // Every other header parameter must come back unchanged.
+        for (std::size_t j = 0; j < head.parameters.size(); ++j) {
+            if (j == pos) continue;
+            Id v = back.end.yes.arguments[j];
+            const auto q = f.nodes[v].data;
+            if (q < back.parameters.size() && back.parameters[q] == v) v = test.end.no.arguments[q];
+            if (v != head.parameters[j]) return false;
+        }
+        --scans;
+        bool keepIndex = false;
+        if (!validMaskUses(h, input, shift, step, keepIndex)) return false;
+
+        const Type maskType = keepIndex ? Type::u64 : type;
+        const Word low = n == 64 ? ~Word{} : (Word(1) << n) - 1;
+        const auto& source = f.nodes[input];
+        const bool bounded = n == 64 || (source.kind == Kind::compute && source.op == Op::AND &&
+                                         f.nodes[source.inputs[1]].kind == Kind::constant &&
+                                         f.nodes[source.inputs[1]].data <= low);
+        Id start = input;
+        if (!bounded || source.type != maskType) {
+            const Id mask = append(pre, {Kind::constant, Type::u64, low});
+            start = append(pre, {Kind::compute, maskType, 0, {input, mask}, Op::AND});
+        }
+        const Id delta = append(pre, {Kind::constant, Type::u64, 1});
+        const Id active = keepIndex ? f.parameter(h, maskType) : i;
+        Node advance{Kind::compute, maskType, 0, {active, delta}, Op::SHR};
+        if (keepIndex) {
+            entry.yes.arguments.push_back(start);
+            back.end.yes.arguments.push_back(append(latch, std::move(advance)));
+        } else {
+            entry.yes.arguments[pos] = start;
+            f.nodes[step] = std::move(advance);
+        }
+        std::erase(head.code, condition);
+        head.end.value = active;
+        std::erase(test.code, shift);
+        f.nodes[bit] = {Kind::compute, Type::u64, 0, {active, delta}, Op::AND};
+        return true;
+    }
+};
 } // namespace
 
 bool hoistInvariants(Function& f) {
@@ -308,6 +444,9 @@ bool hoistInvariants(Function& f) {
     Counters counters(motion);
     for (Id b : motion.cfg.order)
         changed |= counters.loop(b);
+    unsigned scans = 4;
+    for (Id b : motion.cfg.order)
+        changed |= counters.maskedLoop(b, scans);
     return changed;
 }
 
