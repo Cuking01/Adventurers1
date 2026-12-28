@@ -98,7 +98,7 @@ Linux 和 Windows 通过实际运行的可执行文件定位默认脚本库。�
 
 ## 嵌入宿主
 
-生成映像时用 `--stack-words N` 声明固定栈容量，N 为正整数，单位为 64 位单元。默认最多使用 6144 个单元。
+生成映像时用 `--stack-words N` 声明固定栈容量，N 为正整数，单位为 64 位单元。默认最多使用 512 个单元。包含大局部数组或深递归时可显式增大，例如 `advcc --stack-words 2048 --run main.cpp`。已有映像的栈字段为零时使用运行时的默认值，非零时保留声明值。
 
 compiler/include/advcc/runtime.hpp 中的 Instance 保存一份程序的状态。
 

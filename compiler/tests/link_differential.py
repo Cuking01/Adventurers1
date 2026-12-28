@@ -241,7 +241,8 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
         for name, sources in (("single", [str(root / "complete.cpp")]),
                               ("multi", [str(root / file) for file in files]), ("objects", obj)):
             binary = str(root / f"{name}{level}.advm")
-            cmd = [advcc, level, "-o", binary, *run, *sources]
+            stack = ["--stack-words", "2048"] if root.name == "ring" else []
+            cmd = [advcc, level, *stack, "-o", binary, *run, *sources]
             label = f"{root.name} {level} {name}"
             check(label, execute(cmd, 10), reference)
             reload_image([advcc, *run, binary], label, reference,

@@ -245,6 +245,9 @@ void layout() {
     static_assert(Version{0x81, 0x23, 0x4567}.packed() == 0x81234567u);
     static_assert(Version::unpack(0x81234567u) == Version{0x81, 0x23, 0x4567});
     static_assert(Version{255, 255, 65535}.packed() == 0xffffffffu);
+    Machine defaults(make({RET}));
+    CHECK(defaults.memory()[Index(Metadata::stackEnd)] == globalBase + 512);
+    CHECK(defaults.memory()[Index(Metadata::heapBegin)] == globalBase + 512);
     auto p = make({{GETSP, a}, {GETBUDGET, b}, {MOV, absolute(6), imm(999)}, I::call(1, 3), RET, RET});
     p.functions.push_back({5, 2});
     p.stackWords = 4;

@@ -52,6 +52,7 @@ int decide(int x) {
 }
 """
 SCRIPT_CASES = {
+    "vectors": ("vectors.cpp", "209\n314\n419\n"),
     "library": ("library.cpp", "9\n17\n25\n"),
     "templates": ("templates.cpp", "4\n1\n-1\n"),
     "rotation": ("rotation.cpp", "2181\n4122\n3183\n"),
@@ -199,7 +200,8 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
             reference = f"linux-{stem}-{level}.advm"
             image = f"{label}-{stem}-{level}.advm"
             execute(invoke, stem, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image,
-                    *((source,) if isinstance(source, str) else source))
+                    *((source,) if isinstance(source, str) else source),
+                    *(("-L.", "-lnew") if stem == "vectors" else ()))
             if pull:
                 pull(image)
             execute(invoke, stem, reference)
@@ -243,6 +245,9 @@ def main() -> None:
             (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
             shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
             fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "stdlib"]
+            shutil.copyfile(binaries(options.host_dir, ["advcc"])["advcc"].parent / "lib/libnew.a",
+                            tmp / "libnew.a")
+            fixtures.append(tmp / "libnew.a")
             for name, _ in SCRIPT_CASES.values():
                 shutil.copyfile(ROOT / "compiler/tests/targets" / name, tmp / name)
                 fixtures.append(tmp / name)

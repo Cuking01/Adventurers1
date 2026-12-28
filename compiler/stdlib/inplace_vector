@@ -1,0 +1,7 @@
+#pragma once
+#include <__adv_vector>
+
+namespace std {
+template<class T, size_t N>
+using inplace_vector = __adv_vector<T, N, true>;
+}

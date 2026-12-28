@@ -1,0 +1,7 @@
+#pragma once
+#include <__adv_vector>
+
+namespace std {
+template<class T>
+using vector = __adv_vector<T, 0, false>;
+}

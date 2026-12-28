@@ -108,6 +108,70 @@ struct T { T() { __adv_trap(99); } };
 int raw() { return ::operator new(sizeof(T)) == nullptr; }
 int main() { return new T == nullptr; }
 """)
+    custom = root / "custom.cpp"
+    custom.write_text("""int storage[64];
+int used;
+void* operator new(unsigned n) { used += n; return storage; }
+void operator delete(void* p) { used += p == storage ? 100 : 1000; }
+int usage() { return used; }
+""")
+    custom_user = root / "custom_user.cpp"
+    custom_user.write_text("""#include <vector>
+int usage();
+int main() {
+    { std::vector<int> v; v.reserve(7); v.push_back(4); }
+    return usage();
+}
+""")
+    array_user = root / "array_user.cpp"
+    array_user.write_text("int usage(); int main(){int* a=new int[4]; delete[] a; return usage();}")
+    oversized = root / "oversized.cpp"
+    oversized.write_text("""#include <inplace_vector>
+struct Pair { int a, b; };
+int main() { std::inplace_vector<Pair, 0x8000000000000001u> v; return sizeof(v); }
+""")
+    run("--check", oversized, fails=True, contains="capacity exceeds VM address space")
+    large = root / "large.cpp"
+    large.write_text("int main(){ int v[600] = {42}; return v[0]; }")
+    run("-O0", "--run", large, fails=True, contains="stack cells, capacity is 512")
+    output("42\n", "-O0", "--run", "--stack-words", 1024, large)
+    fixed = root / "fixed.cpp"
+    fixed.write_text("""#include <inplace_vector>
+struct X { int n; X(int v):n(v){} X(const X&)=delete; X(X&&)=delete; };
+int main(int mode) {
+    std::inplace_vector<int, 0> empty;
+    if (empty.try_push_back(1) || empty.begin() != empty.end()) return -1;
+    std::inplace_vector<X, 2> v;
+    v.emplace_back(3);
+    X* p = v.try_emplace_back(7);
+    if (v.try_emplace_back(9)) return -2;
+    if (mode == 1) v.emplace_back(10);
+    if (mode == 2) return v.at(2).n;
+    return p->n + 10*v.capacity();
+}
+""")
+    growth = root / "growth.cpp"
+    growth.write_text("""#include <vector>
+#include <new>
+int main(int mode) {
+    unsigned space = __adv_heap::available();
+    {
+        std::vector<int> v;
+        if (mode == 1) v.reserve(~0u);
+        if (mode == 2) v.reserve(space + 1);
+        unsigned capacities[] = {1,2,3,5,5,8,8,8,12};
+        for (unsigned i=0; i<9; ++i) {
+            v.push_back(i);
+            if (v.capacity() != capacities[i]) return -1;
+        }
+        std::vector<bool> flags;
+        flags.push_back(true);
+        bool* p = flags.data();
+        if (!*p) return -2;
+    }
+    return __adv_heap::available() == space;
+}
+""")
     pool = root / "pool.cpp"
     pool.write_text("#include <new>\nint main(){ return *new int(8); }\n")
     tables = root / "tables.cpp"
@@ -276,6 +340,15 @@ int decide(int n) {
         run(opt, "--run", empty, fails=True, contains="(trap) code 3")
         run(opt, "--run", "--arg", 1, trap, fails=True, contains="(trap) code 3")
         output("9\n", opt, "--run", "--arg", 0, trap)
+        output("107\n", opt, "--run", custom_user, custom)
+        output("107\n", opt, "--run", custom_user, custom, "-lnew")
+        output("105\n", opt, "--run", array_user, custom, "-lnew")
+        run(opt, "--check", array_user, custom, fails=True, contains="undefined reference")
+        output("27\n", opt, "--run", "--arg", 0, fixed)
+        output("1\n", opt, "--run", "--arg", 0, growth, "-lnew")
+        for mode in (1, 2):
+            run(opt, "--run", "--arg", mode, fixed, fails=True, contains=f"(trap) code {2 if mode == 1 else 9}")
+            run(opt, "--run", "--arg", mode, growth, "-lnew", fails=True, contains="(trap) code 2")
         # Placement construction is independent of the optional script heap.
         run(opt, "--run", "--stats", placement, contains=", globals 0\n")
         run(opt, "--run", "--stats", tables, contains=", globals 0\n")

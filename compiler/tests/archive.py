@@ -147,7 +147,7 @@ def test(cc, ar):
     tpl = 'template<int I> int inc(){static int n; return ++n;}'
     pair(tpl+'int f(); int decide(){return inc<1>()*10+f();}',
          tpl+'int f(){inc<2>(); return inc<1>();}', '12 34')
-    pair('#include <new>\nint decide(){auto p=new int(4);int x=*p;delete p;return x;}',
+    pair('int decide(){auto p=new int(4);int x=*p;delete p;return x;}',
          'int cell; void* operator new(unsigned n){return &cell;} void operator delete(void* p){}', '4 4')
     pair('int f(); int decide(){return f();}', 'int f(bool b){return b;}', error='undefined')
     pair('int f(); int decide(){return f();}', 'bool f(){return true;}', error='incompatible')

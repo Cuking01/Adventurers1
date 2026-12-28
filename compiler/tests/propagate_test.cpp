@@ -301,7 +301,9 @@ void closedTail() {
         auto open = script(*source, false), fixed = script(*source);
         CHECK(!reports(open, "tail") && reports(fixed, "tail"));
         if (dispatch) CHECK(indirect(open, "walk") && !indirect(fixed, "walk"));
-        vm::Machine a(lower(open.module)), b(lower(fixed.module), {.words = vm::globalBase + 31});
+        auto recursive = lower(open.module);
+        recursive.stackWords = 4096;
+        vm::Machine a(recursive), b(lower(fixed.module), {.words = vm::globalBase + 31});
         if (open.initializer != none) CHECK(a.invoke(open.initializer, 100000));
         if (fixed.initializer != none) CHECK(b.invoke(fixed.initializer, 100000));
         Word gain = 7;

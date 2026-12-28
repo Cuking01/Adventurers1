@@ -1,3 +1,3 @@
-// Compiled by the host advcc. The resulting archive is host independent.
-#define __ADV_BUILD_HEAP 1
 #include <new>
+
+void* operator new(unsigned n) { return __adv_heap::allocate(n); }

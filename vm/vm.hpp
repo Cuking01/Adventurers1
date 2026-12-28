@@ -165,7 +165,7 @@ struct Program {
     std::vector<Word> globals;       // Loaded at globalBase.
     Index entry = 0;                 // Function index.
     Index extensions = 0;
-    Index stackWords = 0; // Zero uses the default fixed stack, up to 6144 cells.
+    Index stackWords = 0; // Zero uses the default fixed stack, up to 512 cells.
 };
 
 struct Options {
@@ -188,7 +188,7 @@ struct SystemCall {
 // Called only after validating the global region.
 inline Index stackCapacity(const Program& program, const Options& options) {
     Index available = options.words - globalBase - Index(program.globals.size());
-    return program.stackWords ? program.stackWords : (available < 6144 ? available : 6144);
+    return program.stackWords ? program.stackWords : (available < 512 ? available : 512);
 }
 
 enum class Fault {

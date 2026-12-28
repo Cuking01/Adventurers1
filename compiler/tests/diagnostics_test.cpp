@@ -935,7 +935,6 @@ constexpr Invalid cases[] = {
     {"int main(){\n return R\"tag(unclosed)\";}", "unterminated raw string", 2},
     {"int main(){int x[]={1,2,", "expression"},
     {"int main(){return sizeof(void);}", "incomplete"},
-    {"int main(){int* p=new int(3);}", "requires #include <new>"},
     {"int main(){int x=0; delete x;}", "delete requires a pointer"},
     {"int main(){int* p=new int[];}", "missing new array bound"},
     {"int main(){new void;}", "invalid allocated type"},

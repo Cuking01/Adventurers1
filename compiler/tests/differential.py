@@ -113,7 +113,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            modern = ("modern", "constraints", "bit", "views", "string_view", "constant_pointers",
+            modern = ("vector", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23"):
@@ -194,14 +194,18 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
 def compare_vm(args: argparse.Namespace, work: Path, result: Result) -> None:
     path = str(result.case.path)
     headers = ["-nostdinc++", "-I", str(LIBRARY)]
-    libs = ["-lnew"] if result.case.path.parent.name in ("allocator", "allocation", "class_forward") else []
+    libs = ["-lnew"] if result.case.path.parent.name in ("allocator", "allocation", "class_forward", "vector") else []
+    # Large local arrays and recursion before tail-call elimination.
+    large = {"arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
+             "tail_opt/diamond.cpp", "callback_opt/forward.cpp", "propagate/recursive.cpp"}
+    stack = ["--stack-words", "6144"] if result.case.name in large else []
     for opt in ("-O0", "-O1", "-O2"):
         primary = work / f"primary{opt}.advm"
         extra = [*headers, "-o", str(primary)] if args.compare_advcc else []
-        result.outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", *extra, path, *libs], args.timeout)
+        result.outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", *stack, *extra, path, *libs], args.timeout)
         if args.compare_advcc:
             other = work / f"other{opt}.advm"
-            execute([args.compare_advcc, opt, *headers, "-o", str(other), path, *libs], args.timeout)
+            execute([args.compare_advcc, opt, *stack, *headers, "-o", str(other), path, *libs], args.timeout)
             a, b = primary.read_bytes(), other.read_bytes()
             if a != b:
                 first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))

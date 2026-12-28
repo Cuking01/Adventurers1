@@ -382,7 +382,9 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str])
                     source = temp / f"strategy_{seed}.cpp"
                     source.write_text(program, encoding="utf-8")
                     for level in ("-O0", "-O1", "-O2"):
-                        command = [args.advcc, level, "--run", "--repeat", str(args.inputs), str(source)]
+                        # Generated strategies stress recursive calls before optimization.
+                        command = [args.advcc, level, "--stack-words", "4096", "--run",
+                                   "--repeat", str(args.inputs), str(source)]
                         observed[level] = results(command, args.inputs, args.timeout)
                 for decision in range(args.inputs):
                     row = {k: v[decision] for k, v in observed.items()}

@@ -123,10 +123,10 @@ inline unsigned largest_available() { return 0; }
 #endif
 }
 
-#ifdef __ADVCC__
+#if defined(__ADVCC__) && !defined(__ADV_BUILD_HEAP)
 inline void* operator new(unsigned n) { return __adv_heap::allocate(n); }
-inline void* operator new[](unsigned n) { return __adv_heap::allocate(n); }
+inline void* operator new[](unsigned n) { return ::operator new(n); }
 inline void operator delete(void* p) { __adv_heap::deallocate(p); }
-inline void operator delete[](void* p) { __adv_heap::deallocate(p); }
+inline void operator delete[](void* p) { ::operator delete(p); }
 #endif
 #endif

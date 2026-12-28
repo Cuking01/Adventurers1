@@ -555,7 +555,10 @@ void repeatedTests() {
     f.branch(tail, value, {yes, {value}}, {no});
     f.ret(yes, f.parameter(yes, Type::i64));
     f.ret(no, f.constant(no, 1));
-    compare(m, 3, [](const auto& program) { CHECK(run(program, {0}) == 1 && run(program, {12}) == 12); });
+    compare(m, 3, [](auto program) {
+        program.stackWords = 6144; // One slot per block parameter before folding.
+        CHECK(run(program, {0}) == 1 && run(program, {12}) == 12);
+    });
 }
 } // namespace
 

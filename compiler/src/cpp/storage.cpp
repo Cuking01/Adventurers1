@@ -70,7 +70,6 @@ Value Generator::heapCall(const Token& at, const char* function, Value argument)
     name.text = function;
     Ty expected = name.text.starts_with("operator new") ? t.pointer(t.unit) : t.unit;
     if (unevaluated) return {expected, expected == t.unit ? none : constant(0, expected)};
-    if (!tx.functions.contains(name.text)) fail(at, "dynamic allocation requires #include <new>");
     auto result = direct(name, {argument});
     if (result.type != expected || result.place) fail(at, "invalid allocator signature");
     return result;

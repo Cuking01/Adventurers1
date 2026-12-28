@@ -1,0 +1,438 @@
+#pragma once
+#include <__adv_reverse_iterator>
+#include <initializer_list>
+#include <utility>
+
+#ifndef __ADVCC__
+// Standalone native checks use -nostdinc++. Avoid defining global placement new.
+struct __adv_vector_slot { void* p; };
+inline void* operator new(std::size_t, __adv_vector_slot slot) noexcept { return slot.p; }
+inline void operator delete(void*, __adv_vector_slot) noexcept {}
+#endif
+
+namespace std {
+inline void __adv_vector_fail(int code) {
+#ifdef __ADVCC__
+    __adv_trap(code);
+#else
+    __builtin_trap();
+#endif
+}
+
+template<class T, class... Args>
+T* __adv_construct(T* p, Args&&... args) {
+#ifdef __ADVCC__
+    return new (p) T(std::forward<Args>(args)...);
+#else
+    return new (__adv_vector_slot{p}) T(std::forward<Args>(args)...);
+#endif
+}
+
+template<class T>
+void __adv_relocate(T* dest, T& source) {
+    if constexpr (is_move_constructible_v<T>) std::__adv_construct(dest, std::move(source));
+    else std::__adv_construct(dest, source);
+}
+
+template<class T>
+void __adv_shift(T& dest, T& source) {
+    if constexpr (is_move_assignable_v<T>) dest = std::move(source);
+    else dest = source;
+}
+
+template<class T, size_t N, bool Fixed>
+struct __adv_vector_storage {
+    static_assert(N <= 0xffffffffu / sizeof(T), "inplace_vector capacity exceeds VM address space");
+#ifdef __ADVCC__
+    unsigned cells[sizeof(T) * N];
+    T* data() { return static_cast<T*>(static_cast<void*>(cells)); }
+    const T* data() const { return static_cast<const T*>(static_cast<const void*>(cells)); }
+#else
+    alignas(T) unsigned char cells[sizeof(T) * N];
+    T* data() { return reinterpret_cast<T*>(cells); }
+    const T* data() const { return reinterpret_cast<const T*>(cells); }
+#endif
+    size_t capacity() const { return N; }
+};
+
+template<class T>
+struct __adv_vector_storage<T, 0, true> {
+    T* data() { return nullptr; }
+    const T* data() const { return nullptr; }
+    size_t capacity() const { return 0; }
+};
+
+template<class T>
+struct __adv_vector_storage<T, 0, false> {
+    T* ptr = nullptr;
+    size_t limit = 0;
+    T* data() { return ptr; }
+    const T* data() const { return ptr; }
+    size_t capacity() const { return limit; }
+};
+
+// Only the first size_ slots contain live objects. The inline form must
+// never allocate or carry a pointer to its own storage across a move.
+template<class T, size_t N, bool Fixed>
+class __adv_vector {
+    static_assert(!is_const_v<T> && !is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
+    __adv_vector_storage<T, N, Fixed> storage_;
+    size_t size_ = 0;
+
+    static T* allocate(size_t n) {
+        if (n == 0) return nullptr;
+        if (n > max_size()) std::__adv_vector_fail(2);
+        void* raw = ::operator new(n * sizeof(T));
+        if (!raw) std::__adv_vector_fail(2);
+        return static_cast<T*>(raw);
+    }
+    void release() {
+        if constexpr (!Fixed) {
+            if (storage_.ptr) ::operator delete(storage_.ptr);
+            storage_.ptr = nullptr;
+            storage_.limit = 0;
+        }
+    }
+    // Callers may already have constructed new elements after the prefix.
+    void replace(T* fresh, size_t limit) {
+        if constexpr (!Fixed) {
+            T* old = data();
+            for (size_t i = 0; i < size_; ++i) {
+                std::__adv_relocate(fresh + i, old[i]);
+                old[i].~T();
+            }
+            release();
+            storage_.ptr = fresh;
+            storage_.limit = limit;
+        }
+    }
+    size_t growth(size_t required) const {
+        if (required > max_size()) std::__adv_vector_fail(2);
+        // VM capacities fit in 32 bits. The multiply-add uses a 64-bit word.
+        size_t next = (capacity() * 3 + 1) >> 1;
+        if (next > max_size()) next = max_size();
+        return next < required ? required : next;
+    }
+    void take(__adv_vector& other) {
+        if constexpr (Fixed) {
+            for (size_t i = 0; i < other.size_; ++i)
+                std::__adv_relocate(data() + i, other.data()[i]);
+            size_ = other.size_;
+        } else {
+            storage_.ptr = other.storage_.ptr;
+            storage_.limit = other.storage_.limit;
+            size_ = other.size_;
+            other.storage_.ptr = nullptr;
+            other.storage_.limit = 0;
+            other.size_ = 0;
+        }
+    }
+    template<class... Args>
+    void resize_impl(size_t n, Args&&... args) {
+        while (size_ > n) pop_back();
+        if (n > capacity()) {
+            if constexpr (Fixed) std::__adv_vector_fail(2);
+            else {
+                size_t limit = growth(n);
+                T* fresh = allocate(limit);
+                for (size_t i = size_; i < n; ++i)
+                    std::__adv_construct(fresh + i, std::forward<Args>(args)...);
+                replace(fresh, limit);
+                size_ = n;
+            }
+        }
+        while (size_ < n) {
+            std::__adv_construct(data() + size_, std::forward<Args>(args)...);
+            ++size_;
+        }
+    }
+
+public:
+    using value_type = T;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = T&;
+    using const_reference = const T&;
+    using pointer = T*;
+    using const_pointer = const T*;
+    using iterator = T*;
+    using const_iterator = const T*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+    __adv_vector() = default;
+    explicit __adv_vector(size_t n) { resize(n); }
+    __adv_vector(size_t n, const T& value) { resize(n, value); }
+    __adv_vector(initializer_list<T> values) { assign(values); }
+    template<class I, class = enable_if_t<!is_integral_v<I>>>
+    __adv_vector(I first, I last) { assign(first, last); }
+    __adv_vector(const __adv_vector& other) { assign(other.begin(), other.end()); }
+    __adv_vector(__adv_vector&& other) { take(other); }
+    ~__adv_vector() { clear(); release(); }
+
+    __adv_vector& operator=(const __adv_vector& other) {
+        if (this != &other) assign(other.begin(), other.end());
+        return *this;
+    }
+    __adv_vector& operator=(__adv_vector&& other) {
+        if (this != &other) {
+            clear();
+            release();
+            take(other);
+        }
+        return *this;
+    }
+    __adv_vector& operator=(initializer_list<T> values) {
+        assign(values);
+        return *this;
+    }
+
+    T* data() { return storage_.data(); }
+    const T* data() const { return storage_.data(); }
+    T* begin() { return data(); }
+    const T* begin() const { return data(); }
+    const T* cbegin() const { return data(); }
+    T* end() { return size_ ? data() + size_ : data(); }
+    const T* end() const { return size_ ? data() + size_ : data(); }
+    const T* cend() const { return end(); }
+    reverse_iterator rbegin() { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    const_reverse_iterator crbegin() const { return const_reverse_iterator(end()); }
+    reverse_iterator rend() { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+    const_reverse_iterator crend() const { return const_reverse_iterator(begin()); }
+    T& operator[](size_t i) { return data()[i]; }
+    const T& operator[](size_t i) const { return data()[i]; }
+    T& at(size_t i) {
+        if (i >= size_) std::__adv_vector_fail(9);
+        return data()[i];
+    }
+    const T& at(size_t i) const {
+        if (i >= size_) std::__adv_vector_fail(9);
+        return data()[i];
+    }
+    T& front() { return data()[0]; }
+    const T& front() const { return data()[0]; }
+    T& back() { return data()[size_ - 1]; }
+    const T& back() const { return data()[size_ - 1]; }
+    bool empty() const { return size_ == 0; }
+    size_t size() const { return size_; }
+    size_t capacity() const { return storage_.capacity(); }
+    static constexpr size_t max_size() {
+        if constexpr (Fixed) return N;
+        else return 0xffffffffu / sizeof(T);
+    }
+
+    void reserve(size_t n) {
+        if (n <= capacity()) return;
+        if constexpr (Fixed) std::__adv_vector_fail(2);
+        else replace(allocate(n), n);
+    }
+    void shrink_to_fit() {
+        if constexpr (!Fixed) {
+            if (size_ < capacity()) replace(allocate(size_), size_);
+        }
+    }
+    void resize(size_t n) { resize_impl(n); }
+    void resize(size_t n, const T& value) { resize_impl(n, value); }
+    void pop_back() {
+        --size_;
+        data()[size_].~T();
+    }
+    void clear() { while (size_) pop_back(); }
+
+    template<class... Args>
+    T& emplace_back(Args&&... args) {
+        if (size_ == capacity()) {
+            if constexpr (Fixed) std::__adv_vector_fail(2);
+            else {
+                size_t limit = growth(size_ + 1);
+                T* fresh = allocate(limit);
+                // Arguments can refer to an element in the old allocation.
+                std::__adv_construct(fresh + size_, std::forward<Args>(args)...);
+                replace(fresh, limit);
+                ++size_;
+                return back();
+            }
+        }
+        std::__adv_construct(data() + size_, std::forward<Args>(args)...);
+        ++size_;
+        return back();
+    }
+    void push_back(const T& value) { emplace_back(value); }
+    void push_back(T&& value) { emplace_back(std::move(value)); }
+
+    template<class I, class = enable_if_t<!is_integral_v<I>>>
+    void assign(I first, I last) {
+        clear();
+        if constexpr (is_pointer_v<I>) {
+            if (first != last) reserve(last - first);
+        }
+        for (; first != last; ++first) emplace_back(*first);
+    }
+    void assign(initializer_list<T> values) { assign(values.begin(), values.end()); }
+    void assign(size_t n, const T& value) {
+        if (!n) { clear(); return; }
+        T copy(value);
+        clear();
+        resize(n, copy);
+    }
+
+private:
+    size_t position(const T* p) const { return size_ ? p - data() : 0; }
+    T* iterator_at(size_t index) { return index ? data() + index : data(); }
+
+    static void exchange_elements(T& a, T& b) {
+        if constexpr (is_move_constructible_v<T> && is_move_assignable_v<T>)
+            std::__adv_swap_element(a, b);
+        else {
+            T copy(a);
+            a = b;
+            b = copy;
+        }
+    }
+    void reverse_part(size_t first, size_t last) {
+        while (first < last) {
+            --last;
+            if (first == last) break;
+            exchange_elements(data()[first], data()[last]);
+            ++first;
+        }
+    }
+    // Construct the new range at the back, then rotate it into position.
+    // This also accepts single-pass input iterators without a scratch vector.
+    T* finish_insert(size_t index, size_t old) {
+        if (old != size_ && index != old) {
+            reverse_part(index, old);
+            reverse_part(old, size_);
+            reverse_part(index, size_);
+        }
+        return iterator_at(index);
+    }
+
+public:
+    template<class... Args>
+    T* emplace(const T* pos, Args&&... args) {
+        size_t index = position(pos);
+        size_t old = size_;
+        emplace_back(std::forward<Args>(args)...);
+        // The arguments may have referred to an element about to be shifted.
+        for (size_t i = old; i > index; --i)
+            exchange_elements(data()[i], data()[i - 1]);
+        return data() + index;
+    }
+    T* insert(const T* pos, const T& value) { return emplace(pos, value); }
+    T* insert(const T* pos, T&& value) { return emplace(pos, std::move(value)); }
+    T* insert(const T* pos, size_t count, const T& value) {
+        size_t index = position(pos);
+        if (count > max_size() - size_) std::__adv_vector_fail(2);
+        size_t old = size_;
+        resize(old + count, value);
+        return finish_insert(index, old);
+    }
+    template<class I, class = enable_if_t<!is_integral_v<I>>>
+    T* insert(const T* pos, I first, I last) {
+        size_t index = position(pos);
+        size_t old = size_;
+        if constexpr (is_pointer_v<I>) {
+            if (first != last) {
+                size_t n = last - first;
+                if (n > max_size() - old) std::__adv_vector_fail(2);
+                if (old + n > capacity()) reserve(growth(old + n));
+            }
+        }
+        for (; first != last; ++first) emplace_back(*first);
+        return finish_insert(index, old);
+    }
+    T* insert(const T* pos, initializer_list<T> values) {
+        return insert(pos, values.begin(), values.end());
+    }
+
+    T* erase(const T* first, const T* last) {
+        size_t index = position(first);
+        if (first != last) {
+            size_t out = index;
+            for (size_t i = position(last); i < size_; ++i) {
+                std::__adv_shift(data()[out], data()[i]);
+                ++out;
+            }
+            while (size_ > out) pop_back();
+        }
+        return iterator_at(index);
+    }
+    T* erase(const T* pos) { return erase(pos, pos + 1); }
+
+    void swap(__adv_vector& other) {
+        if (this == &other) return;
+        if constexpr (Fixed) {
+            size_t common = size_ < other.size_ ? size_ : other.size_;
+            for (size_t i = 0; i < common; ++i)
+                exchange_elements(data()[i], other.data()[i]);
+            for (size_t i = common; i < size_; ++i) {
+                std::__adv_relocate(other.data() + i, data()[i]);
+                data()[i].~T();
+            }
+            for (size_t i = common; i < other.size_; ++i) {
+                std::__adv_relocate(data() + i, other.data()[i]);
+                other.data()[i].~T();
+            }
+        } else {
+            std::swap(storage_.ptr, other.storage_.ptr);
+            std::swap(storage_.limit, other.storage_.limit);
+        }
+        std::swap(size_, other.size_);
+    }
+
+    template<class... Args>
+    T* try_emplace_back(Args&&... args) requires Fixed {
+        if (size_ == N) return nullptr;
+        return std::addressof(emplace_back(std::forward<Args>(args)...));
+    }
+    T* try_push_back(const T& value) requires Fixed { return try_emplace_back(value); }
+    T* try_push_back(T&& value) requires Fixed { return try_emplace_back(std::move(value)); }
+};
+
+template<class T, size_t N, bool F>
+void swap(__adv_vector<T,N,F>& a, __adv_vector<T,N,F>& b) { a.swap(b); }
+
+template<class T, size_t N, bool F>
+bool operator==(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (!(a[i] == b[i])) return false;
+    return true;
+}
+template<class T, size_t N, bool F>
+bool operator<(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) {
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return a.size() < b.size();
+}
+template<class T, size_t N, bool F>
+bool operator!=(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) { return !(a == b); }
+template<class T, size_t N, bool F>
+bool operator>(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) { return b < a; }
+template<class T, size_t N, bool F>
+bool operator<=(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) { return !(b < a); }
+template<class T, size_t N, bool F>
+bool operator>=(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) { return !(a < b); }
+
+template<class T, size_t N, bool F, class Predicate>
+size_t erase_if(__adv_vector<T,N,F>& v, Predicate pred) {
+    size_t out = 0;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (pred(v[i])) continue;
+        if (out != i) std::__adv_shift(v[out], v[i]);
+        ++out;
+    }
+    size_t removed = v.size() - out;
+    while (v.size() > out) v.pop_back();
+    return removed;
+}
+template<class T, size_t N, bool F, class U>
+size_t erase(__adv_vector<T,N,F>& v, const U& value) {
+    return std::erase_if(v, [&](const T& item) { return item == value; });
+}
+}

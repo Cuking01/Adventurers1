@@ -22,8 +22,12 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
     for (std::size_t f = 0; f < functions.size(); ++f) {
         const auto [start, slots] = functions[f];
         const auto end = f + 1 < functions.size() ? functions[f + 1].entry : p.code.size();
-        if (start >= end || end > p.code.size() || slots > capacity)
+        if (start >= end || end > p.code.size())
             throw std::invalid_argument("invalid function layout");
+        if (slots > capacity)
+            throw std::invalid_argument("VM function " + std::to_string(f) + " needs " +
+                                        std::to_string(slots) + " stack cells, capacity is " +
+                                        std::to_string(capacity));
         for (Index pc = start; pc < end; ++pc) {
             auto reject = [pc](const char* why) {
                 throw std::invalid_argument("VM pc " + std::to_string(pc) + ": " + why);

@@ -455,6 +455,7 @@ void tailArguments() {
         }
         CHECK(machine.execute() && frame[0] == a - b);
     };
+    original.stackWords = 4096; // 128 nested frames before tail-call elimination.
     vm::Machine plain(original), tight(optimized, {.words = vm::globalBase + 31});
     for (Word n = 0; n < 128; ++n) {
         check(plain, n);
@@ -509,6 +510,7 @@ void forwardedTail() {
         Id bits = f.compute(step, Op::MOV, i64, {call});
         f.ret(step, f.compute(step, Op::MOV, u64, {bits}));
         auto original = lower(m, false);
+        original.stackWords = 4096; // Recursive reference path with 128 calls.
         bool loop = extra == Extra::none;
         CHECK(ran(optimize(m, 2), "tail") == loop);
         CHECK(count(f) == (loop ? 0u : 1u));

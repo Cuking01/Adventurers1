@@ -123,15 +123,23 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
         set(script_ar "$<TARGET_FILE:advar>")
     endif()
     set(libdir "$<TARGET_FILE_DIR:advcc>/lib")
-    set(new_source "${CMAKE_CURRENT_SOURCE_DIR}/lib/new.cpp")
-    set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS
-        "${new_source}" "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/new")
+    # One archive member per replaceable operator. Keep the heap last so
+    # it initializes first, and only when the selected members need it.
+    set(new_objects)
+    set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/new")
+    foreach(member IN ITEMS new_array delete_array new delete heap)
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/lib/${member}.cpp")
+        set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS "${source}")
+        list(APPEND new_objects "${libdir}/${member}.o")
+        add_custom_command(TARGET advcc POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${libdir}"
+            COMMAND "${script_cc}" -nostdinc++ "-I${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+                -c "${source}" -o "${libdir}/${member}.o"
+            VERBATIM)
+    endforeach()
     add_custom_command(TARGET advcc POST_BUILD
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${libdir}"
-        COMMAND "${script_cc}" -nostdinc++ "-I${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
-            -c "${new_source}" -o "${libdir}/new.o"
         COMMAND "${CMAKE_COMMAND}" -E rm -f "${libdir}/libnew.a"
-        COMMAND "${script_ar}" rcs "${libdir}/libnew.a" "${libdir}/new.o"
+        COMMAND "${script_ar}" rcs "${libdir}/libnew.a" ${new_objects}
         VERBATIM)
     install(FILES "${libdir}/libnew.a" DESTINATION share/advcc/lib COMPONENT advcc)
 else()

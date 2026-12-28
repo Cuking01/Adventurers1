@@ -151,8 +151,14 @@ void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) 
     unit.options = &options;
     auto tokens = preprocess(std::move(source), options.include, options.limits, options.preamble);
     concatenateStrings(tokens);
-    // Parse the reserved prototype independently of user preprocessor state.
-    cpp::parse(unit, preprocess({"<builtin>", "unsigned __builtin_sys(unsigned, void*, unsigned);"}));
+    // Only SYS is intrinsic. Allocation functions use ordinary symbol resolution.
+    cpp::parse(unit, preprocess({"<builtin>", R"cpp(
+        unsigned __builtin_sys(unsigned, void*, unsigned);
+        void* operator new(unsigned);
+        void* operator new[](unsigned);
+        void operator delete(void*);
+        void operator delete[](void*);
+    )cpp"}));
     cpp::parse(unit, std::move(tokens));
 }
 } // namespace

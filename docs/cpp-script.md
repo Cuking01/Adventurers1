@@ -86,7 +86,7 @@ Action decide() {
 | 函数指针与回调 | 保留。支持普通函数和静态成员函数取址、无捕获 Lambda 转换、空指针比较、作为参数或返回值、回调表及间接调用。已知目标用 CALL，动态目标用 CALLR。调用签名不匹配为源语言 UB |
 | 非静态成员指针 | 已支持数据成员和成员函数指针，包括非虚多继承的 this 调整和虚派发。两者均可用作模板非类型实参。支持数据成员访问和非虚成员函数的常量求值。见 docs/advcc-functional.md |
 | 全局与局部 static、inline 变量 | 支持全局对象与局部 static 的动态初始化。局部 static 初始化重入或中断后再次进入会触发 trap 1。用 extern 声明共享变量 |
-| new/delete、数组形式、placement new | 支持在既有存储上构造。普通分配使用 <new> 和 -lnew，或自行提供全局分配运算符，耗尽时触发 trap 2。见 docs/advcc-allocator.md |
+| new/delete、数组形式、placement new | 支持在既有存储上构造。全局运算符隐式声明，普通分配可链接 -lnew，或自行提供全局分配运算符，耗尽时触发 trap 2。见 docs/advcc-allocator.md |
 | C 风格可变参数 | 省略。缺少类型和数量信息，不适合定长调用帧，优先用模板参数包 |
 
 ### 对象与泛型
@@ -216,7 +216,8 @@ compiler/tests/corpus/virtuals 覆盖多级覆盖、模板、友元、返回独�
 | 基础头 | cstddef、cstdint、limits、cmath 的常用子集 | size_t、固定 64 位整数、边界值、分类、绝对值、平方根。没有精确窄类型就不声明对应 typedef |
 | 第一批泛型库 | array、utility、algorithm 的子集 | 定长数组、pair、交换、min/max、clamp、find_if、min_element、count_if。先用简单循环和静态可调用对象 |
 | 已支持子集 | C++17 optional、C++20 span 与 bit、C++23 expected | 表达无目标、连续视图、位运算和显式错误，不依赖异常 |
-| 暂缓 | vector、string、关联容器、完整 ranges、function | 依赖分配失败策略、迭代器失效、泛型约束或类型擦除。小规模队伍先用定长容器 |
+| 已支持子集 | vector、inplace_vector | 使用全局分配运算符或对象内存储，不提供 Allocator 模板参数。见 docs/advcc-vector.md |
+| 暂缓 | string、关联容器、完整 ranges、function | 依赖分配失败策略、迭代器失效、泛型约束或类型擦除。小规模队伍先用定长容器 |
 | 省略 | 线程、原子、文件、网络、真实时钟和宿主熵源 | 不属于通用脚本可直接访问的资源。时间和随机由宿主显式提供 |
 
 ## 评审和回归用例
