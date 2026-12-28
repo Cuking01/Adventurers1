@@ -98,6 +98,9 @@ struct Type {
     bool pointer() const { return tag == Tag::Pointer; }
     bool memberPointer() const { return tag == Tag::MemberPointer; }
     bool memberFunction() const { return memberPointer() && sub->tag == Tag::Function; }
+    bool functionReference() const { return reference() && sub->tag == Tag::Function; }
+    // A call or cast returning F&& is still an lvalue if F is a function.
+    bool yieldsXvalue() const { return tag == Tag::RReference && sub->tag != Tag::Function; }
     bool functionPointer() const { return pointer() && sub->tag == Tag::Function; }
     bool dataPointer() const { return pointer() && sub->tag != Tag::Function; }
     bool codePointer() const { return functionPointer() || memberFunction(); }

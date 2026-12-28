@@ -201,8 +201,7 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
         if (object != destination.id) schedule(value, at);
         return value;
     }
-    if (type->reference())
-        return {type->sub, result, true, type->tag == Tag::RReference && type->sub->tag != Tag::Function};
+    if (type->reference()) return {type->sub, result, true, type->yieldsXvalue()};
     return {t.plain(type), type == t.unit ? none : result};
 }
 

@@ -561,7 +561,8 @@ Ty Generator::closureType(E e) {
             auto value = local(name);
             if (!value || value->staticStorage != none)
                 fail(name, "expected an automatic variable for lambda capture");
-            fieldType = item.byRef ? t.reference(value->type) : value->type;
+            fieldType =
+                item.byRef || value->type->tag == Tag::Function ? t.reference(value->type) : value->type;
         }
         fields.push_back({{name, fieldType, item.init}, 0});
     }

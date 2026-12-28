@@ -769,6 +769,34 @@ void methodPointers() {
     rejects([&] { advcc::link(plan, {"team", "decide"}); });
 }
 
+void referenceCallbacks() {
+    auto provider = object("int state; int apply(int x){state+=x;return state;}", {"apply"});
+    auto rules = object(R"(
+        using Rule = int(int);
+        extern int add(int);
+        struct Slot { int cost; Rule& run; };
+        constexpr Slot slots[] = {{2, add}, {3, add}};
+        constexpr auto bind(Rule& f) { return [f](int n){return f(n);}; }
+        constexpr auto finish = bind(add);
+        int step(int i){return finish(slots[i].run(slots[i].cost));}
+    )",
+                        {"step"});
+    CHECK(rules.initializer == ir::none && rules.functionCells.size() == 3);
+    auto team =
+        object("extern int a(int); extern int b(int); int decide(){return 100*a(0)+b(1);}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"first", "step"}}, {"b", {"second", "step"}}}},
+                    LinkInstance{"first", &rules, {{"add", {"left", "apply"}}}},
+                    LinkInstance{"second", &rules, {{"add", {"right", "apply"}}}},
+                    LinkInstance{"left", &provider}, LinkInstance{"right", &provider}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none && linked.functionCells.size() == 6);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 406);
+        CHECK(vm.run({}) && vm.result() == 1218);
+    }
+}
+
 void exportedCallbacks() {
     auto rules = object(R"(
         template<class T> T boost(T n){return n*4;}
@@ -1144,6 +1172,7 @@ int main() {
     unionCallbacks();
     constantCallbacks();
     exportedCallbacks();
+    referenceCallbacks();
     exportOrder();
     callbackArguments();
     aliasComparisons();

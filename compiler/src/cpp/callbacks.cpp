@@ -240,7 +240,7 @@ Id Generator::functionConstant(Word value, const Token& at) {
 void Translation::materializeFunctions(Index slot, Ty type, const Token& at, const ActiveMembers* members,
                                        Index offset) {
     if (unit.functionSymbols.empty()) return;
-    if (type->codePointer()) {
+    if (type->codePointer() || type->functionReference()) {
         auto raw = result.module.globals.at(slot);
         if (!raw) return;
         auto code = functionCode(raw, at);

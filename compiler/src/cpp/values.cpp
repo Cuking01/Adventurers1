@@ -95,7 +95,7 @@ Value Generator::retype(Value value, Ty to, const Token& at) {
         else if (!qualification(t, value.type, to->sub).safe ||
                  (value.type->tag == Tag::Function) != (to->sub->tag == Tag::Function))
             fail(at, "invalid reinterpret_cast of reference");
-        return {to->sub, value.id, true, to->tag == Tag::RReference && to->sub->tag != Tag::Function};
+        return {to->sub, value.id, true, to->yieldsXvalue()};
     }
     to = t.plain(to);
     auto x = read(value, at);
@@ -154,7 +154,7 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
             value = convertObject(value, to, at, none, explicitCast);
         else if (value.type->tag == Tag::Record && !to->sub->object())
             value = scalarConversion(value, to, at, explicitCast);
-        bool expiring = to->tag == Tag::RReference && to->sub->tag != Tag::Function;
+        bool expiring = to->yieldsXvalue();
         if (explicitCast && value.place && expiring) value.expiring = true;
         return {to->sub, bind(value, to, at), true, expiring};
     }

@@ -803,6 +803,10 @@ Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool ele
 }
 
 Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
+    if (ptr.type->functionPointer()) {
+        if (execute && !ptr.bits) fail(at, "null function pointer in constant expression");
+        return functionValue(ptr).place;
+    }
     if (!ptr.type->dataPointer() || ptr.type->sub == t.unit)
         mismatch(at, "expected a pointer in constant expression");
     if (!execute) return {ptr.type->sub};
@@ -1114,12 +1118,15 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
             auto source = item.init ? argument(item.init, frame, false) : Argument{{}, local(name, false)};
             auto target = source.type();
             if (!target) fail(name, "expected an automatic variable for lambda capture");
-            if (item.byRef) {
+            // A simple copy capture of a reference to a function keeps
+            // the reference. An init-capture deduces auto and decays it.
+            if (item.byRef || (!item.init && target->tag == Tag::Function)) {
                 if (!source.lvalue()) fail(name, "reference capture requires an lvalue");
                 target = t.reference(target);
             } else if (item.init) {
                 target = t.plain(target);
                 if (target->tag == Tag::Array) target = t.pointer(target->sub);
+                if (target->tag == Tag::Function) target = t.pointer(target);
             }
             if (target->undeduced() || target == t.unit) fail(name, "unsupported constexpr capture type");
             fields.push_back({{name, target, item.init}, 0});
@@ -1149,6 +1156,10 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
             if (!arg.type()) fail(at, "missing constexpr lambda capture");
             if (var.type->reference()) {
                 if (!arg.lvalue() || arg.type() != var.type->sub) fail(at, "invalid reference capture");
+                if (var.type->functionReference()) {
+                    cells[dest.first] = Cell::scalar(read(arg.place, at, true));
+                    continue;
+                }
                 // A reference to a local pointer aliases the pointer slot,
                 // independent of the object it happens to point to now.
                 cells[dest.first] = {reference(arg.place, at), true, Borrow::capture};
@@ -1811,7 +1822,9 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
         if (init->form == Form::list && init->args.empty() && !type->object())
             value = {{type, 0}};
         else
-            value = converted(argument(init, frame, true), frame, at, true, ref);
+            value =
+                converted(argument(init, frame, true, ref->functionReference() ? t.pointer(type) : nullptr),
+                          frame, at, true, ref);
     }
     bool direct = value.place.type && t.plain(value.type()) == t.plain(type);
     if (ref->tag == Tag::Reference && !readOnly(type) &&
@@ -1819,7 +1832,8 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
         fail(at, "constexpr reference element requires a matching lvalue");
     if (direct) {
         if (!readOnly(type) && readOnly(value.type())) fail(at, "reference discards const");
-        if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
+        if (ref->tag == Tag::RReference && value.lvalue() && !ref->functionReference())
+            fail(at, "cannot bind rvalue reference to lvalue");
     } else {
         if (type->object()) fail(at, "invalid constexpr reference element");
         auto x = scalar(value, at, true);
@@ -1839,7 +1853,9 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
         child.bound = true;
     }
     auto address = pointer(value.place, at, true);
-    cells[dest.first] = {address.bits, true, Borrow::element};
+    // Code addresses are stable symbols, not cursors into evaluator storage.
+    cells[dest.first] =
+        ref->functionReference() ? Cell::scalar(address) : Cell{address.bits, true, Borrow::element};
 }
 
 void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
@@ -1926,7 +1942,7 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
         dest = storage(var.type, var.name);
         initialize(dest, var.init, frame, var.name,
                    {.zero = zero, .persistLists = !var.local || var.flags.internal});
-        if (var.flags.staticInit && var.type->tag == Tag::Reference)
+        if (var.flags.staticInit && var.type->tag == Tag::Reference && !var.type->functionReference())
             cells[dest.first].borrow = Borrow::pointer;
     }
     return freezeObject(dest, var.name);
@@ -1972,7 +1988,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         if (type->reference() && init->form == Form::list && init->args.size() == 1 &&
             init->args.front()->form != Form::list)
             init = init->args.front(); // preserve the argument's value category
-        auto value = argument(init, frame, true);
+        auto value = argument(init, frame, true, type->functionReference() ? t.pointer(type->sub) : nullptr);
         if (type->reference() && type->sub->tag == Tag::Record && value.type()->tag == Tag::Record &&
             var.init->form == Form::list && var.init->token.text == "(")
             value = converted(value, frame, var.name, true, type, true);
@@ -2145,7 +2161,7 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
             if (!value.place.type || (!rvalue && !value.lvalue()))
                 fail(e->token, "const_cast requires a glvalue of the proper category");
             value.place.type = e->type->sub;
-            value.place.category = rvalue ? Category::xvalue : Category::lvalue;
+            value.place.category = e->type->yieldsXvalue() ? Category::xvalue : Category::lvalue;
             return capture(value.place, e->token, execute);
         }
         if (value.type()->tag == Tag::Array) value = {pointer(value.place, e->token, execute, true)};
@@ -2181,7 +2197,7 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
             (!rvalue && !value.lvalue() && !readOnly(target)))
             fail(e->token, "unsupported constexpr reference cast");
         value.place.type = target;
-        value.place.category = rvalue ? Category::xvalue : Category::lvalue;
+        value.place.category = e->type->yieldsXvalue() ? Category::xvalue : Category::lvalue;
         return value;
     }
     if (e->form == Form::name || e->form == Form::lambda || dereferencesThis(e) ||
@@ -2662,9 +2678,7 @@ std::optional<Literal> Evaluator::methodAddress(E source, Frame& frame, Ty expec
 Argument Evaluator::probeValue(Ty result) {
     if (result->tag == Tag::Record) return {{}, {result, none, {}, Category::temporary}};
     if (result->reference())
-        return {
-            {},
-            {result->sub, none, {}, result->tag == Tag::RReference ? Category::xvalue : Category::lvalue}};
+        return {{}, {result->sub, none, {}, result->yieldsXvalue() ? Category::xvalue : Category::lvalue}};
     return {{result, 0}};
 }
 
@@ -2772,10 +2786,6 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         }
         if (op == "*") {
             auto ptr = number(first);
-            if (ptr.type->functionPointer()) {
-                if (execute && !ptr.bits) fail(at, "null function pointer in constant expression");
-                return functionValue(ptr);
-            }
             return capture(dereference(ptr, at, execute), at, execute);
         }
         auto x = number(first);
@@ -3107,7 +3117,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = argument(e->args[1], frame, execute);
         if (!value.place.type) fail(name, "expected an object to move");
-        value.place.category = Category::xvalue;
+        if (value.type()->tag != Tag::Function) value.place.category = Category::xvalue;
         return value;
     }
     auto indirect = [&](Ty signature, Target target) {
@@ -3384,7 +3394,7 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
             chosen = converted(chosen, frame, e->token, true, type);
             if (type->reference()) {
                 chosen.place.type = type->sub;
-                chosen.place.category = type->tag == Tag::RReference ? Category::xvalue : Category::lvalue;
+                chosen.place.category = type->yieldsXvalue() ? Category::xvalue : Category::lvalue;
                 return chosen;
             }
             if (type->tag != Tag::Record)
@@ -3477,7 +3487,8 @@ void Evaluator::returnValue(S s, Frame& frame) {
         temp.category = Category::temporary;
         frame.result = Argument{{}, temp};
     } else {
-        auto value = argument(s->expr, frame, true, type->functionPointer() ? type : nullptr);
+        auto callbackType = type->functionReference() ? t.pointer(type->sub) : type;
+        auto value = argument(s->expr, frame, true, callbackType->functionPointer() ? callbackType : nullptr);
         if (value.value.type)
             checkListConversion(unit, s->expr, value.value.type, type, value.value.bits, frame.context(),
                                 frame.active);
