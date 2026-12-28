@@ -44,6 +44,7 @@ void Generator::decompose(const Variable& var) {
             define(var.bindings[i], {type->sub, offset(object.id, i * stride), true});
         return;
     }
+    if (unit.record(type).union_) fail(var.name, "cannot decompose a union");
     auto bindMember = [&](const Token& name, Value member) {
         // A binding is a named lvalue. Its unparenthesized decltype keeps
         // the element type, including an actual reference element.

@@ -285,7 +285,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     std::optional<Token> unqualified;
     const Pattern* primary = nullptr;
     bool forward = false;
-    decl.record = at("struct") || at("class");
+    decl.union_ = at("union");
+    decl.record = at("struct") || at("class") || decl.union_;
     if (decl.record) {
         if (owner && special) fail(start, "define member specializations outside the class");
         take();
@@ -453,10 +454,13 @@ Token Parser::specializationName() {
 }
 
 void Parser::explicitInstantiation(const Token& start) {
-    if (!eat("struct") && !eat("class")) return explicitFunction(start, ExplicitForm::instantiation);
+    const bool isUnion = at("union");
+    if (!eat("struct") && !eat("class") && !eat("union"))
+        return explicitFunction(start, ExplicitForm::instantiation);
     auto name = specializationName();
     auto primary = findClassTemplate(name);
     if (!primary || !primary->record || !at("<")) fail(name, "expected a class template specialization");
+    if (primary->union_ != isUnion) fail(name, "conflicting union and class tags");
     if (!primary->name.text.starts_with(space)) fail(name, "definition outside the enclosing namespace");
     auto type = resolveDeclaredType(specializeClass(name), name);
     expect(";");
@@ -746,6 +750,7 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
             auto tag = decl.name;
             if (auto split = tag.text.rfind("::"); split != std::string::npos) tag.text.erase(0, split + 2);
             auto& rec = unit.records.try_emplace(shell.name, tag, shell.type).first->second;
+            rec.union_ = decl.union_;
             rec.primary = decl.name.text;
             rec.arguments = shell.arguments;
             rec.enclosing = decl.owner;

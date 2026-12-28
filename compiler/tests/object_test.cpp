@@ -76,6 +76,8 @@ void interfaces() {
     mismatch("int f(int n){return n;}", "extern bool g(int);");
     mismatch("int f(int* p){return *p;}", "extern int g(const int*);");
     mismatch("int f(int& p){return p;}", "extern int g(int*);");
+    mismatch("union Bid{int score;}; Bid f;", "struct Bid{int score;}; extern Bid g;");
+    mismatch("union Bid{int score,slot;}; Bid f;", "union Bid{int slot,score;}; extern Bid g;");
     mismatch("struct Bid{int score,slot;}; Bid f;", "struct Bid{int slot,score;}; extern Bid g;");
     mismatch("struct Bid{int score;}; Bid f;", "struct Bid{private: int score;}; extern Bid g;");
     mismatch("enum class Act{wait,cast}; Act f;", "enum class Act{wait,cast=2}; extern Act g;");
@@ -724,6 +726,38 @@ void exportedCallbacks() {
     }
 }
 
+void unionInterfaces() {
+    const std::string api = "union Pick{int slot;int range[3];};";
+    auto rules = object(api + R"(
+        Pick select(int x) {
+            Pick p{x};
+            p.range[0] = x;
+            p.range[1] = x + 1;
+            p.range[2] = 10*x;
+            return p;
+        }
+        Pick last{3};
+    )",
+                        {"select", "last"});
+    auto team = object(api + R"(
+        extern Pick select(int);
+        extern Pick last;
+        int decide() {
+            Pick p=select(last.slot++);
+            return p.range[0]+p.range[1]+p.range[2];
+        }
+    )",
+                       {"decide"});
+    std::array plan{
+        LinkInstance{"team", &team, {{"select", {"rules", "select"}}, {"last", {"rules", "last"}}}},
+        LinkInstance{"rules", &rules}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 37);
+        CHECK(vm.run({}) && vm.result() == 49);
+    }
+}
+
 void constantCallbacks() {
     auto provider = object("int state; int tick(int n){state+=n;return state;}", {"tick"});
     auto consumer = object(R"(
@@ -898,6 +932,7 @@ int main() {
     methodPointers();
     adjustedMethods();
     constantMethods();
+    unionInterfaces();
     constantCallbacks();
     exportedCallbacks();
     mixedRelocations();

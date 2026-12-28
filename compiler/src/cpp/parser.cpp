@@ -169,7 +169,7 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         return followsType(offset);
     }
     if (s == "typename" || s == "decltype" || s == "__underlying_type" ||
-        oneOf(s, {"const", "struct", "class", "enum", "volatile", "short", "float"}))
+        oneOf(s, {"const", "struct", "class", "union", "enum", "volatile", "short", "float"}))
         return true;
     if (s == "::") ++offset;
     if (peek(offset).kind != TokenKind::identifier) return false;
@@ -269,7 +269,9 @@ Ty Parser::specifier(bool deduction) {
         type = uns ? types.natural : types.integer;
     } else {
         bool nestedType = eat("typename");
-        if (at("struct") || at("class") || at("enum")) take();
+        const bool isUnion = at("union");
+        const bool tagged = eat("struct") || eat("class") || eat("union");
+        if (!tagged) eat("enum");
         auto name = qualifiedName();
         auto qualifier = name.text.find("::");
         if (discarded && nestedType &&
@@ -301,6 +303,8 @@ Ty Parser::specifier(bool deduction) {
                 throw SubstitutionFailure(name.location, "missing dependent type '" + name.text + "'");
         }
         if (!type) fail(name, "unknown type '" + name.text + "'");
+        if (tagged && type->tag == Tag::Record && unit.declaration(type).union_ != isUnion)
+            fail(name, "conflicting union and class tags");
         if (type->tag == Tag::Query && nestedType && eat("::")) {
             auto qualified = *type;
             qualified.name += "::" + qualifiedName().text;
@@ -713,8 +717,9 @@ S Parser::declarations(bool globalScope, bool terminate) {
 }
 
 bool Parser::recordStart() const {
-    return (at("struct") || at("class")) &&
-           (peek(1).text == "[" || oneOf(peek(2).text, {"{", ":", "final", ";"}));
+    return (at("union") && peek(1).text == "{") ||
+           ((at("struct") || at("class") || at("union")) &&
+            (peek(1).text == "[" || oneOf(peek(2).text, {"{", ":", "final", ";"})));
 }
 
 bool Parser::enumStart() const {

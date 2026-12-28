@@ -80,6 +80,25 @@ bool Unit::accessibleBase(Ty derived, Base target, const Function* active, Ty co
     return visit(visit, derived, target.offset);
 }
 
+// A union's member choice is an initialization rule, not a stored tag.
+// An explicit initializer suppresses even a different field's default.
+const Field* Record::selectedField(E first, const Function* ctor) const {
+    if (fields.empty()) return nullptr;
+    if (first && (first->form != Form::list || first->member.empty())) return &fields.front();
+    const bool named = ctor && !ctor->members.empty();
+    for (auto& field : fields) {
+        if (first || named) {
+            auto& name = first ? first->member : ctor->members.front().first.text;
+            if (field.var.name.text == name) return &field;
+        } else if (field.var.init) {
+            return &field;
+        }
+    }
+    // Value initialization uses the first alternative. A user constructor
+    // without an initializer may instead leave every alternative inactive.
+    return first || ctor ? nullptr : &fields.front();
+}
+
 void Unit::layout(Record& owner) {
     // A derived class inherits a virtual destructor even without spelling
     // one. It needs its own override to destroy members and adjust 'this'
@@ -134,7 +153,8 @@ void Unit::layout(Record& owner) {
     // Determine abstractness at layout time so a trait query and an
     // eventual instantiation use the same set of remaining pure slots.
     owner.polymorphic = !owner.virtuals.empty();
-    owner.empty = owner.fields.empty() && !owner.polymorphic;
+    if (owner.union_ && owner.polymorphic) fail(owner.name, "a union cannot have virtual functions");
+    owner.empty = !owner.union_ && owner.fields.empty() && !owner.polymorphic;
     for (auto fn : owner.virtuals)
         if (fn->flags.pure) owner.pureSlots.push_back(fn);
     for (auto edge : owner.bases) {
@@ -145,6 +165,13 @@ void Unit::layout(Record& owner) {
             if (std::ranges::none_of(owner.virtuals, [&](auto fn) { return overrides(*fn, *slot); }))
                 owner.pureSlots.push_back(slot);
     }
+    // A raw union copy must never skip a special member operation. Keep
+    // this property transitive, including through arrays and nested records.
+    owner.plainStorage =
+        !owner.constructors && !owner.destructor && !owner.lambda && !owner.polymorphic &&
+        owner.bases.empty() &&
+        std::ranges::none_of(owner.methods, [](auto fn) { return fn->name.text.ends_with("::operator="); });
+    owner.assignableStorage = true;
     Word size = !owner.virtuals.empty();
     auto append = [&](Ty type, Index& offset, const Token& where) {
         auto element = type;
@@ -154,14 +181,29 @@ void Unit::layout(Record& owner) {
             owner.depth = std::max(owner.depth, record(element).depth + 1);
             if (owner.depth > 128) fail(where, "excessive subobject nesting");
         }
-        offset = Index(size);
-        size += cells(type, where.location);
+        const bool nested = element->tag == Tag::Record;
+        bool plain = !element->reference() && (!nested || record(element).plainStorage);
+        if (owner.union_ && !plain)
+            fail(where, "union alternatives require plain storage without references or special members");
+        owner.plainStorage &= plain;
+        owner.assignableStorage &= !readOnly(element) && (!nested || record(element).assignableStorage);
+        offset = owner.union_ ? 0 : Index(size);
+        Word width = cells(type, where.location);
+        size = owner.union_ ? std::max(size, width) : size + width;
         if (size > 1'000'000) fail(where, "object exceeds storage limit");
     };
     for (auto& b : owner.bases)
         append(b.type, b.offset, owner.name);
-    for (auto& field : owner.fields)
+    bool hasDefault = false;
+    for (auto& field : owner.fields) {
+        if (field.var.init) {
+            if (owner.union_ && hasDefault)
+                fail(field.var.name, "multiple default union member initializers");
+            hasDefault = true;
+            owner.plainStorage = false;
+        }
         append(field.var.type, field.offset, field.var.name);
+    }
     owner.size = std::max(Index(size), Index(1));
     ++layoutCount;
 }

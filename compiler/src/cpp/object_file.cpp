@@ -46,6 +46,7 @@ class InterfaceType {
         const auto [it, first] = records.emplace(r.type, records.size());
         key += "#" + std::to_string(it->second);
         if (!first) return; // e.g. a pointer to the enclosing record
+        if (r.union_) key += "union";
         key += "{" + (r.primary.empty() ? type->name : r.primary) + "<";
         for (const auto& arg : r.arguments) {
             if (arg.primary) {

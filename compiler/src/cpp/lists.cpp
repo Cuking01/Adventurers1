@@ -116,6 +116,13 @@ bool aggregateList(Unit& unit, const Record& record, std::span<const ArgumentTyp
         }
         return true;
     };
+    if (record.union_) {
+        if (items.empty()) return true;
+        for (auto& field : record.fields)
+            if (!designated || items.front().designator == field.var.name.text)
+                return consume(field.var.type) && items.empty();
+        return false;
+    }
     for (auto base : record.bases)
         if (!(designated || items.empty() ? omitted(base.type) : consume(base.type))) return false;
     for (auto& field : record.fields) {

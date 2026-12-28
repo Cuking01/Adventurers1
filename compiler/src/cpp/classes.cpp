@@ -73,8 +73,10 @@ Access Parser::access(Access fallback) {
 
 void Parser::record(Ty enclosing, Access typeAccess) {
     Depth guard(*this);
-    const auto initial = take().text == "class" ? Access::private_ : Access::public_;
+    const auto kind = take().text;
+    const auto initial = kind == "class" ? Access::private_ : Access::public_;
     auto attrs = attributes();
+    if (kind == "union" && at("{")) fail(peek(), "anonymous unions are not supported");
     auto name = identifier();
     auto type = types.get({Tag::Record, nullptr, false, 0, instance ? instance->name : space + name.text});
     if (!instance && unit.classTemplates.contains(type->name))
@@ -82,7 +84,10 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
         fail(name, "conflicting type name");
     if (attrs) unit.annotated[type] = unit.merge(unit.typeAttributes(type), attrs);
-    auto& owner = unit.records.try_emplace(type->name, name, type).first->second;
+    auto [it, inserted] = unit.records.try_emplace(type->name, name, type);
+    auto& owner = it->second;
+    if (!inserted && owner.union_ != (kind == "union")) fail(name, "conflicting union and class tags");
+    owner.union_ = kind == "union";
     owner.enclosing = enclosing;
     if (enclosing && !instance) unit.typeMembers[type->name] = {enclosing, typeAccess};
     if (instance) {
@@ -95,6 +100,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     if (owner.size) fail(name, "class redefinition");
     owner.final_ = eat("final");
     if (eat(":")) {
+        if (owner.union_) fail(name, "a union cannot have base classes");
         auto addBase = [&](Parser& p) {
             auto visibility = p.access(initial);
             if (p.at("virtual")) fail(p.peek(), "virtual base classes are not supported");
@@ -104,6 +110,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             auto base = p.resolveDeclaredType(p.specifier(), where);
             if (base->tag != Tag::Record || base->readOnly) fail(where, "expected a class as base");
             auto& parent = unit.record(base);
+            if (parent.union_) fail(where, "cannot derive from a union");
             if (!parent.size) fail(where, "incomplete base class");
             if (parent.final_) fail(where, "cannot derive from final class");
             if (std::ranges::any_of(owner.bases, [&](auto& b) { return b.type == base; }))
@@ -259,15 +266,19 @@ void Parser::friendDeclaration(Record& owner) {
         auto split = type->name.rfind("::");
         ns = split == std::string::npos ? "" : type->name.substr(0, split + 2);
     }
-    if (eat("struct") || eat("class") || (startsType() && peek(1).text == ";")) {
+    const bool isUnion = at("union");
+    const bool tagged = eat("struct") || eat("class") || eat("union");
+    if (tagged || (startsType() && peek(1).text == ";")) {
         auto name = qualifiedName();
         auto type = findType(name.text);
         if (!type && name.text.find("::") == std::string::npos) {
             type = types.get({Tag::Record, nullptr, false, 0, ns + name.text});
             unit.aliases.emplace(type->name, type);
-            unit.records.try_emplace(type->name, name, type);
+            unit.records.try_emplace(type->name, name, type).first->second.union_ = isUnion;
         }
         if (!type || type->tag != Tag::Record) fail(name, "expected friend class");
+        if (tagged && unit.declaration(type).union_ != isUnion)
+            fail(name, "conflicting union and class tags");
         owner.friendTypes.push_back(type);
         expect(";");
         return;
@@ -586,6 +597,8 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             if (!p.at("(") && !p.at("{")) fail(member, "expected member initializer");
             if (std::ranges::any_of(fn.members, [&](auto& m) { return m.first.text == member.text; }))
                 fail(member, "duplicate member initializer");
+            if (owner->union_ && !fn.members.empty())
+                fail(member, "cannot initialize multiple union members");
             fn.members.emplace_back(member, p.initializer());
         };
         do {

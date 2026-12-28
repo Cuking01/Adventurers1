@@ -198,9 +198,9 @@ std::optional<std::size_t> parameterName(Span formal) {
             (i + 1 == formal.size() || formal[i + 1].text == "[")) {
             const auto& previous = formal[i - 1].text;
             if (previous != "::" && previous != "const" && previous != "struct" && previous != "class" &&
-                previous != "enum" && previous != "typename" && token.text != "const" &&
-                token.text != "int" && token.text != "long" && token.text != "short" &&
-                token.text != "char" && token.text != "double")
+                previous != "enum" && previous != "union" && previous != "typename" &&
+                token.text != "const" && token.text != "int" && token.text != "long" &&
+                token.text != "short" && token.text != "char" && token.text != "double")
                 return i;
         }
         if (nesting.at(0) && i && token.text == "(" && i + 3 < formal.size() &&
@@ -424,7 +424,7 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
     expect("template");
     if (peek(1).text == ">") fail(peek(), "cannot specialize a member in an unspecialized class");
     skipHead(*this, false);
-    if (!eat("struct") && !eat("class")) fail(peek(), "expected a nested class template");
+    if (!eat("struct") && !eat("class") && !eat("union")) fail(peek(), "expected a nested class template");
     attributes();
     auto qualifier = pos;
     auto owner = qualifiedName();
@@ -470,7 +470,7 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
         if (token.text == "}") --braces;
         if (braces != 1 || token.text != "template" || !source.at("<")) continue;
         skipHead(source, true);
-        if (!source.eat("struct") && !source.eat("class")) continue;
+        if (!source.eat("struct") && !source.eat("class") && !source.eat("union")) continue;
         source.attributes();
         if (source.at(local.text) && source.peek(1).text != "<") {
             if (!partial && source.peek(1).text != ";") fail(local, "redefinition of class template");
@@ -517,7 +517,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
             return;
         }
         auto& primary = found->second;
-        if (!primary.record || !sameHead(primary, decl))
+        if (!primary.record || primary.union_ != decl.union_ || !sameHead(primary, decl))
             fail(start, "conflicting class template declaration");
         if (primary.access != decl.access) fail(start, "class template redeclared with different access");
         if (decl.tokens.empty()) {
@@ -542,6 +542,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
     if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
     auto& primary = found->second;
     if (primary.alias) fail(start, "cannot specialize an alias template");
+    if (primary.union_ != decl.union_) fail(start, "conflicting union and class tags");
     if (primary.owner != decl.owner) fail(start, "wrong owner of class template specialization");
     decl.space = primary.space;
     if (!explicitSpecialization) {

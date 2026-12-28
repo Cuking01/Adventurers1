@@ -192,7 +192,7 @@ bool returnsValue(S body) {
 // Members and bases are checked recursively by construct/checkCopy. Only
 // non-virtual objects without user-defined destruction have arena storage.
 bool supportedClass(const Record& record) {
-    return record.virtuals.empty() && !record.destructor && !record.lambda;
+    return !record.union_ && record.virtuals.empty() && !record.destructor && !record.lambda;
 }
 
 struct Target {

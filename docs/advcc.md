@@ -24,7 +24,7 @@ ctest --test-dir build/advcc --output-on-failure
 | 分析初始化和对象寿命 | [列表初始化](advcc-initialization.md)、[花括号推导](advcc-list-deduction.md)、[常量求值](advcc-constexpr.md)、[脚本堆](advcc-allocator.md) |
 | 编写模板 | [模板与参数包](advcc-templates.md)、[前置声明](advcc-class-forward.md)、[模板实参](advcc-template-template.md)、[名字查找](advcc-namespaces.md)、[替换失败](advcc-sfinae.md) |
 | 调用函数和对象 | [Lambda](advcc-lambda.md)、[成员引用限定](advcc-ref-qualifiers.md)、[回调与引用](advcc-functional.md) |
-| 选择容器和数据表示 | [库清单](advcc-stdlib.md)、[视图](advcc-views.md)、[元组](advcc-tuple.md)、[可选值](advcc-optional.md)、[多选一](advcc-variant.md)、[结果与错误](advcc-expected.md) |
+| 选择容器和数据表示 | [库清单](advcc-stdlib.md)、[视图](advcc-views.md)、[元组](advcc-tuple.md)、[可选值](advcc-optional.md)、[多选一](advcc-variant.md)、[联合体](advcc-unions.md)、[结果与错误](advcc-expected.md) |
 | 处理数据 | [算法](advcc-algorithms.md)、[位运算](advcc-bit.md)、[位集合](advcc-bitset.md)、[字符串视图](advcc-string-view.md)、[整数与文本转换](advcc-charconv.md) |
 | 分析优化效果 | [跨函数传播](advcc-propagate.md)、[内联](advcc-inline.md)、[固定回调](advcc-callback-inline.md)、[虚调用](advcc-dispatch.md)、[自尾递归](advcc-tail-opt.md)、[裁剪](advcc-prune.md) |
 | 分析控制流与访存 | [分支](advcc-branches.md)、[范围](advcc-ranges.md)、[循环变量](advcc-induction.md)、[展开](advcc-unroll.md)、[标量替换](advcc-sroa.md)、[访存](advcc-memory.md) |
@@ -266,3 +266,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，支持特化类模板的普通成员函数，保留默认实参、静态属性和虚表槽位。34 项独立测试、1350 个三档程序、296 个专项交叉程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，常量求值追踪聚合引用字段直接绑定的临时对象，在字段访问过期或错误复制右值引用成员时给出诊断。独立 34 项 CTest、1351 个三档程序及 318 个双宿主 UBSan 专项程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，标准库支持排列、归并与有序集合运算，搬迁安装目录的用例同时验证私有头文件。独立 34 项测试、1358 个三档程序、1458 组有序多重集与 1093 组三值排列通过。见 docs/advcc-algorithms.md。
+- 2026-12-28，具名联合体支持重叠存储、单一字段初始化、模板、特殊成员和跨模块数据接口。独立 34 项测试、1365 个三档程序及 242 个双宿主 UBSan 对照程序通过。见 docs/advcc-unions.md。

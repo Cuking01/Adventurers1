@@ -130,8 +130,9 @@ void Parser::implicitGuides(Pattern& primary) {
         bool constructor = at(className) && peek(1).text == "(";
         auto indexOfConstructor = pos + 1;
         if (constructor) aggregate = false;
-        bool field = aggregate && !at("static") && !at("using") && !at("friend") && !at("typedef") &&
-                     !at("struct") && !at("class") && !at("enum") && !at("static_assert") && !at("template");
+        bool field = aggregate && (!primary.union_ || fields.size() == 1) && !at("static") && !at("using") &&
+                     !at("friend") && !at("typedef") && !at("struct") && !at("class") && !at("union") &&
+                     !at("enum") && !at("static_assert") && !at("template");
         unsigned parens = 0, braces = 0;
         auto stop = tokens.size();
         bool signature = false;

@@ -133,6 +133,14 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
 // each base and array element still selects its own constructor or operator.
 void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment) {
     auto& rec = unit.record(type);
+    if (rec.union_) {
+        // A union's active alternative need not be statically known. Move
+        // the representation once, without converting any overlapping field.
+        if (assignment && !rec.assignableStorage) fail(at, "member prevents copy assignment");
+        auto storage = t.array(t.natural, rec.size);
+        copy(dest, storage, {storage, from.id, true}, at, assignment);
+        return;
+    }
     // Each offset can emit instructions. Sequence them explicitly so the
     // host compiler's argument evaluation order never selects the IR layout.
     auto part = [&](Ty type, Index position) {
@@ -180,7 +188,10 @@ void Generator::members(const Function& fn) {
         endExpression();
     }
     installTables(self);
-    for (auto& [var, position] : rec.fields) {
+    auto selected = rec.union_ ? rec.selectedField(nullptr, &fn) : nullptr;
+    for (auto& field : rec.fields) {
+        if (rec.union_ && selected != &field) continue;
+        auto& [var, position] = field;
         auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == var.name.text; });
         auto dest = offset(self.id, position);
         if (it != fn.members.end())
@@ -304,7 +315,10 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         construct(offset(dest, b.offset), b.type, value, at, true, lifetimeOwner);
     }
     installTables({rec.type, dest});
-    for (auto& [var, position] : rec.fields) {
+    auto selected = rec.union_ ? rec.selectedField(values.empty() ? nullptr : values.front()) : nullptr;
+    for (auto& field : rec.fields) {
+        if (rec.union_ && selected != &field) continue;
+        auto& [var, position] = field;
         auto target = offset(dest, position);
         E value = i < values.size() ? values[i] : nullptr;
         if (value && designated) {
@@ -355,6 +369,7 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
         f.ret(block, self.id);
         return;
     }
+    if (unit.record(fn.owner).union_) fail(at, "cannot default a union comparison");
     if (result != t.boolean || !self.type->readOnly || !fn.parameters[1].type->sub->readOnly)
         fail(at, "defaulted equality needs const operands and a bool result");
     auto mismatch = f.addBlock();

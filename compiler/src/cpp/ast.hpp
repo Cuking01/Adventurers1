@@ -385,6 +385,12 @@ struct Record {
     std::map<std::string, std::vector<MethodImport>> usingMethods{};
     std::vector<Base> bases{};
     Index size{};
+    bool union_ = false;
+    // Computed bottom-up once per layout. These records can be stored as
+    // alternatives of a union without hidden construction or destruction.
+    bool plainStorage = false;
+    bool assignableStorage = false;
+    const Field* selectedField(E first, const Function* ctor = nullptr) const;
     bool final_ = false;
     bool constructors = false;
     bool destructor = false;
@@ -509,6 +515,7 @@ struct Pattern : TemplateEnvironment {
     std::vector<ClassSpecialization> specializations;
     std::size_t required{};
     bool record = false;
+    bool union_ = false;
     bool alias = false;
     bool parameterPack = false; // final formal parameter or specialization argument expands
     // A member's default arguments can refer to the outer template's

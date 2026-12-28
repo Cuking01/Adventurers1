@@ -108,6 +108,14 @@ struct Construction {
         // the class's access context. C++20 parenthesized aggregate
         // initialization instead checks supplied arguments at the use site.
         if (args.size() > rec.bases.size() + rec.fields.size()) return false;
+        if (rec.union_) {
+            if (args.empty())
+                return rec.fields.empty() || std::ranges::any_of(rec.fields, [](const Field& f) {
+                           return f.var.init || !readOnly(f.var.type);
+                       });
+            return args.size() == 1 &&
+                   validArgument(unit, args.front(), rec.fields.front().var.type, false, nullptr, context);
+        }
         auto scope = args.empty() ? rec.type : context;
         std::size_t index = 0;
         auto subobject = [&](Ty type, bool isBase, bool initialized) {
@@ -221,13 +229,14 @@ bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
     const auto& name = op.text;
     if (name == "__is_destructible") return destructible(unit, type);
     if (name == "__is_assignable") return Assignment{unit, op}.check(asArgument(type), asArgument(derived));
-    if (name == "__is_class") return type->tag == Tag::Record;
+    if (name == "__is_class") return type->tag == Tag::Record && !unit.declaration(type).union_;
     if (name == "__is_enum") return type->tag == Tag::Enum;
-    if (name == "__is_union") return false;
+    if (name == "__is_union") return type->tag == Tag::Record && unit.declaration(type).union_;
     if (name == "__is_aggregate" && type->tag == Tag::Array) return true;
     if (type->tag != Tag::Record) return false;
     if (name == "__is_base_of") {
-        if (derived->tag != Tag::Record) return false;
+        if (derived->tag != Tag::Record || unit.declaration(type).union_ || unit.declaration(derived).union_)
+            return false;
         if (type->name == derived->name) return true;
         complete(unit, derived, op);
         // This tests the base relation even if a pointer conversion would
