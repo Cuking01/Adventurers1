@@ -29,6 +29,24 @@ if(NOT observed STREQUAL "14")
     message(FATAL_ERROR "Unexpected result from the relocated advcc driver: ${observed}")
 endif()
 
+# The SDK carries complete, runnable multi-file projects. Compile them
+# from outside their directories, then execute only the saved images.
+set(examples "${prefix}/share/advcc/examples")
+function(check_team name expected)
+    set(image "${root}/${name}.advm")
+    run("${cli}" -O2 -o "${image}" "${examples}/${name}/${name}.advlink")
+    execute_process(COMMAND "${cli}" --run --repeat 3 ${ARGN} "${image}"
+        WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY
+        OUTPUT_VARIABLE actual OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "Unexpected result from installed ${name}: ${actual}")
+    endif()
+endfunction()
+check_team(team "10802\n10904\n21106" --arg 5)
+check_team(lineup "31\n32\n11" --arg 5)
+check_team(rescue "140\n0\n314")
+check_team(salvo "107\n308\n0")
+
 set(generator_args -G "${generator}")
 if(platform)
     list(APPEND generator_args -A "${platform}")
@@ -36,7 +54,7 @@ endif()
 if(toolset)
     list(APPEND generator_args -T "${toolset}")
 endif()
-run("${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_LIST_DIR}/../examples/embedded" -B "${root}/consumer"
+run("${CMAKE_COMMAND}" -S "${examples}/embedded" -B "${root}/consumer"
     ${generator_args} "-Dadvcc_DIR=${prefix}/lib/cmake/advcc"
     "-DCMAKE_CXX_COMPILER=${compiler}" "-DCMAKE_CXX_FLAGS=${flags}"
     "-DCMAKE_EXE_LINKER_FLAGS=${link_flags}" "-DCMAKE_BUILD_TYPE=${config}")

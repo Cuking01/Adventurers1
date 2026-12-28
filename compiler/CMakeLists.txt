@@ -116,6 +116,11 @@ install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc)
 install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/floating.hpp
     DESTINATION include/advcc/vm COMPONENT advcc)
 install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
+# Keep each manifest beside its sources and private headers. The embedded
+# consumer is usable directly from a relocated SDK, without this checkout.
+install(DIRECTORY examples/embedded examples/lineup examples/rescue examples/salvo examples/team
+    DESTINATION share/advcc/examples COMPONENT advcc
+    FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp" PATTERN "*.advlink")
 install(EXPORT advccTargets NAMESPACE advcc:: FILE advcc-config.cmake
     DESTINATION lib/cmake/advcc COMPONENT advcc)
 
