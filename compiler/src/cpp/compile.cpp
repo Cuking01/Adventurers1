@@ -115,8 +115,12 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
         m.entry = none; // init() is never the entry while building an object
         prepareImports(*object);
         // An exported constant may be the only use of a callback template.
-        // Request its body before we drain the translation work list.
-        for (const auto& name : exports)
+        // Materialize these roots in the same order as a manifest export
+        // set, before draining the work list. Keep the caller's order for
+        // the list of public symbols returned by finishObject().
+        std::vector<std::string> ordered(exports.begin(), exports.end());
+        std::ranges::sort(ordered);
+        for (const auto& name : ordered)
             if (auto it = globals.find(name); it != globals.end() && it->second.syntax->flags.constant)
                 storage(it->second);
     } else {

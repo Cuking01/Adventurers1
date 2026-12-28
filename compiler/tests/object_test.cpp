@@ -726,6 +726,44 @@ void exportedCallbacks() {
     }
 }
 
+void exportOrder() {
+    // Manifest caching sorts the requested export set. An API caller can
+    // request the same set in a different order, including constexpr data
+    // with no other runtime use in the producer.
+    const std::string source = R"(
+        using Rule=int(*)(int);
+        template<class T> T boost(T n) { return n*4; }
+        constexpr Rule rate=boost;
+        constexpr int weights[2]={5,7};
+        constexpr int seed=42;
+        constexpr const int* end=weights+2;
+    )";
+    const auto direct = object(source, {"seed", "weights", "rate", "end"});
+    const auto sorted = object(source, {"end", "rate", "seed", "weights"});
+    CHECK(direct.symbols[0].name == "seed" && sorted.symbols[0].name == "end");
+    const auto caller = object(R"(
+        using Rule=int(*)(int);
+        extern const Rule rate;
+        extern const int weights[2];
+        extern const int seed;
+        extern const int* const end;
+        int run() {return seed+rate(weights[1])+int(end-weights);}
+    )",
+                               {"run"});
+    for (unsigned level : {0u, 1u, 2u}) {
+        auto image = [&](const Object& obj) {
+            std::array plan{LinkInstance{"team", &caller}, LinkInstance{"data", &obj}};
+            for (auto name : {"seed", "weights", "rate", "end"})
+                plan[0].bindings.emplace(name, LinkTarget{"data", name});
+            return buildImage(advcc::link(plan, {"team", "run"}, level), level != 0);
+        };
+        auto expected = image(sorted);
+        CHECK(bytes(image(direct)) == bytes(expected));
+        Instance vm(std::move(expected));
+        CHECK(vm.initialize() && vm.run() && vm.result() == 72);
+    }
+}
+
 void unionInterfaces() {
     const std::string api = "union Pick{int slot;int range[3];};";
     auto rules = object(api + R"(
@@ -966,6 +1004,7 @@ int main() {
     unionCallbacks();
     constantCallbacks();
     exportedCallbacks();
+    exportOrder();
     mixedRelocations();
     teamStrategy();
     importedCallbacks();
