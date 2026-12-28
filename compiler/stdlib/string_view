@@ -4,6 +4,11 @@
 #include <cstddef>
 
 namespace std {
+class string_view;
+template<class R, class = void> struct __adv_text_conversion : false_type {};
+template<class R>
+struct __adv_text_conversion<R, void_t<decltype(std::declval<R&>().operator string_view())>> : true_type {};
+
 // A view never owns or terminates its source. All offsets use char units.
 class string_view {
     const char* text_ = nullptr;
@@ -31,6 +36,15 @@ public:
     template<class U>
     constexpr string_view(const char* first, U* last)
         : text_(first), length_(first == last ? 0 : last - first) {}
+
+    // A range has an explicit extent. Preserve embedded zeros and any
+    // trailing zero, unlike the null-terminated const char* constructor.
+    template<class R, class U = __adv_contiguous_element<R>,
+             class = enable_if_t<is_same_v<remove_cv_t<U>, char> &&
+                                 !is_same_v<remove_cvref_t<R>, string_view> &&
+                                 !is_convertible_v<R, const char*> &&
+                                 !__adv_text_conversion<R>::value>>
+    explicit constexpr string_view(R&& range) : text_(range.begin()), length_(range.size()) {}
 
     constexpr size_type size() const { return length_; }
     constexpr size_type length() const { return length_; }
