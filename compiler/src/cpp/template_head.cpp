@@ -52,7 +52,7 @@ std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const 
     for (auto& token : tokens) {
         if (!qualified && token.kind == TokenKind::identifier && !replace(token, from, to) && outer.declared)
             replace(token, *outer.declared, *outer.defined);
-        qualified = token.text == "::";
+        qualified = token.text == "::" || token.text == "." || token.text == "->";
     }
     return tokens;
 }
@@ -345,10 +345,10 @@ void mergeFunctionDefaults(Pattern& to, const Pattern& from, EnclosingNames oute
         const auto& b = fresh[i];
         if (a.init == a.last) continue;
         if (b.init != b.last) fail(to.tokens[b.init], "repeated default argument");
-        auto init = rename({from.tokens.begin() + a.init, from.tokens.begin() + a.last}, from, to, outer);
-        to.tokens.insert(to.tokens.begin() + b.last, init.begin(), init.end());
-        to.head.close += init.size();
-        to.head.end += init.size();
+        to.tokens.insert(to.tokens.begin() + b.last, from.tokens.begin() + a.init,
+                         from.tokens.begin() + a.last);
+        to.head.close += a.last - a.init;
+        to.head.end += a.last - a.init;
     }
     to.required = std::min(to.required, from.required);
 }
@@ -461,6 +461,12 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
                     *index = *index - removed + saved.size();
             }
         }
+        // Substituting the new names in default expressions would capture
+        // unrelated globals or fields shadowed only by the definition.
+        if (primary.required + primary.parameterPack < primary.formals.size() ||
+            std::ranges::any_of(primary.parameters, [](auto& p) { return !p.fallback.empty(); }))
+            primary.defaults = std::make_shared<TemplateEnvironment>(
+                primary.name, primary.space, std::move(primary.context), std::move(primary.parameters));
         primary.head = decl.head;
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);

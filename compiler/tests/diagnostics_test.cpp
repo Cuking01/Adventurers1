@@ -459,6 +459,10 @@ constexpr Invalid cases[] = {
      "duplicate template parameter default"},
     {"template<class T> int f(T); template<class U> int f(U)=delete; int main(){}",
      "deleted definition must be the first declaration"},
+    {"template<int I>struct Outline{template<int X>int score(int x=Missing);};"
+     "template<int Missing>template<int Z>int Outline<Missing>::score(int y){return y;}"
+     "int main(){return Outline<3>{}.score<4>();}",
+     "undeclared identifier 'Missing'"},
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},

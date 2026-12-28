@@ -427,7 +427,23 @@ Variable Parser::parameter() {
     if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
     if (d.type->tag == Tag::Void) fail(d.name, "parameter has void type");
     if (d.type->undeduced()) fail(d.name, "auto parameter requires a generic function");
-    E init = eat("=") ? expr(2) : nullptr;
+    E init{};
+    if (eat("=")) {
+        if (pattern && !pattern->record && pattern->defaults && instance &&
+            tokens.size() == pattern->tokens.size() && pos > pattern->head.open &&
+            pos <= pattern->head.close) {
+            // This expression came from the declaration. Keep its own
+            // bindings separate even if the definition swaps two names.
+            chargeExpansion(peek(), instance->arguments.size());
+            auto bodyScope = std::move(names);
+            auto bodySpace = std::move(space);
+            bindParameters(*pattern->defaults, Instance{instance->arguments, instance->name + "$default"});
+            init = expr(2);
+            names = std::move(bodyScope);
+            space = std::move(bodySpace);
+        } else
+            init = expr(2);
+    }
     Variable v{std::move(d.name), d.type, init};
     if (attrs && attrs->nodiscard) unit.warn(v.name, "attributes", "nodiscard ignored on parameter");
     v.flags.attributes = attrs;

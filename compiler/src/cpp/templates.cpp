@@ -692,10 +692,11 @@ void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& arg
 
 Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<TemplateArgument>& arguments,
                           bool substituting) {
-    const TemplateEnvironment& decl = source.defaults ? *source.defaults : source;
-    Instance item{{}, decl.name.text + "$" + std::to_string(unit.instanceCount)};
-    const auto slots = std::max(decl.fixed(), arguments.size());
+    Instance item{{}, source.name.text + "$" + std::to_string(unit.instanceCount)};
+    const auto slots = std::max(source.fixed(), arguments.size());
     for (std::size_t i = 0; i < slots; ++i) {
+        const TemplateEnvironment& decl =
+            source.defaults && !source.defaults->parameter(i).fallback.empty() ? *source.defaults : source;
         auto& param = decl.parameter(i);
         TemplateArgument arg;
         if (i < arguments.size() && arguments[i].bound()) {
