@@ -1,4 +1,5 @@
 #include "overload.hpp"
+#include "numeric.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -413,24 +414,55 @@ Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, co
     return ambiguous();
 }
 
-Ty commonRecord(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx) {
+Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx) {
+    auto& t = unit.types;
+    auto decay = [&](Ty type) {
+        if (type->tag == Tag::Array) return t.pointer(type->sub);
+        if (type->tag == Tag::Function) return t.pointer(type);
+        return t.plain(type);
+    };
     auto towards = [&](ArgumentType source, ArgumentType target, bool xvalue) -> Ty {
         if (xvalue || target.lvalue) {
-            auto ref = unit.types.reference(target.type, xvalue);
-            if (unit.base(source.type, target.type)) {
-                if (standardRank(unit, source, ref)) return ref;
-            } else {
-                auto fn = recordConversion(unit, source, ref, false);
-                if (fn && fn->special == Special::conversion && fn->type->sub->reference()) return ref;
+            auto ref = t.reference(target.type, xvalue);
+            // Only direct bindings preserve the other operand's category.
+            // Do not bind a const reference to a newly converted temporary.
+            if (auto step = rank(unit, source, ref)) {
+                if (unit.base(source.type, target.type)) return ref;
+                if (auto fn = step->conversion) {
+                    auto result = fn->type->sub;
+                    if (result->tag == ref->tag &&
+                        (t.plain(result->sub) == t.plain(target.type) || unit.base(result->sub, target.type)))
+                        return ref;
+                }
             }
         }
-        auto type = unit.types.plain(target.type);
+        auto type = decay(target.type);
         return canPass(unit, source, type) ? type : nullptr;
     };
     auto left = towards(b, a, ax), right = towards(a, b, bx);
     if (left && right) fail(at, "ambiguous conditional conversion");
-    if (!left && !right) fail(at, "incompatible conditional operands");
-    return left ? left : right;
+    if (left || right) return left ? left : right;
+
+    // Otherwise try built-in scalar candidates. As for arithmetic operators,
+    // require an unambiguous scalar conversion from each class.
+    auto scalar = [&](ArgumentType arg) -> Ty {
+        if (arg.type->tag != Tag::Record) return decay(arg.type);
+        auto fn = conversionOperator(unit, arg, nullptr, false);
+        if (!fn) fail(at, "incompatible conditional operands");
+        auto result = fn->type->sub;
+        return decay(result->reference() ? result->sub : result);
+    };
+    auto x = scalar(a), y = scalar(b);
+    if (x == y) return x;
+    if (x->numeric() && y->numeric()) return common(t, x, y);
+    if (x->memberPointer() || y->memberPointer()) return unit.commonMember(x, y, at);
+    if (x->pointer() || y->pointer()) {
+        if ((!x->pointer() && x != t.null && !a.nullConstant) ||
+            (!y->pointer() && y != t.null && !b.nullConstant))
+            fail(at, "incompatible conditional operands");
+        return commonPointer(unit, x, y, at);
+    }
+    fail(at, "incompatible conditional operands");
 }
 
 namespace {

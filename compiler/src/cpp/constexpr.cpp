@@ -2884,11 +2884,11 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
         chosen.place.type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         return chosen;
     }
-    if (a.type()->tag == Tag::Record && b.type()->tag == Tag::Record) {
+    if (a.type()->tag == Tag::Record || b.type()->tag == Tag::Record) {
         auto chosen = yes ? a : b;
         auto type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         if (t.plain(a.type()) != t.plain(b.type())) {
-            type = commonRecord(unit, e->token, argumentType(a), a.xvalue(), argumentType(b), b.xvalue());
+            type = classConditional(unit, e->token, argumentType(a), a.xvalue(), argumentType(b), b.xvalue());
             if (!execute) return probeValue(type);
             chosen = converted(chosen, frame, e->token, true, type);
             if (type->reference()) {
@@ -2896,17 +2896,12 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
                 chosen.place.category = type->tag == Tag::RReference ? Category::xvalue : Category::lvalue;
                 return chosen;
             }
+            if (type->tag != Tag::Record)
+                return {cast(e->token, scalar(chosen, e->token, true), type, &frame)};
         }
         Place value = execute ? byValue(type, chosen, e->token) : Place{type};
         value.category = Category::temporary;
         return {{}, value};
-    }
-    if (a.type()->tag == Tag::Record || b.type()->tag == Tag::Record) {
-        auto target = t.plain(a.type()->tag == Tag::Record ? b.type() : a.type());
-        if (!target->numeric()) fail(e->token, "incompatible conditional operands");
-        if (!execute) return {{target, 0}};
-        auto chosen = converted(yes ? a : b, frame, e->token, true, target);
-        return {cast(e->token, scalar(chosen, e->token, true), target)};
     }
     auto lhs = scalar(converted(a, frame, e->token, yes, nullptr), e->token, yes);
     auto rhs = scalar(converted(b, frame, e->token, execute && !yes, nullptr), e->token, execute && !yes);

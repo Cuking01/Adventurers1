@@ -102,29 +102,31 @@ Value Generator::conditional(E e, Value destination) {
     // A conditional with a record prvalue constructs a single result. Each
     // control-flow arm initializes the same storage, including when the type
     // has neither a copy nor a move constructor.
-    auto lhs = inspect(e->args[1]);
-    if (lhs.type->tag == Tag::Record) {
-        auto rhs = inspect(e->args[2]);
+    auto lhs = inspect(e->args[1]), rhs = inspect(e->args[2]);
+    if (lhs.type->tag == Tag::Record || rhs.type->tag == Tag::Record) {
         auto type = t.plain(lhs.type);
-        bool distinct = rhs.type->tag == Tag::Record && type != t.plain(rhs.type);
+        bool distinct = type != t.plain(rhs.type);
         if (distinct) {
-            type = commonRecord(unit, at, lhs.argumentType(), lhs.expiring, rhs.argumentType(), rhs.expiring);
-            if (type->reference()) {
+            type = classConditional(unit, at, lhs.argumentType(), lhs.expiring, rhs.argumentType(),
+                                    rhs.expiring);
+            if (type->tag != Tag::Record) {
                 f.branch(block, condition.id, {left}, {right});
-                auto reference = [&](Id arm, E expr) {
-                    block = arm;
+                auto arm = [&](Id start, E expr) {
+                    block = start;
                     auto value = convert(eval(expr), type, at);
                     f.jump(block, join, {value.id});
                 };
-                reference(left, e->args[1]);
-                reference(right, e->args[2]);
+                arm(left, e->args[1]);
+                arm(right, e->args[2]);
                 block = join;
                 --conditionalDepth;
-                return {type->sub, f.parameter(block, ir::Type::pointer), true, type->tag == Tag::RReference};
+                if (type->reference())
+                    return {type->sub, f.parameter(block, ir::Type::pointer), true,
+                            type->tag == Tag::RReference};
+                return {type, f.parameter(block, wordType(type))};
             }
         }
-        if (distinct ||
-            (type == t.plain(rhs.type) && !(lhs.place && rhs.place && lhs.expiring == rhs.expiring))) {
+        if (distinct || !(lhs.place && rhs.place && lhs.expiring == rhs.expiring)) {
             const bool reuse = destination.type && t.plain(destination.type) == type;
             if (!distinct) type = t.qualified(type, lhs.type->readOnly || rhs.type->readOnly);
             Value value{type, reuse ? destination.id : temporary(type, at)};

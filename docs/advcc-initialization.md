@@ -58,3 +58,9 @@ constexpr Action first = Choice{2};
 对照了 245 个小程序，覆盖引用限定、只读性、显式转换、来源对象的值类别以及构造函数竞争。GCC 13 和 Clang 18 在 229 个程序上一致。其余 16 个涉及显式转换与引用绑定、按值和引用候选并存、单元素列表初始化等差异，当前采用 Clang 18 的结果。复杂的多层重载排序仍按脚本方言支持的候选范围处理。
 
 样例在 compiler/tests/corpus/conversions/record_*.cpp 和 compiler/tests/corpus/constant_conversions/record*.cpp。
+
+### 不同类型的条件表达式
+
+只要有一侧是类，两个分支都会尝试转换到对方类型。可隐式转成 int 的代理对象与整数可以放在任一侧。能从 int 隐式构造的类也支持相反方向。如果这两种转换同时成立，编译器报告歧义。能直接返回 int& 的代理与 int 左值可共同产生可写的左值。两个类都只能转换到标量时，先找出各自唯一的隐式标量转换，再取公共数值或指针类型。
+
+在 140 组交换分支、改变转换函数返回类型和构造函数的对照程序中，GCC 13、Clang 18 和 advcc 的结果相同。另一个差异是返回 int* 的转换函数与 nullptr。advcc 和 Clang 18、21 接受这种组合，GCC 13 拒绝。需要在这些编译器间通用时，可在空分支使用 static_cast<int*>(nullptr)。
