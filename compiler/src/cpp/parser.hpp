@@ -93,6 +93,7 @@ class Parser {
     Token specializationName();
     enum class ExplicitForm { specialization, nestedSpecialization, instantiation };
     void explicitFunction(const Token& start, ExplicitForm form);
+    void explicitInstantiation(const Token& start);
     struct Deduction;
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
@@ -180,6 +181,8 @@ class Parser {
         Ty type = nullptr;
         std::vector<Variable> parameters;
     };
+    static Function* memberDeclaration(const Record& owner, const Decl& d, Special special, bool constant,
+                                       RefQualifier ref);
     void registerLiteral(const Decl& decl);
     RefQualifier refQualifier();
     bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);
@@ -204,10 +207,11 @@ class Parser {
     const Attributes* attributes(bool statement = false);
     Flags flags(bool* explicitSpecifier = nullptr);
     void skipParentheses();
+    // Keep read<> distinct from read, even when both lists deduce all arguments.
+    using ExplicitArguments = std::optional<std::vector<TemplateArgument>>;
     Decl declarator(Ty base, bool allowUnnamed = false, bool abstract = false,
-                    std::vector<TemplateArgument>* explicitArgs = nullptr);
-    std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract,
-                              std::vector<TemplateArgument>* explicitArgs);
+                    ExplicitArguments* explicitArgs = nullptr);
+    std::vector<Layer> layers(Token& name, bool allowUnnamed, bool abstract, ExplicitArguments* explicitArgs);
     Variable parameter();
     std::vector<Variable> parameters();
     E lambda();

@@ -393,6 +393,29 @@ constexpr Invalid cases[] = {
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
     {"template<class T>int force(T);template int force<int>(int);int main(){}",
      "explicit instantiation requires a function definition"},
+    {"template<class T>struct Forced;template struct Forced<int>;int main(){}",
+     "incomplete class template specialization"},
+    {"template<class T>struct Forced{int read(T x){return x.missing;}};template struct Forced<int>;"
+     "int main(){}",
+     "member access requires a record type"},
+    {"template<class T>struct Forced{int read(T x){return x;}};template double Forced<int>::read(int);"
+     "int main(){}",
+     "conflicting function return type"},
+    {"template<class T>struct Forced{int read(T x);};template int Forced<int>::read(int);int main(){}",
+     "explicit instantiation requires a function definition"},
+    {"template<class T>struct Forced{int read(T x){return x;}};template struct Forced<int>;"
+     "template int Forced<int>::read(int);int main(){}",
+     "duplicate explicit instantiation"},
+    {"template<class T>struct Forced{};template struct Forced<int>;template struct Forced<int>;int main(){}",
+     "duplicate explicit instantiation"},
+    {"template<class T>struct Forced{};template<class T>using Alias=Forced<T>;"
+     "template struct Alias<int>;int main(){}",
+     "expected a class template specialization"},
+    {"template<class T>struct Forced{};namespace wrong{template struct Forced<int>;}int main(){}",
+     "definition outside the enclosing namespace"},
+    {"template<class T>struct Forced{static int read(){static_assert(sizeof(T)==0);return 0;}};"
+     "template struct Forced<int>;int main(){}",
+     "static assertion failed"},
     {"template<class T>int force(T n){return n.missing;}template int force<int>(int);int main(){}",
      "member access requires a record type"},
     {"template<class T>struct Forced{template<class U>int read(U n)const{return n.missing;}};"

@@ -127,6 +127,8 @@ template int Policy<int>::score<double>(double) const;
 
 普通函数模板和成员函数模板共用实参推导和签名匹配。可省略能够推导的实参，成员的 const 和引用限定符需要与声明一致。已有调用、取址和显式实例化共用同一份函数及其静态局部变量。已显式特化的组合保留特化定义。同一个组合最多写一次显式实例化定义，函数模板可以先声明再在同一翻译单元内补上实现。
 
+可写 `template struct Slot<int>;` 或 `template class Team<int>::Slot<double>;` 请求一份类模板实例。编译器检查此处已定义的非模板成员函数，包括构造、析构和私有成员。默认生成、已删除、仅声明及 consteval 成员不额外生成函数体。成员函数模板需要另给实参。普通成员也可以单独写成 `template int Slot<int>::read(int) const;`，此时不会强制展开其他成员。请避免重复请求整类和其中同一份成员。暂不支持单独对构造、析构或静态数据成员写显式实例化。
+
 各脚本模块仍独立生成和链接代码。显式实例化不会新增导出符号，也不改变优化器清除未用函数的规则。暂不支持 `extern template` 引用其他模块中的实例，也不支持对 consteval 函数提出代码生成请求。验证见 compiler/tests/corpus/explicit_instantiation。
 
 ## 依赖类型的替换失败

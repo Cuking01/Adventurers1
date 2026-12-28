@@ -401,6 +401,7 @@ struct Record {
     bool pending{}; // stable type identity, no class definition selected yet
     enum class Origin { ordinary, primary, partial, specialization };
     Origin origin{};
+    bool explicitInstantiation{};
     bool templatedBody() const { return origin == Origin::primary || origin == Origin::partial; }
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};

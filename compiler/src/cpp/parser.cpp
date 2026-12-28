@@ -449,7 +449,7 @@ std::vector<Variable> Parser::parameters() {
 // distinguishes arrays of pointers from pointers to arrays, including holes in
 // abstract type names like int (*)(int).
 std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool abstract,
-                                          std::vector<TemplateArgument>* explicitArgs) {
+                                          ExplicitArguments* explicitArgs) {
     Depth guard(*this);
     std::vector<Layer> left, result;
     while (at("*") || at("&") || at("&&") || memberPointerStart()) {
@@ -517,8 +517,7 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
     return result;
 }
 
-Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract,
-                                std::vector<TemplateArgument>* explicitArgs) {
+Parser::Decl Parser::declarator(Ty base, bool allowUnnamed, bool abstract, ExplicitArguments* explicitArgs) {
     Decl d;
     d.name.location = peek().location;
     auto parts = layers(d.name, allowUnnamed, abstract, explicitArgs);
@@ -734,7 +733,7 @@ void Parser::global() {
         fail(peek(), "extern template is not supported across script modules");
     if (at("template")) {
         if (peek(1).text == "<") return templateDeclaration();
-        return explicitFunction(take(), ExplicitForm::instantiation);
+        return explicitInstantiation(take());
     }
     if (enumStart()) return enumeration();
     if (recordStart()) return record();

@@ -6,6 +6,13 @@
 
 namespace advcc::cpp {
 namespace {
+void requestInstantiation(Function& fn, const Token& start) {
+    if (fn.templateUse == TemplateUse::specialization || fn.flags.deleted || fn.flags.defaulted) return;
+    if (fn.templateUse == TemplateUse::explicitInstantiation) fail(start, "duplicate explicit instantiation");
+    if (fn.flags.immediate) fail(start, "cannot explicitly instantiate a consteval function");
+    fn.templateUse = TemplateUse::explicitInstantiation;
+}
+
 struct TemplateDepth {
     Unit& unit;
     TemplateDepth(Unit& unit, const Token& name) : unit(unit) {
@@ -437,12 +444,32 @@ Token Parser::specializationName() {
     if (!nesting.at(0) || peek(i).text != "::") return name;
     if (!unit.classTemplates.contains(templateName(name.text)))
         fail(name, "missing enclosing class template");
-    auto enclosing = specializeClass(name);
+    auto enclosing = resolveDeclaredType(specializeClass(name), name);
     if (enclosing->tag != Tag::Record) fail(name, "expected an enclosing class");
     expect("::");
     auto member = at("operator") ? operatorName() : identifier();
     member.text = enclosing->name + "::" + member.text;
     return member;
+}
+
+void Parser::explicitInstantiation(const Token& start) {
+    if (!eat("struct") && !eat("class")) return explicitFunction(start, ExplicitForm::instantiation);
+    auto name = specializationName();
+    auto primary = findClassTemplate(name);
+    if (!primary || !primary->record || !at("<")) fail(name, "expected a class template specialization");
+    if (!primary->name.text.starts_with(space)) fail(name, "definition outside the enclosing namespace");
+    auto type = resolveDeclaredType(specializeClass(name), name);
+    expect(";");
+    if (type->tag != Tag::Record) fail(name, "expected a complete class template specialization");
+    unit.requireDefinition(type, name);
+    auto& record = unit.record(type);
+    if (record.origin == Record::Origin::specialization) return;
+    if (record.explicitInstantiation) fail(name, "duplicate explicit instantiation");
+    record.explicitInstantiation = true;
+    // Only the definitions available here participate. Member templates
+    // have their own argument lists and are requested independently.
+    for (auto fn : record.methods)
+        if (fn->body && !fn->flags.immediate) requestInstantiation(*fn, start);
 }
 
 // Match a definition to the signature of its primary. Do not instantiate
@@ -457,7 +484,7 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
             fail(start, "invalid specifier on an explicit instantiation");
     } else if (spec.internal || spec.external)
         fail(start, "storage class on an explicit function specialization");
-    std::vector<TemplateArgument> explicitArgs;
+    ExplicitArguments explicitArgs;
     auto decl = declarator(specifier(), false, false, &explicitArgs);
     if (decl.type->tag != Tag::Function) fail(start, "expected function specialization");
     auto key = space + decl.name.text;
@@ -474,8 +501,6 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
         key = owner->name + "::" + decl.name.text;
     } else if (explicitOwner)
         fail(start, "expected a member function template specialization");
-    auto group = unit.functionTemplates.find(key);
-    if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
     std::vector<ArgumentType> actual;
     for (auto& param : decl.parameters) {
         if (param.init)
@@ -500,12 +525,23 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     };
     auto posAfterDecl = pos;
     auto result = suffix(*this, decl.type->sub);
-    if (instantiateOnly)
+    if (instantiateOnly) {
         expect(";");
-    else
+        if (!explicitArgs && owner && unit.declaration(owner).templatedBody()) {
+            auto [type, constant, ref] = result;
+            if (auto fn =
+                    memberDeclaration(unit.declaration(owner), decl, Special::ordinary, constant, ref)) {
+                if (fn->type->sub != type) fail(decl.name, "conflicting function return type");
+                return requestInstantiation(*fn, start);
+            }
+        }
+    } else
         pos = posAfterDecl;
+    auto group = unit.functionTemplates.find(key);
+    if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
+    if (!explicitArgs) explicitArgs.emplace();
     for (auto& primary : group->second) {
-        auto args = deduceFunction(unit, primary, explicitArgs, actual);
+        auto args = deduceFunction(unit, primary, *explicitArgs, actual);
         if (!args) continue;
         try {
             auto bound = bindings(unit, primary, *args, true);
@@ -538,13 +574,7 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
         // expression would select, including any earlier specialization.
         auto& cached = instantiate(unit, primary, match->binding.arguments);
         if (!cached.function) fail(start, "incomplete function template instantiation");
-        auto& fn = *cached.function;
-        if (fn.templateUse == TemplateUse::specialization || fn.flags.deleted) return;
-        if (fn.templateUse == TemplateUse::explicitInstantiation)
-            fail(start, "duplicate explicit instantiation");
-        if (fn.flags.immediate) fail(start, "cannot explicitly instantiate a consteval function");
-        fn.templateUse = TemplateUse::explicitInstantiation;
-        return;
+        return requestInstantiation(*cached.function, start);
     }
     for (auto& old : primary.instances)
         if (old.arguments == match->binding.arguments)

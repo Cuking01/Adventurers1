@@ -439,6 +439,21 @@ RefQualifier Parser::refQualifier() {
     return ref;
 }
 
+Function* Parser::memberDeclaration(const Record& owner, const Decl& d, Special special, bool constant,
+                                    RefQualifier ref) {
+    auto full = owner.type->name + "::" + d.name.text;
+    for (auto fn : owner.methods) {
+        if (fn->name.text != full || fn->special != special || fn->refQualifier != ref) continue;
+        auto skip = std::size_t(fn->method());
+        if (fn->parameters.size() != skip + d.parameters.size()) continue;
+        if (constant != (fn->method() && fn->parameters.front().type->sub->readOnly)) continue;
+        if (std::equal(d.parameters.begin(), d.parameters.end(), fn->parameters.begin() + skip,
+                       [](const Variable& a, const Variable& b) { return a.type == b.type; }))
+            return fn;
+    }
+    return nullptr;
+}
+
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if (d.name.text.contains("operator\"\"")) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
@@ -472,24 +487,15 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Function* prior = nullptr;
     if (owner && owner->size && !instance) {
         if (spec.internal || spec.virtual_ || spec.explicit_) fail(d.name, "invalid out-of-class specifier");
-        auto full = owner->type->name + "::" + d.name.text;
-        for (auto fn : owner->methods) {
-            if (fn->name.text != full || fn->special != special || fn->refQualifier != ref) continue;
-            auto skip = std::size_t(fn->method());
-            if (fn->parameters.size() != skip + d.parameters.size()) continue;
-            if (isConst != (fn->method() && fn->parameters.front().type->sub->readOnly)) continue;
-            if (!std::equal(d.parameters.begin(), d.parameters.end(), fn->parameters.begin() + skip,
-                            [](const Variable& a, const Variable& b) { return a.type == b.type; }))
-                continue;
-            if (fn->type->sub != result) fail(d.name, "conflicting function return type");
-            if (fn->body || fn->flags.deleted) fail(d.name, "member function redefinition");
-            if (fn->flags.constant != spec.constant || fn->flags.immediate != spec.immediate)
-                fail(d.name, "inconsistent constexpr specifier");
-            prior = fn;
-            spec.internal = fn->flags.internal;
-            break;
-        }
-        if (!prior) fail(d.name, "no matching member declaration for '" + full + "'");
+        prior = memberDeclaration(*owner, d, special, isConst, ref);
+        if (!prior)
+            fail(d.name,
+                 "no matching member declaration for '" + owner->type->name + "::" + d.name.text + "'");
+        if (prior->type->sub != result) fail(d.name, "conflicting function return type");
+        if (prior->body || prior->flags.deleted) fail(d.name, "member function redefinition");
+        if (prior->flags.constant != spec.constant || prior->flags.immediate != spec.immediate)
+            fail(d.name, "inconsistent constexpr specifier");
+        spec.internal = prior->flags.internal;
     }
     if (owner) {
         if (!spec.internal) {
