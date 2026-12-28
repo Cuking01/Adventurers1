@@ -32,6 +32,11 @@ int main() {
 | min、max、minmax 的非空列表重载 | 返回最值的副本。min 和 max 取第一个等价项，minmax 取首个最小项和末个最大项。空列表触发 VM trap 8 | O(n) |
 | minmax_element | 一次找出第一个最小项和最后一个最大项，空区间返回两个 last | 成对比较，非空时最多 ⌊3(n−1)/2⌋ 次 |
 | partial_sort | 选出前 k 项并按顺序放在开头，尾部顺序未指定 | k > 0 时 O(n log(k+1))，k = 0 时 O(1) |
+| partial_sort_copy | 将最优的前 k 项排序后写入独立的输出区间，返回输出的逻辑终点。k 为输出容量 | k > 0 时 O(n log(min(n,k)+1))，k = 0 时 O(1) |
+| make_heap | 在原区间内建堆，默认把最大项放到开头 | O(n) |
+| push_heap、pop_heap | 把新增尾项纳入堆、把堆顶移到区间尾项 | O(log n) |
+| sort_heap | 把已有的堆原地排成有序序列 | O(n log n) |
+| is_heap、is_heap_until | 检查堆或找到首个违反堆序的子节点 | O(n) |
 | nth_element | 将指定位置放上完整排序时的等价项，两侧组内顺序未指定 | 平均 O(n)，最坏 O(n log n) |
 | lower_bound、upper_bound | 分别返回第一个不排在键之前的位置、第一个排在键之后的位置 | O(log n) |
 | equal_range | 在有序区间中返回与键等价的整个子区间。找不到时两个迭代器指向同一个插入位置 | O(log n) |
@@ -94,7 +99,9 @@ int main() {
 
 需要排好序的前 k 项时，调用 `partial_sort(first, first + k, last)`。它将前 k 个位置作为堆，每发现更优项就替换堆顶，最后对堆排序。只关心第 k 项或分界时，可用 `nth_element(first, first + k - 1, last)`，这里 k 从 1 开始。它将元素分成严格更优、等价和严格更差三组，只处理仍含目标位置的一组。连续分割超过对数层数时改用堆选，长度不超过 8 时直接插入排序。
 
-两种选择都不保证同分项的相对顺序。若必须选定同一个角色，在比较器中用站位或唯一编号打破平局。调用 nth_element 后，左侧每项都不劣于目标项，右侧每项都不优于目标项。传入 last 作为目标位置时无需选取任何项。
+如果原始候选需要复用，`partial_sort_copy(first, last, out, out_end)` 只借用输出区间前部建堆，保持输入不变。输入和输出不要重叠。若有 n 项候选、输出容量为 k，返回值为 `out + min(n, k)`。见 compiler/tests/corpus/algorithms/heap_copy.cpp。
+
+这几种选择都不保证同分项的相对顺序。若必须选定同一个角色，在比较器中用站位或唯一编号打破平局。调用 nth_element 后，左侧每项都不劣于目标项，右侧每项都不优于目标项。传入 last 作为目标位置时无需选取任何项。
 
 下面的脚本在 16 个值里找第三小的值。保留其他代码，将中间一行替换为表中调用，三种方式均得到 2。
 
@@ -109,11 +116,22 @@ int main() {
 
 | 调用 | -O0 | -O1 | -O2 |
 |---|---:|---:|---:|
-| std::sort(values, values + 16) | 3,192 | 2,245 | 1,015 |
-| std::partial_sort(values, values + 3, values + 16) | 1,358 | 928 | 419 |
-| std::nth_element(values, values + 2, values + 16) | 1,237 | 931 | 360 |
+| std::sort(values, values + 16) | 3,192 | 2,139 | 924 |
+| std::partial_sort(values, values + 3, values + 16) | 1,460 | 917 | 392 |
+| std::nth_element(values, values + 2, values + 16) | 1,237 | 907 | 340 |
 
-表中为引入这些接口时用 `advcc --run --stats` 得到的完整入口执行费用。数据顺序、回调、元素布局和编译器版本都会影响结果。队伍较小时，已排序的输入可能更适合插入排序。
+表中为使用 2f9ba04 的编译器和当前脚本头运行 `advcc --run --stats` 得到的完整入口执行费用。数据顺序、回调、元素布局和编译器版本都会影响结果。队伍较小时，已排序的输入可能更适合插入排序。
+
+## 反复选取下一项行动
+
+当队伍持续新增行动、每次只需取出一项时，可以在固定容量数组内维护一个堆。用 `make_heap(first, last, less)` 初始化，之后每次操作使用同一排序规则。默认规则让最大项在堆顶。要让最早的事件排在堆顶，可以让 `less(a, b)` 在 a 晚于 b 时返回真，再用事件编号处理同时发生的事件。
+
+- 加入行动时，先检查数组还有空间，把新值写到原终点，将终点向后移动一格，再调用 `push_heap(first, last, less)`。除了新增尾项，原来的部分必须已经是堆。
+- 取出行动前要确保堆非空。调用 `pop_heap(first, last, less)` 后执行 `--last`。此时 `*last` 保存刚刚取出的值，`[first, last)` 仍然是堆。两个操作都只移动元素，脚本需要自己记录当前终点。
+- 修改了仍在堆内的优先级时，可重新调用 `make_heap`。检查时，`is_heap_until` 返回第一个满足 `less(父项, 子项)` 的子节点，全部满足堆序时返回终点。
+- 需要一次读出全部有序结果时可调用 `sort_heap`。默认最大堆会排成升序。如果接着用作堆，要先恢复堆序。
+
+堆内部的具体排列以及同优先级项目的先后顺序可能因实现而异。完整的事件队列示例见 compiler/tests/corpus/algorithms/heap_orders.cpp，按外部表查询优先级的例子见 compiler/tests/corpus/algorithms/heap_reference.cpp。
 
 ## 过滤、分组与累积
 
@@ -125,7 +143,7 @@ remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不�
 
 ## 方言边界
 
-- 排序、旋转、稳定分组和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
+- 排序、旋转、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
 - 调用者保证输出缓冲区足够长，二元 transform 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略或 ranges 接口。模板声明中的 constexpr 对常量求值的支持仍受前端限制。

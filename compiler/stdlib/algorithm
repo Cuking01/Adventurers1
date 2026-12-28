@@ -668,15 +668,125 @@ constexpr void sort(It first, It last) {
     std::stable_sort(first, last);
 }
 
-template<class It, class Less>
+// The active heap ends before n. During a pop, first[n] supplies the
+// replacement and receives the old root. Otherwise the replacement starts
+// at root. Move the chosen child up one level at a time, then fill the
+// final position once. An already ordered subtree needs no moves.
+template<bool Pop, class It, class Less>
 constexpr void __adv_sift_down(It first, ptrdiff_t root, ptrdiff_t n, Less& less) {
-    while (root < n / 2) {
-        ptrdiff_t child = root * 2 + 1;
-        if (child + 1 < n && less(first[child], first[child + 1])) ++child;
-        if (!less(first[root], first[child])) break;
-        std::swap(first[root], first[child]);
-        root = child;
+    ptrdiff_t source = Pop ? n : root;
+    ptrdiff_t child = root * 2 + 1;
+    if (child + 1 < n && less(first[child], first[child + 1])) ++child;
+    if (child >= n || !less(first[source], first[child])) {
+        if constexpr (Pop) std::swap(first[root], first[n]);
+        return;
     }
+    auto value = std::move(first[source]);
+    if constexpr (Pop) first[n] = std::move(first[root]);
+    do {
+        first[root] = std::move(first[child]);
+        root = child;
+        if (root >= n / 2) break;
+        child = root * 2 + 1;
+        if (child + 1 < n && less(first[child], first[child + 1])) ++child;
+    } while (less(value, first[child]));
+    first[root] = std::move(value);
+}
+
+struct __adv_less {
+    template<class A, class B>
+    constexpr bool operator()(const A& a, const B& b) const { return a < b; }
+};
+
+// For the default order the root is the maximum. A child violates the
+// heap exactly when its parent compares less than the child.
+template<class It, class Less>
+constexpr It is_heap_until(It first, It last, Less less) {
+    if (first == last) return last;
+    ptrdiff_t n = last - first;
+    for (ptrdiff_t i = 1; i < n; ++i)
+        if (less(first[(i - 1) / 2], first[i])) return first + i;
+    return last;
+}
+
+template<class It>
+constexpr It is_heap_until(It first, It last) {
+    return std::is_heap_until(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr bool is_heap(It first, It last, Less less) {
+    return std::is_heap_until(first, last, less) == last;
+}
+
+template<class It>
+constexpr bool is_heap(It first, It last) {
+    return std::is_heap_until(first, last) == last;
+}
+
+template<class It, class Less>
+constexpr void __adv_build_heap(It first, ptrdiff_t n, Less& less) {
+    for (ptrdiff_t i = n / 2; i > 0; --i)
+        std::__adv_sift_down<false>(first, i - 1, n, less);
+}
+
+template<class It, class Less>
+constexpr void make_heap(It first, It last, Less less) {
+    if (first != last) std::__adv_build_heap(first, last - first, less);
+}
+
+template<class It>
+constexpr void make_heap(It first, It last) {
+    std::make_heap(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr void push_heap(It first, It last, Less less) {
+    if (first == last) return;
+    ptrdiff_t child = last - first - 1;
+    if (child == 0) return;
+    ptrdiff_t parent = (child - 1) / 2;
+    if (!less(first[parent], first[child])) return;
+    auto value = std::move(first[child]);
+    do {
+        first[child] = std::move(first[parent]);
+        child = parent;
+        if (child == 0) break;
+        parent = (child - 1) / 2;
+    } while (less(first[parent], value));
+    first[child] = std::move(value);
+}
+
+template<class It>
+constexpr void push_heap(It first, It last) {
+    std::push_heap(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr void pop_heap(It first, It last, Less less) {
+    if (first == last) return;
+    ptrdiff_t n = last - first;
+    if (n > 1) std::__adv_sift_down<true>(first, 0, n - 1, less);
+}
+
+template<class It>
+constexpr void pop_heap(It first, It last) {
+    std::pop_heap(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr void __adv_sort_heap(It first, ptrdiff_t n, Less& less) {
+    while (n > 1) std::__adv_sift_down<true>(first, 0, --n, less);
+}
+
+template<class It, class Less>
+constexpr void sort_heap(It first, It last, Less less) {
+    if (first != last) std::__adv_sort_heap(first, last - first, less);
+}
+
+template<class It>
+constexpr void sort_heap(It first, It last) {
+    std::sort_heap(first, last, __adv_less{});
 }
 
 template<class It, class Less>
@@ -684,23 +794,45 @@ constexpr void partial_sort(It first, It middle, It last, Less less) {
     if (first == middle) return;
     // Hold the best k items in a heap, with the worst of them at the root.
     ptrdiff_t k = middle - first;
-    for (ptrdiff_t i = k / 2; i > 0; --i)
-        std::__adv_sift_down(first, i - 1, k, less);
+    std::__adv_build_heap(first, k, less);
     for (It current = middle; current != last; ++current) {
         if (!less(*current, *first)) continue;
         std::swap(*first, *current);
-        std::__adv_sift_down(first, 0, k, less);
+        std::__adv_sift_down<false>(first, 0, k, less);
     }
-    while (k > 1) {
-        --k;
-        std::swap(*first, first[k]);
-        std::__adv_sift_down(first, 0, k, less);
-    }
+    std::__adv_sort_heap(first, k, less);
 }
 
 template<class It>
 constexpr void partial_sort(It first, It middle, It last) {
     std::partial_sort(first, middle, last, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class Out, class Less>
+constexpr Out partial_sort_copy(It first, It last, Out out, Out end, Less less) {
+    // Only the populated prefix of the destination is a heap. The input
+    // can be a read-only range and the unused output suffix is untouched.
+    Out written = out;
+    while (first != last && written != end) {
+        *written = *first;
+        ++written;
+        ++first;
+    }
+    if (written == out) return out;
+    ptrdiff_t k = written - out;
+    std::__adv_build_heap(out, k, less);
+    for (; first != last; ++first) {
+        if (!less(*first, *out)) continue;
+        *out = *first;
+        std::__adv_sift_down<false>(out, 0, k, less);
+    }
+    std::__adv_sort_heap(out, k, less);
+    return written;
+}
+
+template<class It, class Out>
+constexpr Out partial_sort_copy(It first, It last, Out out, Out end) {
+    return std::partial_sort_copy(first, last, out, end, __adv_less{});
 }
 
 template<class It, class Less>
