@@ -124,6 +124,10 @@ int decide(int n) {
     return x.value();
 }
 """)
+    owner = Path(__file__).resolve().parent / "corpus" / "views" / "ranges_owner.cpp"
+    for case in range(1, 7):
+        message = "modifiable lvalue" if case == 6 else "no matching function"
+        run("--check", f"-DREJECT_CASE={case}", owner, fails=True, contains=message)
     reverse = Path(__file__).resolve().parent / "corpus" / "views" / "reverse_const.cpp"
     for case in range(1, 5):
         message = "no converting constructor" if case == 2 else "modifiable lvalue"

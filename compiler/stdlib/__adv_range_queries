@@ -257,7 +257,7 @@ struct __adv_bound {
         while (n > 0) {
             ptrdiff_t half = n / 2;
             I mid = first;
-            if constexpr (is_pointer_v<I>) mid += half;
+            if constexpr (__adv_offset_iterator<I>::value) mid += half;
             else for (ptrdiff_t i = 0; i < half; ++i) ++mid;
 
             bool after = false;

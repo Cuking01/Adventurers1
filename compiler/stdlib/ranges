@@ -49,6 +49,62 @@ template<class R> using iterator_t = decltype(std::ranges::begin(std::declval<R&
 template<class R> using sentinel_t = decltype(std::ranges::end(std::declval<R&>()));
 template<class R> using borrowed_iterator_t = conditional_t<__adv_borrowed<R>, iterator_t<R>, dangling>;
 
+template<class R, class = void> struct __adv_reverse_members : false_type {};
+template<class R>
+struct __adv_reverse_members<R, void_t<decltype(std::declval<R&>().rbegin()),
+                                     decltype(std::declval<R&>().rend())>> : true_type {};
+
+template<bool End>
+struct __adv_reverse_boundary {
+    template<class R, class = enable_if_t<__adv_borrowed<R> && __adv_range<R>::value>>
+    constexpr auto operator()(R&& range) const {
+        if constexpr (__adv_reverse_members<R>::value) {
+            if constexpr (End) return range.rend();
+            else return range.rbegin();
+        } else {
+            static_assert(is_same_v<iterator_t<R>, sentinel_t<R>>, "reverse traversal needs a common end");
+            if constexpr (End) return std::make_reverse_iterator(std::ranges::begin(range));
+            else return std::make_reverse_iterator(std::ranges::end(range));
+        }
+    }
+};
+
+template<class R, class = void> struct __adv_member_data : false_type {};
+template<class R>
+struct __adv_member_data<R, void_t<decltype(std::declval<R&>().data())>>
+    : is_pointer<decltype(std::declval<R&>().data())> {};
+
+struct __adv_data {
+    template<class R, class = enable_if_t<__adv_borrowed<R> && __adv_range<R>::value>>
+    constexpr auto operator()(R&& range) const {
+        if constexpr (__adv_member_data<R>::value) return range.data();
+        else {
+            static_assert(is_pointer_v<iterator_t<R>>, "range data requires contiguous elements");
+            return std::ranges::begin(range);
+        }
+    }
+};
+
+// Check borrowing before naming the argument as a const lvalue. A
+// temporary owning array must not acquire an escaping pointer this way.
+template<class Query>
+struct __adv_const_access {
+    template<class R, class = enable_if_t<__adv_borrowed<R> && __adv_range<R>::value>>
+    constexpr auto operator()(R&& range) const {
+        const auto& source = range;
+        return Query{}(source);
+    }
+};
+
+inline constexpr __adv_reverse_boundary<false> rbegin{};
+inline constexpr __adv_reverse_boundary<true> rend{};
+inline constexpr __adv_data data{};
+inline constexpr __adv_const_access<__adv_boundary<false>> cbegin{};
+inline constexpr __adv_const_access<__adv_boundary<true>> cend{};
+inline constexpr __adv_const_access<__adv_reverse_boundary<false>> crbegin{};
+inline constexpr __adv_const_access<__adv_reverse_boundary<true>> crend{};
+inline constexpr __adv_const_access<__adv_data> cdata{};
+
 struct __adv_size {
     template<class R>
     constexpr auto operator()(R&& range) const {
@@ -67,10 +123,19 @@ struct __adv_empty {
 inline constexpr __adv_size size{};
 inline constexpr __adv_empty empty{};
 
+struct __adv_ssize {
+    template<class R>
+    constexpr ptrdiff_t operator()(R&& range) const {
+        return static_cast<ptrdiff_t>(std::ranges::size(range));
+    }
+};
+
+inline constexpr __adv_ssize ssize{};
+
 struct __adv_distance {
     template<class I, class S>
     constexpr ptrdiff_t operator()(I first, S last) const {
-        if constexpr (is_pointer_v<I> && is_pointer_v<S>)
+        if constexpr (__adv_offset_iterator<I>::value && __adv_offset_iterator<S>::value)
             return first == last ? 0 : last - first;
         else {
             ptrdiff_t n = 0;
@@ -87,6 +152,11 @@ struct __adv_distance {
 
 inline constexpr __adv_distance distance{};
 
+template<class R> using range_reference_t = decltype(*std::declval<iterator_t<R>&>());
+template<class R> using range_value_t = remove_cvref_t<range_reference_t<R>>;
+template<class R> using range_size_t = decltype(std::ranges::size(std::declval<R&>()));
+template<class R> using range_difference_t = decltype(std::ranges::distance(std::declval<R&>()));
+
 // Iterator pairs remain valid independently of this small view. Neither
 // a pair of iterators nor a query on a temporary view owns elements.
 template<class I, class S = I>
@@ -101,7 +171,8 @@ struct subrange {
     constexpr S end() const { return last; }
     constexpr bool empty() const { return first == last; }
 
-    template<class A = I, class B = S, class = enable_if_t<is_pointer_v<A> && is_pointer_v<B>>>
+    template<class A = I, class B = S,
+             class = enable_if_t<__adv_offset_iterator<A>::value && __adv_offset_iterator<B>::value>>
     constexpr size_t size() const {
         return static_cast<size_t>(std::ranges::distance(first, last));
     }

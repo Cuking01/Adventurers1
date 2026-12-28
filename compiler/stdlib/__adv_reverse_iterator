@@ -76,6 +76,11 @@ public:
     }
 };
 
+// These iterators support constant-time offsets and distances in the
+// script library. Other user-defined iterators take the forward path.
+template<class I> struct __adv_offset_iterator : is_pointer<I> {};
+template<class I> struct __adv_offset_iterator<reverse_iterator<I>> : __adv_offset_iterator<I> {};
+
 template<class I>
 constexpr reverse_iterator<I> make_reverse_iterator(I it) {
     return reverse_iterator<I>(it);

@@ -52,7 +52,27 @@ auto last  = std::ranges::upper_bound(actions, 6, {}, &Fire::tick);
 - `lower_bound` 返回第一条不排在搜索值之前的记录，`upper_bound` 返回第一条排在搜索值之后的记录。仅需判断是否存在等价项时用 `binary_search`。投影只作用于记录，直接传入要比较的键。
 - `equal_range(actions, 6, {}, &Fire::tick)` 可一次取得上述区间。没有匹配记录时，首尾都指向可插入的位置。空区间可以直接交给 range-for 或其他查询。见 compiler/tests/corpus/modern/ranges_subrange.cpp。
 - `is_sorted` 判断是否有序，`is_sorted_until` 返回第一个打破顺序的位置。相邻项等价时仍视为有序。两者最多线性扫描一次。
-- `distance` 接受区间或迭代器和哨兵。指针对测距耗时固定，其他情形逐项前进。二分查找用对数次比较和投影。指针对也只需对数次位移，普通前向迭代器最多需要线性次递增。相关用例见 compiler/tests/corpus/modern/ranges_ordered.cpp 和 compiler/tests/corpus/modern/ranges_iterators.cpp。
+- `distance` 接受区间或迭代器和哨兵。指针对及其反向迭代器测距耗时固定，其他情形逐项前进。二分查找用对数次比较和投影。指针对及其反向迭代器也只需对数次位移，普通前向迭代器最多需要线性次递增。相关用例见 compiler/tests/corpus/modern/ranges_ordered.cpp 和 compiler/tests/corpus/modern/ranges_iterators.cpp。
+
+## 反向和只读访问
+
+处理最近的记录时，可以把反向端点组合成 `std::ranges::subrange`。例如以下返回原数组中最后一个值为 4 的下标 2。
+
+```cpp
+#include <algorithm>
+#include <ranges>
+
+int main() {
+    int slots[] = {1, 4, 4, 7};
+    std::ranges::subrange recent(std::ranges::rbegin(slots), std::ranges::rend(slots));
+    auto match = std::ranges::find(recent, 4);
+    return match == recent.end() ? -1 : match.base() - slots - 1;
+}
+```
+
+`rbegin` 和 `rend` 优先使用成员函数。没有反向成员时，需要相同类型的首尾迭代器，并支持向前一项移动。空区间不用将起点减一。涉及重排时，读写权限由元素引用类型决定。详见 docs/advcc-views.md。
+
+`data` 返回指向连续元素的首指针，取自 data 成员或指针形式的起始迭代器。反向遍历不满足此条件。`cbegin`、`cend`、`crbegin`、`crend`、`cdata` 按 C++20 规则把区间对象作为 const 访问。对 array 得到只读元素，对 `span<T>` 仍能写 T，完全只读时使用 `span<const T>`。所有这些入口都会拒绝临时所有者。
 
 ## 临时对象和返回值
 
@@ -68,8 +88,9 @@ auto last  = std::ranges::upper_bound(actions, 6, {}, &Fire::tick);
 
 ## 支持范围
 
-- `<ranges>` 提供 begin、end、size、empty、distance、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
-- `subrange(first, last)` 保存迭代器和哨兵，提供 begin、end、empty，指针对还提供 size。只支持从端点构造和按值分解，未实现从容器直接构造、自选大小存储和完整的元组接口。
+- `<ranges>` 提供 begin、end、size、ssize、empty、distance、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
+- `subrange(first, last)` 保存迭代器和哨兵，提供 begin、end、empty，指针对和对应的反向迭代器还提供 size。只支持从端点构造和按值分解，未实现从容器直接构造、自选大小存储和完整的元组接口。
+- `range_reference_t<R>` 表示迭代器解引用结果，`range_value_t<R>` 去掉其引用和顶层 const，`range_difference_t<R>` 和 `range_size_t<R>` 分别取测距和长度结果的类型。例子见 compiler/tests/corpus/views/ranges_access.cpp。
 - 迭代器须能解引用、前置递增并与哨兵比较。脚本库按可复制迭代器设计，选择最值还须允许保留较早的位置。指针末端须指向同类型元素，允许 const 差异，也可以提供单独的哨兵类。
 - 比较对象 less、greater、less_equal、greater_equal、equal_to、not_equal_to 复用 `<functional>` 中的透明版本。脚本库检查所用表达式，未实现完整的概念约束、依赖自由函数的区间发现、视图管道或通用迭代器适配器。
 - 对照用例位于 compiler/tests/corpus/modern/ranges_*.cpp。compiler/tests/cli.py 还检查临时所有者的解引用、临时对象的 begin 和越权写入只读元素。
