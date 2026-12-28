@@ -208,7 +208,8 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
             if (peek(offset).text == "<" && unit.classTemplates.contains(templateName(qualified)))
                 return true;
         }
-        return findType(qualified) && followsType(offset);
+        // A nested class template may omit its last argument list for CTAD.
+        name = std::move(qualified);
     }
     if (findType(name)) return followsType(offset);
     auto it = unit.classTemplates.find(templateName(name));
@@ -288,11 +289,12 @@ Ty Parser::specifier(bool deduction) {
             type = specializeClass(name);
         else
             type = namedType(name);
-        if (!type && deduction) {
-            auto it = unit.classTemplates.find(templateName(name.text));
-            if (it != unit.classTemplates.end() && it->second.record)
-                type = types.get({Tag::Auto, nullptr, false, 0, it->first});
-        }
+        auto placeholder = [&](const Token& token) -> Ty {
+            auto primary = deduction ? findClassTemplate(token) : nullptr;
+            return primary && primary->record ? types.get({Tag::Auto, nullptr, false, 0, primary->name.text})
+                                              : nullptr;
+        };
+        if (!type) type = placeholder(name);
         if (!type && substituting && nestedType) {
             auto split = name.text.find("::");
             if (split != std::string::npos && findType(name.text.substr(0, split)))
@@ -315,6 +317,7 @@ Ty Parser::specifier(bool deduction) {
                 continue;
             }
             auto nested = component == 1 ? namedType(member) : nullptr;
+            if (!nested && component == 1) nested = placeholder(member);
             if (!nested) {
                 if (nestedType) {
                     auto message = "missing nested type '" + peek(1).text + "'";

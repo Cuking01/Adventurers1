@@ -135,6 +135,7 @@ class Parser {
     bool expand(PackUse use, const std::function<void(Parser&)>& parse);
     E fold();
     E packLength();
+    Pattern* findClassTemplate(const Token& name) const;
     Ty specializeClass(const Token& name);
     void valueTemplate(Pattern decl, std::size_t first);
     std::vector<std::vector<Token>> specializationArguments();

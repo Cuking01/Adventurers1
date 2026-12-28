@@ -788,10 +788,19 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
     return instantiate(unit, it->second, {{element}}).type;
 }
 
-Ty Parser::specializeClass(const Token& name) {
-    auto& decl = unit.classTemplates.at(templateName(name.text));
+Pattern* Parser::findClassTemplate(const Token& name) const {
+    auto it = unit.classTemplates.find(templateName(name.text));
+    if (it == unit.classTemplates.end()) return nullptr;
+    auto& decl = it->second;
     if (decl.owner && !unit.accessible(decl.owner, decl.access, enclosingFunction(), enclosingClass()))
         rejectOperand(substituting, name, "inaccessible member type template");
+    return &decl;
+}
+
+Ty Parser::specializeClass(const Token& name) {
+    auto primary = findClassTemplate(name);
+    if (!primary) rejectOperand(substituting, name, "unknown class template");
+    auto& decl = *primary;
     auto args = templateArguments(&decl);
     if (discarded) return types.integer;
     args = boundArguments(name, std::move(args));

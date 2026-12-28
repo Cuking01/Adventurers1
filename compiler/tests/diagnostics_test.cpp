@@ -680,6 +680,15 @@ constexpr Invalid cases[] = {
      "int main(){}",
      "duplicate explicit specialization"},
     {"template<>template<>struct Missing<int>::X<char>{};int main(){}", "missing enclosing class template"},
+    {"class Team{template<class U>struct Slot{explicit Slot(U){}};};"
+     "int main(){Team::Slot x(4);}",
+     "inaccessible member type template"},
+    {"template<class T>class Team{template<class U>struct Slot{explicit Slot(U){}};};"
+     "int main(){Team<int>::Slot x(4);}",
+     "inaccessible member type template"},
+    {"template<class T>class Team{template<class U>struct Slot{explicit Slot(U){}};};"
+     "int main(){Team<int>::Slot(5);}",
+     "inaccessible member type template"},
     {"template<class T>struct Entry{int read(){typename T::Missing x;return x.sub;} T live;};"
      "int main(){Entry<int> e{5};return e.read();}",
      "unknown type 'T::Missing'"},
