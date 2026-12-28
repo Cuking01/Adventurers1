@@ -36,7 +36,7 @@
 
 ## 部署与验证
 
-`__adv_bit_cast`、`__adv_invoke`、`__adv_ordered`、`__adv_range_queries` 和 `__adv_reverse_iterator` 分别实现位转换、调用适配、有序区间算法、按投影查询和反向迭代器。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
+私有头 `__adv_bit_cast`、`__adv_invoke`、`__adv_view_traits` 和 `__adv_reverse_iterator` 提供位转换、调用适配、视图类型判断和反向迭代器。`__adv_ordered` 和 `__adv_range_queries` 提供有序区间算法和按投影查询。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
 
 在仓库根目录用本机工具链验证部署。
 

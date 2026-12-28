@@ -1,0 +1,25 @@
+#pragma once
+#include <type_traits>
+
+namespace std::ranges {
+// Shared by <span> and <ranges>. A temporary owning range cannot yield
+// an escaping mutable pointer, even if the argument is named in a helper.
+template<class T> struct __adv_view : false_type {};
+template<class T> inline constexpr bool enable_borrowed_range = __adv_view<T>::value;
+template<class R> inline constexpr bool __adv_borrowed =
+    is_lvalue_reference_v<R> || enable_borrowed_range<remove_cvref_t<R>>;
+}
+
+namespace std {
+// Script views require raw pointer iterators, not just a random-access
+// interface. A reverse iterator must never become a forward storage view.
+template<class R> using __adv_begin_t = decltype(std::declval<R&>().begin());
+template<class R> using __adv_end_t = decltype(std::declval<R&>().end());
+template<class R>
+using __adv_contiguous_element = enable_if_t<
+    is_pointer_v<__adv_begin_t<R>> && is_pointer_v<__adv_end_t<R>> &&
+    is_same_v<remove_cv_t<remove_pointer_t<__adv_begin_t<R>>>,
+              remove_cv_t<remove_pointer_t<__adv_end_t<R>>>> &&
+    is_convertible_v<decltype(std::declval<R&>().size()), size_t>,
+    remove_pointer_t<__adv_begin_t<R>>>;
+}

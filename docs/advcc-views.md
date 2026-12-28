@@ -35,6 +35,30 @@ int main() {
 - size() 以元素计数，size_bytes() 在脚本里等于 size() 乘 sizeof(T)，单位是 64 位 VM 单元。front()、back() 和下标访问均要求对应元素存在。视图不自动检查边界，调用方必须先验证脚本外部提供的长度和下标。
 - 在函数中返回局部数组的视图会留下失效的地址。对全局数组或调用方传入的有效数组切片后可以返回，但不能超过所有者的生命周期。对 initializer_list 的视图同样不会延长其底层数组寿命。
 
+## 从连续区间构造
+
+除了内建数组和 array，还可以把 string_view、具名 initializer_list 和指针形式的 subrange 传给 span。例如取出同一计时值的所有行动，再逐项修改。
+
+~~~cpp
+#include <algorithm>
+#include <span>
+
+struct Action { int tick; int power; };
+
+int main() {
+    Action queue[] = {{1, 3}, {2, 5}, {2, 7}, {3, 2}};
+    std::span active(std::ranges::equal_range(queue, 2, {}, &Action::tick));
+    for (auto& action : active) ++action.power;
+    return queue[1].power + queue[2].power;
+}
+~~~
+
+结果是 14。equal_range 返回的临时 subrange 可以马上销毁，元素由 queue 保存。反向迭代器无法按地址递增顺序描述原存储，不可用于构造 span。
+
+- 自定义区间须提供 begin、end 和 size 成员。前两者返回指向相同元素类型的原生指针，允许两端的 const 限定不同。实际元素权限和推导结果取决于首指针。size 应返回区间内元素个数。
+- 对拥有存储的自定义对象，写入视图只能取自左值。兼容 C++20 的只读视图允许绑定临时对象，不能在所有者销毁后使用。长期保存视图时，应另行保留原数组或容器。
+- `std::span chars(text.substr(i))` 从 string_view 的片段推导出 `std::span<const char>`。可以用 `std::string_view(chars.data(), chars.size())` 恢复片段。此转换保留中间的零字符，不要求末尾补零。
+
 ## 数组和迭代器
 
 array 头支持 std::array 的常用成员类型别名、max_size、fill 和逐元素 swap。交换两个数组后，旧视图仍指向原来的存储位置，读取到该位置交换后的值。零长度特化不构造任何元素，允许遍历、查询长度和空操作，不能访问元素。

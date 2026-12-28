@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_view_traits>
 #include <__adv_reverse_iterator>
 #include <array>
 #include <cstddef>
@@ -17,6 +18,15 @@ namespace std {
 template<class U, class T>
 inline constexpr bool __adv_span_element =
     is_same_v<remove_cv_t<U>, remove_cv_t<T>> && is_convertible_v<U*, T*>;
+
+// Keep named array and span sources on their own conversion paths so
+// the generic range constructor cannot bypass a static extent check.
+template<class R> struct __adv_native_span_source : false_type {};
+template<class T, size_t N>
+struct __adv_native_span_source<array<T, N>> : true_type {};
+template<class R>
+using __adv_span_source = enable_if_t<!__adv_native_span_source<remove_cvref_t<R>>::value,
+                                     __adv_contiguous_element<R>>;
 
 inline constexpr size_t dynamic_extent = static_cast<size_t>(-1);
 
@@ -71,6 +81,12 @@ public:
     constexpr span(const std::span<U, N>& source)
         : address(source.data()), length(source.size()) {}
 
+    template<class R, class U = __adv_span_source<R>,
+             class = enable_if_t<__adv_span_element<U, T> &&
+                                 (ranges::__adv_borrowed<R> || is_const_v<T>)>>
+    __ADV_SPAN_EXPLICIT(Extent != dynamic_extent)
+    constexpr span(R&& range) : address(range.begin()), length(range.size()) {}
+
     constexpr size_t size() const { return length; }
     constexpr bool empty() const { return length == 0; }
     constexpr size_t size_bytes() const { return length * sizeof(T); }
@@ -116,6 +132,10 @@ public:
 
 namespace std {
 template<class T, size_t N>
+struct __adv_native_span_source<span<T, N>> : true_type {};
+template<class R, class U = __adv_span_source<R>>
+span(R&&) -> span<U>;
+template<class T, size_t N>
 span(T (&)[N]) -> span<T, N>;
 template<class T, size_t N>
 span(array<T, N>&) -> span<T, N>;
@@ -123,8 +143,12 @@ template<class T, size_t N>
 span(const array<T, N>&) -> span<const T, N>;
 template<class T>
 span(T*, size_t) -> span<T>;
-template<class T>
-span(T*, T*) -> span<T>;
+template<class T, class U>
+span(T*, U*) -> span<T>;
+}
+
+namespace std::ranges {
+template<class T, size_t N> struct __adv_view<span<T, N>> : true_type {};
 }
 
 #undef __ADV_SPAN_EXPLICIT

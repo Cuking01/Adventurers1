@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_view_traits>
 #include <__adv_reverse_iterator>
 #include <cstddef>
 
@@ -235,4 +236,8 @@ constexpr const char* data(string_view s) { return s.data(); }
 constexpr size_t size(string_view s) { return s.size(); }
 constexpr ptrdiff_t ssize(string_view s) { return static_cast<ptrdiff_t>(s.size()); }
 constexpr bool empty(string_view s) { return s.empty(); }
+}
+
+namespace std::ranges {
+template<> struct __adv_view<string_view> : true_type {};
 }

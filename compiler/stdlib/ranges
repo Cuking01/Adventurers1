@@ -1,11 +1,10 @@
 #pragma once
+#include <__adv_view_traits>
 #include <functional>
 #include <iterator>
 #include <type_traits>
 
 namespace std {
-class string_view;
-
 namespace ranges {
 using equal_to = std::equal_to<>;
 using not_equal_to = std::not_equal_to<>;
@@ -15,15 +14,6 @@ using less_equal = std::less_equal<>;
 using greater_equal = std::greater_equal<>;
 
 struct dangling {};
-
-template<class T> struct __adv_view : false_type {};
-template<class T, size_t N> struct __adv_view<span<T, N>> : true_type {};
-template<> struct __adv_view<string_view> : true_type {};
-template<class T> inline constexpr bool enable_borrowed_range = __adv_view<T>::value;
-
-// Only lvalues and explicitly borrowed views may yield iterators that escape.
-template<class R> inline constexpr bool __adv_borrowed =
-    is_lvalue_reference_v<R> || enable_borrowed_range<remove_cvref_t<R>>;
 
 template<class R, class = void> struct __adv_range : is_bounded_array<remove_reference_t<R>> {};
 template<class R>
