@@ -52,3 +52,9 @@ int main() { return points(Skill{}) + points(3); }
 - 这里只支持脚本语言内常见的声明与表达式代换。尚未实现完整的两阶段名字查找、任意构造表达式与类型转换探测、任意嵌套访问路径、C 风格省略号函数和 concepts。尤其不应把无法通过探测当作通用的异常处理。语法错误、实例化深度和求值预算超限均会直接报错。
 
 正例位于 compiler/tests/corpus/sfinae/。选中函数体、被实例化的其他定义和无法直接执行的 `std::declval` 的诊断回归位于 compiler/tests/diagnostics_test.cpp 与 compiler/tests/cli.py。
+
+## 指针和零字面量
+
+表达式探测只知道类型时，不能用临时存放的零值判断空指针常量。编译器单独记录整数零字面量。指针可以与 `nullptr` 或字面量 `0` 比较，普通整数表达式即使恰好为零也不能自动当作空指针。比较成员指针、回调、对象指针、条件表达式和函数实参都使用这个区分。指针加减还要求有完整的元素类型，偏移为零时同样检查。
+
+compiler/tests/trait_differential.py 用 20 种操作数两两组合，检查相等、不等、顺序、条件、加法和减法六组表达式能否通过替换。只比较是否可形成表达式，避免实际对无关对象做减法或依赖未指定的地址顺序。compiler/tests/corpus/sfinae/pointer_operands.cpp 和 compiler/tests/corpus/sfinae/pointer_calls.cpp 另测可执行路径。

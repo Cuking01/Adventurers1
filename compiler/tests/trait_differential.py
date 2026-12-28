@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare C++20 initialization, assignment and destruction with native compilers."""
+"""Compare type traits and expression viability with native C++20 compilers."""
 from __future__ import annotations
 
 import argparse
@@ -33,6 +33,28 @@ struct Locked {
 template<class T> struct Source { operator T(); };
 template<class T> struct ExplicitSource { explicit operator T(); };
 using Fn = int(double);
+using MemberA = int (A::*)() const;
+using MemberB = int (B::*)() const;
+struct Incomplete;
+"""
+
+# An unevaluated int expression is not a literal zero. Probing a dense
+# mix of address kinds catches both false positives and hard errors that
+# should have removed only a partial specialization.
+ADDRESS_TYPES = (
+    "int", "unsigned", "bool", "char", "double", "std::nullptr_t",
+    "int*", "const int*", "double*", "int**", "void*", "Fn*",
+    "A*", "B*", "int A::*", "int B::*", "MemberA", "MemberB", "C*", "Incomplete*",
+)
+OPERATORS = {
+    "Equal": "{x} == {y}", "Distinct": "{x} != {y}", "Less": "{x} < {y}",
+    "Either": "true ? {x} : {y}", "Add": "{x} + {y}", "Subtract": "{x} - {y}",
+}
+for name, expression in OPERATORS.items():
+    operands = expression.format(x="std::declval<T&>()", y="std::declval<U&>()")
+    DECLARATIONS += f"""
+template<class T, class U, class = void> struct {name} : std::false_type {{}};
+template<class T, class U> struct {name}<T, U, std::void_t<decltype({operands})>> : std::true_type {{}};
 """
 
 TYPES = (
@@ -89,6 +111,8 @@ def expressions() -> list[str]:
                  for op in ("move", "copy") for target in TYPES)
     cases.extend(f"std::is_destructible_v<{target}>" for target in TYPES)
     cases.extend(record_conversions())
+    cases.extend(f"{name}<{a}, {b}>::value"
+                 for name in OPERATORS for a in ADDRESS_TYPES for b in ADDRESS_TYPES)
     return cases
 
 

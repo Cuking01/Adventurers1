@@ -252,6 +252,26 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
 
 } // namespace
 
+Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting) {
+    const bool ordered = at.text == "<" || at.text == ">" || at.text == "<=" || at.text == ">=";
+    const bool member = a.type->memberPointer() || b.type->memberPointer();
+    auto valid = [&](ArgumentType x) {
+        if (ordered) return !member && x.type->pointer();
+        if (x.nullConstant || x.type == unit.types.null) return true;
+        return member ? x.type->memberPointer() : x.type->pointer();
+    };
+    if (!valid(a) || !valid(b))
+        rejectOperand(substituting, at, "invalid pointer operands for '" + at.text + "'");
+    // Only the immediate operand type check can discard a candidate.
+    // No operand is evaluated here.
+    try {
+        return member ? unit.commonMember(a.type, b.type, at) : commonPointer(unit, a.type, b.type, at);
+    } catch (const Error& error) {
+        if (substituting) throw SubstitutionFailure(error.location, error.what());
+        throw;
+    }
+}
+
 bool canPass(Unit& unit, ArgumentType arg, Ty parameter) {
     return rank(unit, arg, parameter).has_value();
 }

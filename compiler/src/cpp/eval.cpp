@@ -13,7 +13,7 @@ Value Generator::binary(const Token& token, Value a, Value b) {
         a.type = b.type = a.type->sub;
     if (a.type->memberPointer() || b.type->memberPointer()) {
         if (s != "==" && s != "!=") fail(token, "invalid data member pointer operands");
-        auto type = unit.commonMember(a.type, b.type, token);
+        auto type = compositePointer(unit, token, a.argumentType(), b.argumentType());
         auto x = convert(a, type, token);
         auto y = convert(b, type, token);
         return comparison(op(s == "==" ? Op::EQ : Op::NE, ir::Type::mask, {x.id, y.id}));
@@ -36,7 +36,8 @@ Value Generator::binary(const Token& token, Value a, Value b) {
         if (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">=") {
             // A derived pointer can require a nonzero adjustment even for
             // equality. Apply the same null-preserving conversions as ?:.
-            auto type = commonPointer(unit, a.type, b.type, token);
+            auto type = compositePointer(unit, token, a.argumentType(), b.argumentType());
+            if (type == t.null) return {t.boolean, constant(s == "==", t.boolean)};
             a = convert(a, type, token);
             b = convert(b, type, token);
             auto plan = arithmetic(t, token, t.natural, t.natural);
@@ -170,10 +171,9 @@ Value Generator::conditional(E e, Value destination) {
         if (a.type != b.type) {
             if (a.type->numeric() && b.type->numeric())
                 type = common(t, a.type, b.type);
-            else if (a.type->memberPointer() || b.type->memberPointer())
-                type = unit.commonMember(a.type, b.type, at);
-            else if (a.type->pointer() || b.type->pointer())
-                type = commonPointer(unit, a.type, b.type, at);
+            else if (a.type->memberPointer() || b.type->memberPointer() || a.type->pointer() ||
+                     b.type->pointer())
+                type = compositePointer(unit, at, a.argumentType(), b.argumentType());
         }
         block = left;
         a = convert(a, type, at);

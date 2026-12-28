@@ -95,6 +95,7 @@ struct Argument {
     Index snapshot = none;
     E listSource{};
     BracedElements elements{};
+    bool nullConstant{}; // only an integer literal written as zero
     Ty type() const { return place.type ? place.type : value.type; }
     bool lvalue() const { return place.type && place.category == Category::lvalue; }
     bool xvalue() const { return place.type && place.category == Category::xvalue; }
@@ -216,8 +217,7 @@ struct Target {
 };
 
 ArgumentType argumentType(const Argument& arg) {
-    return {arg.type(), arg.lvalue(),
-            !arg.place.type && arg.value.type && arg.value.type->integral() && !arg.value.bits, arg.elements};
+    return {arg.type(), arg.lvalue(), arg.nullConstant, arg.elements};
 }
 
 void saveObject(Unit& unit, const Token& name, ConstantObject image) {
@@ -855,14 +855,23 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
 Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool execute) {
     const auto& op = at.text;
     if (a.type->functionPointer() || b.type->functionPointer()) {
-        if (op != "==" && op != "!=") fail(at, "invalid function pointer operands in constant expression");
-        if (a.type->integral() && !a.bits) a.type = t.null;
-        if (b.type->integral() && !b.bits) b.type = t.null;
+        if (op != "==" && op != "!=")
+            mismatch(at, "invalid function pointer operands in constant expression");
         if (a.type != b.type && a.type != t.null && b.type != t.null)
-            fail(at, "incompatible function pointers in constant expression");
+            mismatch(at, "incompatible function pointers in constant expression");
         return {t.boolean, execute && ((a.bits == b.bits) == (op == "=="))};
     }
     if (op == "+" && a.type->integral()) std::swap(a, b);
+    if (op == "+" || op == "-") {
+        if (!a.type->pointer() || b.type == t.null) mismatch(at, "invalid pointer arithmetic");
+        // Even an unevaluated or zero displacement requires a stride.
+        auto element = a.type->sub;
+        while (element->tag == Tag::Array && element->count)
+            element = element->sub;
+        if (element->tag == Tag::Void || element->tag == Tag::Array ||
+            (element->tag == Tag::Record && !unit.record(element).size))
+            mismatch(at, "pointer arithmetic requires a complete object type");
+    }
     if ((op == "+" || op == "-") && a.type->pointer() && b.type->integral()) {
         if (!execute || !b.bits) return a;
         auto value = cursor(a, at);
@@ -881,13 +890,11 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
 
     bool equality = op == "==" || op == "!=";
     bool difference = op == "-";
-    if (equality && a.type->integral() && !a.bits) a.type = t.null;
-    if (equality && b.type->integral() && !b.bits) b.type = t.null;
     if ((!a.type->pointer() && a.type != t.null) || (!b.type->pointer() && b.type != t.null) ||
         (!equality && !difference && op != "<" && op != ">" && op != "<=" && op != ">="))
-        fail(at, "invalid pointer operands in constant expression");
+        mismatch(at, "invalid pointer operands in constant expression");
     if (a.type->pointer() && b.type->pointer() && t.plain(a.type->sub) != t.plain(b.type->sub))
-        fail(at, "incompatible pointer types in constant expression");
+        mismatch(at, "incompatible pointer types in constant expression");
     if (!execute) return {difference ? t.integer : t.boolean, 0};
     if (!a.bits || !b.bits) {
         if (a.bits) (void)cursor(a, at);
@@ -2102,7 +2109,10 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
     }
     if (e->form == Form::binary || e->form == Form::unary || e->form == Form::postfix)
         return operation(e, frame, execute, callbackType);
-    return {expr(e, frame, execute)};
+    Argument result{expr(e, frame, execute)};
+    result.nullConstant = e->form == Form::literal && e->token.kind == TokenKind::number &&
+                          result.value.type->integral() && !result.value.bits;
+    return result;
 }
 
 Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
@@ -2669,19 +2679,28 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     }
     auto a = number(first);
     auto b = number(second);
+    auto commonAddress = [&] {
+        return compositePointer(unit, at, {a.type, false, first.nullConstant},
+                                {b.type, false, second.nullConstant}, substituting);
+    };
     if (a.type->memberPointer() || b.type->memberPointer()) {
-        if (op != "==" && op != "!=") fail(at, "invalid data member pointer operands");
-        auto type = unit.commonMember(a.type, b.type, at);
+        if (op != "==" && op != "!=") mismatch(at, "invalid data member pointer operands");
+        auto type = commonAddress();
         if (!execute) return {{t.boolean, 0}};
         auto x = cast(at, a, type, &frame);
         auto y = cast(at, b, type, &frame);
         return {{t.boolean, (x.bits == y.bits) == (op == "==")}};
     }
-    if (a.type->pointer() && b.type->pointer() && a.type != b.type &&
+    if ((a.type->pointer() || b.type->pointer() || a.type == t.null || b.type == t.null) &&
         (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=")) {
-        auto common = commonPointer(unit, a.type, b.type, at);
-        a = cast(at, a, common, &frame);
-        b = cast(at, b, common, &frame);
+        auto common = commonAddress();
+        if (!execute) return {{t.boolean, 0}};
+        if (first.nullConstant) a.type = t.null;
+        if (second.nullConstant) b.type = t.null;
+        if (a.type->pointer() && b.type->pointer() && a.type != b.type) {
+            a = cast(at, a, common, &frame);
+            b = cast(at, b, common, &frame);
+        }
     }
     return {binary(at, a, b, execute)};
 }
@@ -3161,15 +3180,13 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     auto rhs = scalar(converted(b, frame, e->token, execute && !yes, nullptr), e->token, execute && !yes);
     auto chosen = yes ? lhs : rhs;
     if (lhs.type == rhs.type) return {chosen};
-    if (lhs.type->memberPointer() || rhs.type->memberPointer()) {
-        auto target = unit.commonMember(lhs.type, rhs.type, e->token);
+    if (lhs.type->memberPointer() || rhs.type->memberPointer() || lhs.type->pointer() ||
+        rhs.type->pointer()) {
+        auto target = compositePointer(unit, e->token, {lhs.type, false, a.nullConstant},
+                                       {rhs.type, false, b.nullConstant}, substituting);
         return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
     }
-    if (lhs.type->pointer() || rhs.type->pointer()) {
-        auto target = commonPointer(unit, lhs.type, rhs.type, e->token);
-        return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
-    }
-    if (!lhs.type->numeric() || !rhs.type->numeric()) fail(e->token, "incompatible conditional operands");
+    if (!lhs.type->numeric() || !rhs.type->numeric()) mismatch(e->token, "incompatible conditional operands");
     auto result = common(t, lhs.type, rhs.type);
     return {execute ? cast(e->token, chosen, result) : Literal{result, 0}};
 }

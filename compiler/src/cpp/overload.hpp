@@ -36,6 +36,9 @@ bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
 bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
+// Shared type check for comparisons and the conditional operator. Keep
+// the literal-zero flag even when a probe has no runtime value.
+Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting = false);
 bool destructible(Unit& unit, Ty type, const Function* active = nullptr, Ty context = nullptr);
 
 // Check the selected lambda call operator, including deduced results.
