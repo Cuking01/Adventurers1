@@ -222,6 +222,9 @@ Value Generator::argument(E expr, Ty param) {
         }
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};
+        // Preserve the target signature until resolving the actual name.
+        if ((type->codePointer() || type->tag == Tag::Function) && expr->args.size() == 1)
+            return argument(expr->args.front(), param);
     }
     auto value = contextual(expr, param);
     if (!param) return value;

@@ -444,6 +444,7 @@ Variable Parser::parameter() {
         } else
             init = expr(2);
     }
+    if (init && init->form == Form::list) init->copyList = true;
     Variable v{std::move(d.name), d.type, init};
     if (attrs && attrs->nodiscard) unit.warn(v.name, "attributes", "nodiscard ignored on parameter");
     v.flags.attributes = attrs;

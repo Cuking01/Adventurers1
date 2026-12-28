@@ -1997,7 +1997,7 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
         if (e->args.size() != 1) fail(e->token, "too many scalar initializers");
         if (e->args.front()->form == Form::list && !e->args.front()->member.empty())
             fail(e->token, "designators require an aggregate class");
-        return argument(e->args.front(), frame, true);
+        return argument(e->args.front(), frame, true, type->codePointer() ? type : nullptr);
     }
     if (param->reference() && type->tag == Tag::Record) {
         auto source = singleArgument(e, frame);
@@ -2583,8 +2583,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     // usual overload path when a class can define its own operator&.
     auto access = e->args[0];
     if (op == "&" && e->form == Form::unary) {
-        if (!callbackType)
-            if (auto fn = methodAddress(access, frame)) return {*fn};
+        if (!callbackType || callbackType->memberFunction())
+            if (auto fn = methodAddress(access, frame, callbackType)) return {*fn};
         if (auto fn = callback(access, frame, callbackType)) return {*fn};
         if (auto member = unit.memberAddress(access, frame.active, frame.context(), substituting))
             return {*member};
@@ -2871,8 +2871,20 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
     defaults.active = &fn;
     for (std::size_t i = 0; i + skip < fn.parameters.size(); ++i) {
         auto& p = fn.parameters[i + skip];
-        auto arg = i < args.size() ? args[i] : argument(defaultArgument(unit, fn, i + skip), defaults, true);
-        bind(child, p, arg, i < args.size() ? caller : defaults);
+        if (i < args.size()) {
+            bind(child, p, args[i], caller);
+            continue;
+        }
+        // A default is evaluated anew in the declaration context. Just as
+        // for an explicit argument, its parameter supplies the type for
+        // braces and overloaded function names.
+        auto expr = defaultArgument(unit, fn, i + skip);
+        if (!expr) fail(at, "missing default argument");
+        auto arg = expr->form == Form::list
+                       ? listArgument(expr, p.type, defaults)
+                       : argument(expr, defaults, true, p.type->codePointer() ? p.type : nullptr);
+        if (expr->form == Form::list) arg.listSource = expr;
+        bind(child, p, arg, defaults);
     }
     child.firstLocal = Index(lives.size());
 }

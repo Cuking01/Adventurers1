@@ -30,6 +30,13 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct P{explicit constexpr P(int){}};constexpr int f(P p={5}){return 1;}static_assert(f());int "
+     "main(){}",
+     "explicit constructor in copy-list initialization"},
+    {"constexpr int f(int p={3.5}){return p;}static_assert(f());int main(){}", "narrowing conversion"},
+    {"struct P{explicit P(int){}};int f(P p={5}){return 1;}int main(){return f();}",
+     "explicit constructor in copy-list initialization"},
+    {"int f(int p={3.5}){return p;}int main(){return f();}", "narrowing conversion"},
     {"union U{int x,y;};constexpr U u{1};static_assert(u.y==1);int main(){}", "inactive union member"},
     {"union U{int x,y;};constexpr U u{1};constexpr auto p=&u.y;static_assert(*p==1);int main(){}",
      "read of inactive union member"},
