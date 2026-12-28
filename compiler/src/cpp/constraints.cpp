@@ -54,6 +54,84 @@ Parser::ConstraintSplit Parser::splitConstraint(Tokens sequence) const {
     return {std::move(joins), wrapped && sequence.size() >= 2, disjunction};
 }
 
+// Recognize a concept-name as a type-constraint without resolving the
+// types in its argument list. The first argument will be the parameter.
+std::vector<Token> Parser::typeConstraint() {
+    std::size_t i = 0;
+    std::string name;
+    if (at("::")) {
+        name = "::";
+        ++i;
+    }
+    for (;;) {
+        if (peek(i).kind != TokenKind::identifier) return {};
+        name += peek(i++).text;
+        if (peek(i).text != "::") break;
+        name += peek(i++).text;
+    }
+    auto it = unit.variableTemplates.find(resolveName(name));
+    if (it == unit.variableTemplates.end() || !it->second.concept_) return {};
+    auto start = pos;
+    pos += i;
+    std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
+    if (!at("<")) return result;
+    TemplateNesting nesting;
+    do {
+        if (nesting.at(1) && at(">>")) {
+            auto token = peek();
+            token.text = ">";
+            result.push_back(std::move(token));
+            closeAngle();
+            break;
+        }
+        auto token = take();
+        nesting.accept(token.text);
+        if (!nesting.valid()) fail(token, "unbalanced type-constraint");
+        result.push_back(std::move(token));
+    } while (!nesting.at(0));
+    return result;
+}
+
+// A constrained template parameter precedes the written requires-clause.
+// Invented parameters in abbreviated functions contribute after that clause.
+void Parser::addRequirement(Pattern& decl, std::vector<Token> part) {
+    if (part.empty()) return;
+    auto& dest = decl.leadingConstraint;
+    auto location = part.front().location;
+    if (!dest.empty()) dest.push_back({TokenKind::symbol, "&&", location});
+    dest.push_back({TokenKind::symbol, "(", location});
+    dest.insert(dest.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+    dest.push_back({TokenKind::symbol, ")", location});
+}
+
+void Parser::constrainParameter(Pattern& decl, std::vector<Token> prefix) {
+    if (prefix.empty()) return;
+    const auto& param = decl.parameters.back();
+    const auto& name = param.name;
+    auto symbol = [&](std::string op) { return Token{TokenKind::symbol, std::move(op), name.location}; };
+    auto open = std::ranges::find(prefix, "<", &Token::text);
+    std::vector<Token> test(prefix.begin(), open);
+    test.push_back(symbol("<"));
+    if (param.valueType) {
+        test.push_back({TokenKind::identifier, "decltype", name.location});
+        test.push_back(symbol("("));
+        test.push_back(name);
+        test.push_back(symbol(")"));
+    } else
+        test.push_back(name);
+    if (open == prefix.end())
+        test.push_back(symbol(">"));
+    else {
+        if (open + 2 != prefix.end()) test.push_back(symbol(","));
+        test.insert(test.end(), open + 1, prefix.end());
+    }
+    if (param.pack) {
+        test.push_back(symbol("&&"));
+        test.push_back(symbol("..."));
+    }
+    addRequirement(decl, std::move(test));
+}
+
 // A requires-clause is a sequence of primary expressions. Do not parse
 // dependent arguments yet: the body of a nested requires-expression can
 // contain braces and an arbitrary number of semicolons.

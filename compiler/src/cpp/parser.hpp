@@ -90,6 +90,9 @@ class Parser {
     void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
     void templateHead(Pattern& decl);
+    std::vector<Token> typeConstraint();
+    void addRequirement(Pattern& decl, std::vector<Token> part);
+    void constrainParameter(Pattern& decl, std::vector<Token> prefix);
     std::vector<Token> dependentValueType(const Pattern& decl);
     Token specializationName();
     enum class ExplicitForm { specialization, nestedSpecialization, instantiation };

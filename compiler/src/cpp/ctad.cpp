@@ -49,6 +49,7 @@ void Parser::guideDeclaration(Pattern guide) {
     guide.space = space;
     auto first = pos;
     templateFormals(guide);
+    constrain(guide, {});
     expect("->");
     if (!at(guide.name.text) || peek(1).text != "<")
         fail(peek(), "deduction guide must return its own class template");
@@ -97,6 +98,8 @@ void Parser::implicitGuides(Pattern& primary) {
         guide.context = primary.context;
         guide.space = primary.space;
         guide.parameters = primary.parameters;
+        guide.leadingConstraint = primary.leadingConstraint;
+        guide.constraints = primary.constraints;
         guide.implicitGuide = true;
         params.push_back({TokenKind::end, {}, primary.name.location});
         Parser sub(unit, std::move(params));

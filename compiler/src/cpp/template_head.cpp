@@ -830,21 +830,26 @@ void Parser::templateHead(Pattern& decl) {
         std::optional<std::size_t> dependent;
         TemplateHead nested;
         std::vector<Token> deferred;
-        if (eat("template")) {
+        auto restriction = typeConstraint();
+        if (restriction.empty() && eat("template")) {
             expect("<");
             if (at(">") || at(">>")) fail(peek(), "empty template parameter list");
             Pattern inner;
             templateHead(inner);
+            if (!inner.leadingConstraint.empty())
+                fail(start, "constrained template template parameter is not supported");
             closeAngle();
             mergeDefaults(inner, nullptr);
             if (!eat("class") && !eat("typename"))
                 fail(peek(), "expected class or typename after template head");
             nested = std::make_shared<Parameters>(std::move(inner.parameters));
-        } else
+        } else if (restriction.empty())
             deferred = dependentValueType(decl);
         if (!deferred.empty())
             type = types.deduced;
-        else if (!nested && !eat("class") && !eat("typename")) {
+        else if (!restriction.empty()) {
+            if (eat("auto")) type = types.deduced;
+        } else if (!nested && !eat("class") && !eat("typename")) {
             for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
                 const auto& prior = decl.parameters[i];
                 if (!prior.valueType && !prior.head && at(prior.name.text)) {
@@ -881,6 +886,7 @@ void Parser::templateHead(Pattern& decl) {
         slot.pack = pack;
         slot.typeParameter = dependent;
         slot.dependentType = std::move(deferred);
+        constrainParameter(decl, std::move(restriction));
         if (eat("=")) {
             if (pack) fail(param, "a parameter pack cannot have a default");
             TemplateNesting nesting;

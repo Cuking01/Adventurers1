@@ -138,16 +138,19 @@ void Parser::lambdaTemplate(Lambda& lambda) {
         if (at(">")) fail(peek(), "empty lambda template parameter list");
         templateHead(decl);
         closeAngle();
+        if (at("requires")) addRequirement(decl, constraintClause());
     }
     auto first = pos;
     templateFormals(decl);
     lambdaQualifiers(lambda);
     if (eat("->")) {
-        while (!at("{")) {
+        while (!at("{") && !at("requires")) {
             if (at(";")) fail(peek(), "expected lambda body");
             take();
         }
     }
+    auto trailing = at("requires") ? constraintClause() : std::vector<Token>{};
+    constrain(decl, trailing);
     lambda.bodyStart = pos - first;
     expect("{");
     unsigned nesting = 1;
@@ -182,6 +185,8 @@ void Parser::instantiateLambda(Record& closure) {
     bool mutable_ = closure.lambda->mutable_;
     eat("noexcept");
     auto result = eat("->") ? trailingReturnType() : types.deduced;
+    if (at("requires") && !constraint(constraintClause(), true))
+        rejectOperand(substituting, pattern->name, "lambda constraints not satisfied");
     auto token = pattern->name;
     token.text = instance->name;
     if (!flags.internal) {

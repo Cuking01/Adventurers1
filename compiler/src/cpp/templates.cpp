@@ -218,8 +218,20 @@ void Parser::templateFormals(Pattern& decl) {
             TemplateNesting nesting;
             bool defaulted = false, invented = false;
             auto& formal = decl.formals.emplace_back();
+            std::vector<Token> restriction;
             while (!nesting.at(0) || (!at(")") && !at(","))) {
                 if (nesting.at(0) && at("=")) defaulted = true;
+                if (nesting.at(0) && !defaulted && !invented && !at("auto")) {
+                    auto first = pos;
+                    restriction = typeConstraint();
+                    if (!restriction.empty()) {
+                        if (!at("auto")) fail(peek(), "constrained parameter requires auto");
+                        // Subsequent replays see a plain invented type. Only
+                        // the associated constraint needs the concept tokens.
+                        tokens.erase(tokens.begin() + first, tokens.begin() + pos);
+                        pos = first;
+                    }
+                }
                 if (nesting.at(0) && !defaulted && at("auto")) {
                     // Both the deduction pattern and the stored body
                     // must refer to the same invented type parameter.
@@ -240,6 +252,7 @@ void Parser::templateFormals(Pattern& decl) {
                 auto token = take();
                 if (!defaulted) appendPattern(formal, std::move(token), nesting.groups != 0);
             }
+            if (invented) constrainParameter(decl, std::move(restriction));
             if (formal.empty()) fail(peek(), "empty template function parameter");
             if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
             if (!defaulted && !decl.parameterPack) decl.required = decl.formals.size();
@@ -315,21 +328,18 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     }
     if (at("requires")) {
         if (special || explicitOwner) fail(start, "a specialization cannot have a requires-clause");
-        decl.leadingConstraint = constraintClause();
-        if (at("concept")) fail(start, "a concept cannot have a requires-clause");
+        addRequirement(decl, constraintClause());
     }
     if (eat("concept")) {
         if (owner || explicitOwner || outer) fail(start, "a concept requires namespace scope");
         if (special) fail(start, "a concept cannot be specialized");
+        if (!decl.leadingConstraint.empty()) fail(start, "a concept cannot be constrained");
         decl.concept_ = true;
         decl.name = identifier();
         expect("=");
         return valueTemplate(std::move(decl), pos);
     }
-    if (!special && !owner && guideStart()) {
-        if (!decl.leadingConstraint.empty()) fail(start, "constrained deduction guide is not supported");
-        return guideDeclaration(std::move(decl));
-    }
+    if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
     // Keep the attributes in the replayed declaration while looking past
     // any parenthesized messages when finding the function's parameter list.

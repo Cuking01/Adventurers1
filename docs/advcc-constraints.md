@@ -17,6 +17,19 @@ template<class T> concept MutableRank = requires(T& x) {
 
 脚本头 concepts 提供 same_as、integral、signed_integral、unsigned_integral、floating_point、derived_from、convertible_to、invocable 和 regular_invocable。继承转换只检查脚本类型系统支持的 const 修饰。regular_invocable 和 convertible_to 的语义约定需要调用方保证，编译器只验证表达式与类型。
 
+## 受约束的形参
+
+```cpp
+template<std::integral T> struct Score { T value; };
+template<std::integral auto N> constexpr int cost = N + 1;
+constexpr int add(std::integral auto x, std::same_as<int> auto y) {
+    return x + y;
+}
+auto total = [](std::integral auto... n) { return (0 + ... + n); };
+```
+
+类型形参、以 auto 声明的非类型模板形参、简写的函数参数和泛型 Lambda 均可带类型约束。概念的第一个实参是推导出来的类型，后续实参来自写出的列表。参数包按逻辑与折叠，空包满足条件。按声明顺序检查显式模板形参上的约束、模板头子句、简写形参上的约束和函数后置子句。泛型 Lambda 可同时有显式模板头和形参约束。
+
 ## 候选筛选与偏序
 
 ```cpp
@@ -32,7 +45,7 @@ int rate(T) requires std::signed_integral<T> { return 3; }
 - 重载排序先考虑隐式转换和参数模式。两种模式相互匹配时，优先选择严格包含另一方要求的版本。上例对 double、unsigned 和 int 分别返回 1、2、3。
 - 具名概念展开后保留原始表达式的身份和模板参数映射。相同文字在两个独立声明中产生的原子约束互不等同。对两个表达式分别重复写 sizeof(T) > 0 无法建立偏序，建议把公共条件放进同一个具名概念。
 - 内部以析取范式记录约束。若左侧每个合取项都包含右侧某个合取项的全部原子，左侧蕴含右侧。只有单向成立时才用来打破平局。分配律可能造成指数增长，规范化最多保留 128 个候选项，合取展开还有单独的原子和映射大小限制。
-- 参数映射按词法替换，尚未对任意依赖表达式、别名和包进行完整的标准等价性检查。独立推导指引、类模板中非模板成员的约束、完整的约束重声明诊断仍有限制。别名形参由 decltype 得出时，先用其他形参进行推导，再将实际参数与具体签名匹配。
+- 参数映射按词法替换，尚未对任意依赖表达式、别名和包进行完整的标准等价性检查。推导指引支持前置子句，后置子句、类模板中非模板成员的约束、约束模板模板形参和完整的约束重声明诊断仍有限制。别名形参由 decltype 得出时，先用其他形参进行推导，再将实际参数与具体签名匹配。
 
 ## requires 表达式
 
