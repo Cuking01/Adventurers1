@@ -730,7 +730,12 @@ void Parser::global() {
         return;
     }
     if (at("namespace") || (at("inline") && peek(1).text == "namespace")) return namespaceBlock();
-    if (at("template")) return templateDeclaration();
+    if (at("extern") && peek(1).text == "template")
+        fail(peek(), "extern template is not supported across script modules");
+    if (at("template")) {
+        if (peek(1).text == "<") return templateDeclaration();
+        return explicitFunction(take(), ExplicitForm::instantiation);
+    }
     if (enumStart()) return enumeration();
     if (recordStart()) return record();
     if (at("static_assert")) {

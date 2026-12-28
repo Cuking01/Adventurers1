@@ -306,6 +306,7 @@ struct Statement {
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
+enum class TemplateUse { ordinary, specialization, explicitInstantiation };
 struct Function {
     Token name;
     Ty type; // function type
@@ -322,6 +323,9 @@ struct Function {
     // Ref-qualification distinguishes C++ overloads. At the VM boundary
     // both forms still receive an ordinary pointer to the object.
     RefQualifier refQualifier = RefQualifier::none;
+    // Independent of overload ranking. A class template's non-template
+    // member can be requested explicitly too.
+    TemplateUse templateUse{};
     bool method() const { return owner && !flags.internal; }
     // A::f() and static A::f(A*) can have identical lowered parameter
     // types. Their implicit object requirements still distinguish them.

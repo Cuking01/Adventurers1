@@ -114,6 +114,21 @@ template<> int score<int>(int x) { return x + 20; }
 
 本方言要求直接提供特化的定义或 = delete。已经实例化的参数组合不能再次特化。由于运行期函数体在翻译单元解析后才生成，延迟到代码生成的调用不会触发完整的 C++ 声明次序诊断。请将特化放在第一次使用之前。部分特化仍限于类模板。样例位于 compiler/tests/corpus/function_specialization。
 
+## 显式实例化定义
+
+可以在模块里主动指定需要检查并生成的函数模板实例。即使当前策略从未调用它，也会检查函数定义和语义。常用形式如下。
+
+```cpp
+template<class T> struct Policy {
+    template<class U> int score(U n) const { return int(n) + 1; }
+};
+template int Policy<int>::score<double>(double) const;
+```
+
+普通函数模板和成员函数模板共用实参推导和签名匹配。可省略能够推导的实参，成员的 const 和引用限定符需要与声明一致。已有调用、取址和显式实例化共用同一份函数及其静态局部变量。已显式特化的组合保留特化定义。同一个组合最多写一次显式实例化定义，函数模板可以先声明再在同一翻译单元内补上实现。
+
+各脚本模块仍独立生成和链接代码。显式实例化不会新增导出符号，也不改变优化器清除未用函数的规则。暂不支持 `extern template` 引用其他模块中的实例，也不支持对 consteval 函数提出代码生成请求。验证见 compiler/tests/corpus/explicit_instantiation。
+
 ## 依赖类型的替换失败
 
 ```cpp

@@ -378,6 +378,29 @@ constexpr Invalid cases[] = {
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"template<class T>int force(T);template int force<int>(int);int main(){}",
+     "explicit instantiation requires a function definition"},
+    {"template<class T>int force(T n){return n.missing;}template int force<int>(int);int main(){}",
+     "member access requires a record type"},
+    {"template<class T>struct Forced{template<class U>int read(U n)const{return n.missing;}};"
+     "template int Forced<int>::read<double>(double)const;int main(){}",
+     "member access requires a record type"},
+    {"template<class T>struct Forced{template<class U>int read(U n)const{return n;}};"
+     "template int Forced<int>::read<double>(double);int main(){}",
+     "no matching primary function template"},
+    {"template<class T>int force(T n){return n;}template int force<int>(int);template int force(int);"
+     "int main(){}",
+     "duplicate explicit instantiation"},
+    {"template<class T>int force(T n){return n;}template int force<int>(int);"
+     "template<>int force<int>(int n){return n+1;}int main(){}",
+     "specialization after instantiation"},
+    {"template<class T>int force(T n){return n;}template inline int force<int>(int);int main(){}",
+     "invalid specifier on an explicit instantiation"},
+    {"template<class T>int force(T n){return n;}template constexpr int force<int>(int);int main(){}",
+     "invalid specifier on an explicit instantiation"},
+    // This dialect keeps template instances local to their script module.
+    {"template<class T>int load(T n){return n;}extern template int load<int>(int);int main(){}",
+     "extern template is not supported"},
     {"template<class T>struct Policy{template<class U>int score(U n) const{return n;}};"
      "template<>int Policy<int>::score<double>(double n) const{return 1;}int main(){}",
      "requires a separate template head"},

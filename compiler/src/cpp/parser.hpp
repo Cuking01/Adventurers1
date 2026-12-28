@@ -91,7 +91,8 @@ class Parser {
     void templateHead(Pattern& decl);
     std::vector<Token> dependentValueType(const Pattern& decl);
     Token specializationName();
-    void explicitFunction(const Token& start, bool explicitOwner);
+    enum class ExplicitForm { specialization, nestedSpecialization, instantiation };
+    void explicitFunction(const Token& start, ExplicitForm form);
     struct Deduction;
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,

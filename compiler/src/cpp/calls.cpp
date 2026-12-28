@@ -88,7 +88,9 @@ void Translation::declare(Function& f) {
         return;
     }
     bool classMember = f.owner && !unit.record(f.owner).primary.empty() && f.virtualSlot == none;
-    if (!f.body || f.flags.immediate || f.templateInstance || classMember) return;
+    const bool requested = f.templateUse == TemplateUse::explicitInstantiation;
+    if (requested && !f.body) fail(f.name, "explicit instantiation requires a function definition");
+    if (!f.body || f.flags.immediate || (!requested && (f.templateInstance || classMember))) return;
     schedule(*symbol);
 }
 

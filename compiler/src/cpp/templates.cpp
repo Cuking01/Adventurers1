@@ -318,7 +318,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     } else {
         if (special) {
             if (owner) fail(start, "define member specializations outside the class");
-            return explicitFunction(start, explicitOwner);
+            return explicitFunction(start, explicitOwner ? ExplicitForm::nestedSpecialization
+                                                         : ExplicitForm::specialization);
         }
         TemplateNesting prefix;
         while (!prefix.at(0) || (!at("(") && !at("operator"))) {
@@ -446,9 +447,16 @@ Token Parser::specializationName() {
 
 // Match a definition to the signature of its primary. Do not instantiate
 // the primary body here: it need not make sense for the specialized type.
-void Parser::explicitFunction(const Token& start, bool explicitOwner) {
+void Parser::explicitFunction(const Token& start, ExplicitForm form) {
+    const bool instantiateOnly = form == ExplicitForm::instantiation;
+    const bool explicitOwner = form == ExplicitForm::nestedSpecialization;
     auto spec = flags();
-    if (spec.internal || spec.external) fail(start, "storage class on an explicit function specialization");
+    if (instantiateOnly) {
+        if (spec.internal || spec.external || spec.inlined || spec.constant || spec.virtual_ ||
+            spec.staticInit || spec.mutable_)
+            fail(start, "invalid specifier on an explicit instantiation");
+    } else if (spec.internal || spec.external)
+        fail(start, "storage class on an explicit function specialization");
     std::vector<TemplateArgument> explicitArgs;
     auto decl = declarator(specifier(), false, false, &explicitArgs);
     if (decl.type->tag != Tag::Function) fail(start, "expected function specialization");
@@ -458,7 +466,7 @@ void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     if (owner) {
         unit.requireDefinition(owner, decl.name);
         if (!owner->name.starts_with(space)) fail(decl.name, "definition outside the enclosing namespace");
-        if (unit.declaration(owner).templatedBody() && !explicitOwner)
+        if (unit.declaration(owner).templatedBody() && form == ExplicitForm::specialization)
             fail(decl.name, "member of a class template requires a separate template head");
         if (!unit.declaration(owner).templatedBody() && explicitOwner)
             fail(decl.name, "extra template head for a member of a non-template class");
@@ -470,7 +478,9 @@ void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
     std::vector<ArgumentType> actual;
     for (auto& param : decl.parameters) {
-        if (param.init) fail(param.name, "default argument on an explicit specialization");
+        if (param.init)
+            fail(param.name, instantiateOnly ? "default argument on an explicit instantiation"
+                                             : "default argument on an explicit specialization");
         Ty t = param.type;
         actual.emplace_back(t->reference() ? t->sub : t, t->tag == Tag::Reference);
     }
@@ -490,7 +500,10 @@ void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     };
     auto posAfterDecl = pos;
     auto result = suffix(*this, decl.type->sub);
-    pos = posAfterDecl;
+    if (instantiateOnly)
+        expect(";");
+    else
+        pos = posAfterDecl;
     for (auto& primary : group->second) {
         auto args = deduceFunction(unit, primary, explicitArgs, actual);
         if (!args) continue;
@@ -520,6 +533,19 @@ void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     for (auto& item : matches)
         if (&item != match && !preferred(*match, item)) fail(decl.name, "ambiguous function specialization");
     auto& primary = *match->primary;
+    if (instantiateOnly) {
+        // Reuse the same signature and body that a call or an address
+        // expression would select, including any earlier specialization.
+        auto& cached = instantiate(unit, primary, match->binding.arguments);
+        if (!cached.function) fail(start, "incomplete function template instantiation");
+        auto& fn = *cached.function;
+        if (fn.templateUse == TemplateUse::specialization || fn.flags.deleted) return;
+        if (fn.templateUse == TemplateUse::explicitInstantiation)
+            fail(start, "duplicate explicit instantiation");
+        if (fn.flags.immediate) fail(start, "cannot explicitly instantiate a consteval function");
+        fn.templateUse = TemplateUse::explicitInstantiation;
+        return;
+    }
     for (auto& old : primary.instances)
         if (old.arguments == match->binding.arguments)
             fail(decl.name, "duplicate function specialization or specialization after instantiation");
@@ -541,6 +567,7 @@ void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     }
     instance = previous;
     item.function->origin = &primary;
+    item.function->templateUse = TemplateUse::specialization;
 }
 
 void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& args) {
