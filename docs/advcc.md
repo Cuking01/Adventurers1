@@ -241,3 +241,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，多元素花括号实参按构造参数、基类、数组、引用与指定字段筛选重载，构造函数的列表优先规则不再吞掉不匹配的多元素实参。18 组分歧用例修复，六个负例与 GCC 13、Clang 18 和 Clang 21 一致。34 项独立 CTest、1201 个三档程序、172 个双宿主 UBSan 专项程序通过。见 docs/advcc-list-deduction.md。
 - 2026-12-28，后端利用已知的第一次循环条件，直接生成调用参数并延后安全的固定地址读取。128 次决策的 O2 预算在 lineup 由 13508 降至 12460，team 由 16576 降至 15040，保留跨调用使用的地址。独立 GCC 34 项 CTest、1201 个三档程序通过。优化专项另测 65536 张控制流图、16384 个循环和 512 份策略。见 docs/advcc-loop-entry.md。
 - 2026-12-28，范围循环采用 C++23 的完整初始化表达式寿命，涵盖条件清理、按值参数、引用链、列表及提前退出。独立 GCC 34 项 CTest、1205 个三档程序和 76 个 GCC 13、Clang 18、Clang 21 UBSan 专项程序通过。Clang 21 直接走新规则，另两套宿主使用具名中间对象。新增 orders 跨平台样例，Linux 三档与 Clang 21 原生均返回 109、210、407。见 docs/advcc-constexpr.md 和 docs/advcc-targets.md。
+- 2026-12-28，variant 和 monostate 增加比较，活动分支可通过 ADL 的 swap 交换，不同分支通过移动构造交换。独立 34 项 CTest、1210 个三档程序、100 个双宿主 UBSan 专项程序通过。见 docs/advcc-variant.md。

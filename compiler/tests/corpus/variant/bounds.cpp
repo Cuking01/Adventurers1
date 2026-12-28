@@ -57,6 +57,16 @@ int main() {
     return 0;
 #elif REJECT_CASE == 13
     return std::invoke_r<int&&>([] { return 42; });
+#elif REJECT_CASE == 14
+    std::variant<int, Skip> a = 2, b = 3;
+    return a == b;
+#elif REJECT_CASE == 15
+    std::variant<int, bool> a = 2;
+    std::variant<bool, int> b = 3;
+    return a < b;
+#elif REJECT_CASE == 16
+    std::variant<int, bool> value = 2;
+    return value == 2;
 #else
     return inspect(0);
 #endif

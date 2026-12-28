@@ -7,6 +7,10 @@ namespace std {
 struct monostate {};
 constexpr bool operator==(monostate, monostate) { return true; }
 constexpr bool operator!=(monostate, monostate) { return false; }
+constexpr bool operator<(monostate, monostate) { return false; }
+constexpr bool operator>(monostate, monostate) { return false; }
+constexpr bool operator<=(monostate, monostate) { return true; }
+constexpr bool operator>=(monostate, monostate) { return true; }
 
 template<size_t I>
 struct in_place_index_t { explicit constexpr in_place_index_t() = default; };
@@ -39,6 +43,13 @@ struct __adv_variant_choice {
     static_assert(I < sizeof...(Ts), "variant index out of range");
     using type = typename __adv_element<(I < sizeof...(Ts) ? I : 0), Ts..., void>::type;
 };
+
+// Unqualified swap permits an alternative's own overload via ADL.
+template<class T>
+void __adv_swap_active(T& x, T& y) {
+    using std::swap;
+    swap(x, y);
+}
 
 template<class... Ts>
 class variant {
@@ -114,6 +125,16 @@ class variant {
         }
     }
 
+    template<size_t I>
+    void swap_same(variant& other) {
+        if (index_ == I) {
+            using T = typename __adv_variant_choice<I, Ts...>::type;
+            std::__adv_swap_active(*ptr<T>(), *other.template ptr<T>());
+        } else if constexpr (I + 1 < sizeof...(Ts)) {
+            swap_same<I + 1>(other);
+        }
+    }
+
 public:
     variant() { create<0>(); }
     template<size_t I, class... Args>
@@ -151,6 +172,16 @@ public:
         return *this;
     }
 
+    void swap(variant& other) {
+        if (index_ == other.index_) return swap_same<0>(other);
+        // Different indices need move construction, not move assignment.
+        variant saved(std::move(*this));
+        destroy<0>();
+        transfer<0, false>(std::move(other));
+        other.template destroy<0>();
+        other.template transfer<0, false>(std::move(saved));
+    }
+
     size_t index() const { return index_; }
     bool valueless_by_exception() const { return index_ == empty_; }
     template<size_t I, class... Args>
@@ -175,6 +206,11 @@ public:
         return index_ == I ? ptr<T>() : nullptr;
     }
 };
+
+template<class... Ts>
+void swap(variant<Ts...>& a, variant<Ts...>& b) {
+    a.swap(b);
+}
 
 template<class V> struct variant_size {};
 template<class... Ts>
@@ -242,6 +278,46 @@ template<class T, class... Ts>
 T&& get(variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
 template<class T, class... Ts>
 const T&& get(const variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
+
+// Only equal indices require a value comparison. Avoid instantiating any
+// comparisons between unrelated alternatives, even when they are convertible.
+template<class Op, size_t I, class V>
+bool __adv_variant_compare(const V& a, const V& b) {
+    if constexpr (I == 0) {
+        auto left = a.index(), right = b.index();
+        // Unsigned addition maps variant_npos to zero, before every value.
+        if (left != right || left == variant_npos) return Op{}(left + 1, right + 1);
+    }
+    if constexpr (I + 1 < variant_size_v<V>) {
+        if (a.index() != I) return std::__adv_variant_compare<Op, I + 1>(a, b);
+    }
+    return Op{}(std::get<I>(a), std::get<I>(b));
+}
+
+template<class... Ts>
+bool operator==(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<equal_to<>, 0>(a, b);
+}
+template<class... Ts>
+bool operator!=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<not_equal_to<>, 0>(a, b);
+}
+template<class... Ts>
+bool operator<(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<less<>, 0>(a, b);
+}
+template<class... Ts>
+bool operator>(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<greater<>, 0>(a, b);
+}
+template<class... Ts>
+bool operator<=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<less_equal<>, 0>(a, b);
+}
+template<class... Ts>
+bool operator>=(const variant<Ts...>& a, const variant<Ts...>& b) {
+    return std::__adv_variant_compare<greater_equal<>, 0>(a, b);
+}
 
 // Rotate the remaining variants to the front. Selected alternatives
 // follow in their original argument order, as references with their original
