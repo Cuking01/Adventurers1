@@ -436,6 +436,82 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
     return result;
 }
 
+namespace {
+// An implicit copy takes a mutable reference if any class subobject
+// only declares a mutable copy. Walk distinct types, not array elements.
+bool constCopySource(Unit& unit, const Record& root) {
+    std::vector<const Record*> todo{&root};
+    std::set<Ty> seen;
+    auto add = [&](Ty type) {
+        while (type->tag == Tag::Array)
+            type = type->sub;
+        if (type->tag == Tag::Record && seen.insert(type).second) todo.push_back(&unit.record(type));
+    };
+    while (!todo.empty()) {
+        auto rec = todo.back();
+        todo.pop_back();
+        if (rec != &root) {
+            bool declared = false, acceptsConst = false;
+            for (auto fn : rec->methods) {
+                if (fn->special != Special::constructor || fn->origin || fn->parameters.size() < 2) continue;
+                auto p = fn->parameters[1].type;
+                if (p->tag != Tag::Reference || unit.types.plain(p->sub) != rec->type) continue;
+                if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
+                declared = true;
+                acceptsConst |= readOnly(p->sub);
+            }
+            if (declared && !acceptsConst) return false;
+            if (declared) continue;
+        }
+        for (auto base : rec->bases)
+            add(base.type);
+        for (auto& field : rec->fields)
+            add(field.var.type);
+    }
+    return true;
+}
+} // namespace
+
+CopyChoice chooseCopy(Unit& unit, const Record& rec, ArgumentType arg, const Token& at, bool direct,
+                      bool substituting) {
+    auto& t = unit.types;
+    bool declaredCopy = false, declaredMove = false;
+    bool suppressMove = rec.destructor && !rec.implicitDestructor;
+    for (auto fn : rec.methods) {
+        if (!fn->method() || fn->origin || fn->parameters.size() < 2) continue;
+        bool ctor = fn->special == Special::constructor;
+        if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
+        auto p = fn->parameters[1].type;
+        if (t.plain(p->reference() ? p->sub : p) != rec.type || (ctor && !p->reference())) continue;
+        if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
+        suppressMove = true;
+        declaredCopy |= ctor && p->tag == Tag::Reference;
+        declaredMove |= p->tag == Tag::RReference;
+    }
+
+    auto choices = conversionConstructors(unit, arg, rec.type);
+    std::erase_if(choices, [&](Function* fn) {
+        // A constructor template never specializes into T(T).
+        return (!direct && fn->flags.explicit_) || t.plain(fn->parameters[1].type) == rec.type;
+    });
+    Function implicit{};
+    if (!declaredCopy) {
+        // For a mutable xvalue an implicit T(T&&) always beats T(const T&).
+        // Only that better implicit candidate needs to enter the ranking.
+        bool move = !suppressMove && !arg.lvalue && !readOnly(arg.type);
+        Ty param = t.reference(t.qualified(rec.type, !move && constCopySource(unit, rec)), move);
+        if (choices.empty() && standardRank(unit, arg, param)) return {nullptr, param, declaredMove};
+        implicit.owner = rec.type;
+        implicit.parameters = {{{}, t.pointer(rec.type)}, {{}, param}};
+        implicit.flags.deleted = declaredMove;
+        choices.push_back(&implicit);
+    }
+    auto name = at;
+    name.text = rec.type->name + "::" + rec.name.text;
+    auto& fn = chooseOverload(unit, name, choices, {&arg, 1}, {rec.type, true}, substituting);
+    return {&fn == &implicit ? nullptr : &fn, fn.parameters[1].type, fn.flags.deleted};
+}
+
 Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, const Token* at) {
     auto target = unit.types.plain(to->reference() ? to->sub : to);
     auto ambiguous = [&]() -> Function* {
@@ -574,46 +650,34 @@ struct Initialization {
     // Implicit copy and move need usable special members on every base
     // and field. A declared body owns its own initialization decisions.
     bool copy(const Record& r, ArgumentType arg, bool direct = false) const {
-        bool declared = false, moveAssigned = false;
-        bool suppressMove = r.destructor && !r.implicitDestructor;
-        for (auto fn : r.methods) {
-            if (fn->parameters.size() < 2 || fn->origin) continue;
-            bool ctor = fn->special == Special::constructor;
-            if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-            if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
-            auto p = fn->parameters[1].type;
-            if (!p->reference() || unit.types.plain(p->sub) != r.type) continue;
-            suppressMove = true;
-            declared |= ctor;
-            moveAssigned |= !ctor && p->tag == Tag::RReference;
-        }
-        const Function* selected = nullptr;
-        if (declared) {
-            selected = constructor(r, arg, direct);
-            if (!selected) return false;
-            if (!selected->flags.defaulted) return true;
-            auto p = selected->parameters[1].type;
-            arg = {p->sub, p->tag == Tag::Reference};
-        } else if (moveAssigned) {
+        CopyChoice choice;
+        try {
+            choice = chooseCopy(unit, r, arg, r.name, direct, true);
+        } catch (const SubstitutionFailure&) {
             return false;
-        } else if (suppressMove) {
-            arg = {unit.types.qualified(r.type), true};
         }
-        Initialization inner{unit, selected, r.type};
-        auto member = [&](Ty type) {
+        if (choice.deleted) return false;
+        if (auto fn = choice.fn) {
+            auto p = choice.parameter;
+            if (!usable(*fn) || !path(arg.type, p->reference() ? p->sub : p)) return false;
+            if (!fn->flags.defaulted) return true;
+        }
+        arg = {choice.parameter->sub, choice.parameter->tag == Tag::Reference};
+        Initialization inner{unit, choice.fn, r.type};
+        auto member = [&](Ty type, bool mutableField = false) {
             while (type->tag == Tag::Array)
                 type = type->sub;
             if (type->tag == Tag::RReference) return !arg.lvalue && !readOnly(arg.type);
             if (type->tag != Tag::Record) return true;
             auto& record = unit.record(type);
+            auto source = unit.types.qualified(type, (readOnly(arg.type) && !mutableField) || readOnly(type));
             return destructible(unit, record.type, inner.active, inner.context) &&
-                   inner.copy(record,
-                              {unit.types.qualified(type, readOnly(arg.type) || readOnly(type)), arg.lvalue});
+                   inner.copy(record, {source, arg.lvalue}, true);
         };
         for (auto b : r.bases)
             if (!member(b.type)) return false;
         for (auto& field : r.fields)
-            if (!member(field.var.type)) return false;
+            if (!member(field.var.type, field.var.flags.mutable_)) return false;
         return true;
     }
 

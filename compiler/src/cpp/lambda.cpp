@@ -584,7 +584,7 @@ Value Generator::lambda(E e, Value destination) {
         }
         auto value = var.name.text == "$this" ? captureThis(var.name) : lookup(var.name);
         if (var.type->object())
-            copy(addr, var.type, value, var.name);
+            copy(addr, var.type, value, var.name, false, true);
         else if (var.type->reference() || var.name.text == "$this")
             store(addr, value.id);
         else

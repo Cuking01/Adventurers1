@@ -255,12 +255,13 @@ class Generator {
     Value resolve(Value base, Token& name, bool method);
     Value object(E member, bool destructor = false);
     std::optional<Value> field(Value base, const Token& at);
-    void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
+    void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false, bool direct = false);
     void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);
     void constructFromOperator(Id dest, Ty type, Value from, Function& fn, const Token& at);
     Value convertObject(Value from, Ty target, const Token& at, Id destination = none,
                         bool explicitCast = false);
-    void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id lifetimeOwner = none);
+    void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id lifetimeOwner = none,
+                   bool directCopy = false);
     void members(const Function& fn);
     void defaultOperation(const Function& fn, const std::vector<Id>& params);
     void defaultMember(Id dest, const Variable& var, Value parent, Id lifetimeOwner = none);

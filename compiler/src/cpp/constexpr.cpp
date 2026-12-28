@@ -93,7 +93,6 @@ struct Lifetime {
 struct Argument {
     Literal value{};
     Place place{};
-    Index snapshot = none;
     E listSource{};
     BracedElements elements{};
     bool nullConstant{}; // only an integer literal written as zero
@@ -361,10 +360,12 @@ class Evaluator {
                        bool allowExplicit = false);
     Literal operand(E e, Frame& frame, bool execute, Ty target = nullptr, bool allowExplicit = false);
     const Function& constructor(const Record& record, const Token& at, const std::vector<Argument>& args);
-    void checkCopy(Ty type, const Token& at, bool assign, bool expiring, bool immutable);
+    const Function* checkCopy(Ty type, const Token& at, bool assign, bool expiring, bool immutable,
+                              const Frame* caller = nullptr, bool direct = true);
     void relocate(Place dest, Place source, Index width, const Token& at);
-    void transfer(Place dest, Argument source, const Token& at, bool assign = false);
-    Place byValue(Ty type, Argument source, const Token& at);
+    void transfer(Place dest, Argument source, const Token& at, const Frame& caller, bool assign = false,
+                  bool direct = false);
+    Place byValue(Ty type, Argument source, const Token& at, const Frame& caller);
     void initializeReference(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
     void initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode = {});
     void declare(const Variable& var, Frame& frame);
@@ -1122,7 +1123,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
                 if (var.type->pointer())
                     cells[dest.first] = Cell::scalar(pointer(parent, at, true));
                 else
-                    transfer(dest, {{}, parent}, at);
+                    transfer(dest, {{}, parent}, at, frame, false, true);
                 continue;
             }
             auto arg = var.init ? argument(var.init, frame, true) : capture(local(at, true), at, true);
@@ -1133,7 +1134,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
                 // independent of the object it happens to point to now.
                 cells[dest.first] = {reference(arg.place, at), true, Borrow::capture};
             } else if (var.type->object())
-                transfer(dest, arg, at);
+                transfer(dest, arg, at, frame, false, !var.init);
             else {
                 auto source = converted(arg, frame, at, true, var.type);
                 cells[dest.first] = Cell::scalar(cast(at, scalar(source, at, true), var.type, &frame));
@@ -1303,7 +1304,6 @@ Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const 
     auto type = t.qualified(base->type, readOnly(value.type()));
     value.place = mode == Slice::reference ? baseView(value.place, type, base->offset, at)
                                            : part(value.place, type, base->offset, at);
-    if (value.snapshot != none) value.snapshot += base->offset;
     return value;
 }
 
@@ -1404,11 +1404,12 @@ const Function& Evaluator::constructor(const Record& record, const Token& at,
 
 // A cell transfer is equivalent to a memberwise copy only for the supported
 // value types. In particular, never bypass a special member on a nested field.
-void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, bool immutable) {
+const Function* Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, bool immutable,
+                                     const Frame* caller, bool direct) {
     Step step(*this, at);
     if (assign && readOnly(type)) fail(at, "assignment to a const object in constant expression");
     if (type->tag == Tag::Array) return checkCopy(type->sub, at, assign, expiring, immutable);
-    if (type->numeric() || type->pointer() || type->memberPointer() || type->tag == Tag::Enum) return;
+    if (type->numeric() || type->pointer() || type->memberPointer() || type->tag == Tag::Enum) return nullptr;
     if (type->tag != Tag::Record) fail(at, "unsupported constexpr copy type");
     auto& rec = unit.record(type);
     bool moving = expiring && !immutable;
@@ -1431,7 +1432,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         for (auto& member : rec.fields)
             if (!member.var.type->reference())
                 checkCopy(member.var.type, at, false, expiring, immutable || readOnly(member.var.type));
-        return;
+        return nullptr;
     }
     if (rec.lambda) {
         if (assign && (!rec.fields.empty() || rec.lambda->captureDefault))
@@ -1440,64 +1441,80 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
             auto member = field.var.type;
             if (!member->reference()) checkCopy(member, at, assign, moving, immutable || readOnly(member));
         }
-        return;
+        return nullptr;
     }
     if (!supportedClass(rec)) fail(at, "unsupported constexpr class");
-    auto name = rec.type->name + "::" + (assign ? "operator=" : rec.name.text);
-    if (auto it = unit.functionTemplates.find(name);
-        it != unit.functionTemplates.end() && std::ranges::any_of(it->second, [](auto& pattern) {
-            return pattern.required <= 1 && !pattern.formals.empty();
-        })) {
-        // A converting constructor template such as span(const span<U,N>&)
-        // can also match the exact type. A non-template copy taking const
-        // Self& wins the tie. Forwarding references or other custom matches
-        // might be better and cannot be replaced with a memberwise copy.
-        auto key = at;
-        key.text = name;
-        auto candidates = Parser::specialize(unit, key, {}, {{t.qualified(rec.type, immutable), !expiring}});
-        auto same = [&](const Function* fn) {
-            return fn->method() && fn->parameters.size() == 2 &&
-                   fn->parameters[1].type == t.reference(t.qualified(rec.type));
-        };
-        // Substitution can remove every template, leaving only the usual
-        // implicitly generated or declared special members to check below.
-        if (!std::ranges::all_of(candidates, same))
-            fail(at, "unsupported constexpr copy with a competing member template");
-    }
-    const Function* copy = nullptr;
-    const Function* move = nullptr;
-    bool suppressMove = false, declaredMove = false;
-    for (auto fn : rec.methods) {
-        if (!fn->method() || fn->origin || fn->parameters.size() < 2) continue;
-        const bool ctor = fn->special == Special::constructor;
-        if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-        auto p = fn->parameters[1].type;
-        if (t.plain(p->reference() ? p->sub : p) != rec.type) continue;
-        if (fn->parameters.size() > 2 && !fn->parameters[2].init) continue;
-        suppressMove = true;
-        declaredMove |= p->tag == Tag::RReference;
-        if (ctor == assign) continue;
-        if (assign && fn->refQualifier == RefQualifier::rvalue)
-            fail(at, "unsupported constexpr rvalue-qualified copy or move assignment");
-        if (p->tag == Tag::Reference && p->sub->readOnly && !copy)
-            copy = fn;
-        else if (p->tag == Tag::RReference && !p->sub->readOnly && !move)
-            move = fn;
-        else
-            fail(at, "unsupported constexpr copy or move overload");
-    }
-    // Do not silently replace a custom or deleted special member with a
-    // cell transfer. If no move is viable, try the normal const-reference
-    // copy. An explicitly declared move can suppress an implicit copy.
-    auto chosen = moving && move ? move : copy;
-    if (chosen) {
-        if (!chosen->flags.defaulted || chosen->flags.deleted || chosen->flags.access != Access::public_)
-            fail(at, chosen == move ? "unsupported constexpr move operation"
-                                    : "unsupported constexpr copy operation");
-        moving = chosen == move;
+    if (!assign) {
+        ArgumentType source{t.qualified(rec.type, immutable), !expiring};
+        auto choice = chooseCopy(unit, rec, source, at, direct, substituting);
+        if (auto fn = choice.fn) {
+            // A forwarding constructor can beat the ordinary copy. Invoke it
+            // on the actual source, never by substituting a cell transfer.
+            if (fn->origin && caller && !choice.deleted) return fn;
+            if (choice.deleted || !fn->flags.defaulted ||
+                !unit.accessible(fn->owner, fn->flags.access, caller ? caller->active : nullptr,
+                                 caller ? caller->context() : nullptr))
+                fail(at, choice.parameter->tag == Tag::RReference ? "unsupported constexpr move operation"
+                                                                  : "unsupported constexpr copy operation");
+        } else if (choice.deleted) {
+            fail(at, "unsupported constexpr copy of a move-only object");
+        }
+        immutable = readOnly(choice.parameter->sub);
+        moving = choice.parameter->tag == Tag::RReference;
     } else {
-        if (declaredMove) fail(at, "unsupported constexpr copy of a move-only object");
-        moving &= !suppressMove;
+        auto name = rec.type->name + "::operator=";
+        if (auto it = unit.functionTemplates.find(name);
+            it != unit.functionTemplates.end() && std::ranges::any_of(it->second, [](auto& pattern) {
+                return pattern.required <= 1 && !pattern.formals.empty();
+            })) {
+            auto key = at;
+            key.text = name;
+            auto candidates =
+                Parser::specialize(unit, key, {}, {{t.qualified(rec.type, immutable), !expiring}});
+            auto same = [&](const Function* fn) {
+                return fn->method() && fn->parameters.size() == 2 &&
+                       fn->parameters[1].type == t.reference(t.qualified(rec.type));
+            };
+            // Substitution can remove every template, leaving only the usual
+            // implicitly generated or declared special members to check below.
+            if (!std::ranges::all_of(candidates, same))
+                fail(at, "unsupported constexpr copy with a competing member template");
+        }
+        const Function* copy = nullptr;
+        const Function* move = nullptr;
+        bool suppressMove = false, declaredMove = false;
+        for (auto fn : rec.methods) {
+            if (!fn->method() || fn->origin || fn->parameters.size() < 2) continue;
+            const bool ctor = fn->special == Special::constructor;
+            if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
+            auto p = fn->parameters[1].type;
+            if (t.plain(p->reference() ? p->sub : p) != rec.type) continue;
+            if (fn->parameters.size() > 2 && !fn->parameters[2].init) continue;
+            suppressMove = true;
+            declaredMove |= p->tag == Tag::RReference;
+            if (ctor) continue;
+            if (assign && fn->refQualifier == RefQualifier::rvalue)
+                fail(at, "unsupported constexpr rvalue-qualified copy or move assignment");
+            if (p->tag == Tag::Reference && p->sub->readOnly && !copy)
+                copy = fn;
+            else if (p->tag == Tag::RReference && !p->sub->readOnly && !move)
+                move = fn;
+            else
+                fail(at, "unsupported constexpr copy or move overload");
+        }
+        // Do not silently replace a custom or deleted special member with a
+        // cell transfer. If no move is viable, try the normal const-reference
+        // copy. An explicitly declared move can suppress an implicit copy.
+        auto chosen = moving && move ? move : copy;
+        if (chosen) {
+            if (!chosen->flags.defaulted || chosen->flags.deleted || chosen->flags.access != Access::public_)
+                fail(at, chosen == move ? "unsupported constexpr move operation"
+                                        : "unsupported constexpr copy operation");
+            moving = chosen == move;
+        } else {
+            if (declaredMove) fail(at, "unsupported constexpr copy of a move-only object");
+            moving &= !suppressMove;
+        }
     }
     for (auto base : rec.bases)
         checkCopy(base.type, at, assign, moving, immutable);
@@ -1513,6 +1530,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         }
         checkCopy(field.var.type, at, assign, moving, immutable || readOnly(field.var.type));
     }
+    return nullptr;
 }
 
 // The evaluator can materialize a prvalue before learning its destination.
@@ -1548,18 +1566,20 @@ void Evaluator::relocate(Place dest, Place source, Index width, const Token& at)
     }
 }
 
-void Evaluator::transfer(Place dest, Argument arg, const Token& at, bool assign) {
+void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame& caller, bool assign,
+                         bool direct) {
     auto src = arg.place;
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (!src.type || t.plain(src.type) != t.plain(dest.type))
         fail(at, "constant object transfer requires matching types");
     if (dest.first == none) fail(at, "constant expression may only modify local variables");
-    if (assign || src.category != Category::temporary)
-        checkCopy(dest.type, at, assign, !arg.lvalue(), readOnly(src.type));
-    if (arg.snapshot != none)
-        src.first = arg.snapshot;
-    else if (!active(src))
-        fail(at, "copy of inactive union member");
+    if (assign || src.category != Category::temporary) {
+        if (auto fn = checkCopy(dest.type, at, assign, !arg.lvalue(), readOnly(src.type), &caller, direct)) {
+            Step call(*this, at, Step::call);
+            return constructWith(dest, caller, at, *fn, {arg}, false);
+        }
+    }
+    if (!active(src)) fail(at, "copy of inactive union member");
     if (src.first == none && src.frozen.empty())
         fail(at, "read of non-constant global in constant expression");
     auto width = unit.cells(dest.type, at.location);
@@ -1573,7 +1593,7 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, bool assign)
     }
 }
 
-Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
+Place Evaluator::byValue(Ty type, Argument source, const Token& at, const Frame& caller) {
     // A complete prvalue already owns its storage. A subobject of a temporary
     // still needs a distinct result and the usual special-member checks.
     if (source.place.category == Category::temporary && t.plain(source.place.type) == t.plain(type)) {
@@ -1583,7 +1603,7 @@ Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
         return value;
     }
     auto dest = storage(type, at);
-    transfer(dest, source, at);
+    transfer(dest, source, at, caller);
     return dest;
 }
 
@@ -1607,12 +1627,13 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
         // local closures. No separately invocable constructor exists.
         if (init && init->form == Form::list && init->args.size() == 1) init = init->args.front();
         if (!init || init->form == Form::list) fail(at, "missing constexpr closure initializer");
-        return transfer(dest, argument(init, frame, true), at);
+        return transfer(dest, argument(init, frame, true), at, frame);
     }
     if (!supportedClass(record)) fail(at, "unsupported constexpr class");
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
-        return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at);
+        return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at,
+                        frame);
     if (record.constructors) {
         if (auto fn = listConstructor(unit, record, init,
                                       [&](E arg) { return argumentType(callShape(arg, frame)); })) {
@@ -1630,13 +1651,13 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
                 return transfer(
                     dest,
                     asBase(argument(init->args.front(), frame, true), record.type, frame, at, Slice::copy),
-                    at);
+                    at, frame, false, !init->copyList);
         } else if (record.constructors || init->token.text != "{") {
             auto fn = recordConversion(unit, source, record.type, true);
             if (fn && fn->special == Special::conversion) {
                 auto result =
                     invokeConversion(argument(init->args.front(), frame, true), *fn, frame, at, true);
-                return transfer(dest, asBase(result, record.type, frame, at, Slice::copy), at);
+                return transfer(dest, asBase(result, record.type, frame, at, Slice::copy), at, frame);
             }
         }
     }
@@ -1682,7 +1703,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
     };
     auto args = init ? arguments(init->args, frame, true, ctor, selectCtor) : std::vector<Argument>{};
     if (args.size() == 1 && t.plain(args.front().type()) == record.type)
-        return transfer(dest, args.front(), at);
+        return transfer(dest, args.front(), at, frame, false, !init->copyList);
     if (!ctor) ctor = &selectCtor(args);
     if (ctor->flags.explicit_ && init && init->copyList)
         fail(at, "explicit constructor in copy-list initialization");
@@ -1927,7 +1948,7 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
                 fail(var.name, "unsupported constexpr auto type");
             return {var.type, {scalar(value, var.name, true).bits}};
         } else
-            dest = byValue(var.type, value, var.name);
+            dest = byValue(var.type, value, var.name, frame);
     } else {
         dest = storage(var.type, var.name);
         initialize(dest, var.init, frame, var.name,
@@ -2192,18 +2213,13 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
         if (selected) {
             auto& param = selected->parameters[args.size() + std::size_t(selected->method())];
             arg = converted(arg, frame, e->token, true, param.type);
-        }
-        // Preserve the old contents of a by-value source when a later
-        // argument mutates it. References keep the alias and ignore the
-        // snapshot. Frozen tables cannot change.
-        auto place = arg.place;
-        if (execute && args.size() + 1 < expressions.size() && place.first != none &&
-            place.type->tag == Tag::Record && place.category != Category::temporary) {
-            arg.snapshot = storage(place.type, e->token).first;
-            auto width = unit.cells(place.type, e->token.location);
-            if (!active(place)) fail(e->token, "copy of inactive union member");
-            copyMembers(activeMembers, arg.snapshot, place, width, e->token);
-            std::copy_n(cells.begin() + place.first, width, cells.begin() + arg.snapshot);
+            // Construct the by-value parameter in source order. Capturing
+            // just the storage would defer a forwarding constructor until
+            // after later arguments and could lose writes to the original.
+            if (execute && param.type->tag == Tag::Record && args.size() + 1 < expressions.size()) {
+                arg.place = byValue(param.type, arg, e->token, frame);
+                arg.place.category = Category::temporary;
+            }
         }
         if (e->listElement || e->form == Form::list) arg.listSource = e;
         args.push_back(arg);
@@ -2255,7 +2271,7 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     }
     if (ref && !rvalue && !readOnly(type)) fail(param.name, "expected a local variable for reference");
     if (type->tag == Tag::Record) {
-        auto place = byValue(type, arg, param.name);
+        auto place = byValue(type, arg, param.name, caller);
         own(frame, place);
         frame.locals.push_back({param.name.text, place});
         return;
@@ -2299,7 +2315,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         type = t.qualified(type);
     else if (!ref && type->tag == Tag::Record)
         type = t.plain(type);
-    auto object = ref ? source.place : byValue(type, source, at);
+    auto object = ref ? source.place : byValue(type, source, at, frame);
     object.type = type;
     object.category = Category::lvalue;
     if (!ref || object.lifetime >= frame.firstLocal) own(frame, object);
@@ -2453,7 +2469,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     if (!left.lvalue()) fail(lhs->token, "expected a modifiable lvalue in constant expression");
     if (slot.type->tag == Tag::Record && at.text == "=") {
         if (!active(slot)) activate(slot, lhs, at);
-        transfer(slot, value, at, true);
+        transfer(slot, value, at, frame, true);
         return {{t.unit, 0}}; // only discarded record assignments are supported
     }
     if (slot.type->object()) fail(lhs->token, "expected a modifiable scalar in constant expression");
@@ -3169,7 +3185,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     if (result->undeduced())
         result = deduceAutoType(t, result, child.result->type(), child.result->lvalue(), name);
     if (result->tag == Tag::Record) {
-        auto value = byValue(result, converted(*child.result, child, name, true, result), name);
+        auto value = byValue(result, converted(*child.result, child, name, true, result), name, child);
         // A return statement does not extend the lifetime of a temporary
         // bound to a reference member of the returned object.
         if (value.lifetime != none) lives[value.lifetime].release(lives);
@@ -3256,7 +3272,7 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
             if (type->tag != Tag::Record)
                 return {cast(e->token, scalar(chosen, e->token, true), type, &frame)};
         }
-        Place value = execute ? byValue(type, chosen, e->token) : Place{type};
+        Place value = execute ? byValue(type, chosen, e->token, frame) : Place{type};
         value.category = Category::temporary;
         return {{}, value};
     }

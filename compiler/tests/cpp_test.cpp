@@ -173,6 +173,63 @@ void captures() {
 }
 
 void constantValues() {
+    // Script arguments are evaluated in source order. A forwarding
+    // constructor runs before evaluating the next argument.
+    check(R"cpp(
+        struct Mark {
+            int n;
+            constexpr Mark(int x) : n(x) {}
+            template<class T> constexpr Mark(T& source) : n(++source.n) {}
+        };
+        constexpr int read(Mark copy, int n) { return copy.n * 10 + n; }
+        constexpr int test() { Mark a{1}; return read(a, ++a.n); }
+        static_assert(test() == 23);
+        int main() { return test(); }
+    )cpp",
+          23);
+    reject(R"cpp(
+        struct Key {
+            int n;
+            constexpr Key(int i): n(i) {}
+        private:
+            template<class T> constexpr Key(T&) : n(9) {}
+        };
+        constexpr int f() { Key a{3}; Key b = a; return b.n; }
+        static_assert(f() == 9);
+        int main(){}
+    )cpp",
+           "inaccessible member function");
+    reject(R"cpp(
+        struct Key {
+            int n;
+            constexpr Key(int i) : n(i) {}
+            template<class T> Key(T&) : n(7) {}
+        };
+        constexpr int f() { Key a{3}; Key b = a; return b.n; }
+        static_assert(f() == 7);
+        int main(){}
+    )cpp",
+           "requires a constexpr definition");
+    reject(R"cpp(
+        struct Key {
+            int n;
+            constexpr Key(int i): n(i) {}
+            template<class T> constexpr Key(T& v) : n(1) { Key again = v; }
+        };
+        constexpr int f() { Key a{3}; Key b = a; return b.n; }
+        static_assert(f());
+        int main(){}
+    )cpp",
+           "constant expression is too deep");
+    reject("struct Key { Key(int){} template<class T> Key(T&)=delete; };"
+           "int main(){ Key a(3); Key b=a; }",
+           "deleted function");
+    reject("struct Key { Key(int){} private: template<class T> Key(T&){} };"
+           "int main(){ Key a(3); Key b=a; }",
+           "inaccessible function");
+    reject("struct Key { Key(int){} explicit Key(const Key&)=default; };"
+           "int main(){ Key a(3); Key b=a; }",
+           "no matching call to 'Key::Key'");
     // GCC 13 rejects arithmetic on a reconstructed pointer in constexpr.
     // Check both the VM and evaluator retain the enclosing array bounds.
     check(R"cpp(
@@ -1025,13 +1082,13 @@ void constantCaptures() {
         struct Gauge {
             int n;
             constexpr Gauge(int x):n(x){}
-            template<class T> constexpr Gauge(T&):n(99){}
+            template<class T> Gauge(T&) = delete;
         };
         constexpr int run(){Gauge g{2};auto f=[g]{return g.n;};return f();}
         constexpr int bad=run();
         int main(){}
     )cpp",
-           "competing member template");
+           "unsupported constexpr copy operation");
     reject(R"cpp(
         struct Gauge { int n; constexpr auto reader() const{return [this]{return n;};} };
         constexpr auto bad=Gauge{2}.reader();

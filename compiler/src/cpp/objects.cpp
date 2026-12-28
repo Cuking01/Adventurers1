@@ -74,7 +74,7 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
     return lookupGlobal(qualified);
 }
 
-void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignment) {
+void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignment, bool direct) {
     if (auto b = unit.base(from.type, type)) from = adjust(from, *b, at);
     if (t.plain(from.type) != t.plain(type))
         fail(at, "cannot copy '" + describe(from.type) + "' into '" + describe(type) + "'");
@@ -84,13 +84,13 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
             return arrayLoop(constant(type->count, t.natural), false, [&](Id i) {
                 auto src = element(from.id, i, stride);
                 copy(element(dest, i, stride), type->sub, {from.type->sub, src, true, !from.lvalue()}, at,
-                     assignment);
+                     assignment, direct);
             });
         }
         for (Index i = 0; i < type->count; ++i) {
             auto src = offset(from.id, i * stride);
             copy(offset(dest, i * stride), type->sub, {from.type->sub, src, true, !from.lvalue()}, at,
-                 assignment);
+                 assignment, direct);
         }
         return;
     }
@@ -100,6 +100,20 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         return;
     }
     auto& rec = unit.record(type);
+    if (!assignment) {
+        auto choice = chooseCopy(unit, rec, from.argumentType(), at, direct);
+        if (auto fn = choice.fn) {
+            auto name = at;
+            name.text = fn->name.text;
+            invokeSelected(conversionTarget(*fn, name), name, {{t.pointer(rec.type), dest}, from}, {}, false);
+            return;
+        }
+        if (choice.deleted) fail(at, "use of implicitly deleted copy operation");
+        from.type = choice.parameter->sub;
+        from.place = true;
+        from.expiring = choice.parameter->tag == Tag::RReference;
+        return memberwise(dest, type, from, at, false);
+    }
     bool suppressMove = rec.destructor && !rec.implicitDestructor;
     bool declaredMove = false;
     for (auto fn : rec.methods) {
@@ -111,13 +125,10 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         if (p->reference() ? t.plain(p->sub) != rec.type : ctor || t.plain(p) != rec.type) continue;
         suppressMove = true;
         declaredMove |= p->tag == Tag::RReference;
-        if (ctor == assignment) continue;
+        if (ctor) continue;
         // Include deleted and explicitly defaulted declarations in overload
         // resolution. Only the selected defaulted body expands its members.
-        if (assignment)
-            method({rec.type, dest, true}, fn->name, {from});
-        else
-            direct(fn->name, {from}, {rec.type, dest, true});
+        method({rec.type, dest, true}, fn->name, {from});
         return;
     }
     if (declaredMove) fail(at, "use of implicitly deleted copy operation");
@@ -143,10 +154,10 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
     }
     // Each offset can emit instructions. Sequence them explicitly so the
     // host compiler's argument evaluation order never selects the IR layout.
-    auto part = [&](Ty type, Index position) {
-        auto src = from.type->readOnly ? t.qualified(type) : type;
+    auto part = [&](Ty type, Index position, bool mutableField = false) {
+        auto src = from.type->readOnly && !mutableField ? t.qualified(type) : type;
         auto address = offset(from.id, position);
-        copy(offset(dest, position), type, {src, address, true, !from.lvalue()}, at, assignment);
+        copy(offset(dest, position), type, {src, address, true, !from.lvalue()}, at, assignment, true);
     };
     for (auto b : rec.bases)
         part(b.type, b.offset);
@@ -154,7 +165,7 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
     for (auto& [var, position] : rec.fields) {
         if (var.type->tag == Tag::RReference && !assignment && (from.lvalue() || readOnly(from.type)))
             fail(at, "cannot copy an rvalue reference member");
-        part(var.type, position);
+        part(var.type, position, var.flags.mutable_);
     }
 }
 
@@ -234,7 +245,8 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
     return result;
 }
 
-void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id lifetimeOwner) {
+void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id lifetimeOwner,
+                          bool directCopy) {
     auto& rec = unit.record(type);
     tx.synchronize();
     // A dependent class-id may become the destination type. Resolve it
@@ -244,7 +256,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         Expr substitution = *init;
         substitution.type =
             init->type->deducedClass() ? deducedClass(init) : resolveType(init->type, init->token);
-        return construct(dest, type, &substitution, at, subobject, lifetimeOwner);
+        return construct(dest, type, &substitution, at, subobject, lifetimeOwner, directCopy);
     }
     if (!subobject && rec.abstract()) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
     bool list = init && (init->form == Form::list ||
@@ -252,14 +264,14 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (init && !list) {
         if (init->form == Form::binary && init->token.text == "," && !tx.functions.contains("operator,")) {
             eval(init->args[0]);
-            return construct(dest, type, init->args[1], at, subobject, lifetimeOwner);
+            return construct(dest, type, init->args[1], at, subobject, lifetimeOwner, directCopy);
         }
         auto v = init->form == Form::call          ? call(init, {type, dest})
                  : init->form == Form::lambda      ? lambda(init, {type, dest})
                  : init->form == Form::conditional ? conditional(init, {type, dest})
                                                    : eval(init);
         if (v.id == dest) return;
-        if (unit.base(v.type, type)) return copy(dest, type, v, at);
+        if (unit.base(v.type, type)) return copy(dest, type, v, at, false, directCopy);
         convertObject(v, type, at, dest);
         return;
     }
@@ -285,7 +297,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         auto source = t.plain(shape.type);
         if (source == rec.type ||
             ((init->token.text == "static_cast" || rec.aggregate()) && unit.base(source, rec.type)))
-            return construct(dest, type, values[0], at, subobject, lifetimeOwner);
+            return construct(dest, type, values[0], at, subobject, lifetimeOwner, !init->copyList);
         if ((rec.constructors || init->token.text != "{") && source->tag == Tag::Record &&
             !unit.base(source, rec.type)) {
             auto conversion = recordConversion(unit, shape.argumentType(), rec.type, true);
