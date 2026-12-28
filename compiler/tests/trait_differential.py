@@ -248,6 +248,48 @@ def ordering() -> tuple[str, list[str]]:
     return "\n".join(decl) + "\n", tests
 
 
+def library_concepts() -> tuple[str, list[str]]:
+    declarations = """#include <concepts>
+struct Base {};
+struct Derived : Base {};
+struct Private : private Base {};
+struct Hidden { private: ~Hidden() {} };
+struct Construct { explicit Construct(int); };
+struct NoCopy { NoCopy(const NoCopy&) = delete; };
+struct Move { Move(Move&&); };
+struct ReadOnly { const int n; };
+struct Explicit { explicit operator bool() const; };
+struct Equal { bool operator==(const Equal&) const; };
+struct Less { bool operator<(const Less&) const; };
+struct Pair { int a; bool operator==(const Pair&) const = default; };
+struct Key { int n; int score() const; };
+struct Valid { bool operator()(int) const; };
+struct Filter { Explicit operator()(double) const; };
+struct Rank { int operator()(int, int) const; };
+using Fn = int(int);
+using Check = bool(*)(const Key&);
+using Binary = bool(*)(const Key&, const Key&);
+using Field = int Key::*;
+using Method = int(Key::*)()const;
+"""
+    types = ("int", "unsigned", "bool", "const int", "double", "int&", "int&&", "const int&",
+             "int*", "const int*", "int**", "void*", "void", "Base", "Derived", "Private", "Hidden",
+             "Construct", "NoCopy", "Move", "ReadOnly", "Explicit", "Equal", "Less", "Pair", "Key",
+             "Valid", "Filter", "Rank", "Check", "Binary", "Field", "Method", "Fn", "Fn&")
+    unary = ("integral", "signed_integral", "unsigned_integral", "floating_point", "destructible",
+             "constructible_from", "move_constructible", "copy_constructible", "equality_comparable",
+             "totally_ordered")
+    result = [f"std::{q}<{t}>" for q in unary for t in types]
+    for fn in ("Fn", "Check", "Binary", "Field", "Method", "Valid", "Filter", "Rank", "int"):
+        for args in ("", ",int", ",int,int", ",double", ",Key", ",Key&", ",const Key*", ",Key,Key"):
+            result += [f"std::{c}<{fn}{args}>" for c in ("invocable", "predicate")]
+        for first in ("int", "Key", "const Key&"):
+            for second in ("int", "Key", "const Key&"):
+                result.append(f"std::relation<{fn},{first},{second}>")
+    return declarations, result
+
+
+
 def run(argv: list[str]) -> str:
     proc = subprocess.run(argv, text=True, capture_output=True, timeout=60)
     if proc.returncode:
@@ -304,7 +346,8 @@ def main() -> None:
     traits = verify(args, DECLARATIONS, expressions())
     probes = verify(args, *requirements())
     orders = verify(args, *ordering())
-    print(f"{traits} trait queries, {probes} requirements and {orders // 2} overloads passed")
+    concepts = verify(args, *library_concepts())
+    print(f"{traits} trait queries, {probes} requirements, {orders // 2} overloads and {concepts} concepts passed")
 
 
 if __name__ == "__main__":

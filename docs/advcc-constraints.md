@@ -15,7 +15,17 @@ template<class T> concept MutableRank = requires(T& x) {
 
 约束中的 &&、|| 在替换前分解，左边已确定结果时，右边的类型和表达式不会实例化。折叠表达式仍按脚本现有的包展开规则处理。不能特化概念，直接递归也会报错。
 
-脚本头 concepts 提供 same_as、integral、signed_integral、unsigned_integral、floating_point、derived_from、convertible_to、invocable 和 regular_invocable。继承转换只检查脚本类型系统支持的 const 修饰。regular_invocable 和 convertible_to 的语义约定需要调用方保证，编译器只验证表达式与类型。
+脚本头 concepts 目前覆盖以下类型和表达式检查。
+
+| 类别 | 概念 |
+| --- | --- |
+| 类型与转换 | same_as、derived_from、convertible_to |
+| 数值 | integral、signed_integral、unsigned_integral、floating_point |
+| 生命周期 | destructible、constructible_from、move_constructible、copy_constructible |
+| 比较 | equality_comparable、totally_ordered |
+| 调用与比较器 | invocable、regular_invocable、predicate、relation、equivalence_relation、strict_weak_order |
+
+继承转换只检查脚本类型系统支持的 const 修饰。脚本没有可抛出的析构函数，destructible 使用 is_destructible。编译器只验证语法、表达式和类型，等价关系、严格弱序、转换的语义一致性等仍由调用方保证。函数引用在表达式类型查询时保留左值身份，作为标量参与比较时退化为函数指针。不要依赖不同函数地址之间的顺序。
 
 ## 受约束的形参
 
@@ -81,7 +91,7 @@ template<class T> constexpr int score(const T& x) {
 
 ## 验证
 
-compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。另有 11 种条件两两组合，按 8 组字段构造 440 次重载，对照适用性、唯一选择和歧义。
+compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。另有 11 种条件两两组合，按 8 组字段构造 440 次重载，对照适用性、唯一选择和歧义。另有 575 组标准库概念查询，按宿主头、脚本头和 advcc 三种路径比对。
 
 ```sh
 python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-headers

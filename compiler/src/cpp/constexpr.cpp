@@ -1265,6 +1265,9 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
 }
 
 Literal Evaluator::read(Place src, const Token& at, bool execute) {
+    // A named function stays an lvalue in decltype and reference binding,
+    // but scalar operations such as == must see its decayed pointer type.
+    if (!execute && src.type->tag == Tag::Function) return {t.pointer(src.type), 0};
     if (!execute) return {t.plain(src.type), 0};
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
