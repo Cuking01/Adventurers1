@@ -46,6 +46,9 @@ concept regular_invocable = invocable<F, Args...>;
 template<class T> concept destructible = is_destructible_v<T>;
 template<class T, class... Args>
 concept constructible_from = destructible<T> && is_constructible_v<T, Args...>;
+// List initialization and default initialization differ for const objects.
+template<class T>
+concept default_initializable = constructible_from<T> && requires { T{}; ::new T; };
 template<class T>
 concept move_constructible = constructible_from<T, T> && convertible_to<T, T>;
 template<class T>
@@ -63,6 +66,9 @@ concept copyable = copy_constructible<T> && movable<T> &&
     assignable_from<T&, T&> && assignable_from<T&, const T&> && assignable_from<T&, const T>;
 
 template<class T>
+concept semiregular = copyable<T> && default_initializable<T>;
+
+template<class T>
 concept __adv_boolean_testable = convertible_to<T, bool> && requires(T&& x) {
     { !static_cast<T&&>(x) } -> convertible_to<bool>;
 };
@@ -71,6 +77,9 @@ concept equality_comparable = requires(const remove_reference_t<T>& x, const rem
     { x == y } -> __adv_boolean_testable;
     { x != y } -> __adv_boolean_testable;
 };
+template<class T>
+concept regular = semiregular<T> && equality_comparable<T>;
+
 template<class T>
 concept totally_ordered = equality_comparable<T> &&
     requires(const remove_reference_t<T>& x, const remove_reference_t<T>& y) {

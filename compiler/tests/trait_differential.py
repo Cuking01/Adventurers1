@@ -278,7 +278,8 @@ using Method = int(Key::*)()const;
              "Valid", "Filter", "Rank", "Check", "Binary", "Field", "Method", "Fn", "Fn&")
     unary = ("integral", "signed_integral", "unsigned_integral", "floating_point", "destructible",
              "constructible_from", "move_constructible", "copy_constructible", "equality_comparable",
-             "totally_ordered", "movable", "copyable")
+             "totally_ordered", "movable", "copyable", "default_initializable", "semiregular",
+             "regular")
     # Group by operand to reuse specializations within each source batch.
     result = [f"std::{q}<{t}>" for t in types for q in unary]
     operands = ("int", "const int&", "int&&", "int*", "const int*", "int(&)[3]",

@@ -341,3 +341,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，条件运算符在约束替换中检查歧义、不可访问基类、成员指针与 nullptr_t 转换，保留派生类型向基类转换时的限定。35 项、1676 个三档程序、244 个双宿主专项及额外 1437 组类型对检查通过。见 docs/advcc-constraints.md。
 - 2026-12-28，脚本库补充 common_type、common_reference、basic_common_reference 定制、赋值、移动、复制和跨类型比较概念。35 项、1680 个三档程序、8410 个特征、1949 个要求、440 次重载和 1365 个概念查询通过。见 docs/advcc-stdlib.md。
 - 2026-12-28，类型要求中的 new 和 delete 只做合法性检查。区分默认初始化、值初始化和单个对象的析构要求。数组别名分配沿用 new[] 路径，补充多维数组、逆序析构及无副作用检查。35 项、1682 个三档程序及 107 个双宿主专项通过。见 docs/advcc-allocator.md。
+- 2026-12-28，加入 default_initializable、semiregular、regular，用未求值的默认初始化检查区分const 标量、数组和类。35 项、1683 个三档程序及 1470 个概念查询通过。
