@@ -472,6 +472,9 @@ class Emitter {
             const Id next = block.code[pos];
             const auto& n = fn.nodes[next];
             if (frame.value[next].mode == vm::Mode::immediate) continue;
+            // A fixed cell already read in place needs no temporary,
+            // even if it holds the address of the next dynamic read.
+            if (n.kind == Kind::load && fixedCell(n.inputs[0]) && shortUse(block, pos + 1, next)) continue;
             if (n.kind == Kind::load && count < 3 && frame.uses[next] == 1 && indirectCell(n.inputs[0])) {
                 pending[count++] = next;
                 continue;
@@ -555,8 +558,9 @@ class Emitter {
 
     // The VM checks destinations before reading sources. A read-modify-write
     // can target a dynamic address if that very address has already been
-    // read or is the first dynamic read in this instruction. A self MOV
-    // would vanish and lose its address check.
+    // read or is the first dynamic read in this instruction. A total
+    // operation with only direct operands cannot fault before the store.
+    // A self MOV would vanish and lose its address check.
     bool checkedStore(const Node& n, Id address) const {
         if (fixedCell(address)) return true;
         if (n.kind != Kind::compute || n.op == Op::MOV || !indirectCell(address)) return false;
@@ -566,7 +570,22 @@ class Emitter {
             const auto mode = frame.value[input].mode;
             if (mode == vm::Mode::indirect || mode == vm::Mode::indirectAbsolute) return false;
         }
-        return false;
+        return !mayFault(n.op);
+    }
+
+    // A[i] = f(x) often computes f(x) just before the address. Both
+    // computations must be total and the address slot cannot clobber
+    // an input still needed by f. Only cross this one instruction.
+    bool reorderStore(const Node& n, Id address) const {
+        const auto& pointer = fn.nodes[address];
+        if (pointer.kind != Kind::compute || n.kind != Kind::compute || fixedCell(address) ||
+            mayFault(pointer.op) || mayFault(n.op) || !checkedStore(n, address))
+            return false;
+        auto conflicts = [&](Id id) {
+            const auto operand = frame.value[id];
+            return operand.mode == vm::Mode::local && operand.value == frame.value[address].value;
+        };
+        return std::ranges::none_of(n.inputs, conflicts);
     }
 
     // The next call owns the outgoing argument area. A value with a
@@ -629,6 +648,18 @@ class Emitter {
                     const auto source = frame.value[n.inputs[0]];
                     if (source.mode == vm::Mode::local && source.value < frame.scratch) {
                         frame.value[id] = source;
+                        continue;
+                    }
+                }
+                if (uses == 1 && next && next->type == Type::pointer && j + 1 < block.code.size() &&
+                    frame.local(id) == none) {
+                    const auto& store = fn.nodes[block.code[j + 1]];
+                    const Id address = block.code[j];
+                    if (store.kind == Kind::store && store.inputs[1] == id && store.inputs[0] == address &&
+                        reorderStore(n, address)) {
+                        instruction(address, frame.value[address]);
+                        instruction(id, dereference(address));
+                        i = j + 1;
                         continue;
                     }
                 }

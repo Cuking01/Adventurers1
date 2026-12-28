@@ -822,6 +822,113 @@ void operandReads() {
     }
 }
 
+// Each indirection below reads a pointer held in a fixed cell. The
+// pointer itself needs no temporary. The intervening store, when present,
+// has to remain between the two dynamic reads even on a faulting path.
+void referenceInputs() {
+    using enum Type;
+    for (bool overwrite : {false, true}) {
+        Module m;
+        m.globals = {0, 0, 7, 13};
+        auto& f = m.functions.emplace_back("two references", u64);
+        const Id a = f.parameter(0, pointer), b = f.parameter(0, pointer);
+        const Id left = f.emit(0, {Kind::global, pointer, 1});
+        const Id right = f.emit(0, {Kind::global, pointer, 2});
+        auto read = [&](Id address) {
+            const Id p = f.emit(0, {Kind::load, pointer, 0, {address}});
+            return f.emit(0, {Kind::load, u64, 0, {p}});
+        };
+        f.emit(0, {Kind::store, unit, 0, {left, a}});
+        f.emit(0, {Kind::store, unit, 0, {right, b}});
+        const Id x = read(left);
+        if (overwrite) f.emit(0, {Kind::store, unit, 0, {left, f.constant(0, 37, u64)}});
+        const Id factor = f.constant(0, 10, u64), y = read(right);
+        f.ret(0, f.compute(0, Op::IMAD, u64, {x, factor, y}));
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && !overwrite) {
+                const auto it = std::ranges::find(p.code, Op::IMAD, &vm::Instruction::op);
+                CHECK(it != p.code.end() && it->mode(1) == vm::Mode::indirectAbsolute &&
+                      it->mode(3) == vm::Mode::indirectAbsolute);
+            }
+            vm::Machine machine(p);
+            const std::array<Word, 6> addresses{0, 1, 2, 3, 4, ~Word{}};
+            for (Word i : addresses)
+                for (Word j : addresses) {
+                    machine.entryFrame()[1] = i;
+                    machine.entryFrame()[2] = j;
+                    std::array<Word, 5> memory{0, i, j, 7, 13};
+                    const auto result = machine.execute();
+                    if (i && i <= 4) {
+                        Word first = memory[i];
+                        if (overwrite) memory[1] = 37;
+                        if (j && j <= 4)
+                            CHECK(result && machine.entryFrame()[0] == first * 10 + memory[j]);
+                        else
+                            CHECK(result.fault == vm::Fault::address);
+                    } else {
+                        CHECK(result.fault == vm::Fault::address);
+                    }
+                    CHECK(machine.memory()[1] == memory[1] && machine.memory()[2] == memory[2]);
+                }
+        }
+    }
+}
+
+// Store a single-use computation through an arbitrary pointer. Computing
+// the address early must not overwrite a live operand or hide division by zero.
+void indexedStores() {
+    using enum Type;
+    for (bool indexed : {false, true}) {
+        for (bool divide : {false, true}) {
+            for (bool temps : {false, true}) {
+                Module m;
+                m.globals = {9, 17};
+                auto& f = m.functions.emplace_back("fill", unit);
+                Id target = f.parameter(0, pointer), x = f.parameter(0, u64), y = f.parameter(0, u64);
+                const Id one = f.constant(0, 1, u64);
+                if (temps) {
+                    // One of these two slots is recycled for the address.
+                    x = f.compute(0, Op::ADD, u64, {x, one});
+                    y = f.compute(0, Op::MUL, u64, {y, y});
+                }
+                const Id value = f.compute(0, divide ? Op::UDIV : Op::XOR, u64, {x, y});
+                if (indexed) target = f.compute(0, Op::ADD, pointer, {target, one});
+                f.emit(0, {Kind::store, unit, 0, {target, value}});
+                f.ret(0);
+                for (bool optimize : {false, true}) {
+                    const auto p = lower(m, optimize);
+                    if (optimize && !divide && !temps) {
+                        CHECK(p.code.at(indexed).op == Op::XOR);
+                        CHECK(p.code.at(indexed).mode(0) == vm::Mode::indirect);
+                    }
+                    const std::array<Word, 4> addresses{0, 1, 2, ~Word{}};
+                    for (Word dst : addresses)
+                        for (Word divisor : {0, 3}) {
+                            vm::Machine machine(p);
+                            auto frame = machine.entryFrame();
+                            frame[0] = dst - indexed;
+                            frame[1] = 100;
+                            frame[2] = divisor;
+                            auto expected = m.globals;
+                            const auto result = machine.execute();
+                            if (divide && !divisor)
+                                CHECK(result.fault == vm::Fault::divideByZero);
+                            else if (!dst || dst > 2)
+                                CHECK(result.fault == vm::Fault::address);
+                            else {
+                                const Word lhs = 100 + temps, rhs = temps ? divisor * divisor : divisor;
+                                expected[dst - 1] = divide ? lhs / rhs : lhs ^ rhs;
+                                CHECK(result);
+                            }
+                            CHECK(std::ranges::equal(expected, machine.memory().subspan(1, 2)));
+                        }
+                }
+            }
+        }
+    }
+}
+
 void fixedInputs() {
     using enum Type;
     Module m;
@@ -1342,6 +1449,8 @@ int main() {
     frameOffsets();
     fusedAccesses();
     operandReads();
+    referenceInputs();
+    indexedStores();
     fixedInputs();
     pointerCells();
     callbackTable();
