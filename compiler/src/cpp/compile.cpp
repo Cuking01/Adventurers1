@@ -56,13 +56,40 @@ void Generator::finishInitializer() {
 }
 
 void Translation::synchronize() {
-    while (declared < unit.functions.size())
-        declare(unit.functions[declared++]);
+    // A dependent signature can instantiate further templates while
+    // looking up its return type. A nested synchronization must publish
+    // those additions without jumping ahead to an outer declaration that
+    // depends on the very signature we are computing.
+    const bool nested = declaring;
+    declaring = true;
+    while (declared < unit.functions.size()) {
+        const auto first = declared;
+        declared = unit.functions.size();
+        const auto end = declared;
+        for (auto i = first; i < end; ++i)
+            if (unit.functions[i].templateInstance) queuedInstances.insert(&unit.functions[i]);
+        for (auto i = first; i < end; ++i) {
+            auto& fn = unit.functions[i];
+            if (!fn.templateInstance || queuedInstances.erase(&fn)) declare(fn);
+        }
+    }
+    declaring = nested;
+    if (nested) return;
     // Looking up a late class may re-enter here while deducing a global
     // initializer. Do not start later globals until that deduction returns.
     // Named dependencies can still request individual declarations.
     if (pending.empty()) allocate();
     if (layoutDone.size() != unit.layoutCount) dispatchTables();
+}
+
+Callable Translation::specialized(Function& fn, const Token& at) {
+    // Constant evaluation may already have formed the instance, so it
+    // can belong to a suspended batch rather than the most recent one.
+    if (queuedInstances.erase(&fn)) declare(fn);
+    auto entry = functions.find(fn.name.text);
+    if (entry == functions.end() || entry->second.empty())
+        fail(at, "recursive use before deduction of function signature");
+    return entry->second.front();
 }
 
 void Translation::define(Callable target) {

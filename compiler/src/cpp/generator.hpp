@@ -61,6 +61,9 @@ struct Translation {
     std::vector<Callable> work;
     std::vector<Index> functionCells;
     std::size_t declared{}, allocated{};
+    bool declaring = false;
+    std::set<const Function*> queuedInstances;
+    Callable specialized(Function& fn, const Token& at);
     std::set<const Variable*> pending;
     std::map<E, Ty> globalClosures;
     struct LexicalBinding {

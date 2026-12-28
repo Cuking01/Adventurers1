@@ -65,6 +65,8 @@ int main() {
 
 `decltype(x)` 取得名字的声明类型，`decltype((x))` 保留表达式的值类别。如果需要先推导局部 auto 变量、确定成员的 const 限定或检查函数调用，前端先保留模板及其参数，在相应词法作用域中查询类型。只有类型确定后才进行特化匹配和实例复用。查询表达式不会在 VM 中执行。
 
+函数签名里的待定 decltype 可以再次实例化模板。编译器分批登记声明，在解析内层签名时只登记新依赖。如果常量求值已提前生成某个函数实例，查到它时可直接登记。这样嵌套迭代器的外层解引用能使用内层已经确定的引用类型。验证见 compiler/tests/corpus/decltype/nested_dereference.cpp 和 compiler/tests/corpus/views/reverse_nested.cpp。
+
 例如，compiler/tests/corpus/decltype/query_variable.cpp 中的 `points<decltype(read())>` 与 `points<int>` 共用一个变量，即使 read 有副作用，作为 decltype 操作数时也不会增加调用次数。compiler/tests/corpus/decltype/nested_template.cpp 覆盖函数实参、别名、类型特征及嵌套的 typename。
 
 实例化仍有阶段限制。数组边界、非类型模板实参等必须在解析时计算的位置，不能依赖尚未推导的局部 auto 对象。需要通过这类值确定类型时，可以把逻辑放进以该对象为实参的函数模板，让函数体使用已确定的模板参数。

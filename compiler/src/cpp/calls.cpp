@@ -271,7 +271,7 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
         for (auto& item : tx.functions.at(name.text))
             if (!visible || visible->contains(*item.syntax)) candidates.push_back(item);
     for (auto fn : instances)
-        candidates.push_back(tx.functions.at(fn->name.text).front());
+        candidates.push_back(tx.specialized(*fn, name));
     return candidates;
 }
 
