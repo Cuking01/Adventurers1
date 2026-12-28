@@ -42,6 +42,52 @@ constexpr T inner_product(It first, It last, Other second, T init, Binary combin
     return init;
 }
 
+// Script reductions use a fixed left fold. Reuse the sequential algorithms
+// so neither the order nor storage depends on the host library.
+template<class It, class T, class Binary>
+constexpr T reduce(It first, It last, T init, Binary combine) {
+    return std::accumulate(first, last, std::move(init), std::move(combine));
+}
+
+template<class It, class T>
+constexpr T reduce(It first, It last, T init) {
+    return std::accumulate(first, last, std::move(init));
+}
+
+// A custom iterator can return a proxy from operator*. Use its declared
+// value type when available, and the element type for ordinary pointers.
+template<class It, class = void>
+struct __adv_reduce_value {
+    using type = remove_cvref_t<decltype(*std::declval<It&>())>;
+};
+template<class It>
+struct __adv_reduce_value<It, void_t<typename It::value_type>> {
+    using type = typename It::value_type;
+};
+
+template<class It>
+constexpr auto reduce(It first, It last) {
+    using T = typename __adv_reduce_value<It>::type;
+    return std::accumulate(first, last, T{});
+}
+
+template<class It, class Other, class T>
+constexpr T transform_reduce(It first, It last, Other second, T init) {
+    return std::inner_product(first, last, second, std::move(init));
+}
+
+template<class It, class Other, class T, class Binary, class Product>
+constexpr T transform_reduce(It first, It last, Other second, T init, Binary combine, Product product) {
+    return std::inner_product(first, last, second, std::move(init), std::move(combine), std::move(product));
+}
+
+template<class It, class T, class Binary, class Unary>
+constexpr T transform_reduce(It first, It last, T init, Binary combine, Unary map) {
+    for (; first != last; ++first)
+        init = combine(init, map(*first));
+    return init;
+}
+
 template<class It, class Output, class Binary>
 constexpr Output partial_sum(It first, It last, Output out, Binary combine) {
     if (first == last) return out;

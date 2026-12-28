@@ -64,6 +64,8 @@ int main() {
 | inplace_merge | 在原区间内稳定合并相邻的两段有序记录 | 最坏 O(n log n)，调用栈深度 O(log n) |
 | includes | 检查右侧的每种元素在左侧是否都有足够数量 | O(n+m) |
 | set_union、set_intersection、set_difference、set_symmetric_difference | 按等价项的重复次数生成并集、交集、差集或对称差集，返回输出终点 | O(n+m) |
+| reduce | 把一段区间归约为一个值。默认相加，省略初值时用元素类型的值初始化结果 | O(n) |
+| transform_reduce | 先映射元素或配对计算，再归约为一个值。两段区间的默认运算为乘积求和 | O(n) |
 | partial_sum | 依次输出前缀累积值，默认相加。累积量使用输入元素类型 | O(n) |
 | adjacent_difference | 先复制首项，之后输出当前项减前项。自定义运算按当前项、前项传参 | O(n) |
 | inclusive_scan、exclusive_scan | 输出包含当前项、排除当前项的前缀累积值，后者必须提供初值 | O(n) |
@@ -185,10 +187,30 @@ remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不�
 
 例如消耗依次为 2、3、4，已有消耗为 5。以 5 为初值、加法为运算，exclusive_scan 生成每次行动之前的值 5、7、10，inclusive_scan 则生成行动之后的值 7、10、14。脚本库按从左到右的顺序累积，原生标准库允许其他分组方式。需要在两者间逐值比较时，选择能结合且不会溢出的运算，浮点加法的舍入可能随分组方式不同。
 
+## 汇总队伍状态
+
+只需要一个总分时，`std::transform_reduce` 可以边读边算，省去存放中间结果的数组。例如对五个目标分别计算穿过护甲的伤害。
+
+~~~cpp
+#include <functional>
+#include <numeric>
+
+int main() {
+    int incoming[] = {8, 3, 2, 7, 4};
+    int armor[] = {1, 4, 3, 5, 2};
+    return std::transform_reduce(incoming, incoming + 5, armor, 0, std::plus<>{},
+                                 [](int hit, int guard) { return hit > guard ? hit - guard : 0; });
+}
+~~~
+
+结果是 11。只使用一个输入区间时，在初值和归约运算之后传入一元映射函数。无需映射可以用 `std::reduce(first, last)`、`std::reduce(first, last, init)` 或 `std::reduce(first, last, init, combine)`。空区间直接返回初值。省略初值时优先使用迭代器的 value_type，没有此成员则取解引用后去除引用和 const 的类型。
+
+脚本按输入顺序累积，运算结果须能赋给累积量。原生标准库允许重新排列和分组。需要交叉验证时，采用满足结合律和交换律的运算，避免溢出或依赖回调次序。若顺序有意义，用 `accumulate` 或 `inner_product`。用例见 compiler/tests/corpus/algorithms/reductions.cpp、compiler/tests/corpus/modern/reduce_empty.cpp 和 compiler/tests/corpus/modern/reduce_iterator.cpp。
+
 ## 方言边界
 
 - 排序、旋转、原地合并、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
-- 调用者保证输出缓冲区足够长，二元 transform 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
+- 调用者保证输出缓冲区足够长，二元 transform、二元 transform_reduce 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略或 ranges 接口。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
