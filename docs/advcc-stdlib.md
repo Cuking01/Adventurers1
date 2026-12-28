@@ -1,30 +1,55 @@
 # advcc 脚本库
 
-头文件位于 compiler/stdlib。它们面向以 64 位单元寻址的脚本，独立于游戏 SDK。文件中只有源码，功能可用性取决于当前前端和宿主。下表记录实现范围，不能直接当作特性通过清单。包含解析器需要将此目录加入尖括号头文件的搜索范围。
+脚本库面向以 64 位单元寻址的策略程序，独立于游戏 SDK。源文件在 compiler/stdlib。命令行驱动默认搜索脚本头，`-I` 可以添加自己的目录，`-nostdinc++` 关闭默认目录。嵌入编译器时，由宿主用 Include 回调提供脚本头，见 docs/advcc-host.md。
 
-## 头文件
+## 公开头
 
-| 头 | 接口 | 边界 |
+下表列出脚本可以直接包含的头。每个头只提供常用接口的子集。表中的名字省略了 `std::` 前缀。
+
+| 头 | 常用接口 | 使用条件与示例 |
 |---|---|---|
-| new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
-| cstddef | size_t、ptrdiff_t、nullptr_t | 计量脚本单元数和元素距离，提供 nullptr 的类型 |
+| algorithm | 最值、筛选与计数、序列查找、复制、变换、排序、二分查找、堆、排列、归并和集合运算 | 针对小数组选择算法和估算开销，见 docs/advcc-algorithms.md。列表版最值要求非空，见 docs/advcc-list-deduction.md |
+| array | array、元素访问、迭代器、fill、swap、get 和 to_array | 允许零长度，下标不检查边界。to_array 接收一维数组 |
+| bit | bit_cast、位计数、位宽、bit_floor、bit_ceil、循环移位 | 以 64 位字为单位。bit_cast 只支持脚本整数和 double，见 docs/advcc-bit.md |
+| bitset | 定长位集合、单个位访问、计数、移位、逻辑运算和整数转换 | 支持跨字操作，见 docs/advcc-bitset.md |
+| charconv | from_chars、to_chars 和结果类型 | 在指定字符区间读写整数，见 docs/advcc-charconv.md |
+| cmath | sqrt、fabs、浮点分类、signbit、copysign、trunc、floor、ceil、round | 使用 binary64，见 docs/advcc-bit.md |
+| cstddef | size_t、ptrdiff_t、nullptr_t | 描述单元数、元素间距和 nullptr 的类型 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
-| array | array、size、max_size、empty、front、back、下标、data、迭代器、fill 和 swap | 定长聚合，支持零长度，访问不检查边界 |
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
-| optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
-| span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
-| type_traits | integral_constant、类型判断与变换、数组维度、条件类型 | 覆盖脚本可表达的类型，暂无完整 SFINAE |
 | functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn 和透明运算对象 | 绑定器按值保存对象，见 docs/advcc-functional.md |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
-| iterator | begin、end、size、data、empty、distance、advance、next、prev | 支持内建数组、std::array、std::span 和 std::initializer_list。自定义容器可直接调用成员函数 |
-| utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range 和整数序列 | 支持按类型转发、仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
-| algorithm | min、max、列表版 minmax、clamp、min_element、max_element、查找和计数、谓词、复制填充、变换、反转、排序和二分查找 | 最值及截断操作可接收比较器。列表版要求非空，见 docs/advcc-list-deduction.md。排序使用适合小数组的稳定插入排序，详见 docs/advcc-algorithms.md |
-| numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference | 从左到右依次执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
-| limits | numeric_limits 的类型属性、精度与指数范围、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型。对其余类型只提供值为 false 的 is_specialized |
-| cmath | sqrt、fabs、isnan、isinf、isfinite | binary64。要求编译器提供同名的 `__adv_` 内建函数 |
-| bit | has_single_bit、popcount、bit_width、countl_zero、countr_zero、rotl、rotr | C++20 选取项，固定以 64 位无符号字为输入。循环按普通脚本指令计费 |
+| iterator | begin、end、cbegin、cend、size、ssize、data、empty、distance、advance、next、prev | 支持内建数组、array、span 和 initializer_list。移动和测距使用随机访问 |
+| limits | numeric_limits 的类型属性、精度、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型 |
+| memory | addressof | 取对象实际地址，可绕过重载的取址运算符 |
+| new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
+| numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference、inclusive_scan、exclusive_scan 及其变换版本 | 从左到右执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
+| optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
+| span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
+| string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
+| system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
+| tuple | tuple、get、make_tuple、tie、forward_as_tuple、tuple_cat、apply、make_from_tuple | 引用元素不会延长实参寿命，见 docs/advcc-tuple.md |
+| type_traits | integral_constant、类型判断与变换、数组维度、条件类型、构造与赋值检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
+| utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range、to_underlying 和整数序列 | 支持仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
+| variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 
-算法使用左闭右开区间。查找或选择最值时，空区间或未找到元素会返回尾迭代器。多个元素并列最优时保留最先出现者，适合用站位顺序裁定平分。min、max 和 clamp 返回输入引用，参数含临时值时应立即复制结果。传给 clamp 的上下界必须按比较器顺序排列。
+## 部署与验证
+
+`__adv_bit_cast`、`__adv_invoke` 和 `__adv_ordered` 分别实现位转换、调用适配和有序区间算法。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
+
+在仓库根目录用本机工具链验证部署。
+
+```sh
+cmake -S compiler -B build/advcc -DBUILD_TESTING=ON
+cmake --build build/advcc --target advcc advcc_runtime
+ctest --test-dir build/advcc -R '^advcc_installed$' --output-on-failure --no-tests=error
+```
+
+compiler/tests/installed.cmake 安装 advcc 组件后整体移动安装目录。在同一新位置，先用命令行工具直接编译并运行含 `<algorithm>` 的脚本，检查编译期断言和运行结果，再用 CMake 导出的宿主库构建并运行 compiler/examples/embedded。这个测试只在本机构建时注册。
+
+## 选择目标与数值边界
+
+算法使用左闭右开区间。查找或选择最值时，空区间或未找到元素会返回尾迭代器。min_element 和 max_element 在并列时保留最先出现者，适合用站位顺序裁定平分。双参数 min、max 和三参数 clamp 返回输入引用，参数含临时值时应立即复制结果。传给 clamp 的上下界必须按比较器顺序排列。
 
 ```cpp
 #include <algorithm>
@@ -65,7 +90,7 @@ static_assert(std::extent_v<Grid, 1> == 5);
 static_assert(std::is_same_v<std::remove_all_extents_t<Grid>, const int>);
 ```
 
-类和枚举可用 is_class、is_enum、underlying_type、is_base_of、is_empty、is_final、is_abstract、is_polymorphic、has_virtual_destructor 和 is_aggregate。is_base_of 判断继承关系，包含非公开和有歧义的基类。判断抽象类时，编译器会逐个基类检查仍未实现的纯虚函数，不依赖运行期虚表。is_aggregate 采用 C++20 关于用户声明的构造函数的规则。源码还没有 union，is_union 对当前可表示的类型都返回 false。普通枚举未写底层类型时使用方言的 int，跨编译器比较时建议显式指定。
+类和枚举可用 is_class、is_enum、underlying_type、is_base_of、is_empty、is_final、is_abstract、is_polymorphic、has_virtual_destructor 和 is_aggregate。is_base_of 判断继承关系，包含非公开和有歧义的基类。判断抽象类时，编译器会逐个基类检查仍未实现的纯虚函数，不依赖运行期虚表。is_aggregate 采用 C++20 关于用户声明的构造函数的规则。具名联合体可用 is_union 识别，is_class、is_empty 和同类型的 is_base_of 对联合体都返回 false。见 docs/advcc-unions.md。普通枚举未写底层类型时使用方言的 int，跨编译器比较时建议显式指定。
 
 is_scoped_enum 区分作用域枚举和可隐式转换为底层整数的普通枚举。utility 的 std::to_underlying 保留枚举声明的有符号或无符号底层类型。std::is_convertible 的覆盖范围见 docs/advcc-sfinae.md。
 
