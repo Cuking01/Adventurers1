@@ -275,7 +275,8 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b, Ty operatorOwner
 
 } // namespace
 
-Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting) {
+Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting,
+                    const Function* active, Ty context) {
     const bool ordered = at.text == "<" || at.text == ">" || at.text == "<=" || at.text == ">=";
     const bool member = a.type->memberPointer() || b.type->memberPointer();
     auto valid = [&](ArgumentType x) {
@@ -283,12 +284,21 @@ Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b,
         if (x.nullConstant || x.type == unit.types.null) return true;
         return member ? x.type->memberPointer() : x.type->pointer();
     };
-    if (!valid(a) || !valid(b))
+    if (!valid(a) || !valid(b)) {
+        if (at.text == "?") rejectOperand(substituting, at, "incompatible conditional operands");
         rejectOperand(substituting, at, "invalid pointer operands for '" + at.text + "'");
+    }
     // Only the immediate operand type check can discard a candidate.
     // No operand is evaluated here.
     try {
-        return member ? unit.commonMember(a.type, b.type, at) : commonPointer(unit, a.type, b.type, at);
+        auto type = member ? unit.commonMember(a.type, b.type, at) : commonPointer(unit, a.type, b.type, at);
+        // Code generation converts each operand later. In a type-only
+        // requirement, check inaccessible or ambiguous bases here too.
+        if (substituting && type != unit.types.null &&
+            (!validArgument(unit, a, type, false, active, context) ||
+             !validArgument(unit, b, type, false, active, context)))
+            rejectOperand(true, at, "invalid composite pointer conversion");
+        return type;
     } catch (const Error& error) {
         if (substituting) throw SubstitutionFailure(error.location, error.what());
         throw;
@@ -675,7 +685,8 @@ Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, co
     return ambiguous();
 }
 
-Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx) {
+Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx,
+                    const Function* active, Ty context, bool substituting) {
     auto& t = unit.types;
     auto decay = [&](Ty type) {
         if (type->tag == Tag::Array) return t.pointer(type->sub);
@@ -683,12 +694,20 @@ Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, Argume
         return t.plain(type);
     };
     auto towards = [&](ArgumentType source, ArgumentType target, bool xvalue) -> Ty {
+        // For a derived-to-base match keep the target's qualifiers, even
+        // on a prvalue result. Only two directly compatible categories
+        // preserve the base reference (a prvalue can materialize as T&&).
+        if (unit.base(source.type, target.type)) {
+            if (readOnly(source.type) && !readOnly(target.type)) return nullptr;
+            if (xvalue ? !source.lvalue : target.lvalue && source.lvalue)
+                return t.reference(target.type, xvalue);
+            return target.type;
+        }
         if (xvalue || target.lvalue) {
             auto ref = t.reference(target.type, xvalue);
             // Only direct bindings preserve the other operand's category.
             // Do not bind a const reference to a newly converted temporary.
             if (auto step = rank(unit, source, ref)) {
-                if (unit.base(source.type, target.type)) return ref;
                 if (auto fn = step->conversion) {
                     auto result = fn->type->sub;
                     if (result->tag == ref->tag &&
@@ -701,29 +720,36 @@ Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, Argume
         return canPass(unit, source, type) ? type : nullptr;
     };
     auto left = towards(b, a, ax), right = towards(a, b, bx);
-    if (left && right) fail(at, "ambiguous conditional conversion");
-    if (left || right) return left ? left : right;
+    if (left && right) rejectOperand(substituting, at, "ambiguous conditional conversion");
+    if (left || right) {
+        auto result = left ? left : right;
+        auto source = left ? b : a;
+        if (!validArgument(unit, source, result, !source.lvalue && !(left ? bx : ax), active, context)) {
+            if (auto step = rank(unit, source, result);
+                step && step->conversion && step->conversion->flags.deleted)
+                rejectOperand(substituting, at, "use of deleted function");
+            rejectOperand(substituting, at, "invalid conditional conversion");
+        }
+        return result;
+    }
 
     // Otherwise try built-in scalar candidates. As for arithmetic operators,
     // require an unambiguous scalar conversion from each class.
     auto scalar = [&](ArgumentType arg) -> Ty {
         if (arg.type->tag != Tag::Record) return decay(arg.type);
         auto fn = conversionOperator(unit, arg, nullptr, false);
-        if (!fn) fail(at, "incompatible conditional operands");
+        if (!fn || fn->flags.deleted || !unit.accessible(fn->owner, fn->flags.access, active, context))
+            rejectOperand(substituting, at, "incompatible conditional operands");
         auto result = fn->type->sub;
         return decay(result->reference() ? result->sub : result);
     };
     auto x = scalar(a), y = scalar(b);
     if (x == y) return x;
     if (x->numeric() && y->numeric()) return common(t, x, y);
-    if (x->memberPointer() || y->memberPointer()) return unit.commonMember(x, y, at);
-    if (x->pointer() || y->pointer()) {
-        if ((!x->pointer() && x != t.null && !a.nullConstant) ||
-            (!y->pointer() && y != t.null && !b.nullConstant))
-            fail(at, "incompatible conditional operands");
-        return commonPointer(unit, x, y, at);
-    }
-    fail(at, "incompatible conditional operands");
+    if (x->memberPointer() || y->memberPointer() || x->pointer() || y->pointer())
+        return compositePointer(unit, at, {x, false, a.nullConstant}, {y, false, b.nullConstant},
+                                substituting, active, context);
+    rejectOperand(substituting, at, "incompatible conditional operands");
 }
 
 namespace {

@@ -113,7 +113,7 @@ Value Generator::conditional(E e, Value destination) {
         bool distinct = type != t.plain(rhs.type);
         if (distinct) {
             type = classConditional(unit, at, lhs.argumentType(), lhs.expiring, rhs.argumentType(),
-                                    rhs.expiring);
+                                    rhs.expiring, active, inDefaultMember ? self.type : staticContext);
             if (type->tag != Tag::Record) {
                 f.branch(block, condition.id, {left}, {right});
                 auto arm = [&](Id start, E expr) {

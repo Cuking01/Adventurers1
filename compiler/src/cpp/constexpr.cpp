@@ -2890,7 +2890,8 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     auto b = number(second);
     auto commonAddress = [&] {
         return compositePointer(unit, at, {a.type, false, first.nullConstant},
-                                {b.type, false, second.nullConstant}, substituting);
+                                {b.type, false, second.nullConstant}, substituting, frame.active,
+                                frame.context());
     };
     if (a.type->memberPointer() || b.type->memberPointer()) {
         if (op != "==" && op != "!=") mismatch(at, "invalid data member pointer operands");
@@ -3439,7 +3440,8 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
         auto chosen = yes ? a : b;
         auto type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         if (t.plain(a.type()) != t.plain(b.type())) {
-            type = classConditional(unit, e->token, argumentType(a), a.xvalue(), argumentType(b), b.xvalue());
+            type = classConditional(unit, e->token, argumentType(a), a.xvalue(), argumentType(b), b.xvalue(),
+                                    frame.active, frame.context(), substituting);
             if (!execute) return probeValue(type);
             chosen = converted(chosen, frame, e->token, true, type);
             if (type->reference()) {
@@ -3460,8 +3462,9 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     if (lhs.type == rhs.type) return {chosen};
     if (lhs.type->memberPointer() || rhs.type->memberPointer() || lhs.type->pointer() ||
         rhs.type->pointer()) {
-        auto target = compositePointer(unit, e->token, {lhs.type, false, a.nullConstant},
-                                       {rhs.type, false, b.nullConstant}, substituting);
+        auto target =
+            compositePointer(unit, e->token, {lhs.type, false, a.nullConstant},
+                             {rhs.type, false, b.nullConstant}, substituting, frame.active, frame.context());
         return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
     }
     if (!lhs.type->numeric() || !rhs.type->numeric()) mismatch(e->token, "incompatible conditional operands");
@@ -3494,13 +3497,22 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         }
         if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
         if (e->args.size() <= 1 && (e->type->numeric() || e->type->pointer() || e->type->memberPointer() ||
-                                    e->type->tag == Tag::Enum)) {
+                                    e->type->tag == Tag::Enum || e->type->tag == Tag::Null)) {
             if (!execute) {
-                if (substituting && !e->args.empty()) argument(e->args.front(), frame, false);
+                if (substituting && !e->args.empty()) {
+                    auto source = argument(e->args.front(), frame, false);
+                    if (e->type->tag == Tag::Null && source.type()->tag != Tag::Null &&
+                        !source.nullConstant) {
+                        const Function* selected = nullptr;
+                        if (!canConstruct(unit, at, e->type, {argumentType(source)}, frame.context(),
+                                          selected))
+                            mismatch(at, "invalid conversion to nullptr_t");
+                    }
+                }
                 return {t.plain(e->type), 0};
             }
-            auto x =
-                e->args.empty() ? Literal{t.integer, 0} : operand(e->args[0], frame, true, e->type, true);
+            auto x = e->args.empty() ? Literal{e->type->tag == Tag::Null ? t.null : t.integer, 0}
+                                     : operand(e->args[0], frame, true, e->type, true);
             return cast(at, x, e->type, &frame);
         }
         break;

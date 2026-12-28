@@ -51,7 +51,8 @@ bool canAssign(Unit& unit, const Token& at, ArgumentType lhs, ArgumentType rhs, 
                const Function*& selected);
 // Shared type check for comparisons and the conditional operator. Keep
 // the literal-zero flag even when a probe has no runtime value.
-Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting = false);
+Ty compositePointer(Unit& unit, const Token& at, ArgumentType a, ArgumentType b, bool substituting = false,
+                    const Function* active = nullptr, Ty context = nullptr);
 bool destructible(Unit& unit, Ty type, const Function* active = nullptr, Ty context = nullptr);
 
 // Check the selected lambda call operator, including deduced results.
@@ -81,7 +82,8 @@ CopyChoice chooseAssignment(Unit& unit, const Record& rec, ArgumentType lhs, Arg
 Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, const Token* at = nullptr);
 // Conditional with at least one class operand. A reference result means
 // both arms bind directly and the conditional itself remains a glvalue.
-Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx);
+Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx,
+                    const Function* active, Ty context, bool substituting = false);
 // Select a conversion to a scalar or scalar reference. For a built-in
 // operator without a fixed operand type, to is null. During overload
 // probing there is no diagnostic location and failure is non-fatal.

@@ -97,3 +97,9 @@ compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作�
 python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-headers
 python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite constraints --cxx g++ --cxx clang++ --check-headers --ubsan
 ```
+
+### 条件表达式与类型查询
+
+检测 `cond ? a : b` 时，两个类之间不能转换、双向转换产生歧义、所需转换被删除、基类不允许访问或基类子对象不唯一，均可令要求不满足。普通指针和成员指针的比较也验证基类路径。派生对象按值转换为基类时保留目标的 const 限定，能够直接绑定的同类值类别则保留引用。
+
+compiler/tests/corpus/constraints/conditional.cpp 同时验证目标类型和运行时写回。GCC 13 和 Clang 18 对派生类纯右值同基类将亡值组合的结果类别有分歧。当前选择 GCC 13 的基类将亡值，双宿主测试用双方都是将亡值的组合。
