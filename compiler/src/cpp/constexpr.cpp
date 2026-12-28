@@ -5,6 +5,7 @@
 #include "parser.hpp"
 
 #include <algorithm>
+#include <set>
 #include <span>
 #include <utility>
 
@@ -332,6 +333,7 @@ class Evaluator {
     Place dereference(Literal ptr, const Token& at, bool execute);
     Literal pointerArithmetic(const Token& at, Literal a, Literal b, bool execute);
     Literal cast(const Token& at, Literal value, Ty type, const Frame* frame = nullptr);
+    Literal arrow(E object, const Token& at, Frame& frame, bool execute);
     Place receiver(E member, Frame& frame, bool execute);
     enum class Slice { reference, copy, assignment };
     Argument asBase(Argument value, Ty target, const Frame& frame, const Token& at, Slice mode);
@@ -916,10 +918,30 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
     return binary(at, {t.natural, x.index}, {t.natural, y.index}, true);
 }
 
+Literal Evaluator::arrow(E object, const Token& at, Frame& frame, bool execute) {
+    auto value = argument(object, frame, execute);
+    if (value.type()->tag == Tag::Record) {
+        // Each intermediate proxy is evaluated once and stays alive
+        // through the full expression. Only member operator-> participates.
+        std::set<Ty> seen;
+        auto name = at;
+        name.text = "operator->";
+        Expr member{Form::member, name};
+        member.member = name.text;
+        do {
+            if (!seen.insert(value.type()).second) mismatch(at, "recursive operator->");
+            auto base = methodOwner(value.place, name, frame);
+            if (!base.type) mismatch(at, "expected a pointer before '->'");
+            value = invoke(select(&member, {}, base, frame), frame, name, {}, execute);
+        } while (value.type()->tag == Tag::Record);
+    }
+    return scalar(converted(value, frame, at, execute, nullptr), at, execute);
+}
+
 Place Evaluator::receiver(E member, Frame& frame, bool execute) {
     auto object = member->args[0];
     auto base = member->token.text == "->"
-                    ? dereference(operand(object, frame, execute), member->token, execute)
+                    ? dereference(arrow(object, member->token, frame, execute), member->token, execute)
                     : address(object, frame, execute);
     if (base.type->tag != Tag::Record) mismatch(member->token, "expected an object for member access");
     return base;

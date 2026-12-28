@@ -30,6 +30,15 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{constexpr A& operator->(){return *this;} int n;};constexpr int f(){A a{1};return a->n;}"
+     "static_assert(f());int main(){}",
+     "recursive operator->"},
+    {"struct A{int n;constexpr operator A*(){return this;}};constexpr int f(){A a{1};return a->n;}"
+     "static_assert(f());int main(){}",
+     "expected a pointer before"},
+    {"struct A{int n;};struct P{constexpr A* operator->()const{return nullptr;}};"
+     "static_assert(P{}->n);int main(){}",
+     "null pointer"},
     {"using Ref=int&;constexpr int f(){const int n=3;int& v=Ref(n);v=4;return n;}static_assert(f());int "
      "main(){}",
      "modification of const variable"},

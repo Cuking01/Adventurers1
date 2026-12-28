@@ -15,9 +15,9 @@ constexpr int check() {
     auto it = std::ranges::find(rows.rbegin(), rows.rend(), 5, &Record::hp);
     if (it == rows.rend()) return -1;
     auto pos = std::ranges::max_element(rows.rbegin(), rows.rend(), {}, &Record::hp);
-    if (it != pos || (*it).slot != 3) return -2;
-    (*++it).hp = 7;
-    return 10 * rows[1].hp + (*it).slot;
+    if (it != pos || it->slot != 3) return -2;
+    (++it)->hp = 7;
+    return 10 * rows[1].hp + it->slot;
 }
 static_assert(check() == 72);
 
