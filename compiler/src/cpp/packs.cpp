@@ -97,12 +97,16 @@ std::optional<std::size_t> Parser::packSize(Tokens pattern) const {
     return count;
 }
 
+void Parser::chargeExpansion(const Token& at, std::size_t count) {
+    if (count > 1'000'000 - unit.packTokens) fail(at, "template expansion token limit exceeded");
+    unit.packTokens += count;
+}
+
 // Parse one isolated copy of an expansion pattern. The aliases resolve
 // to full types (including references), not printed type names. Do not
 // modify the parent's tokens or lifetime of a pending lookahead.
 Parser Parser::substitute(Tokens pattern, std::size_t item, const Token* suffix) {
-    unit.packTokens += pattern.size() + 1;
-    if (unit.packTokens > 1'000'000) fail(peek(), "template expansion token limit exceeded");
+    chargeExpansion(peek(), pattern.size() + 1);
     std::vector<Token> part(pattern.begin(), pattern.end());
     for (auto i : unexpanded(pattern)) {
         auto items = pack(part[i].text);

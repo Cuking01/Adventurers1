@@ -208,9 +208,22 @@ void Parser::templateFormals(Pattern& decl) {
     }
 }
 
+void Parser::templateBody(const Token& start, bool record) {
+    expect("{");
+    unsigned braces = 1;
+    while (braces) {
+        if (end()) fail(start, "unterminated template");
+        auto token = take();
+        if (token.text == "{") ++braces;
+        if (token.text == "}") --braces;
+    }
+    if (record) expect(";");
+}
+
 // Store the definition, including the lexical context, and parse a typed body
 // for each concrete specialization. No dependent AST is needed by the backend.
-void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated) {
+void Parser::templateDeclaration(Record* owner, Access visibility, bool abbreviated,
+                                 const TemplateEnvironment* outer) {
     auto start = peek();
     if (!abbreviated) {
         expect("template");
@@ -224,6 +237,13 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     bool special = !abbreviated && at(">");
     if (!special && !abbreviated) templateHead(decl);
     if (!abbreviated) closeAngle();
+    if (outer) {
+        for (const auto& inner : decl.parameters)
+            if (std::ranges::any_of(outer->parameters,
+                                    [&](auto& p) { return p.name.text == inner.name.text; }))
+                fail(inner.name, "template parameter shadows an enclosing parameter");
+    }
+    if (!owner && !abbreviated && at("template")) return memberClassTemplate(std::move(decl), start);
     if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
     // Keep the attributes in the replayed declaration while looking past
@@ -364,17 +384,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         // Diagnose only if overload resolution actually selects it.
         expect("delete");
         expect(";");
-    } else {
-        expect("{");
-        unsigned braces = 1;
-        while (braces) {
-            if (end()) fail(start, "unterminated template");
-            auto token = take();
-            if (token.text == "{") ++braces;
-            if (token.text == "}") --braces;
-        }
-        if (decl.record) expect(";");
-    }
+    } else
+        templateBody(start, decl.record);
     if (!forward || !decl.record) {
         if (body) {
             decl.tokens.assign(tokens.begin() + first, tokens.begin() + headEnd);
@@ -490,7 +501,7 @@ void Parser::explicitFunction(const Token& start) {
     item.function->origin = &primary;
 }
 
-void Parser::bindParameters(const Pattern& decl, const Instance& args) {
+void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& args) {
     space = decl.space;
     names = decl.context;
     auto& scope = names.emplace_back();
@@ -512,7 +523,10 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
             scope.imports[name] = arg.primary->name.text;
             scope.templateHeads[name] = param.head;
         } else if (arg.value) {
-            auto key = args.name + "::" + name;
+            // Template parameters are lexical bindings, never members
+            // of the specialization. In particular an out-of-class member
+            // definition can swap the outer parameters' names.
+            auto key = args.name + "$arg::" + name;
             unit.constants[key] = {arg.type, *arg.value};
             scope.imports[name] = key;
         } else
@@ -520,8 +534,9 @@ void Parser::bindParameters(const Pattern& decl, const Instance& args) {
     }
 }
 
-Instance Parser::bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments,
+Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<TemplateArgument>& arguments,
                           bool substituting) {
+    const TemplateEnvironment& decl = source.defaults ? *source.defaults : source;
     Instance item{{}, decl.name.text + "$" + std::to_string(unit.instanceCount)};
     const auto slots = std::max(decl.fixed(), arguments.size());
     for (std::size_t i = 0; i < slots; ++i) {
@@ -648,6 +663,7 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         unit.records.at(result.name).pending = true;
         return result;
     }
+    if (decl.record) unit.records.at(result.name).fromPrimary = !explicitMatch && selected == &decl;
     Parser parser(unit, definition);
     parser.pattern = &decl;
     parser.instance = &result;

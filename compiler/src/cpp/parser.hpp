@@ -102,6 +102,9 @@ class Parser {
     void implicitGuides(Pattern& primary);
     void deducedInitializer(Variable& var);
     const Pattern& qualifiedClassTemplate(Pattern& decl, const Token& local);
+    void memberClassTemplate(Pattern outer, const Token& start);
+    void replayMemberClass(const MemberClassDefinition& decl, Record& owner);
+    void templateBody(const Token& start, bool record);
     void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                        std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);
@@ -110,14 +113,15 @@ class Parser {
     void lambdaTemplate(Lambda& lambda);
     void instantiateLambda(Record& closure);
     void templateDeclaration(Record* owner = nullptr, Access visibility = Access::public_,
-                             bool abbreviated = false);
+                             bool abbreviated = false, const TemplateEnvironment* outer = nullptr);
     bool memberArguments();
     void closeAngle();
     std::vector<TemplateArgument> templateArguments(const Pattern* expected = nullptr);
     TemplateArgument templateArgument(bool expectsTemplate = false);
     const Pattern* templateReference(bool expectsTemplate);
     std::vector<TemplateArgument> boundArguments(const Token& name, std::vector<TemplateArgument> args);
-    void bindParameters(const Pattern& decl, const Instance& args);
+    void bindParameters(const TemplateEnvironment& decl, const Instance& args);
+    void chargeExpansion(const Token& at, std::size_t count);
     Packs pendingPacks; // named parameters become visible in the function scope
     enum class PackUse { argument, templateArgument, parameter, capture, base };
     const std::vector<std::string>* pack(std::string_view name) const;

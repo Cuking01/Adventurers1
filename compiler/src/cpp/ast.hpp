@@ -394,7 +394,8 @@ struct Record {
     std::vector<Function*> virtuals{};
     Index depth = 1;
     std::string primary{};
-    bool pending{}; // stable type identity, no class definition selected yet
+    bool pending{};     // stable type identity, no class definition selected yet
+    bool fromPrimary{}; // specializations declare their own nested templates
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     std::vector<Function*> callOperators{};
@@ -477,11 +478,24 @@ struct ClassSpecialization {
     std::vector<Token> definition;
     std::vector<Names> context;
 };
-struct Pattern {
+struct TemplateEnvironment {
     Token name; // qualified primary name
     std::string space;
     std::vector<Names> context;
     std::vector<TemplateParameter> parameters;
+    bool variadic() const { return !parameters.empty() && parameters.back().pack; }
+    std::size_t fixed() const { return parameters.size() - variadic(); }
+    const TemplateParameter& parameter(std::size_t i) const {
+        return i < fixed() ? parameters[i] : parameters.back();
+    }
+};
+// The outer parameters are bound before parsing the inner template-head.
+// Its own non-type parameters can depend on those concrete types.
+struct MemberClassDefinition : TemplateEnvironment {
+    std::vector<Token> tokens;
+    bool partial{};
+};
+struct Pattern : TemplateEnvironment {
     std::vector<Token> tokens;
     std::vector<std::vector<Token>> formals;
     std::deque<Instance> instances;
@@ -490,11 +504,10 @@ struct Pattern {
     bool record = false;
     bool alias = false;
     bool parameterPack = false; // final formal parameter or specialization argument expands
-    bool variadic() const { return !parameters.empty() && parameters.back().pack; }
-    std::size_t fixed() const { return parameters.size() - variadic(); }
-    const TemplateParameter& parameter(std::size_t i) const {
-        return i < fixed() ? parameters[i] : parameters.back();
-    }
+    // A member's default arguments can refer to the outer template's
+    // original parameters even if the definition renames both heads.
+    std::shared_ptr<const TemplateEnvironment> defaults{};
+    std::map<std::string, std::vector<MemberClassDefinition>> memberClasses;
     std::vector<Pattern> partials;
     std::string deductionTarget; // guides never produce a runtime function
     bool guidesReady = false;

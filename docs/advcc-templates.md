@@ -143,7 +143,24 @@ template<> struct Attack::Scale<int> {
 static_assert(Attack::Scale<int>::adjust(4) == 8);
 ```
 
-嵌套模板保留原声明的访问级别和默认模板参数。类外定义可以通过外围类的别名书写，类体可引用外围类中的私有成员。同一特化的指针和类型别名可以早于类体，按值使用则要求有完整定义。显式特化写在类外，且应先于要求完整类型的首次使用。当前尚未覆盖外围本身为类模板时的双重模板头和任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
+嵌套模板保留原声明的访问级别和默认模板参数。类外定义可以通过外围类的别名书写，类体可引用外围类中的私有成员。同一特化的指针和类型别名可以早于类体，按值使用则要求有完整定义。显式特化写在类外，且应先于要求完整类型的首次使用。
+
+外围是类模板时，可在两个模板头后定义成员类模板，或为该成员写偏特化。
+
+```cpp
+template<class Value> struct Weight {
+    template<Value N> struct Scale;
+};
+template<class T> template<T Factor>
+struct Weight<T>::Scale {
+    static constexpr T apply(T n) { return n * Factor; }
+};
+static_assert(Weight<int>::Scale<4>::apply(5) == 20);
+```
+
+外层限定名必须按声明顺序列出主模板的形参，尾部参数包写成 `Ts...`。两个模板头均可改名，默认实参仍在原声明的环境中解释。编译器先绑定外层参数，再解析内层模板头，因而上例的 Factor 会得到具体类型。此前已经实例化的外围类也会补上内层定义。外围类的全特化和偏特化各自声明自己的成员。
+
+内层的依赖形参在外围类实例化时检查。扫描外围类声明和为不同实例重放成员定义共用模板展开预算。当前支持一层依赖的外围主模板，尚未覆盖固定外围实参的双重显式特化、从外围偏特化定义成员以及任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
 
 ## 模板中的 if constexpr
 

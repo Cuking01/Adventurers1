@@ -381,6 +381,115 @@ const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local)
     return primary;
 }
 
+// Bind the outer parameters by position before registering the inner
+// template. Keep the declaring class and the out-of-class definition's
+// lexical context. Never overwrite another binding's non-type constants.
+void Parser::replayMemberClass(const MemberClassDefinition& definition, Record& owner) {
+    auto key = owner.type->name + "::" + definition.name.text;
+    auto found = unit.classTemplates.find(key);
+    if (found == unit.classTemplates.end() || !found->second.record)
+        fail(definition.name, "missing nested class template");
+    chargeExpansion(definition.name, definition.tokens.size() + owner.arguments.size());
+    Parser replay(unit, definition.tokens);
+    Instance arguments{owner.arguments, "$enclosing" + std::to_string(unit.uniqueName++)};
+    replay.bindParameters(definition, arguments);
+    replay.names.back().aliases[owner.name.text] = owner.type;
+    replay.names.emplace_back().owner = owner.type;
+    replay.templateDeclaration(&owner, found->second.access, false, &definition);
+    if (!replay.end()) fail(replay.peek(), "unexpected tokens in member class template");
+}
+
+// template<class T> template<class U> struct Outer<T>::Inner { ... };
+// Retain the second template-head verbatim. For example, template<T N>
+// cannot be parsed as a non-type parameter until Outer<T> is instantiated.
+void Parser::memberClassTemplate(Pattern outer, const Token& start) {
+    auto skipHead = [](Parser& parser, bool declaration) {
+        parser.expect("<");
+        TemplateNesting nesting{1};
+        while (!nesting.at(0)) {
+            if (parser.end() || !nesting.valid()) fail(parser.peek(), "unterminated member template head");
+            if (!declaration && nesting.at(1) && parser.at("="))
+                fail(parser.peek(), "default argument on member template definition");
+            nesting.accept(parser.take().text);
+        }
+    };
+    if (outer.parameters.empty()) fail(start, "explicitly specialized enclosing class is not supported");
+    auto first = pos;
+    expect("template");
+    if (peek(1).text == ">") fail(peek(), "cannot specialize a member in an unspecialized class");
+    skipHead(*this, false);
+    if (!eat("struct") && !eat("class")) fail(peek(), "expected a nested class template");
+    attributes();
+    auto qualifier = pos;
+    auto owner = qualifiedName();
+    auto found = unit.classTemplates.find(templateName(owner.text));
+    if (found == unit.classTemplates.end() || !found->second.record || found->second.tokens.empty())
+        fail(owner, "enclosing class template requires a definition");
+    auto& primary = found->second;
+    if (!primary.name.text.starts_with(space)) fail(owner, "definition outside the enclosing namespace");
+    if (!sameHead(primary, outer)) fail(owner, "conflicting enclosing template parameters");
+    auto args = specializationArguments();
+    if (args.size() != outer.parameters.size()) fail(owner, "expected the enclosing primary template");
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto& p = outer.parameters[i];
+        if (!p.fallback.empty()) fail(p.name, "default argument on enclosing template parameters");
+        if (args[i].size() != 1u + p.pack || args[i][0].text != p.name.text ||
+            (p.pack && args[i][1].text != "..."))
+            fail(owner, "expected the enclosing primary template");
+    }
+    expect("::");
+    auto body = pos;
+    auto local = identifier();
+    bool partial = at("<");
+    if (partial) specializationArguments();
+    if (at("::")) fail(peek(), "expected a member class definition");
+    if (!partial && at(";")) fail(local, "qualified class template requires a definition");
+    if (!eat(";")) {
+        while (!at("{")) {
+            if (at(";")) fail(peek(), "expected a member class definition");
+            take();
+        }
+        templateBody(start, true);
+    }
+
+    // Reject a misspelt member even if the outer template is never used.
+    // Inspect only direct declarations, without instantiating dummy types.
+    chargeExpansion(local, primary.tokens.size() + primary.instances.size());
+    Parser source(unit, primary.tokens);
+    int braces = 0;
+    bool declared = false;
+    while (!source.end()) {
+        auto token = source.take();
+        if (token.text == "{") ++braces;
+        if (token.text == "}") --braces;
+        if (braces != 1 || token.text != "template" || !source.at("<")) continue;
+        skipHead(source, true);
+        if (!source.eat("struct") && !source.eat("class")) continue;
+        source.attributes();
+        if (source.at(local.text) && source.peek(1).text != "<") {
+            if (!partial && source.peek(1).text != ";") fail(local, "redefinition of class template");
+            declared = true;
+        }
+    }
+    if (!declared) fail(local, "missing nested class template");
+    outer.space = primary.space;
+    outer.name = local;
+    auto& definitions = primary.memberClasses[local.text];
+    if (!partial && std::ranges::any_of(definitions, [](auto& d) { return !d.partial; }))
+        fail(local, "redefinition of class template");
+    auto& member = definitions.emplace_back(std::move(outer), std::vector<Token>{}, partial);
+    member.tokens.assign(tokens.begin() + first, tokens.begin() + qualifier);
+    member.tokens.insert(member.tokens.end(), tokens.begin() + body, tokens.begin() + pos);
+    member.tokens.push_back({TokenKind::end, {}, start.location});
+    // Earlier uses of Outer<T> may already have named incomplete inner
+    // classes. Preserve their identity by completing the same map nodes.
+    auto count = primary.instances.size();
+    for (std::size_t i = 0; i < count; ++i) {
+        auto& existing = unit.records.at(primary.instances[i].name);
+        if (existing.fromPrimary) replayMemberClass(member, existing);
+    }
+}
+
 void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                            std::vector<TemplateArgument> arguments) {
     auto key = decl.name.text;
@@ -389,7 +498,16 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         if (found == unit.classTemplates.end()) {
             if (unit.aliases.contains(key)) fail(start, "conflicting class template declaration");
             mergeDefaults(decl, nullptr);
-            unit.classTemplates.emplace(key, std::move(decl));
+            auto& nested = unit.classTemplates.emplace(key, std::move(decl)).first->second;
+            if (nested.owner && pattern && !pattern->memberClasses.empty()) {
+                auto& owner = unit.record(nested.owner);
+                if (owner.primary == pattern->name.text && owner.fromPrimary) {
+                    auto member = pattern->memberClasses.find(key.substr(key.rfind("::") + 2));
+                    if (member != pattern->memberClasses.end())
+                        for (auto& definition : member->second)
+                            replayMemberClass(definition, owner);
+                }
+            }
             return;
         }
         auto& primary = found->second;
@@ -402,6 +520,13 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         }
         if (!primary.tokens.empty()) fail(start, "redefinition of class template");
         mergeDefaults(decl, &primary);
+        if (primary.owner && unit.declaration(primary.owner).fromPrimary &&
+            std::ranges::any_of(primary.parameters, [](auto& p) { return !p.fallback.empty(); })) {
+            // Evaluate defaults under the original two heads, not the new
+            // spelling of either parameter list at the definition site.
+            primary.defaults = std::make_shared<TemplateEnvironment>(
+                primary.name, primary.space, std::move(primary.context), std::move(primary.parameters));
+        }
         // Keep the original map node, cached type identities and specializations.
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);

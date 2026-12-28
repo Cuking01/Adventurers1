@@ -628,6 +628,40 @@ constexpr Invalid cases[] = {
      "duplicate partial specialization"},
     {"struct A{template<class T>struct X;};template<>struct A::X<int>{Bad n;};int main(){}",
      "unknown type 'Bad'"},
+    {"template<class T>struct A{};template<class V>template<class W>struct A<V>::X{};int main(){}",
+     "missing nested class template"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<int N>template<class U>struct A<N>::X{};int main(){}",
+     "conflicting enclosing template parameters"},
+    {"template<class T,class U>struct A{template<class>struct X;};"
+     "template<class V,class W>template<class Z>struct A<W,V>::X{};int main(){}",
+     "expected the enclosing primary template"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<class V>template<class V>struct A<V>::X{};A<int> a;int main(){}",
+     "shadows an enclosing parameter"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<class V=int>template<class W>struct A<V>::X{};int main(){}",
+     "default argument on enclosing template parameters"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<class V>template<class W=int>struct A<V>::X{};int main(){}",
+     "default argument on member template definition"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<class V>template<>struct A<V>::X<int>{};int main(){}",
+     "cannot specialize a member in an unspecialized class"},
+    {"template<class T>struct A{template<class>struct X;};"
+     "template<class V>template<class W>struct A<V>::X{};"
+     "template<class P>template<class Q>struct A<P>::X{};int main(){}",
+     "redefinition of class template"},
+    {"template<class T>struct A{template<class>struct X{};};"
+     "template<class V>template<class W>struct A<V>::X{};int main(){}",
+     "redefinition of class template"},
+    {"template<int N>struct A{template<class>struct X;};"
+     "template<int M>template<class W>struct A<M>::X{};int main(){return A<4>::N;}",
+     "undeclared identifier"},
+    {"template<int N>struct A{template<int>struct X;};"
+     "template<int N>template<int K>struct A<N>::X{typename A<N+1>::template X<K> v;};"
+     "int main(){A<1>::X<2> a;}",
+     "template recursion limit exceeded"},
     {"template<class T> struct S; template<> struct S<int>{}; template<> struct S<int>{}; int main(){}",
      "duplicate explicit specialization"},
     {"template<class T> struct S; template<class U> struct S<U*>{}; template<class V> struct S<V*>{}; int "
