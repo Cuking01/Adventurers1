@@ -791,7 +791,9 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
         };
         if (!explicitArgs) {
             for (auto fn : rec.methods)
-                if (fn->special == Special::ordinary && fn->name.text == key.text) add(fn);
+                if ((fn->special == Special::ordinary || fn->special == Special::conversion) &&
+                    fn->name.text == key.text)
+                    add(fn);
             if (rec.lambda && !rec.lambda->generic && name.text == "operator()")
                 add(&ordinaryClosureCall(unit, rec, name));
         }

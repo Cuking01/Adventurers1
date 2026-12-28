@@ -287,3 +287,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值支持经过多层代理的 operator->，反向迭代器覆盖成员读取与写入。独立 35 项测试、1476 个三档程序和 186 个双宿主 UBSan 专项程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，类外转换函数定义识别类内别名、嵌套类型、绝对限定名和已完整特化的外围类。独立 35 项测试、1488 个三档程序通过。见 docs/advcc-conversion-definitions.md。
 - 2026-12-28，依赖签名按批次登记，按需发布当前签名引用的实例。修复嵌套反向迭代器的前端内部错误。独立 35 项测试、1490 个三档程序通过，前版 1488 个程序的 4464 份 VM 映像无变化。见 docs/advcc-templates.md。
+- 2026-12-28，支持普通转换函数取地址，覆盖次级基类调整、虚派发和访问限制。独立 35 项测试、1505 个三档程序及 118 个 GCC/Clang 专项程序通过。见 docs/advcc-conversion-definitions.md。

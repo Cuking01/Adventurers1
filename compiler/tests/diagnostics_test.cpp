@@ -363,6 +363,16 @@ constexpr Invalid cases[] = {
      "no matching member declaration"},
     {"struct Outline{operator int() const;};Outline::operator Missing() const{return 4;}int main(){}",
      "expected a conversion target type"},
+    {"struct Outline{operator int()const=delete;};int main(){auto p=&Outline::operator int;}",
+     "use of deleted function"},
+    {"class Outline{operator int()const{return 3;}};int main(){auto p=&Outline::operator int;}",
+     "inaccessible function"},
+    {"struct Outline{operator int(){return 3;}operator int()const{return 6;}};"
+     "int main(){auto p=&Outline::operator int;}",
+     "ambiguous member function address"},
+    {"struct Outline{operator int()const{return 3;}};"
+     "int main(){double(Outline::*p)()const=&Outline::operator int;}",
+     "no matching member function address"},
 
     {"struct A{int x;};int main(){int A::*p=1;}", "invalid data member pointer conversion"},
     {"struct A{int x;};struct B{};int main(){int B::*p=&A::x;}", "unrelated or invalid"},
