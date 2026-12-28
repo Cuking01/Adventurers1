@@ -123,6 +123,14 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         return retype(value, to, at);
     const bool named = explicitCast && at.text == "static_cast";
     const bool permissive = explicitCast && !named && at.text != "{";
+    // A C-style or single-argument functional cast can perform the
+    // effect of const_cast while retaining the source slot.
+    if (permissive && to->reference() && value.place && readOnly(value.type) && !readOnly(to->sub) &&
+        t.plain(value.type) == t.plain(to->sub)) {
+        auto cv = at;
+        cv.text = "const_cast";
+        return retype(value, to, cv);
+    }
     if (to->reference() && explicitCast && value.place && value.type->tag == Tag::Record &&
         to->sub->tag == Tag::Record && t.plain(value.type) != t.plain(to->sub)) {
         if (auto base = unit.base(to->sub, value.type)) {

@@ -2095,7 +2095,7 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
             value = capture(slot, e->token, execute);
         }
         if (!value.place.type || t.plain(value.type()) != t.plain(target) ||
-            (readOnly(value.type()) && !readOnly(target)) ||
+            (readOnly(value.type()) && !readOnly(target) && e->token.text != "(") ||
             (!rvalue && !value.lvalue() && !readOnly(target)))
             fail(e->token, "unsupported constexpr reference cast");
         value.place.type = target;
@@ -2903,6 +2903,14 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         callee = &*replacement;
     }
     auto name = callee->token;
+    if (callee->namesConversion()) {
+        if (e->args.size() != 1 || callee->templateId()) mismatch(name, "invalid conversion function call");
+        auto base = callee->form == Form::name ? frame.self : receiver(callee, frame, execute);
+        if (!base.type) mismatch(name, "conversion function requires an object");
+        Argument source{{}, base};
+        auto& fn = namedConversion(unit, argumentType(source), callee->type, name, substituting);
+        return invokeConversion(source, fn, frame, name, execute);
+    }
     if (callee->form == Form::name && name.text == "__adv_bit_cast") {
         auto [to, value] =
             bitCastOperand(t, e, [&](E arg) { return scalar(argument(arg, frame, execute), name, execute); });

@@ -44,7 +44,7 @@ bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed, const 
 }
 } // namespace
 
-Token Parser::operatorName() {
+Token Parser::operatorName(Ty* conversion) {
     auto name = expect("operator");
     if (peek().kind == TokenKind::string) {
         auto marker = take();
@@ -55,7 +55,9 @@ Token Parser::operatorName() {
         if (!suffix.starts_with('_')) fail(marker, "literal operator suffix must begin with '_'");
         name.text += "\"\"" + suffix;
     } else if (startsType(0)) {
-        name.text += " " + describe(conversionType());
+        auto type = conversionType();
+        if (conversion) *conversion = type;
+        name.text += " " + describe(type);
     } else if (eat("(")) {
         expect(")");
         name.text += "()";

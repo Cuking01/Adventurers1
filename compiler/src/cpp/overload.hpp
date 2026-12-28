@@ -7,6 +7,9 @@
 
 namespace advcc::cpp {
 
+// Dependent conversion types have no concrete operator name until deduction.
+inline constexpr char conversionTemplate[] = "operator $conversion";
+
 // A type probe is shared by the constant evaluator and the IR generator.
 // No expression is executed, even for competing overloads.
 template <class Inspect> BracedElements inspectList(E list, Inspect inspect) {
@@ -63,6 +66,8 @@ Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, Argume
 // probing there is no diagnostic location and failure is non-fatal.
 Function* conversionOperator(Unit& unit, ArgumentType from, Ty to, bool allowExplicit,
                              const Token* at = nullptr);
+// A call written obj.operator T() must name the result exactly.
+Function& namedConversion(Unit& unit, ArgumentType from, Ty to, const Token& at, bool substituting = false);
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                          std::span<const ArgumentType> args, ArgumentType receiver = {},
                          bool substituting = false);

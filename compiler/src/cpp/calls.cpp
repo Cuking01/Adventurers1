@@ -540,6 +540,13 @@ Value Generator::call(E e, Value destination) {
         if (!categories) fail(name, "unknown compiler intrinsic");
         return comparison(op(Op::FTEST, ir::Type::mask, {x, constant(categories, t.natural)}));
     }
+    if (callee->namesConversion()) {
+        if (e->args.size() != 1 || callee->templateId()) fail(name, "invalid conversion function call");
+        auto receiver = callee->form == Form::name ? self : object(callee);
+        if (!receiver.type) fail(name, "conversion function requires an object");
+        auto& fn = namedConversion(unit, {receiver.type, receiver.lvalue()}, callee->type, name);
+        return invokeConversion(receiver, fn, name, destination);
+    }
     if (callee->form == Form::member) {
         name.text = callee->member;
         bool destructor = name.text.starts_with("~");

@@ -96,9 +96,9 @@ Token Parser::identifier() {
     if (peek().kind != TokenKind::identifier || keyword(peek().text)) fail(peek(), "expected an identifier");
     return take();
 }
-Token Parser::qualifiedName(bool* templateKeyword) {
+Token Parser::qualifiedName(bool* templateKeyword, Ty* conversion) {
     bool absolute = eat("::");
-    auto name = at("operator") ? operatorName() : identifier();
+    auto name = at("operator") ? operatorName(conversion) : identifier();
     while (at("::") && peek(1).text != "*") {
         take();
         bool disambiguator = eat("template");

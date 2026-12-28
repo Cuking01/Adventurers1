@@ -183,6 +183,28 @@ bool Parser::abbreviatedTemplate() const {
     return false;
 }
 
+Token Parser::templateOperatorName() {
+    if (peek(1).kind != TokenKind::identifier && peek(1).text != "::") return operatorName();
+    auto name = expect("operator");
+    name.text = conversionTemplate;
+    // Defer the conversion-type-id, including any dependent parts. The
+    // declarator has no parameters, so its first top-level '(' ends it.
+    TemplateNesting nesting;
+    while (!nesting.at(0) || !at("(")) {
+        if (end() || at(";") || at("{") || at("}")) fail(name, "expected conversion function template");
+        if (nesting.at(0) && (at("new") || at("delete") || at("auto")))
+            fail(peek(), "invalid conversion template type");
+        if (at("decltype")) {
+            take();
+            skipParentheses();
+            continue;
+        }
+        nesting.accept(take().text);
+        if (!nesting.valid()) fail(name, "unbalanced conversion template type");
+    }
+    return name;
+}
+
 void Parser::templateFormals(Pattern& decl) {
     expect("(");
     if (!eat(")")) {
@@ -294,6 +316,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     // Keep the attributes in the replayed declaration while looking past
     // any parenthesized messages when finding the function's parameter list.
     if (attributeStart()) attributes();
+    auto specifiers = pos;
     if (eat("using")) {
         if (special) fail(start, "cannot specialize an alias template");
         decl.alias = true;
@@ -373,7 +396,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (at("operator")) {
             if (peek(1).kind == TokenKind::string)
                 fail(peek(), "literal operator templates are not supported");
-            decl.name = operatorName();
+            decl.name = templateOperatorName();
         } else {
             if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
                 fail(start, "expected a function template name");
@@ -395,6 +418,22 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         auto prefixEnd = pos;
         decl.head.open = prefixEnd - first;
         templateFormals(decl);
+        if (decl.name.text == conversionTemplate) {
+            if (!owner) fail(decl.name, "conversion function template requires a class");
+            if (!decl.formals.empty()) fail(decl.name, "conversion function cannot take parameters");
+            auto resume = pos;
+            pos = specifiers;
+            while (pos < qualifier) {
+                if (eat("inline") || eat("constexpr") || eat("consteval")) continue;
+                if (!eat("explicit")) fail(peek(), "invalid conversion template specifier");
+                if (at("(")) skipParentheses();
+            }
+            pos = resume;
+            // Treat only the destination as a deduction argument. The
+            // replayed signature still has just its implicit object.
+            decl.formals.emplace_back(tokens.begin() + memberStart + 1, tokens.begin() + prefixEnd);
+            decl.required = 1;
+        }
         decl.head.close = pos - first - 1;
         // Reject non-member and static qualifiers even on unused templates.
         eat("const");

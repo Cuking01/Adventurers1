@@ -300,6 +300,10 @@ bool sameFunctionHead(const Unit& unit, const Pattern& a, const Pattern& b, bool
     }
     auto result = [](const Pattern& p) {
         auto part = functionPrefix(p);
+        if (p.name.text.ends_with(conversionTemplate)) {
+            auto op = std::ranges::find(part, "operator", &Token::text);
+            return part.subspan(op - part.begin());
+        }
         while (!part.empty() && (part.front().text == "inline" || part.front().text == "constexpr" ||
                                  part.front().text == "consteval" || part.front().text == "static" ||
                                  part.front().text == "extern"))
@@ -448,13 +452,14 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
             // initializers, but restore the original member specifiers.
             auto prefix = functionPrefix(primary);
             auto marker = std::ranges::find(prefix, "static", &Token::text);
-            if (constructor || marker != prefix.end()) {
+            bool restorePrefix = constructor || decl.name.text.ends_with(conversionTemplate);
+            if (restorePrefix || marker != prefix.end()) {
                 std::vector<Token> saved;
-                if (constructor)
+                if (restorePrefix)
                     saved = rename({prefix.begin(), prefix.end()}, primary, decl, enclosing);
                 else
                     saved.push_back(*marker);
-                auto removed = constructor ? decl.head.open : 0;
+                auto removed = restorePrefix ? decl.head.open : 0;
                 decl.tokens.erase(decl.tokens.begin(), decl.tokens.begin() + removed);
                 decl.tokens.insert(decl.tokens.begin(), saved.begin(), saved.end());
                 for (auto index : {&decl.head.open, &decl.head.close, &decl.head.end})
@@ -628,7 +633,7 @@ void Parser::memberTemplateDefinition(Pattern outer, const Token& start) {
     }
     expect("::");
     auto body = pos;
-    auto local = !record && at("operator") ? operatorName() : identifier();
+    auto local = !record && at("operator") ? templateOperatorName() : identifier();
     bool partial = record && at("<");
     if (record) {
         if (partial) specializationArguments();

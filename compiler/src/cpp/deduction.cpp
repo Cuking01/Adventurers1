@@ -1,4 +1,5 @@
 #include "numeric.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -175,6 +176,10 @@ struct Parser::Deduction {
     }
 
     bool argument(Tokens pattern, const ArgumentType& actual) {
+        // A named operator T&() supplies the exact type-id, including
+        // the reference. For operator U() this can deduce U = T&.
+        if (actual.type && actual.type->reference() && decl.name.text.ends_with(conversionTemplate))
+            return match(pattern, actual.type, false, false);
         if (!actual.elements) return match(pattern, actual.type, actual.lvalue);
         if (actual.elements->empty() || pattern.empty()) return true;
         TemplateNesting depth;

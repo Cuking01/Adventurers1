@@ -345,6 +345,15 @@ E Parser::primary() {
             member.text = resolveName(type->name + "::" + member.text);
             return nameExpression(member, false, templateKeyword);
         }
+        // A typedef or a template parameter can name a reference.
+        // The single-expression functional cast has C-style cast semantics.
+        if (type->reference() && at("(")) {
+            auto open = take();
+            auto values = arguments(")");
+            if (values.size() != 1) fail(open, "reference cast requires one expression");
+            unit.requireDefinition(type, open);
+            return unit.make(Form::convert, open, std::move(values), type);
+        }
         if ((type->undeduced() && !type->deducedClass()) || type->tag == Tag::Function || type->reference())
             fail(token, "invalid construction type");
         auto open = take();
@@ -469,7 +478,7 @@ E Parser::postfix(E value) {
                 value->type = findType(type.text);
             } else {
                 bool dependent = eat("template");
-                value->member = qualifiedName().text;
+                value->member = qualifiedName(nullptr, &value->type).text;
                 if (dependent || memberArguments()) {
                     value->explicitTemplate = true;
                     value->arguments = templateArguments();

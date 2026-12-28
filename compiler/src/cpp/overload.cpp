@@ -282,7 +282,7 @@ struct OperatorChoice {
     bool ambiguous{};
 };
 
-OperatorChoice matchOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit) {
+OperatorChoice matchOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, bool named = false) {
     Ty from = object.type;
     auto target = to && to->reference() ? to->sub : to;
     const bool recordResult = target && target->tag == Tag::Record;
@@ -294,47 +294,76 @@ OperatorChoice matchOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
         Rank trailing;
     };
     std::vector<Match> matches;
-    std::vector<Ty> hidden;
+    std::vector<Function*> hidden;
     auto visit = [&](auto&& recurse, Ty current) -> void {
         auto& record = unit.record(current);
         auto inherited = hidden.size();
-        for (auto fn : record.methods) {
-            if (fn->special != Special::conversion) continue;
+        auto consider = [&](Function* fn) {
+            if (fn->special != Special::conversion) return;
             auto result = fn->type->sub;
             auto type = result->reference() ? result->sub : result;
-            if (type->tag == Tag::Void || type->tag == Tag::Array ||
+            if (named && result != to) return;
+            if ((!named && type->tag == Tag::Void) || type->tag == Tag::Array ||
                 (type->tag == Tag::Record) != recordResult)
-                continue;
-            if (std::find(hidden.begin(), hidden.begin() + inherited, result) != hidden.begin() + inherited)
-                continue;
-            hidden.push_back(result);
+                return;
+            // Hiding applies to declarations, not a coincidence between
+            // a base's operator int() and a derived operator T() instantiated for int.
+            auto hides = [&](const Function* derived) {
+                if (derived->type->sub != result) return false;
+                if (!fn->origin || !derived->origin) return fn->origin == derived->origin;
+                return sameTemplateParameters(*derived->origin, *fn->origin);
+            };
+            if (std::any_of(hidden.begin(), hidden.begin() + inherited, hides)) return;
+            hidden.push_back(fn);
             bool constant = fn->parameters.front().type->sub->readOnly;
             auto receiver = bindObject(object, fn->refQualifier, constant);
-            if (!receiver || (!allowExplicit && fn->flags.explicit_)) continue;
+            if (!receiver || (!allowExplicit && fn->flags.explicit_)) return;
             Rank after;
-            if (to) {
+            if (to && !named) {
                 auto step = standardRank(unit, {type, result->tag == Tag::Reference}, to);
-                if (!step || step->grade == Grade::user) continue;
-                if (fn->flags.explicit_ && step->grade != Grade::exact) continue;
+                if (!step || step->grade == Grade::user) return;
+                if ((fn->flags.explicit_ || fn->origin) && step->grade != Grade::exact) return;
                 after = *step;
             }
             matches.push_back({fn, *receiver, after});
+        };
+        for (auto fn : record.methods)
+            consider(fn);
+        if (target && (named || target->tag != Tag::Void) && target->tag != Tag::Array &&
+            target->tag != Tag::Function && unit.memberTemplateNames.contains(conversionTemplate)) {
+            auto name = record.name;
+            name.text = record.type->name + "::" + conversionTemplate;
+            if (unit.functionTemplates.contains(name.text))
+                for (auto fn : Parser::specialize(unit, name, {}, {{named ? to : target, false}}))
+                    consider(fn);
         }
         for (auto b : record.bases)
             recurse(recurse, b.type);
         hidden.resize(inherited);
     };
     if (from->tag == Tag::Record) visit(visit, from);
-    // Direct binding to a class lvalue precedes making a temporary for
-    // a const reference, even when a value conversion also exists.
-    if (recordResult && to->tag == Tag::Reference) {
-        auto alias = [](const Match& m) { return m.function->type->sub->tag == Tag::Reference; };
-        if (std::ranges::any_of(matches, alias))
+    // A reference binds to a compatible lvalue before considering
+    // temporary materialization. Qualifiers decide viability here, not
+    // a preference between two distinct reference conversion functions.
+    if (to && to->tag == Tag::Reference && !named) {
+        auto alias = [&](const Match& m) {
+            auto type = m.function->type->sub;
+            return type->tag == Tag::Reference &&
+                   (unit.types.plain(type->sub) == unit.types.plain(target) || unit.base(type->sub, target));
+        };
+        if (std::ranges::any_of(matches, alias)) {
             std::erase_if(matches, [&](const auto& m) { return !alias(m); });
+            for (auto& m : matches)
+                m.trailing.addsConst = false;
+        }
     }
     auto prefer = [&](const Match& a, const Match& b) {
         if (int order = compare(a.receiver, b.receiver)) return order < 0;
-        return to && compare(unit, a.trailing, b.trailing) < 0;
+        if (to && !named)
+            if (int order = compare(unit, a.trailing, b.trailing)) return order < 0;
+        auto first = a.function->origin, second = b.function->origin;
+        if (bool(first) != bool(second)) return !first;
+        return first && orderPatterns(*first, *second, 1, true) < 0;
     };
     if (!matches.empty()) {
         auto best = &matches.front();
@@ -349,6 +378,15 @@ OperatorChoice matchOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
     return {};
 }
 } // namespace
+
+Function& namedConversion(Unit& unit, ArgumentType from, Ty to, const Token& at, bool substituting) {
+    auto result = matchOperator(unit, from, to, true, true);
+    if (!result.fn)
+        rejectOperand(substituting, at,
+                      std::string(result.ambiguous ? "ambiguous" : "no matching") +
+                          " conversion function 'operator " + describe(to) + "'");
+    return *result.fn;
+}
 
 Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, const Token* at) {
     auto result = matchOperator(unit, object, to, allowExplicit);
@@ -393,6 +431,14 @@ Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, co
         return nullptr;
     };
     auto op = matchOperator(unit, from, to, direct);
+    // Direct initialization can also select the copy constructor by
+    // deducing a reference conversion from its parameter. The same two
+    // conversion templates can remain ambiguous for copy initialization.
+    if (op.ambiguous && direct && !to->reference() && unit.memberTemplateNames.contains(conversionTemplate)) {
+        auto ref = unit.types.reference(unit.types.qualified(target, true));
+        auto bound = matchOperator(unit, from, ref, false);
+        if (bound.fn && bound.fn->origin && bound.fn->type->sub->tag == Tag::Reference) op = bound;
+    }
     if (op.ambiguous) return ambiguous();
     // Direct reference binding to a conversion result preserves the
     // referred object's identity. A constructor can only make a temporary.

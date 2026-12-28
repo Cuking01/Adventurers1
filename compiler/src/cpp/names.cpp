@@ -467,7 +467,8 @@ Token Parser::referenceName(LookupSet* functions) {
 E Parser::identifierExpression() {
     bool absolute = at("::");
     bool templateKeyword = false;
-    auto name = qualifiedName(&templateKeyword);
+    Ty conversion = nullptr;
+    auto name = qualifiedName(&templateKeyword, &conversion);
     auto spelling = name.text;
     bool qualified = absolute || spelling.contains("::");
     LookupSet paths;
@@ -475,6 +476,7 @@ E Parser::identifierExpression() {
     bool renamed = !qualified && name.text != spelling && !unit.records.contains(parent(name.text));
     bool global = qualified && !name.text.contains("::");
     auto expression = nameExpression(name, global, templateKeyword);
+    if (conversion) expression->type = conversion;
     if (!expression->local && expression->token.text == name.text && (renamed || global || !paths.empty())) {
         if (paths.empty()) paths.emplace(name.text, nullptr);
         expression->lookup =

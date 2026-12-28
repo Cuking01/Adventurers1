@@ -36,6 +36,26 @@ using Fn = int(double);
 using MemberA = int (A::*)() const;
 using MemberB = int (B::*)() const;
 struct Incomplete;
+template<class T> struct Box { T x; };
+struct AnyResult { template<class T> operator T() const; };
+struct RefResult { template<class T> operator T&(); };
+struct PointerResult { template<class T> operator T*() const; };
+struct ConstPointer { template<class T> operator const T*() const; };
+struct BoxResult { template<class T> operator Box<T>() const; };
+struct HiddenResult { private: template<class T> operator T() const; };
+struct DeletedResult { template<class T> operator T() const = delete; };
+struct LvalueOnly { template<class T> operator T() &; };
+struct RvalueOnly { template<class T> operator T() &&; };
+struct Constrained { template<class T> operator int() const; };
+struct Overloaded { template<class T> operator T() const; operator int() const; };
+struct PointerFirst {
+    template<class T> operator T() const;
+    template<class T> operator T*() const;
+};
+struct ValueOrRef {
+    template<class T> operator T() const;
+    template<class T> operator T&() const;
+};
 """
 
 # An unevaluated int expression is not a literal zero. Probing a dense
@@ -99,6 +119,25 @@ def record_conversions() -> list[str]:
     return cases
 
 
+def conversion_templates() -> list[str]:
+    cases = []
+    names = ("AnyResult", "RefResult", "PointerResult", "ConstPointer", "BoxResult",
+             "HiddenResult", "DeletedResult", "LvalueOnly", "RvalueOnly", "Constrained",
+             "Overloaded", "PointerFirst", "ValueOrRef")
+    # GCC and Clang disagree on rvalue-reference destinations when
+    # conversion templates return both a value and an lvalue reference.
+    targets = ("bool", "double", "int", "int&", "const int&", "int*", "const int*",
+               "int* const&", "const int*&", "int**", "const int* const*", "void*",
+               "int Value::*", "Value", "Value&", "const Value&", "Box<int>",
+               "Box<int>&", "Box<int*>", "const Box<int>&")
+    for name in names:
+        for source in (name, f"{name}&", f"const {name}&", f"{name}&&"):
+            for target in targets:
+                cases.append(f"std::is_convertible_v<{source}, {target}>")
+                cases.append(f"std::is_constructible_v<{target}, {source}>")
+    return cases
+
+
 def expressions() -> list[str]:
     cases = [f"std::is_constructible_v<{target}>" for target in TYPES]
     cases.extend(f"std::is_constructible_v<{target}, {source}>"
@@ -111,6 +150,7 @@ def expressions() -> list[str]:
                  for op in ("move", "copy") for target in TYPES)
     cases.extend(f"std::is_destructible_v<{target}>" for target in TYPES)
     cases.extend(record_conversions())
+    cases.extend(conversion_templates())
     cases.extend(f"{name}<{a}, {b}>::value"
                  for name in OPERATORS for a in ADDRESS_TYPES for b in ADDRESS_TYPES)
     return cases

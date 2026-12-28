@@ -285,3 +285,23 @@ Clang 18 和 GCC 13 对先取址、后定义再经该地址常量调用的结果
 若函数形参直接写作 `Base<T>`、其引用或单层指针，普通匹配失败后，编译器沿实参的基类查找可用的类模板实例。直接匹配优先。每条继承路径中较近的匹配遮住更远的同类候选。固定模板实参参与筛选，例如 `Pair<int,T>` 可以从多个 Pair 基类中选出首项为 int 的一个。匹配路径不唯一时不能任意选择一个基类。
 
 得到具体签名后仍要检查访问、基类子对象的唯一性和 const 限定。相同基类的可写与只读重载并存时，可写派生对象优先绑定可写的基类引用或指针。不同基类之间没有这项优先关系。额外的基类查找不递归应用到双层指针、内嵌模板实参或偏特化匹配。对应测试在 compiler/tests/corpus/function_templates/base_*.cpp 和 compiler/tests/corpus/template_template/base_*.cpp。
+
+## 按目标类型推导转换函数
+
+```cpp
+template<class T> struct Weight { T value; };
+struct Score {
+    int n;
+    template<class T> constexpr operator Weight<T>() const {
+        return Weight<T>{T(n)};
+    }
+};
+constexpr Weight<double> weight = Score{7};
+static_assert(weight.value == 7.0);
+```
+
+构造、赋值、已知形参类型的传参和返回值可以提供目标。编译器先用目标匹配转换类型，再检查接收对象、可访问性和 explicit。这里只为推导和偏序保留类型模式，VM 调用约定没有新增参数。没有目标类型的内建算术不会凭空选择转换模板的类型。普通转换与模板匹配同样好时优先普通转换，多个模板再比较模式的特化程度。函数体仅在选中后实例化。
+
+可以直接写 `value.operator int()`、`ptr->operator int&()`，或者在成员函数内写 `operator int()`。点名调用要匹配完整类型。直接绑定引用优先保留原对象，`T(expr)` 的 T 如果是引用别名，要求恰好一个表达式。常量求值仍检查原始存储是否可写。转换函数模板可在类外定义，外层是类模板时写两层模板头。不能带普通形参，不能是 static 或 virtual。尚未支持显式实例化、显式特化及对转换模板取成员函数地址。
+
+双宿主对照含 2944 组构造与隐式转换检查。GCC 13 与 Clang 18 在 2793 组上意见一致，advcc 通过这部分。其余组合涉及按值与按引用转换竞争、显式转换到临时对象及引用限定。特别是代理同时有 `operator T()` 和 `operator T&()` 时，直接构造目标类可能有两个不同结果。advcc 和 GCC 13 可通过复制构造函数的常量引用参数绑定引用，Clang 18 可选择按值转换。建议通过点名调用写出意图。日常回归选取其中 2080 组稳定判据，另见 compiler/tests/corpus/constant_conversions 和 compiler/tests/corpus/conversions。

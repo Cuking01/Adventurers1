@@ -214,6 +214,10 @@ struct Expr {
     bool listElement = false; // immediate element of a braced list, including aggregate fields
     bool parenthesized = false;
     bool explicitTemplate = false; // includes f<>()
+    bool namesConversion() const {
+        return type && ((form == Form::member && member.starts_with("operator ")) ||
+                        (form == Form::name && token.text.starts_with("operator ")));
+    }
     // A null pointer means ordinary overloads participate. An empty
     // vector means an explicitly written <> and selects only templates.
     const std::vector<TemplateArgument>* templateId() const {

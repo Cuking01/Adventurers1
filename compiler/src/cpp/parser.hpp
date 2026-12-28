@@ -166,8 +166,9 @@ class Parser {
     bool eat(std::string_view text);
     Token expect(std::string_view text);
     Token identifier();
-    Token qualifiedName(bool* templateKeyword = nullptr);
-    Token operatorName();
+    Token qualifiedName(bool* templateKeyword = nullptr, Ty* conversion = nullptr);
+    Token operatorName(Ty* conversion = nullptr);
+    Token templateOperatorName();
     Ty conversionType();
     Access access(Access fallback);
     bool recordStart() const;

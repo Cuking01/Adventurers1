@@ -30,6 +30,27 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"using Ref=int&;constexpr int f(){const int n=3;int& v=Ref(n);v=4;return n;}static_assert(f());int "
+     "main(){}",
+     "modification of const variable"},
+    {"template<class T>operator T(){return T();}int main(){}",
+     "conversion function template requires a class"},
+    {"struct S{template<class T>operator T(T);};int main(){}", "conversion function cannot take parameters"},
+    {"struct S{template<class T>virtual operator T();};int main(){}",
+     "invalid conversion template specifier"},
+    {"struct S{template<class T>static operator T();};int main(){}", "invalid conversion template specifier"},
+    {"struct S{template<class T>int operator T();};int main(){}", "invalid conversion template specifier"},
+    {"struct S{template<class T>operator auto();};int main(){}", "invalid conversion template type"},
+    {"struct S{template<class T>operator int();};int main(){return S{};}", "no matching conversion"},
+    {"struct S{template<class T>operator T&();};int main(){return S{}.operator int();}",
+     "no matching conversion function"},
+    {"struct S{template<class T>operator T();};int main(){return S{}.operator int(1);}",
+     "invalid conversion function call"},
+    {"struct S{template<class T>operator T()const;template<class T>operator T&()const;};int main(){return "
+     "S{};}",
+     "ambiguous conversion"},
+    {"struct S{template<class T>operator T()=delete;};int main(){return S{};}", "deleted function"},
+    {"using Ref=int&;int main(){return Ref();}", "reference cast requires one expression"},
     {"struct P{explicit constexpr P(int){}};constexpr int f(P p={5}){return 1;}static_assert(f());int "
      "main(){}",
      "explicit constructor in copy-list initialization"},
