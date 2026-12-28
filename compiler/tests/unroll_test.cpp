@@ -203,6 +203,151 @@ void faults() {
     }
 }
 
+// The loop arguments swap on each backedge. Resolving them in sequence
+// during cloning would replace both lanes by the same value.
+enum class Phase {
+    ascending,
+    descending,
+    wrap,
+    odd,
+    single,
+    empty,
+    dynamic,
+    wrongBlock,
+    longLoop,
+    nonterminating,
+    expensive,
+    exitEarly,
+    divide,
+    store
+};
+
+Module phases(Phase mode) {
+    Module m;
+    auto& f = m.functions.emplace_back("rotate", Type::u64);
+    Id x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
+    Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    auto literal = [&](Word value) { return f.constant(0, value, Type::u64); };
+    const bool down = mode == Phase::descending;
+    Id zero = literal(0), one = literal(1);
+    Id start = zero, stop = literal(8);
+    switch (mode) {
+    case Phase::descending:
+        std::swap(start, stop);
+        break;
+    case Phase::empty:
+        stop = zero;
+        break;
+    case Phase::dynamic:
+        stop = x;
+        break;
+    case Phase::odd:
+        stop = literal(7);
+        break;
+    case Phase::single:
+        stop = one;
+        break;
+    case Phase::longLoop:
+        stop = literal(66);
+        break;
+    case Phase::wrap:
+        start = literal(Word(-4));
+        stop = literal(4);
+        break;
+    default:
+        break;
+    }
+    Id i = f.parameter(head, Type::u64), a = f.parameter(head, Type::u64);
+    Id b = f.parameter(head, Type::u64), sum = f.parameter(head, Type::u64);
+    f.jump(0, head, {start, x, y, zero});
+    // x and i both have parameter index 0 in their respective blocks.
+    Id test = down ? f.compute(head, Op::EQ, Type::mask, {stop, i})
+                   : f.compute(head, Op::NE, Type::mask, {mode == Phase::wrongBlock ? x : i, stop});
+    f.branch(head, test, {down ? done : body}, {down ? body : done});
+    Id delta = mode == Phase::nonterminating ? zero : one;
+    Id next = down ? f.compute(body, Op::SUB, Type::u64, {i, delta})
+                   : f.compute(body, Op::ADD, Type::u64, {delta, i});
+    Id value = f.compute(body, Op::ADD, Type::u64, {a, i});
+    if (mode == Phase::divide) {
+        Id divisor = f.compute(body, Op::SUB, Type::u64, {i, one});
+        f.compute(body, Op::UDIV, Type::u64, {a, divisor}); // unused, faults on the second trip
+    }
+    if (mode == Phase::store) {
+        m.globals.push_back(0);
+        Id p = f.emit(body, {Kind::global, Type::pointer, 1});
+        f.emit(body, {Kind::store, Type::unit, 0, {p, a}});
+    }
+    Id total = f.compute(body, Op::ADD, Type::u64, {sum, value});
+    if (mode == Phase::expensive)
+        for (unsigned n = 0; n < 12; ++n)
+            total = f.compute(body, Op::MUL, Type::u64, {total, total});
+    if (mode == Phase::exitEarly)
+        f.branch(body, a, {head, {next, b, a, total}}, {done});
+    else
+        f.jump(body, head, {next, b, a, total});
+    f.ret(done, f.compute(done, Op::SUB, Type::u64, {sum, a}));
+    verify(m);
+    return m;
+}
+
+void paired() {
+    std::mt19937_64 rng(519247);
+    for (auto mode : {Phase::ascending, Phase::descending, Phase::wrap, Phase::odd}) {
+        auto m = phases(mode);
+        auto original = lower(m, false);
+        auto before = m;
+        std::vector<PassReport> reports;
+        unrollLocalLoops(m, reports);
+        verify(m);
+        CHECK(reports.size() == 1 && reports[0].pass == "unroll-pair");
+        auto finish = [&](Module& source) {
+            combine(source, reports);
+            hoistInvariants(source.functions[0]);
+            return lower(source);
+        };
+        const auto plain = finish(before), optimized = finish(m);
+        CHECK(optimized.code.size() <= plain.code.size());
+        CHECK(optimized.functions[0].slots <= plain.functions[0].slots);
+        vm::Machine raw(original), ref(plain), fast(optimized);
+        for (unsigned trial = 0; trial < 256; ++trial) {
+            Word x = rng(), y = rng();
+            auto cost = [&](vm::Machine& machine) {
+                machine.entryFrame()[1] = x;
+                machine.entryFrame()[2] = y;
+                auto result = machine.execute();
+                CHECK(result);
+                return vm::Options{}.budget - result.remaining;
+            };
+            cost(raw);
+            CHECK(cost(fast) < cost(ref));
+            CHECK(fast.entryFrame()[0] == raw.entryFrame()[0]);
+            CHECK(ref.entryFrame()[0] == raw.entryFrame()[0]);
+        }
+    }
+    for (auto mode :
+         {Phase::single, Phase::empty, Phase::dynamic, Phase::wrongBlock, Phase::longLoop,
+          Phase::nonterminating, Phase::expensive, Phase::exitEarly, Phase::divide, Phase::store}) {
+        auto m = phases(mode);
+        auto before = dump(m);
+        std::vector<PassReport> reports;
+        unrollLocalLoops(m, reports);
+        verify(m);
+        CHECK(reports.empty() && dump(m) == before);
+        if (mode == Phase::divide || mode == Phase::store) {
+            optimize(m, 2);
+            auto program = lower(m);
+            vm::Machine machine(program);
+            machine.entryFrame()[1] = 11;
+            machine.entryFrame()[2] = 17;
+            auto result = machine.execute();
+            if (mode == Phase::divide)
+                CHECK(result.fault == vm::Fault::divideByZero);
+            else
+                CHECK(result && machine.memory()[1] == 17);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -211,5 +356,6 @@ int main() {
     unchanged();
     indirectAlias();
     faults();
+    paired();
     std::cout << "Bounded array unroll checks passed\n";
 }

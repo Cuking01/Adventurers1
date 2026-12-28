@@ -2,7 +2,10 @@
 #include "advcc/optimize.hpp"
 #include "opcodes.hpp"
 
+#include <algorithm>
 #include <array>
+#include <numeric>
+#include <utility>
 
 namespace advcc::ir {
 namespace {
@@ -122,9 +125,18 @@ bool initialized(const Function& g) {
     return true;
 }
 
-// Compare actual code size and register pressure after the remaining O2
-// passes. Running this on small private copies leaves the live IR unchanged
-// if any check fails. The candidate goes through the normal pipeline once.
+// Compare the real instruction stream and frame after the remaining O2
+// passes. Keep all speculative changes confined to private copies.
+adventure::vm::Program lowered(const Function& f, const std::vector<Word>& globals = {}) {
+    Module m;
+    m.globals = globals;
+    m.functions.push_back(f);
+    std::vector<PassReport> scratch;
+    combine(m, scratch);
+    hoistInvariants(m.functions[0]);
+    return lower(m);
+}
+
 bool unroll(Function& f, const std::vector<Word>& globals) {
     Module trial;
     trial.globals = globals;
@@ -135,12 +147,7 @@ bool unroll(Function& f, const std::vector<Word>& globals) {
     std::vector<PassReport> scratch;
     simplify(trial, scratch);
     auto cost = [&](const Function& fn) {
-        Module m;
-        m.globals = globals;
-        m.functions.push_back(fn);
-        combine(m, scratch);
-        hoistInvariants(m.functions[0]);
-        const auto p = lower(m);
+        const auto p = lowered(fn, globals);
         return std::pair{p.code.size(), p.functions[0].slots};
     };
     const auto [code, slots] = cost(g);
@@ -152,17 +159,142 @@ bool unroll(Function& f, const std::vector<Word>& globals) {
     f = std::move(g);
     return true;
 }
+
+// A scalarized update of two alternating states often needs only one
+// of the two final phases. Grouping consecutive iterations exposes the
+// independent recurrences to DCE and can remove cyclic backedge copies.
+struct Counted {
+    Id header{}, body{};
+    unsigned trips{};
+};
+
+Counted counted(const Function& f) {
+    const auto& entry = f.blocks[0].end;
+    if (f.locals || f.nodes.size() > 512 || f.blocks.size() > 32 || entry.kind != End::jump) return {};
+    Id header = entry.yes.block;
+    const auto& h = f.blocks[header];
+    if (h.end.kind != End::branch || h.parameters.size() < 3) return {};
+    Id body = h.end.yes.block, exit = h.end.no.block;
+    if (f.blocks[body].end.kind == End::ret) std::swap(body, exit);
+    const auto& back = f.blocks[body].end;
+    if (back.kind != End::jump || back.yes.block != header || f.blocks[exit].end.kind != End::ret) return {};
+    for (Id b : {Id{0}, header, body, exit}) {
+        for (Id id : f.blocks[b].code) {
+            const auto& n = f.nodes[id];
+            if (n.kind != Kind::constant && (n.kind != Kind::compute || mayFault(n.op))) return {};
+        }
+    }
+
+    // The guard compares this header's own block parameter with a literal.
+    // Simulate only the counter, in VM words, including its wraparound.
+    const auto& guard = f.nodes[h.end.value];
+    if (guard.kind != Kind::compute || (guard.op != Op::ULT && guard.op != Op::ULE && guard.op != Op::SLT &&
+                                        guard.op != Op::SLE && guard.op != Op::EQ && guard.op != Op::NE))
+        return {};
+    Id counter = guard.inputs[0], limit = guard.inputs[1];
+    const bool reversed = f.nodes[counter].kind == Kind::constant;
+    if (reversed) std::swap(counter, limit);
+    auto it = std::ranges::find(h.parameters, counter);
+    if (it == h.parameters.end() || f.nodes[limit].kind != Kind::constant) return {};
+    auto index = std::size_t(it - h.parameters.begin());
+    const auto& start = f.nodes[entry.yes.arguments[index]];
+    const auto& step = f.nodes[back.yes.arguments[index]];
+    if (start.kind != Kind::constant || step.kind != Kind::compute ||
+        (step.op != Op::ADD && step.op != Op::SUB))
+        return {};
+    Id p = step.inputs[0], delta = step.inputs[1];
+    if (step.op == Op::ADD && p != counter) std::swap(p, delta);
+    if (p != counter || f.nodes[delta].kind != Kind::constant) return {};
+    Word bound = f.nodes[limit].data;
+    Word stride = f.nodes[delta].data;
+    if (step.op == Op::SUB) stride = -stride;
+    Word x = start.data;
+    for (unsigned n = 0; n <= 64; ++n, x += stride) {
+        auto test = adventure::vm::evaluate(guard.op, reversed ? bound : x, reversed ? x : bound);
+        if (!test) return {};
+        if (bool(*test) != (body == h.end.yes.block)) return {header, body, n};
+    }
+    return {};
+}
+
+// In this particular layout the first test was skipped. Every instruction
+// runs once, and only the interval ending in the backward branch repeats.
+// Do not guess a cost when there are any extra edges.
+std::size_t budget(const adventure::vm::Program& p, unsigned trips) {
+    std::size_t cycle = 0;
+    for (std::size_t pc = 0; pc < p.code.size(); ++pc) {
+        const auto& i = p.code[pc];
+        if (i.op == Op::JMP || (i.op == Op::RET && pc + 1 != p.code.size())) return 0;
+        if (i.op != Op::JNZ && i.op != Op::JZ) continue;
+        if (cycle || i.extra >= pc) return 0;
+        cycle = pc + 1 - i.extra;
+    }
+    return cycle ? p.code.size() + cycle * (trips - 1) : 0;
+}
+
+bool pairIterations(Function& f, Counted loop) {
+    Module trial;
+    auto& g = trial.functions.emplace_back(f);
+    std::vector<Id> values(f.nodes.size());
+    // Snapshot the incoming arguments before resolving parameter cycles.
+    auto append = [&](Id dest, const Edge& edge) {
+        const auto& block = f.blocks[edge.block];
+        auto args = edge.arguments;
+        for (Id& id : args)
+            id = values[id];
+        for (std::size_t i = 0; i < args.size(); ++i)
+            values[block.parameters[i]] = args[i];
+        for (Id id : block.code) {
+            Node n = f.nodes[id];
+            for (Id& input : n.inputs)
+                input = values[input];
+            values[id] = g.emit(dest, std::move(n));
+        }
+    };
+    auto extend = [&](Id dest) {
+        std::iota(values.begin(), values.end(), Id{0});
+        auto& end = g.blocks[dest].end;
+        end = {};
+        append(dest, f.blocks[dest].end.yes);
+        const auto& guard = f.blocks[loop.header].end;
+        append(dest, guard.yes.block == loop.body ? guard.yes : guard.no);
+        end = f.blocks[loop.body].end;
+        for (Id& arg : end.yes.arguments)
+            arg = values[arg];
+    };
+    // Peel the first iteration for an odd count. The remaining loop
+    // enters the body an even number of times on every execution.
+    if (loop.trips % 2) extend(0);
+    extend(loop.body);
+
+    std::vector<PassReport> scratch;
+    simplify(trial, scratch);
+    const auto old = lowered(f), next = lowered(g);
+    if (next.code.size() > old.code.size() || next.functions[0].slots > old.functions[0].slots) return false;
+    auto cost = budget(next, loop.trips / 2);
+    if (!cost || cost >= budget(old, loop.trips)) return false;
+    f = std::move(g);
+    return true;
+}
 } // namespace
 
 void unrollLocalLoops(Module& m, std::vector<PassReport>& reports) {
     // Bound both copied global data and the number of speculative lowers.
     if (m.globals.size() > 256) return;
-    unsigned trials = 0;
+    unsigned trials = 0, pairs = 0;
     for (auto& f : m.functions) {
-        if (!candidate(f)) continue;
-        const auto before = size(f);
-        if (unroll(f, m.globals)) reports.push_back({f.name, "unroll", before, size(f)});
-        if (++trials == 16) break;
+        if (trials < 16 && candidate(f)) {
+            ++trials;
+            const auto before = size(f);
+            if (unroll(f, m.globals)) reports.push_back({f.name, "unroll", before, size(f)});
+        } else if (pairs < 16 && !f.locals) {
+            auto loop = counted(f);
+            if (loop.trips < 2) continue;
+            ++pairs;
+            const auto before = size(f);
+            if (pairIterations(f, loop)) reports.push_back({f.name, "unroll-pair", before, size(f)});
+        }
+        if (trials == 16 && pairs == 16) break;
     }
 }
 
