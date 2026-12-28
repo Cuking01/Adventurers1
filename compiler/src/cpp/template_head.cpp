@@ -358,13 +358,20 @@ void Parser::functionTemplate(Pattern decl) {
 // surroundings of this definition, plus the original class and access.
 // Resolve only the qualifier first. An inherited name cannot declare a new
 // member on a different class or silently redefine a template from its base.
-const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local) {
+const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local, bool explicitOwner) {
     auto& key = decl.name.text;
     auto prefix = key.substr(0, key.rfind("::"));
     if (auto type = findType(prefix); type && type->tag == Tag::Record) {
         unit.requireDefinition(type, decl.name);
-        if (!unit.declaration(type).primary.empty())
-            fail(decl.name, "member of a class template requires a separate template head");
+        const auto& owner = unit.declaration(type);
+        if (!owner.primary.empty() && !explicitOwner) {
+            // A fully specialized outer class introduces its own independent
+            // member templates. A partial specialization is still a template.
+            auto& outer = unit.classTemplates.at(owner.primary);
+            if (std::ranges::find(outer.specializations, owner.arguments, &ClassSpecialization::arguments) ==
+                outer.specializations.end())
+                fail(decl.name, "member of a class template requires a separate template head");
+        }
         key = type->name + "::" + local.text;
     } else
         key = resolveName(key);
@@ -377,7 +384,12 @@ const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local)
     decl.owner = primary.owner;
     decl.access = primary.access;
     decl.space = primary.space;
-    if (decl.owner) decl.context.emplace_back().owner = decl.owner;
+    if (decl.owner) {
+        auto& scope = decl.context.emplace_back();
+        scope.owner = decl.owner;
+        const auto& owner = unit.declaration(decl.owner);
+        if (!owner.primary.empty()) scope.aliases[owner.name.text] = decl.owner;
+    }
     return primary;
 }
 
@@ -413,7 +425,6 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
             nesting.accept(parser.take().text);
         }
     };
-    if (outer.parameters.empty()) fail(start, "explicitly specialized enclosing class is not supported");
     auto first = pos;
     expect("template");
     if (peek(1).text == ">") fail(peek(), "cannot specialize a member in an unspecialized class");

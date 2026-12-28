@@ -245,3 +245,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，451b472 通过独立 GCC Release 和 Clang 18 ASan、UBSan、浮点转整数检查构建各自的 34 项 CTest、1205 个三档程序。两份编译器再逐字节比较 1581 个三档程序，与 GCC、Clang 原生 UBSan 交叉验证。463 个另测脚本头，Clang 18 缺少原生 expected。Windows x64 经 Wine 和 Android arm64 平板各通过九组样例、27 份映像互换。见 docs/advcc-targets.md。
 - 2026-12-28，外层和内层均为模板的嵌套类可以在类外定义和偏特化。按位置绑定外围参数，保留默认实参的声明环境，并支持为既有实例补全嵌套声明。合并后 34 项独立测试、1221 个三档程序通过，另以双宿主和双编译器对照 149 个专项程序。见 docs/advcc-templates.md。
 - 2026-12-28，函数模板可以通过派生实参的适配基类推导模板参数，区分隐藏和歧义路径。相同基类上的可写与只读绑定参与重载排序。独立 34 项 CTest、1227 个三档程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，支持内外层都给定实参时的成员类模板显式特化，以及已全特化的外层类中独立的成员模板定义。34 项独立测试、1235 个三档程序通过。见 docs/advcc-templates.md。

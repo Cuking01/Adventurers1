@@ -102,7 +102,7 @@ class Parser {
     void instantiateGuide();
     void implicitGuides(Pattern& primary);
     void deducedInitializer(Variable& var);
-    const Pattern& qualifiedClassTemplate(Pattern& decl, const Token& local);
+    const Pattern& qualifiedClassTemplate(Pattern& decl, const Token& local, bool explicitOwner);
     void memberClassTemplate(Pattern outer, const Token& start);
     void replayMemberClass(const MemberClassDefinition& decl, Record& owner);
     void templateBody(const Token& start, bool record);

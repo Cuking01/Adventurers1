@@ -662,6 +662,24 @@ constexpr Invalid cases[] = {
      "template<int N>template<int K>struct A<N>::X{typename A<N+1>::template X<K> v;};"
      "int main(){A<1>::X<2> a;}",
      "template recursion limit exceeded"},
+    {"template<class>struct A{template<class>struct X;};"
+     "template<>struct A<int>::X<char>{};int main(){}",
+     "requires a separate template head"},
+    {"template<class>struct A{template<class>struct X;};using B=A<int>;"
+     "template<>struct B::X<char>{};int main(){}",
+     "requires a separate template head"},
+    {"template<class>struct A{};template<>template<>struct A<int>::X<char>{};int main(){}",
+     "missing primary class template"},
+    {"template<class>struct A{struct X{};};template<>template<>struct A<int>::X<char>{};int main(){}",
+     "missing primary class template"},
+    {"template<class>struct A{template<class>struct X{};};A<int>::X<char> x;"
+     "template<>template<>struct A<int>::X<char>{};int main(){}",
+     "specialization after instantiation"},
+    {"template<class>struct A{template<class>struct X;};"
+     "template<>template<>struct A<int>::X<char>{};template<>template<>struct A<int>::X<char>{};"
+     "int main(){}",
+     "duplicate explicit specialization"},
+    {"template<>template<>struct Missing<int>::X<char>{};int main(){}", "missing enclosing class template"},
     {"template<class T> struct S; template<> struct S<int>{}; template<> struct S<int>{}; int main(){}",
      "duplicate explicit specialization"},
     {"template<class T> struct S; template<class U> struct S<U*>{}; template<class V> struct S<V*>{}; int "

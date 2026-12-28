@@ -243,7 +243,14 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                                     [&](auto& p) { return p.name.text == inner.name.text; }))
                 fail(inner.name, "template parameter shadows an enclosing parameter");
     }
-    if (!owner && !abbreviated && at("template")) return memberClassTemplate(std::move(decl), start);
+    bool explicitOwner = false;
+    if (!owner && !abbreviated && at("template")) {
+        if (!special) return memberClassTemplate(std::move(decl), start);
+        take();
+        expect("<");
+        if (!eat(">")) fail(peek(), "specializing only the enclosing class is not supported");
+        explicitOwner = true;
+    }
     if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
     // Keep the attributes in the replayed declaration while looking past
@@ -263,22 +270,41 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     const Pattern* primary = nullptr;
     bool forward = false;
     decl.record = at("struct") || at("class");
+    if (explicitOwner && !decl.record) fail(start, "expected a member class specialization");
     if (decl.record) {
         if (owner && special) fail(start, "define member specializations outside the class");
         take();
         attributes();
         headEnd = pos;
         decl.name = qualifiedName();
+        // In A<B<int>>::Cell<char>, the first template-id is a concrete
+        // class qualifier. Only the last argument list selects the member.
+        if (at("<")) {
+            TemplateNesting nesting{1};
+            std::size_t i = 1;
+            while (nesting.angles > 0 && peek(i).kind != TokenKind::end)
+                nesting.accept(peek(i++).text);
+            if (nesting.at(0) && peek(i).text == "::") {
+                if (!unit.classTemplates.contains(templateName(decl.name.text)))
+                    fail(decl.name, "missing enclosing class template");
+                auto enclosing = specializeClass(decl.name);
+                if (enclosing->tag != Tag::Record) fail(decl.name, "expected an enclosing class");
+                expect("::");
+                decl.name = identifier();
+                decl.name.text = enclosing->name + "::" + decl.name.text;
+            }
+        }
         if (pos != headEnd + 1) {
             if (owner) fail(decl.name, "qualified class template definition requires namespace scope");
             // Keep only the unqualified class name in the replayed body.
             // A qualified definition must complete a prior declaration, and
             // the written owner must declare the member itself.
             unqualified = tokens[pos - 1];
-            primary = &qualifiedClassTemplate(decl, *unqualified);
+            primary = &qualifiedClassTemplate(decl, *unqualified, explicitOwner);
             body = pos;
         } else
             headEnd = pos;
+        if (explicitOwner && !decl.owner) fail(decl.name, "expected a member class specialization");
         if (special) {
             keyArguments = templateArguments(primary);
             body = pos;

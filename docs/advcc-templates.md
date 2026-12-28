@@ -155,12 +155,23 @@ template<class T> template<T Factor>
 struct Weight<T>::Scale {
     static constexpr T apply(T n) { return n * Factor; }
 };
-static_assert(Weight<int>::Scale<4>::apply(5) == 20);
+static_assert(Weight<int>::Scale<3>::apply(5) == 15);
 ```
 
 外层限定名必须按声明顺序列出主模板的形参，尾部参数包写成 `Ts...`。两个模板头均可改名，默认实参仍在原声明的环境中解释。编译器先绑定外层参数，再解析内层模板头，因而上例的 Factor 会得到具体类型。此前已经实例化的外围类也会补上内层定义。外围类的全特化和偏特化各自声明自己的成员。
 
-内层的依赖形参在外围类实例化时检查。扫描外围类声明和为不同实例重放成员定义共用模板展开预算。当前支持一层依赖的外围主模板，尚未覆盖固定外围实参的双重显式特化、从外围偏特化定义成员以及任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
+同时固定外围和内层实参时，给两个模板头都写上 `template<>`。例如下面的定义只改变 `Weight<int>::Scale<4>`，其余组合沿用原模板。
+
+```cpp
+template<> template<> struct Weight<int>::Scale<4> {
+    static constexpr int apply(int n) { return n * 4 + 1; }
+};
+static_assert(Weight<int>::Scale<4>::apply(5) == 21);
+```
+
+若 `Weight<int>` 本身已有独立的显式特化类体，它重新声明的成员模板只需一层模板头。外围类取自偏特化时，成员的完整显式特化仍需两层。
+
+内层的依赖形参在外围类实例化时检查。扫描外围类声明和为不同实例重放成员定义共用模板展开预算。当前支持一层依赖的外围主模板。暂不支持仅固定外围类型后整体改写内层主模板、在类外为整族外围偏特化定义成员或任意层级的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
 
 ## 模板中的 if constexpr
 
