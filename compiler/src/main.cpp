@@ -1,5 +1,7 @@
+#include "advcc/link.hpp"
 #include "advcc/runtime.hpp"
-#include "manifest.hpp"
+#include "file_io.hpp"
+#include <set>
 
 #include <algorithm>
 #include <array>
@@ -35,12 +37,16 @@ using ir::Index;
 using ir::Type;
 using ir::Word;
 
-constexpr auto usage = R"(Usage: advcc [options] input.cpp | team.advlink | input.advm
+constexpr auto usage = R"(Usage: advcc [options] sources.cpp... objects.o... [libraries.a...] | input.advm
 
   -O0, -O1, -O2     optimization level, default -O1
   -Wall              warn about unused variables, parameters and implicit fallthrough
   -Werror            reject compilation on any enabled warning
   -w                 suppress all warnings
+  -c                 compile sources to relocatable .o files, no link
+  -L DIR             append a library search directory
+  -l NAME            search libNAME.a after the ordinary inputs
+  -nostdlib          skip built-in archive search paths
   -I DIR             add a source include directory
   -DNAME[=VALUE]     define an object macro (default value 1)
   -UNAME             undefine a macro
@@ -50,7 +56,7 @@ constexpr auto usage = R"(Usage: advcc [options] input.cpp | team.advlink | inpu
   --emit-ir          print the compiler's SSA representation
   -S                 disassemble the compiled or loaded image
   --check            compile and validate only
-  -o FILE.advm       save a compiled binary image
+  -o FILE            save a linked .advm or a single -c object (.o)
   --run              initialize once and run the entry function
   --arg VALUE        append an entry argument (in declaration order)
   --repeat N         run N decisions on the same instance
@@ -61,17 +67,24 @@ constexpr auto usage = R"(Usage: advcc [options] input.cpp | team.advlink | inpu
   --stats            print compiler and execution statistics to stderr
   -h, --help         show this help
 
-With no action, advcc checks the input. A .advlink manifest composes modules.
+With no action, advcc checks the input. Libraries follow all ordinary inputs.
 Use .advm files to run previously compiled programs.
 The standalone host provides no game SYS calls.
 )";
 
-enum class Action { check, run, assembly, ir, preprocess };
+enum class Action { check, run, assembly, ir, preprocess, object };
 
 struct Command {
     CompileOptions compile;
     vm::Options limits;
     fs::path input, output;
+    std::vector<fs::path> inputs, search;
+    struct Library {
+        fs::path path;
+        bool search;
+    };
+    std::vector<Library> libraries;
+    bool noStdLib = false;
     std::vector<fs::path> includes;
     std::vector<std::string> args;
     Index repeat = 1;
@@ -82,17 +95,7 @@ struct Command {
     bool noStdInc = false;
 };
 
-// Source names and include requests are UTF-8, even when the host uses
-// wide paths. Keep native paths for all filesystem operations.
-fs::path nativePath(std::string_view name) {
-    return fs::path(std::u8string(name.begin(), name.end()));
-}
-
-std::string utf8(const fs::path& path) {
-    const auto text = path.u8string();
-    return {text.begin(), text.end()};
-}
-
+using namespace advcc::cli;
 void macroOption(std::string& preamble, bool define, std::string_view spec) {
     const auto equal = spec.find('=');
     const auto name = spec.substr(0, equal);
@@ -147,8 +150,14 @@ Command parse(const std::vector<std::string>& argv) {
         };
         auto quantity = [&]() { return Index(number(next(), std::numeric_limits<Index>::max(), arg)); };
         if (endOptions || !arg.starts_with('-')) {
-            if (!cmd.input.empty()) throw std::invalid_argument("expected one input file");
-            cmd.input = nativePath(arg);
+            auto path = nativePath(arg);
+            if (path.extension() == ".a")
+                cmd.libraries.push_back({path, false});
+            else {
+                if (!cmd.libraries.empty())
+                    throw std::invalid_argument("object and source inputs must precede libraries");
+                cmd.inputs.push_back(path);
+            }
         } else if (arg == "--")
             endOptions = true;
         else if (arg == "-h" || arg == "--help") {
@@ -176,6 +185,14 @@ Command parse(const std::vector<std::string>& argv) {
             choose(Action::ir);
         else if (arg == "--run")
             choose(Action::run);
+        else if (arg == "-c")
+            choose(Action::object);
+        else if (arg == "-nostdlib")
+            cmd.noStdLib = true;
+        else if (arg.starts_with("-L"))
+            cmd.search.push_back(nativePath(attached()));
+        else if (arg.starts_with("-l"))
+            cmd.libraries.push_back({nativePath("lib" + std::string(attached()) + ".a"), true});
         else if (arg.starts_with("-I"))
             cmd.includes.push_back(nativePath(attached()));
         else if (arg.starts_with("-D") || arg.starts_with("-U"))
@@ -200,15 +217,28 @@ Command parse(const std::vector<std::string>& argv) {
         else
             throw std::invalid_argument("unknown option " + arg);
     }
-    if (cmd.input.empty()) throw std::invalid_argument("expected input.cpp, team.advlink or input.advm");
+    if (cmd.inputs.empty()) throw std::invalid_argument("expected source, object or image input");
+    cmd.input = cmd.inputs.front();
+    for (auto& file : cmd.inputs) {
+        auto ext = file.extension();
+        if (ext == ".advm" &&
+            (cmd.inputs.size() != 1 || !cmd.libraries.empty() || cmd.action == Action::object))
+            throw std::invalid_argument("an image must be the only input");
+        if (ext == ".o" && (cmd.action == Action::object || cmd.action == Action::preprocess))
+            throw std::invalid_argument("-c and -E require source input");
+    }
+    if (cmd.action == Action::preprocess && (cmd.inputs.size() != 1 || !cmd.libraries.empty()))
+        throw std::invalid_argument("-E requires a single source");
+    if (cmd.action == Action::object &&
+        (!cmd.libraries.empty() || !cmd.compile.entry.empty() ||
+         (!cmd.output.empty() && (cmd.inputs.size() != 1 || cmd.output.extension() != ".o"))))
+        throw std::invalid_argument("-c requires sources and optionally -o file.o for one source");
     if (!cmd.repeat) throw std::invalid_argument("--repeat must be positive");
     if ((!cmd.args.empty() || repeated || cmd.initBudget) && cmd.action != Action::run)
         throw std::invalid_argument("--arg, --repeat and --init-budget require --run");
-    if (!cmd.output.empty() && (cmd.output.extension() != ".advm" || cmd.action == Action::preprocess))
+    if (cmd.action != Action::object && !cmd.output.empty() &&
+        (cmd.output.extension() != ".advm" || cmd.action == Action::preprocess))
         throw std::invalid_argument("-o requires a binary .advm output and compilation");
-    if (cmd.input.extension() == ".advlink" &&
-        (!cmd.compile.entry.empty() || cmd.action == Action::preprocess))
-        throw std::invalid_argument("--entry and -E require a single C++ source file");
     if (cmd.input.extension() == ".advm" &&
         (!cmd.compile.entry.empty() || !cmd.includes.empty() || cmd.noStdInc ||
          !cmd.compile.preamble.empty() || !cmd.output.empty() || cmd.action == Action::preprocess ||
@@ -244,36 +274,6 @@ void printTokens(const std::vector<Token>& tokens) {
         last = &token;
     }
     std::cout << '\n';
-}
-
-// Serialize to a fresh directory on the destination filesystem. Only replace
-// an earlier image once all bytes have been written and the stream closed.
-void save(const fs::path& path, const Image& image) {
-    if (fs::is_symlink(path)) throw std::runtime_error("refusing symlink output");
-    if (fs::exists(path)) {
-        if (!fs::is_regular_file(path)) throw std::runtime_error("output is not a regular file");
-        std::array<char, 4> header{};
-        std::ifstream old(path, std::ios::binary);
-        if (!old.read(header.data(), 4) || std::string_view(header.data(), 4) != "ADVM")
-            throw std::runtime_error("refusing to replace non-image output");
-    }
-    auto staging = path;
-    staging += ".tmp";
-    if (!fs::create_directory(staging)) throw std::runtime_error("temporary output path already in use");
-    const auto temp = staging / "data";
-    try {
-        std::ofstream out(temp, std::ios::binary);
-        writeImage(out, image);
-        out.close();
-        if (!out) throw std::runtime_error("binary output failed");
-        fs::rename(temp, path);
-    } catch (...) {
-        std::error_code ignored;
-        fs::remove(temp, ignored);
-        fs::remove(staging, ignored);
-        throw;
-    }
-    fs::remove(staging);
 }
 
 Word argument(const std::string& text, Type type) {
@@ -394,8 +394,12 @@ fs::path executableDirectory(std::string_view invocation) {
 }
 
 void addLibrary(Command& cmd, std::string_view invocation) {
-    if (cmd.noStdInc) return;
     auto bin = executableDirectory(invocation);
+    if (!cmd.noStdLib && !bin.empty()) {
+        cmd.search.push_back(bin.parent_path() / "share" / "advcc" / "lib");
+        cmd.search.push_back(bin / "lib");
+    }
+    if (cmd.noStdInc) return;
     if (!bin.empty()) {
         // Pick a single library root so an installed distribution cannot
         // accidentally mix headers with the source tree it was built from.
@@ -442,21 +446,47 @@ int mainImpl(const std::vector<std::string>& argv) {
             }
             return std::nullopt;
         };
-        auto source = loadSource(cmd.input, cmd);
         if (cmd.action == Action::preprocess) {
+            auto source = loadSource(cmd.input, cmd);
             printTokens(preprocess(std::move(source), cmd.compile.include, cmd.compile.limits,
                                    std::move(cmd.compile.preamble)));
             return 0;
         }
-        auto compilation =
-            cmd.input.extension() == ".advlink"
-                ? cli::compileManifest(source, cmd.compile,
-                                       [&](std::string_view file) {
-                                           return loadSource(
-                                               nativePath(source.name).parent_path() / nativePath(file), cmd);
-                                       })
-                : compile(std::move(source), cmd.compile);
+        std::vector<Object> objects;
+        std::vector<fs::path> outputs;
+        for (auto& file : cmd.inputs) {
+            if (file.extension() == ".o")
+                objects.push_back(loadBinary(file, readObject));
+            else
+                objects.push_back(compileObject(loadSource(file, cmd), cmd.compile));
+            if (cmd.action == Action::object) {
+                auto path = cmd.output.empty() ? file.filename().replace_extension(".o") : cmd.output;
+                if (std::ranges::find(outputs, path) != outputs.end())
+                    throw std::invalid_argument("duplicate object output " + utf8(path));
+                outputs.push_back(path);
+            }
+        }
         if (warningFailure) return 1;
+        if (cmd.action == Action::object) {
+            for (std::size_t i = 0; i < outputs.size(); ++i)
+                save(outputs[i], "ADVO", [&](auto& stream) { writeObject(stream, objects[i]); });
+            return 0;
+        }
+        std::vector<Archive> libraries;
+        for (auto& lib : cmd.libraries) {
+            auto path = lib.path;
+            if (lib.search) {
+                auto dir = std::ranges::find_if(cmd.search,
+                                                [&](auto& d) { return fs::is_regular_file(d / lib.path); });
+                if (dir == cmd.search.end()) throw std::invalid_argument("cannot find library " + utf8(path));
+                path = *dir / lib.path;
+            }
+            for (auto& previous : libraries)
+                if (fs::equivalent(path, nativePath(previous.name)))
+                    throw std::invalid_argument("duplicate library " + utf8(path));
+            libraries.push_back(loadBinary(path, readArchive));
+        }
+        auto compilation = link(objects, {cmd.compile.entry, cmd.compile.optimization}, libraries);
         if (cmd.stats) {
             for (const auto& pass : compilation.passes)
                 std::cerr << pass.function << ' ' << pass.pass << " IR " << pass.before << " -> "
@@ -465,7 +495,7 @@ int mainImpl(const std::vector<std::string>& argv) {
         if (cmd.action == Action::ir) std::cout << ir::dump(compilation.module);
         image = buildImage(compilation, cmd.compile.optimization != 0);
         vm::validate(image.program, cmd.limits, {});
-        if (!cmd.output.empty()) save(cmd.output, image);
+        if (!cmd.output.empty()) save(cmd.output, "ADVM", [&](auto& out) { writeImage(out, image); });
     }
     if (cmd.stats)
         std::cerr << "instructions " << image.program.code.size() << ", functions "

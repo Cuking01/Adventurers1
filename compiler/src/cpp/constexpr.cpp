@@ -871,15 +871,10 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
             mismatch(at, "invalid function pointer operands in constant expression");
         if (a.type != b.type && a.type != t.null && b.type != t.null)
             mismatch(at, "incompatible function pointers in constant expression");
-        // The linker may bind two names to one definition, including
-        // an export of this very instance. A plain prototype may also
-        // acquire an extern declaration later in this translation unit.
-        if (unit.objectMode && execute && a.bits && b.bits && a.bits != b.bits) {
+        if (execute && a.bits && b.bits && a.bits != b.bits) {
             const auto& x = unit.symbolicFunction(a.bits, at);
             const auto& y = unit.symbolicFunction(b.bits, at);
             if (x.sameDeclaration(y)) return {t.boolean, op == "=="};
-            if ((!x.body || !y.body) && !x.owner && !y.owner && !x.flags.internal && !y.flags.internal)
-                fail(at, "constant function pointer comparison depends on module bindings");
         }
         return {t.boolean, execute && ((a.bits == b.bits) == (op == "=="))};
     }
@@ -927,18 +922,6 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
                 x.owner.frozen.data() == y.owner.frozen.data() && x.count() == y.count() &&
                 x.owner.symbol == y.owner.symbol && x.owner.frozenOffset == y.owner.frozenOffset;
     if (!same) {
-        if (unit.objectMode && equality && x.owner.symbol && y.owner.symbol &&
-            *x.owner.symbol != *y.owner.symbol) {
-            auto unresolved = [&](const Place& p) {
-                return p.declaration && p.declaration->flags.external &&
-                       std::ranges::none_of(unit.globals, [&](const Variable& var) {
-                           return !var.flags.external && var.name.text == *p.symbol;
-                       });
-            };
-            auto local = [](const Place& p) { return p.declaration && p.declaration->flags.internal; };
-            if (!local(x.owner) && !local(y.owner) && (unresolved(x.owner) || unresolved(y.owner)))
-                fail(at, "constant data pointer comparison depends on module bindings");
-        }
         if (equality && x.index < x.count() && y.index < y.count()) return {t.boolean, op == "!="};
         fail(at, "constant pointer operation requires positions in the same array");
     }

@@ -17,27 +17,27 @@ ctest --test-dir build/advcc --output-on-failure
 在仓库根目录执行。第一条命令把五份单英雄策略和仲裁器链接成一个团队。第二条命令让同一实例连续决策三次。输入 5 的二进制表示为 00101，只有第一、第三个槽位可用。预期依次输出 31、32、11。
 
 ```sh
-build/advcc/advcc -O2 -o build/advcc/lineup.advm compiler/examples/lineup/lineup.advlink
+build/advcc/advcc -O2 -o build/advcc/lineup.advm compiler/examples/lineup/arbiter.cpp compiler/examples/lineup/policy.cpp
 build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
 ```
 
-若要从 C++ 接入，可以先构建并运行 compiler/examples/embedded 里的独立工程。使用 `compileObject` 编译一份策略，在多个 `LinkInstance` 里引用它，再用 `link` 生成团队程序。每个位置都有自己的代码和全局状态。共享数据通过显式绑定实现。所有模块最终在同一地址空间执行，私有名字不构成内存隔离。只写一个团队入口时可直接调用 `compile`。两条路径后续都使用 `buildImage`、`Instance::initialize` 和 `Instance::run`。
+若要从 C++ 接入，可以先构建 compiler/examples/embedded。对每个翻译单元调用一次 `compileObject`，将返回的对象按顺序交给 `link`。单文件可用 `compile`。两条路径共用 `buildImage`、`Instance::initialize` 和 `Instance::run`。各文件共享同一地址空间，内部链接只控制名字可见性。
 
 ### 使用边界
 
 - C++23 是构建工具链的宿主要求。脚本采用以 C++17 为基础的方言，支持部分后续标准特性。整数、指针和寻址按 VM 单元定义，不能假定本机布局。异常、虚继承和 RTTI 未提供。模板查找、代换和常量求值仍有限制。
-- compiler/stdlib 提供按需引入的脚本头。`<new>` 自带一个脚本实现的定长内存池，容量计入实例数据空间。不引入该头的程序不会为这个池预留空间。
+- compiler/stdlib 提供按需引入的脚本头。`<new>` 默认只声明分配接口，使用内置固定池时在最后链接 `-lnew`。容量计入实例数据空间。
 - 记录可回放的程序时，应保存实际执行的 ADVM、运行参数及宿主版本。源码重新编译、改变优化档或重新排列模块都可能改变指令预算。编译器与运行时分开发布时可单独链接 `advcc::runtime`。
 - 示例的观测、行动编码和 SYS 都用于验证调用约定。游戏目前仍使用内置战术。后续接入前需明确宿主的初始化和决策阶段、哪些查询可标为 stable、费用与故障策略。可先用同一份观测序列对照脚本和内置策略，再连接真实战斗。
 
 ## 按任务查阅
 
-第一次运行可以从 compiler/examples/host.cpp 看一次初始化和多次决策，再改 compiler/examples/lineup/policy.cpp 试验提案。五个位置默认各自使用同一份源码。只改其中一个位置时，在 compiler/examples/lineup/lineup.advlink 中为该实例指定另一份源码。
+第一次运行可以从 compiler/examples/host.cpp 看一次初始化和多次决策，再改 compiler/examples/lineup/policy.cpp 试验提案。五个位置各自使用一个模板特化，替换某一位置的函数实现即可改变该策略。
 
 | 任务 | 相关说明 |
 | --- | --- |
 | 编译、运行、保存、加载 | [命令行](advcc-cli.md)、[宿主接口](advcc-host.md)、[ADVM 映像](advcc-image.md)、[策略 VM](strategy-vm.md) |
-| 组合多份策略 | [模块与绑定](advcc-modules.md)、[链接与重定位](advcc-link.md) |
+| 组合多份策略 | [多文件和静态库](advcc-modules.md)、[链接与重定位](advcc-link.md) |
 | 判断源码能否移植 | [语言取舍](cpp-script.md)、[预处理](advcc-preprocessor.md)、[字面量](advcc-literals.md)、[标签与跳转](advcc-goto.md) |
 | 分析初始化和对象寿命 | [列表初始化](advcc-initialization.md)、[花括号推导](advcc-list-deduction.md)、[常量求值](advcc-constexpr.md)、[脚本堆](advcc-allocator.md) |
 | 编写模板 | [模板与参数包](advcc-templates.md)、[前置声明](advcc-class-forward.md)、[模板实参](advcc-template-template.md)、[名字查找](advcc-namespaces.md)、[替换失败](advcc-sfinae.md)、[概念与约束](advcc-constraints.md) |
@@ -57,6 +57,8 @@ build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
 - 后端固定保留返回单元、入口参数和局部对象。优化时按活跃区间复用其余栈槽。分支边上消解并行复制，出现环时借用一个临时单元。调用时把实参写入帧末端的复用区，返回后立即取回结果。已知局部与全局地址可以直接读写。装载校验和执行预算仍由 VM 负责。
 
 ## 开发记录
+
+下列记录按开发时间保留。早期的 .advlink 清单和实例绑定接口已移除，当前用法以 docs/advcc-modules.md 和 docs/advcc-link.md 为准。
 
 - 2026-12-27，第一阶段。引入公共 IR、控制流图、支配关系、校验与文本输出、标量提升和 VM 生成。独立测试覆盖错误图、循环、调用、槽位复用与边复制。下一步接入预处理器及源语言入口。
 - 2026-12-27，词法与预处理。compiler/include/advcc/source.hpp 接收带文件名的源码和可选包含解析器，输出带物理行列的 Token 流。头文件通过回调加载，调用方负责搜索根目录及返回稳定的规范名。包含条件、对象宏、函数宏、可变参数、字符串化与拼接都有独立测试。SourceLimits 分别约束源文件与展开工作量。工具链预定义 __ADVCC__，不宣称完整兼容 ISO C++。下一步接入表达式与语句解析。
@@ -380,3 +382,5 @@ build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
 - 2026-12-28，安装包附带四组完整的多文件策略和一个独立宿主工程。安装测试移动目录后编译各清单、保存并重载映像，再用包内示例构建消费方。5bd3e44 的 Linux x86-64、MinGW-w64 经 Wine、Android arm64 平板均通过 24 项原生检查和 42 次映像比对。三个独立安装目录的四份 O2 映像字节相同，外部 CMake 宿主各输出 11、22、33。见 docs/advcc-host.md。
 - 2026-12-28，交接验证使用 5bd3e44 的编译器代码和 e07a15b 的安装布局。Linux 根工程 44 项、独立 GCC 13 Release 和 Clang 18 ASan/UBSan 各 35 项全部通过。1,965 个程序三档通过，两套 Release 编译器生成的 5,895 对映像逐字节相同。2f8d172 另以种子 480192 起分别生成 768 组策略与 768 组别名程序，每组 128 次决策通过双宿主 UBSan 对照。复现步骤见 docs/advcc-corpus.md 和 docs/advcc-targets.md。
 - 2026-12-28，补充只替换第三个英雄策略的完整操作。Linux 和 Windows 安装包（经 Wine）均从含中文和空格的路径读取新模块，在三档优化下以 -Wall -Werror 编译，逐字节比较映像并交叉加载，各连续执行八次，结果一致。见 docs/advcc-modules.md。
+- 2026-12-28，移除 .advlink 和按实例绑定的入口。源码、ADVO v2 对象、ADVA v1 归档共用静态链接与最终优化路径。新增 advar、-c、-L、-l 和可替换的 -lnew。保留固定大小的全局池，VM 内存布局和 SYS ABI 本次未改动。命令示例见 docs/advcc-modules.md，重定位、版本和已知限制见 docs/advcc-link.md。
+- 2026-12-28，GCC Release 独立工程 36 项通过，含 1717 个三档差分程序。根工程另跑 39 项非差分回归，Clang 18 ASan/UBSan 跑 30 项非差分回归。Linux x86-64、Windows x86-64（Wine）和 Android arm64 平板各通过 24 个测试程序，lineup 的对象与归档可双向交换，14 组程序三档 ADVM 字节一致。额外用 GCC 和 Clang 对照 5 组多文件程序、6804 个目标选择输入和 39 个分配及类声明用例。

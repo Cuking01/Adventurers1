@@ -248,6 +248,14 @@ std::optional<Value> Generator::lookupGlobal(const Token& token) {
         const auto& member = found->second;
         if (!accessible(member.owner, member.access))
             fail(token, "inaccessible static data member '" + name + "'");
+        if (!member.defined && !unevaluated && !tx.globals.contains(name)) {
+            // A class declaration is sufficient for use in another TU.
+            // Supply storage only when the name is evaluated.
+            Flags imported{};
+            imported.external = true;
+            imported.staticInit = member.staticInit;
+            unit.globals.emplace_back(token, member.type, nullptr, imported);
+        }
         if (unevaluated && !member.defined) {
             auto type = member.type->reference() ? member.type->sub : member.type;
             return Value{type, constant(0, t.pointer(type)), true, false, member.type};
@@ -305,7 +313,9 @@ Value Generator::lookup(const Token& token) {
                 if (auto member = field(parent, token)) return *member;
         }
     }
-    if (active && active->owner && tx.globals.contains(active->owner->name + "::" + name)) {
+    if (active && active->owner &&
+        (tx.globals.contains(active->owner->name + "::" + name) ||
+         unit.staticMembers.contains(active->owner->name + "::" + name))) {
         Token qualified = token;
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
@@ -436,6 +446,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     if (Word(n) + globals.size() + 1 > 1'000'000) fail(var.name, "excessive static storage");
     const auto start = Index(globals.size() + 1);
     globals.resize(globals.size() + n);
+    if (active) tx.localStorage[active].push_back({start, n});
     auto target = address(start, true);
     if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
@@ -462,6 +473,7 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     // A failed or recursive initialization stays poisoned for this instance.
     // The host can discard it; destructors are only run on normal scope exits.
     globals.push_back(0);
+    if (active) ++tx.localStorage[active].back().cells;
     Id guard = address(start + n, true), state = load(guard, t.integer);
     Id pending = f.addBlock(), first = f.addBlock(), poisoned = f.addBlock(), ready = f.addBlock();
     f.branch(block, op(Op::EQ, ir::Type::mask, {state, constant(2, t.integer)}), {ready}, {pending});
@@ -542,7 +554,10 @@ void Generator::local(const Variable& var) {
 
 void Translation::allocate(Variable& v) {
     if (!pending.insert(&v).second) fail(v.name, "recursive global type deduction");
-    if (v.flags.external && (v.init || v.flags.constant || v.type->undeduced()))
+    const bool declaredExtern = v.flags.external;
+    // An extern with an initializer defines storage, even for a const object.
+    if (v.init) v.flags.external = false;
+    if (v.flags.external && (v.flags.constant || v.type->undeduced()))
         fail(v.name, "external data import needs an explicit type and no initializer");
     Generator probe(*this, "$global", unit.types.unit);
     if (v.flags.constant && unit.pendingConstants.contains(v.name.text)) probe.completeConstant(v);
@@ -566,6 +581,7 @@ void Translation::allocate(Variable& v) {
             data.syntax = &v;
         }
     }
+    data.declaredExtern |= declaredExtern;
     data.requiresStaticInit |= v.flags.staticInit;
     if (!v.flags.external && !v.flags.constant) storage(data);
     pending.erase(&v);
@@ -608,10 +624,8 @@ void Translation::materializePointers(Index first, const ConstantObject& image, 
             // Materializing a target can grow globals. Never hold a reference
             // into the image across the recursive storage() call.
             result.module.globals[slot] = Word(base) + r.offset + Word(stride) * r.index;
-            if (unit.objectMode) {
-                bool end = r.index == (r.elements ? r.type->count : 1);
-                (end ? pastEndCells : dataCells).push_back(slot);
-            }
+            bool end = r.index == (r.elements ? r.type->count : 1);
+            (end ? pastEndCells : dataCells).push_back(slot);
         }
     }
     constantWork.clear();
@@ -623,7 +637,10 @@ void Translation::materializePointers(Index first, const ConstantObject& image, 
 Index Translation::storage(Global& global) {
     if (global.address != none) return global.address;
     const auto& v = *global.syntax;
-    Index n = unit.cells(v.type, v.name.location);
+    // Only the base of an extern array of unknown bound can be relocated.
+    // Keep one element as the placeholder, including its complete stride.
+    const bool unbounded = v.flags.external && v.type->tag == Tag::Array && !v.type->count;
+    Index n = unit.cells(unbounded ? v.type->sub : v.type, v.name.location);
     auto& data = result.module.globals;
     if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
     global.address = Index(data.size() + 1);
@@ -645,18 +662,10 @@ Index Translation::storage(Global& global) {
 }
 
 void Translation::allocate() {
-    const auto first = allocated;
     while (allocated < unit.globals.size()) {
         auto& v = unit.globals[allocated++];
         auto found = globals.find(v.name.text);
         if (found == globals.end() || found->second.syntax != &v) allocate(v);
-    }
-    if (!unit.objectMode) {
-        for (auto i = first; i < allocated; ++i) {
-            const auto& v = unit.globals[i];
-            if (v.flags.external && globals.at(v.name.text).syntax->flags.external)
-                fail(v.name, "no external storage binding");
-        }
     }
 }
 } // namespace advcc::cpp

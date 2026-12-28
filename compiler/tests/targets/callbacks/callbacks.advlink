@@ -1,7 +1,0 @@
-module team team.cpp decide
-module first policy.cpp rules
-module second policy.cpp rules
-
-bind team.left first.rules
-bind team.right second.rules
-entry team.decide

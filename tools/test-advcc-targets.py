@@ -63,12 +63,12 @@ SCRIPT_CASES = {
 CASES = {
     "check": ("check.cpp", "-222\n-217\n-212\n"),
     **SCRIPT_CASES,
-    "lineup": ("lineup/lineup.advlink", "31\n32\n11\n"),
-    "team": ("team/team.advlink", "10802\n10904\n21106\n"),
-    "callbacks": ("callbacks/callbacks.advlink", "100812\n141016\n181220\n"),
-    "references": ("references/references.advlink", "3215\n5218\n7221\n"),
-    "rescue": ("rescue/rescue.advlink", "140\n0\n314\n"),
-    "salvo": ("salvo/salvo.advlink", "107\n308\n0\n"),
+    "lineup": (("lineup/arbiter.cpp", "lineup/policy.cpp"), "31\n32\n11\n"),
+    "team": (("team/arbiter.cpp", "team/policy.cpp", "team/board.cpp"), "10802\n10904\n21106\n"),
+    "callbacks": (("callbacks/team.cpp", "callbacks/left.cpp", "callbacks/right.cpp"), "100812\n141016\n181220\n"),
+    "references": (("references/team.cpp", "references/left.cpp", "references/right.cpp"), "3215\n5218\n7221\n"),
+    "rescue": (("rescue/team.cpp", "rescue/triage.cpp", "rescue/rotation.cpp"), "140\n0\n314\n"),
+    "salvo": (("salvo/team.cpp", "salvo/choose.cpp", "salvo/replay.cpp"), "107\n308\n0\n"),
 }
 Invoke = Callable[..., str]
 
@@ -178,11 +178,28 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
         if output != expected:
             raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
 
+    # Compile and archive locally on each target, then swap the two
+    # intermediate formats with the host in both directions.
+    objects = [f"{label}-arbiter.o", "policy.o"]
+    for src, obj in zip(CASES["lineup"][0], objects):
+        invoke("advcc", "-c", src, "-o", obj)
+    archive = f"lib{label}.a"
+    invoke("advar", "rcs", archive, objects[1])
+    for local, reference in [(objects[0], "linux-arbiter.o"), (archive, "liblinux.a")]:
+        if pull:
+            pull(local)
+        if (tmp / local).read_bytes() != (tmp / reference).read_bytes():
+            raise RuntimeError(f"{label} {local} differs from {reference}")
+    execute(invoke, "lineup", "linux-arbiter.o", "-L.", "-llinux")
+    execute(host, "lineup", objects[0], archive)
+    print(f"{label}: ADVO/ADVA exchange passed", flush=True)
+
     for stem, (source, _) in CASES.items():
         for level in LEVELS:
             reference = f"linux-{stem}-{level}.advm"
             image = f"{label}-{stem}-{level}.advm"
-            execute(invoke, stem, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, source)
+            execute(invoke, stem, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image,
+                    *((source,) if isinstance(source, str) else source))
             if pull:
                 pull(image)
             execute(invoke, stem, reference)
@@ -216,7 +233,7 @@ def main() -> None:
 
     names = [command(name)[0] for name in options.tests]
     if not options.skip_cli:
-        names.append("advcc")
+        names.extend(("advcc", "advar"))
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
         host = linux(options.host_dir, names, tmp)
@@ -235,6 +252,7 @@ def main() -> None:
             for fixture in ("callbacks", "references"):
                 shutil.copytree(ROOT / "compiler/tests/targets" / fixture, tmp / fixture)
                 fixtures.append(tmp / fixture)
+            fixtures.extend([tmp / "linux-arbiter.o", tmp / "liblinux.a"])
             fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
         if options.peer_dir:

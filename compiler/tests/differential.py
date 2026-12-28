@@ -194,13 +194,14 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
 def compare_vm(args: argparse.Namespace, work: Path, result: Result) -> None:
     path = str(result.case.path)
     headers = ["-nostdinc++", "-I", str(LIBRARY)]
+    libs = ["-lnew"] if result.case.path.parent.name in ("allocator", "allocation", "class_forward") else []
     for opt in ("-O0", "-O1", "-O2"):
         primary = work / f"primary{opt}.advm"
         extra = [*headers, "-o", str(primary)] if args.compare_advcc else []
-        result.outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", *extra, path], args.timeout)
+        result.outputs[f"advcc {opt}"] = output([args.advcc, opt, "--run", *extra, path, *libs], args.timeout)
         if args.compare_advcc:
             other = work / f"other{opt}.advm"
-            execute([args.compare_advcc, opt, *headers, "-o", str(other), path], args.timeout)
+            execute([args.compare_advcc, opt, *headers, "-o", str(other), path, *libs], args.timeout)
             a, b = primary.read_bytes(), other.read_bytes()
             if a != b:
                 first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))

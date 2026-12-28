@@ -17,7 +17,7 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 
 第一条命令依次输出 15、18、21。最后一条创建新实例，重新初始化后输出 15。进程成功返回 0，脚本每次成功返回的非 void 值单独占一行。统计和诊断写入标准错误。
 
-组合多个翻译单元时，用 .advlink 清单作为输入，示例见 docs/advcc-modules.md。
+组合多个翻译单元时，先列 .cpp 和 .o，最后列出静态库。示例见 docs/advcc-modules.md。
 
 ## 选项
 
@@ -26,6 +26,8 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 | 选择入口 | 编译默认选择 decide，再尝试 main。用 `--entry NAME` 指定其他函数，保存的映像已有固定入口 |
 | 选择动作 | `--check`（默认）只编译或装载并校验。也可任选 `-E` 查看预处理记号、`--emit-ir` 查看 SSA、`-S` 反汇编、`--run` 运行 |
 | 编译 | `-O0`、`-O1`（默认）、`-O2`。用 `-I DIR` 或 `-IDIR` 逐个添加头文件搜索路径 |
+| 分离编译 | `-c` 生成可重定位的 .o，可选 `-o FILE.o`。对象保留 IR，优化档在最终链接时生效 |
+| 静态库 | `advar rcs libNAME.a file.o` 归档，`-L DIR -lNAME` 查找，`-nostdlib` 禁用默认库目录。普通动态分配使用 `-lnew` 或提供自定义运算符 |
 | 预处理 | `-DNAME[=VALUE]` 定义对象宏，`-UNAME` 取消定义。`-nostdinc++` 或 `-nostdinc` 禁用默认脚本库，仍搜索显式给出的目录 |
 | 二进制输出 | `-o FILE.advm` 写入程序映像，格式见 docs/advcc-image.md。可与 `--run` 一起使用。拒绝写入当前源码、已读取的头文件、符号链接或已有的非映像文件 |
 | 传参 | 每个 `--arg VALUE` 传递一个入口参数，按声明顺序排列。整数支持十进制和 0x 前缀。指针是 VM 单元地址，可传 nullptr |
@@ -36,7 +38,7 @@ build/advcc/advcc --run --arg 3 build/advcc/example.advm
 ## 源码警告
 
 ```sh
-build/advcc/advcc -Wall -Werror --check compiler/examples/team/team.advlink
+build/advcc/advcc -Wall -Werror --check compiler/examples/team/arbiter.cpp compiler/examples/team/policy.cpp compiler/examples/team/board.cpp
 ```
 
 默认报告显式声明的弃用接口、被丢弃的 `[[nodiscard]]` 结果和无法识别的属性。`-Wall` 另检查未使用的具名形参、普通局部变量和意外贯穿。`-Werror` 让启用的警告导致命令失败，跳过输出映像与执行。`-w` 关闭全部警告，语法和类型错误照常报告。警告仅在源码编译时产生，包含文件名、行、字节列、文字说明和类别。

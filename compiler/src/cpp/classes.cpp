@@ -41,7 +41,13 @@ bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed, const 
 
 Token Parser::operatorName(Ty* conversion) {
     auto name = expect("operator");
-    if (peek().kind == TokenKind::string) {
+    if (at("new") || at("delete")) {
+        name.text += " " + take().text;
+        if (eat("[")) {
+            expect("]");
+            name.text += "[]";
+        }
+    } else if (peek().kind == TokenKind::string) {
         auto marker = take();
         std::string suffix(literalSuffix(marker));
         if (marker.text != "\"\"" + suffix)
@@ -768,6 +774,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             owner->methods.push_back(prior);
     }
     auto& fn = *prior;
+    if (owner && !owner->size && !at(";")) fn.flags.inlined = true;
     if (eat("=")) {
         if (eat("default")) {
             if (!owner || special == Special::conversion ||

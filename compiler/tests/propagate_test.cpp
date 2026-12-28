@@ -487,12 +487,11 @@ void linkedCallback() {
                           {v, f.constant(0, 5, Type::u64), f.constant(0, j, Type::u64)});
         f.ret(0, f.emit(0, {Kind::callIndirect, Type::u64, 0, {cb, v}}));
         library.symbols = {{"score", SymbolKind::function, 0, 0, "U(F,U)"}};
-        const std::array plan{LinkInstance{"team", &team, {{"score", {"lib", "score"}}}},
-                              LinkInstance{"lib", &library}};
+        const std::array plan{team, library};
         for (unsigned level : {2u, 0u, 1u}) {
-            auto c = advcc::link(plan, {"team", "decide"}, level);
-            CHECK(arity(c, "lib::score") == (level == 2 ? 1u : 2u));
-            CHECK(indirect(c, "lib::score") == (level != 2 || input != Type::u64));
+            auto c = advcc::link(plan, {"decide", level});
+            CHECK(arity(c, "score") == (level == 2 ? 1u : 2u));
+            CHECK(indirect(c, "score") == (level != 2 || input != Type::u64));
             CHECK(reports(c, "callback-inline") == (level == 2 && input == Type::u64));
             vm::Machine m(lower(c.module, level != 0));
             Word expected = 73;

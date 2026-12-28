@@ -59,13 +59,7 @@ unsigned long long decide() {
     return choose(k ^ (k >> 1));
 }
 """)
-    files = []
-    for slot in ("first", "second", "third", "fourth", "fifth"):
-        name = f"{slot}.cpp"
-        (root / name).write_text(f'#define propose {slot}\n#include "policy.cpp"\n#undef propose\n')
-        files.append(name)
-    files.append("arbiter.cpp")
-    return combine_sources(root, files)
+    return combine_sources(root, ["arbiter.cpp", "policy.cpp"])
 
 
 def rescue_sources(root: Path) -> list[str]:
@@ -120,7 +114,7 @@ unsigned long long decide() {
                 expected.append(str(value))
     for level in ("-O0", "-O1", "-O2"):
         results = execute([advcc, level, "--run", "--repeat", str(len(expected)),
-                           str(root / "salvo.advlink")], 45).splitlines()
+                           *(str(root / name) for name in ("team.cpp","choose.cpp","replay.cpp"))], 45).splitlines()
         if len(results) != len(expected):
             raise RuntimeError(f"salvo {level}: expected {len(expected)} results, got {len(results)}")
         for turn, (got, want) in enumerate(zip(results, expected)):
@@ -151,22 +145,16 @@ unsigned long long seed=first(3);
 unsigned long long turn;
 unsigned long long decide() {return seed+first(++turn%37);}
 """)
-    plan = ["module team team.cpp decide", "bind team.first p0.pulse", "entry team.decide"]
     files = ["start.cpp"]
     (root / files[0]).write_text('#define first pulse0\n#include "team.cpp"\n#undef first\n')
     for i in range(5):
         after, before = (i + 1) % 5, (i - 1) % 5
-        # The same exports appear in different orders in the manifest.
-        exports = "cells pulse" if i % 2 else "pulse cells"
-        plan += [f"module p{i} peer.cpp {exports}", f"bind p{i}.next p{after}.pulse",
-                 f"bind p{i}.previous p{before}.cells"]
         names = {"next": f"pulse{after}", "previous": f"cells{before}"}
         names.update({name: f"{name}{i}" for name in ("cells", "pulse", "callback", "remote")})
         files.append(f"p{i}.cpp")
         (root / files[-1]).write_text(
             "".join(f"#define {name} {target}\n" for name, target in names.items())
             + '#include "peer.cpp"\n' + "".join(f"#undef {name}\n" for name in names))
-    (root / "ring.advlink").write_text("\n".join(plan) + "\n")
     return combine_sources(root, files)
 
 
@@ -245,14 +233,21 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
         expected = "\n".join(str(cycle[i % len(cycle)]) for i in range(128))
         check("salvo trace", reference, expected)
     run = ["--run", "--repeat", "128"]
+    obj = []
+    for file in files:
+        obj.append(str((root / file).with_suffix(".o")))
+        execute([advcc, "-c", str(root / file), "-o", obj[-1]], 10)
     for level in ("-O0", "-O1", "-O2"):
-        for name in ("complete.cpp", f"{root.name}.advlink"):
+        for name, sources in (("single", [str(root / "complete.cpp")]),
+                              ("multi", [str(root / file) for file in files]), ("objects", obj)):
             binary = str(root / f"{name}{level}.advm")
-            cmd = [advcc, level, "-o", binary, *run, str(root / name)]
+            cmd = [advcc, level, "-o", binary, *run, *sources]
             label = f"{root.name} {level} {name}"
             check(label, execute(cmd, 10), reference)
             reload_image([advcc, *run, binary], label, reference,
-                         limits=name in ("ring.advlink", "rescue.advlink"))
+                         limits=name == "multi" and root.name in ("ring", "rescue"))
+            if name == "objects" and Path(binary).read_bytes() != (root / f"multi{level}.advm").read_bytes():
+                raise RuntimeError(f"{label} differs from a direct source link")
     print(f"{root.name}: 128 decisions matched for single and linked sources, O0/O1/O2 and ADVM, "
           f"native UBSan {', '.join(compilers)}")
 

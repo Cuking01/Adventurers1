@@ -18,6 +18,7 @@ struct Global {
     Index address;
     const Variable* syntax;
     bool requiresStaticInit{};
+    bool declaredExtern{};
 };
 struct Translation {
     Unit& unit;
@@ -55,6 +56,10 @@ struct Translation {
     Callable require(Callable symbol);
     void define(Callable target);
     std::vector<Callable> work;
+    struct StaticRange {
+        Index address, cells;
+    };
+    std::map<const Function*, std::vector<StaticRange>> localStorage;
     std::vector<Index> functionCells;
     std::size_t declared{}, allocated{};
     bool declaring = false;
@@ -77,9 +82,9 @@ struct Translation {
     void declare(Function& f);
     void allocate();
     Index storage(Global& global);
-    void build(Object* object = nullptr, std::span<const std::string> exports = {});
-    void prepareImports(Object& object);
-    void finishObject(Object& object, std::span<const std::string> exports);
+    void build(Object& object);
+    void finishObject(Object& object);
+    bool sharedData(const Variable& var) const;
 };
 
 // Scalar expressions hold a value or the address of a place. Records and

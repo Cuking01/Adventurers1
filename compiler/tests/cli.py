@@ -272,7 +272,8 @@ int decide(int n) {
         # Placement construction is independent of the optional script heap.
         run(opt, "--run", "--stats", placement, contains=", globals 0\n")
         run(opt, "--run", "--stats", tables, contains=", globals 0\n")
-        run(opt, "--run", "--stats", pool, contains=", globals 512\n")
+        run(opt, "--check", pool, fails=True, contains="undefined reference")
+        run(opt, "--run", "--stats", pool, "-lnew", contains=", globals 512\n")
         run(opt, "--run", "--stats", "-DADVCC_HEAP_CELLS=3", pool, contains=", globals 3\n")
         run(opt, "--run", "-DADVCC_HEAP_CELLS=2", pool, fails=True, contains="(trap) code 2")
         output("100\n97\n94\n", "-Iheaders", opt, "--run", "--repeat", 3, "--arg", -3, "-o", file, source)
@@ -283,8 +284,8 @@ int decide(int n) {
         for count in (1, 6, -1, 1 << 62):
             run(opt, "--run", "--arg", count, heap, fails=True, contains="(trap) code 2")
         rows = Path(__file__).resolve().parent / "corpus" / "allocation" / "flat_rows.cpp"
-        output("5\n", opt, "--run", "--entry", "score", "--arg", 3, rows)
-        run(opt, "--run", "--entry", "score", "--arg", 2, rows, fails=True, contains="(trap) code 2")
+        output("5\n", opt, "--run", "--entry", "score", "--arg", 3, rows, "-lnew")
+        run(opt, "--run", "--entry", "score", "--arg", 2, rows, "-lnew", fails=True, contains="(trap) code 2")
         output("-17\n", "-I", inc, "--run", "--entry", "main", source)
         output("1.375\n", "-I", inc, "--run", "--entry", "identity", "--arg", 1.375, source)
         output("0\n", "-I", inc, "--run", "--entry", "add", "--arg", "0xffffffffffffffff",
@@ -346,17 +347,16 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
     run("--entry", "main", file, fails=True)
     run("-I", inc, source, "-o", source, fails=True)
 
-    # Resolve module paths relative to the plan and compile a repeated policy
-    # only once. All three optimization levels must yield the same decisions.
-    callbacks = Path(__file__).resolve().parent / "targets/callbacks/callbacks.advlink"
+    # Separate translation units with private state and shared callbacks.
+    callbacks = sorted((Path(__file__).resolve().parent / "targets/callbacks").glob("*.cpp"))
     for level in range(3):
         image = root / "callbacks.advm"
         flags = ["--run", "--arg", 5, "--repeat", 3]
         expected = "100812\n141016\n181220\n"
-        output(expected, *flags, f"-O{level}", callbacks, "-o", image)
+        output(expected, *flags, f"-O{level}", *callbacks, "-o", image)
         output(expected, *flags, image)
 
-    lineup = Path(__file__).resolve().parents[1] / "examples/lineup/lineup.advlink"
+    lineup = sorted((Path(__file__).resolve().parents[1] / "examples/lineup").glob("*.cpp"))
     # Independent oracle: sort slots by team priority, then choose the
     # first caster, the first attacker or wait. No compaction on holes.
     def decisions(mask: int) -> str:
@@ -371,105 +371,37 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
 
     for level in range(3):
         image = root / f"lineup-{level}.advm"
-        output(decisions(31), "--run", "--arg", 31, "--repeat", 8, f"-O{level}", lineup, "-o", image)
+        output(decisions(31), "--run", "--arg", 31, "--repeat", 8, f"-O{level}", *lineup, "-o", image)
         for mask in range(32):
             output(decisions(mask), "--run", "--arg", mask, "--repeat", 8, image)
 
-    # Quoting must not erase a path separator and open another source.
-    # On POSIX a backslash is a legal character in a filename. On Windows
-    # the same spelling resolves to a file in a subdirectory.
-    manifest = root / "paths.advlink"
-    nested = root / r"team\policy one.cpp"
-    nested.parent.mkdir(exist_ok=True)
-    nested.write_text("int run(){return 42;}\n")
-    (root / "teampolicy one.cpp").write_text("int run(){return 99;}\n")
-    for spelling in (r"team\policy one.cpp", r"team\\policy one.cpp"):
-        manifest.write_text(f'module hero "{spelling}" run\nentry hero.run\n')
-        output("42\n", "--run", manifest)
-    if os.name == "posix":
-        # Test UNC spellings without accessing a network share.
-        (root / r"\\host\folder\a b.cpp").write_text("int run(){return 31;}\n")
-        for spelling in (r"\\host\folder\a b.cpp", r"\\\\host\\folder\\a b.cpp"):
-            manifest.write_text(f'module hero "{spelling}" run\nentry hero.run\n')
-            output("31\n", "--run", manifest)
-        (root / 'a "b".cpp').write_text("int run(){return 15;}\n")
-        manifest.write_text('module hero "a \\"b\\".cpp" run\nentry hero.run\n')
-        output("15\n", "--run", manifest)
-    for spec, message in (
-        ('"teampolicy one.cpp"run', "expected module"),
-        ('"teampolicy one.cpp run', "expected module"),
-        ('"teampolicy one.cpp" bad', "module 'hero': unknown export 'bad'"),
-        ('"teampolicy one.cpp" run run', "module 'hero': duplicate export 'run'"),
-        ('"teampolicy one.cpp\0ignored" run', "unexpected null"),
-        ('missing-module.cpp run', "module 'hero':"),
-    ):
-        manifest.write_text(f"# plan\nmodule hero {spec}\nentry hero.run\n")
-        run("--check", manifest, fails=True, contains=f"paths.advlink:2:1: {message}")
-
-    team = root / "团队 链接"
+    team = root / "多人 团队"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/team", team)
-    plan = team / "team.advlink"
-    paths = plan.read_text(encoding="utf-8")
-    (team / "policy.cpp").rename(team / "同一 策略.cpp")
-    paths = paths.replace("policy.cpp", '"同一 策略.cpp"')
-    plan.write_text(paths, encoding="utf-8-sig")
-    combined = team / "result.advm"
-    for level in range(3):
-        opt = f"-O{level}"
-        for arg in (0, 3, 5, 7):
-            flags = ["--run", "--arg", arg, "--repeat", 10]
-            direct = run(*flags, opt, team / "direct.cpp")
-            output(direct, *flags, opt, plan, "-o", combined)
-            output(direct, *flags, combined)
-    output("10802\n10904\n21106\n", "--run", "--arg", 5, "--repeat", 3, combined)
-    run("-E", plan, fails=True, contains="single C++")
-    run("--entry", "x", plan, fails=True, contains="single C++")
     policy = team / "同一 策略.cpp"
+    (team / "policy.cpp").rename(policy)
+    inputs = [team / "arbiter.cpp", policy, team / "board.cpp"]
+    combined = team / "result.advm"
+    for opt in ("-O0", "-O1", "-O2"):
+        for n in (0, 5, 9):
+            flags = ["--run", "--arg", n, "--repeat", 8]
+            direct = run(*flags, opt, team / "direct.cpp")
+            output(direct, *flags, opt, *inputs, "-o", combined)
+            output(direct, *flags, combined)
+    run("-E", *inputs, fails=True, contains="single source")
+    run("--entry", "x", *inputs, fails=True, contains="no entry")
     code = policy.read_text(encoding="utf-8")
     policy.write_text(code.replace("++turns;", "int unused; ++turns;"), encoding="utf-8")
-    run("-Wall", "-Werror", plan, fails=True, contains="[-Wunused-variable]")
+    run("-Wall", "-Werror", *inputs, fails=True, contains="[-Wunused-variable]")
     policy.write_text(code, encoding="utf-8")
     prior = combined.read_bytes()
-    for bad in (
-        paths + "entry team.decide\n",
-        paths + "bind team.left first.suggest\n",
-        paths.replace("module second", "module first"),
-        paths.replace("entry team.decide", ""),
-        paths.replace("bind team.left first.suggest", ""),
-        paths.replace("first.suggest", "board.bonus"),
-        paths.replace("team.left", "left"),
-        paths.replace("entry team.decide", "entry team.decide extra"),
-        paths + "unknown arg\n",
-    ):
-        plan.write_text(bad, encoding="utf-8")
-        run(plan, "-o", combined, fails=True)
-        if combined.read_bytes() != prior:
-            raise RuntimeError("failed link clobbered the previous image")
-
-    # A stale action ID must be caught even when both sides return a word.
-    script = ("module team act.cpp decide\nmodule hero skill.cpp pick\n"
-              "bind team.offer hero.pick\nentry team.decide\n")
-    plan.write_text(script, encoding="utf-8")
-    (team / "act.cpp").write_text("enum class Act {wait, cast}; extern Act offer();\n"
-                                  "int decide(){return offer()==Act::cast ? 42 : 0;}\n")
-    (team / "skill.cpp").write_text("enum class Act {wait, cast=2}; Act pick(){return Act::cast;}\n")
-    run(plan, "-o", combined, fails=True,
-        contains="team.advlink:3:1: link: 'team': incompatible import 'offer' from 'hero.pick'")
+    act, skill = team / "act.cpp", team / "skill.cpp"
+    act.write_text("enum class Act {wait, cast}; Act offer(); int decide(){return offer()==Act::cast ? 42 : 0;}")
+    skill.write_text("enum class Act {wait, cast=2}; Act offer(){return Act::cast;}")
+    run(act, skill, "-o", combined, fails=True, contains="incompatible definition")
     if combined.read_bytes() != prior:
-        raise RuntimeError("incompatible module replaced the previous image")
-    (team / "skill.cpp").write_text("enum class Act {wait, cast=1}; Act pick(){return Act::cast;}\n")
-    for change, line, message in (
-        (("bind team.offer", "# omitted binding"), 1, "'team': unresolved import 'offer'"),
-        (("team.offer", "team.bad"), 3, "'team': no import named 'bad'"),
-        (("hero.pick", "absent.pick"), 3, "unknown instance 'absent'"),
-        (("hero.pick", "hero.bad"), 3, "'hero': no export named 'bad'"),
-        (("team.decide", "absent.pick"), 4, "unknown instance 'absent'"),
-        (("team.decide", "hero.bad"), 4, "'hero': no export named 'bad'"),
-    ):
-        plan.write_text(script.replace(*change), encoding="utf-8")
-        run(plan, fails=True, contains=f"team.advlink:{line}:1: link: {message}")
-    plan.write_text(script, encoding="utf-8")
-    output("42\n", "--run", plan, "-o", combined)
+        raise RuntimeError("incompatible translation unit replaced the previous image")
+    skill.write_text("enum class Act {wait, cast=1}; Act offer(){return Act::cast;}")
+    output("42\n", "--run", act, skill, "-o", combined)
     output("42\n", "--run", combined)
 
     # Never clobber a non-image file, even if it has an image extension.

@@ -9,16 +9,16 @@ tools/test-advcc-targets.py 在 Linux 主机上运行预先构建的程序。默
 ```bash
 cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DADVENTURERS_CLIENT=OFF -DCMAKE_SYSTEM_NAME=Windows \
+    -DADVCC_HOST_TOOLS="$PWD/build/advcc" -DADVENTURERS_CLIENT=OFF -DCMAKE_SYSTEM_NAME=Windows \
     -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ -DCMAKE_EXE_LINKER_FLAGS=-static
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}
 ndk=${ANDROID_NDK_HOME:-$sdk/ndk/29.0.14206865}
 cmake -S . -B build/android/arm64-v8a -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DADVENTURERS_CLIENT=OFF -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+    -DADVCC_HOST_TOOLS="$PWD/build/advcc" -DADVENTURERS_CLIENT=OFF -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static
 
 for dir in build/advcc build/win build/android/arm64-v8a; do
-    cmake --build "$dir" --parallel 6 --target advcc \
+    cmake --build "$dir" --parallel 6 --target advcc advar \
         advcc_{source,cpp,diagnostics,ir,simplify,image,backend,promote,inline,runtime}_test \
         advcc_{combine,cfg,scalarize,licm,unroll,memory,ranges,link,object,prune,dispatch,propagate}_test advcc_host advcc_bench
 done
@@ -34,12 +34,14 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 ```
 
 - 用 `--host-dir`、`--win-dir`、`--android-dir` 覆盖构建目录。支持从 compiler 单独构建，也会查找根工程的 compiler 子目录。
-- 可选的 `--peer-dir` 指向第二套 Linux 构建。例如用 GCC 和 Clang 各构建一份 advcc，将其中一份设为主机，另一份设为对照。两者会运行相同的测试。如果只构建了 advcc，可在命令末尾单写 `--tests`。
+- 可选的 `--peer-dir` 指向第二套 Linux 构建。例如用 GCC 和 Clang 各构建一份 advcc，将其中一份设为主机，另一份设为对照。两者会运行相同的测试。如果只构建了 advcc 和 advar，可在命令末尾单写 `--tests`。
 - Windows 默认按环境变量 WINE、wine64、wine 的顺序查找。单独解包 Debian 或 Ubuntu 的 Wine 时可传 `--wine-tools DIR`，目录下需有 root/usr/lib/wine/wine64、root/usr/lib/wine/wineserver64、root/usr/lib/x86_64-linux-gnu/wine 和已初始化的 wine 前缀。
 - Android 可用 ADB 指定 adb 路径，多台设备时用 ANDROID_SERIAL 选定目标。脚本会固定设备序列号，在 /data/local/tmp 下新建随机目录，推送所选测试、程序和用例，结束时只清理本次创建的目录。请等脚本退出再断开设备。
 - 默认运行脚本 TESTS 清单内的独立测试及 CLI 验证。`--tests cpp runtime` 只选两组独立测试，仍会验证 CLI。单写 `--tests` 只验证 CLI，`--skip-cli` 可单独跳过 CLI。缺少所选目标或命令失败时脚本以非零状态退出。
 
 ## 验证范围
+
+使用 CLI 测试时需要 advcc 和 advar。各平台分别编译 lineup，比较 ADVO 和 ADVA 的字节，并与 Linux 双向交换后链接运行。交叉构建传入 ADVCC_HOST_TOOLS 时使用本机工具生成 libnew.a，省略时跳过该库。
 
 每套编译器分别以 -O0、-O1、-O2 编译十四组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。rescue 和 salvo 的入口不接收参数，其余实例传入参数 5。连续调用三次 decide，保留各次调用之间的状态。
 
@@ -54,13 +56,13 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 | choices | 重叠字段、常量指针和回调、类外静态成员模板、跨次状态切换 | 13、134、216 |
 | proposals | 可写回调表、全局指针、派生 variant 访问、条件表达式中的类转换和可写引用 | 117、336、124 |
 | lineup | 五个策略实例、常量回调表、空槽位、按紧急程度和优先级仲裁 | 31、32、11 |
-| team | 重复链接同一策略两次，由团队入口仲裁 | 10802、10904、21106 |
+| team | 同一策略的两个对象，由团队入口仲裁 | 10802、10904、21106 |
 | callbacks | 模板回调表、非虚多继承的成员函数指针、同一模块的两套内部状态 | 100812、141016、181220 |
-| references | 静态引用成员、引用捕获、受约束的占位类型、扁平数组初始化与重复模块 | 3215、5218、7221 |
+| references | 静态引用成员、引用捕获、受约束的占位类型、扁平数组初始化与文件私有状态 | 3215、5218、7221 |
 | rescue | 零参数入口、跨模块聚合返回、急救目标排序和有状态的轮换 | 140、0、314 |
 | salvo | 跨模块字符串视图、可写数组、只读子区间及带构造函数的返回值 | 107、308、0 |
 
-compiler/tests/targets/callbacks/callbacks.advlink 分别导入两个实例的常量表，检查字符串地址、整数数组切片和尾后地址。两张表各自持有回调，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
+compiler/tests/targets/callbacks/team.cpp 分别引用 left.cpp 和 right.cpp 中的常量表，检查字符串地址、整数数组切片和尾后地址。两张表各自持有回调，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
 
 check 由测试脚本生成，team、lineup、rescue 和 salvo 使用 compiler/examples 下的同名示例，其余源文件在 compiler/tests/targets 下。
 

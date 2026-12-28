@@ -1,5 +1,4 @@
 #include "generator.hpp"
-#include "overload.hpp"
 
 #include <algorithm>
 
@@ -15,7 +14,25 @@ class InterfaceType {
     std::map<Ty, std::size_t> records;
     std::map<Ty, std::size_t> enums;
     std::string key = "cpp2:";
-    std::vector<std::string> typeFunctions;
+    bool local = false;
+    void arguments(std::span<const TemplateArgument> args) {
+        key += "<";
+        for (const auto& arg : args) {
+            if (arg.primary)
+                key += "template(" + arg.primary->name.text + ")";
+            else
+                append(arg.type);
+            if (arg.value && *arg.value && arg.type->codePointer()) {
+                const auto& fn = unit.symbolicFunction(*arg.value, site);
+                local |= (fn.flags.internal && !fn.owner) || fn.templateInstance;
+                key += "=function:" + fn.name.text;
+                append(fn.type);
+            } else if (arg.value)
+                key += "=" + std::to_string(*arg.value);
+            key += ",";
+        }
+        key += ">";
+    }
 
     void access(Access level) {
         key += level == Access::public_ ? '+' : level == Access::protected_ ? '#' : '-';
@@ -23,8 +40,7 @@ class InterfaceType {
 
     void enumeration(Ty type) {
         type = unit.types.plain(type);
-        if (type->name.starts_with("$enum") || type->name.contains("::$enum"))
-            fail(site, "module interface requires a named, non-local enumeration");
+        if (type->name.starts_with("$enum") || type->name.contains("::$enum")) local = true;
         const auto [it, first] = enums.emplace(type, enums.size());
         key += "enum#" + std::to_string(it->second);
         if (!first) return;
@@ -41,54 +57,17 @@ class InterfaceType {
         key += '}';
     }
 
-    void argumentValue(Ty type, Word value) {
-        if (value && type->memberPointer() && !type->memberFunction() &&
-            unit.record(unit.memberClass(type)).union_)
-            fail(site, "module template argument cannot identify overlapping union members");
-        if (!value || !type->codePointer()) {
-            key += "=" + std::to_string(value);
-            return;
-        }
-        // The constant evaluator numbers declarations within one translation
-        // unit. Resolve the symbol when the owning instance is known.
-        const auto& fn = unit.symbolicFunction(value, site);
-        if (fn.owner || fn.flags.internal || fn.templateInstance || fn.origin)
-            fail(site, "function pointer template argument in module interface requires a public "
-                       "non-template free function");
-        key += "=function";
-        typeFunctions.push_back(fn.name.text);
-    }
-
     void record(Ty type) {
-        const auto& r = unit.record(type);
-        if (!r.size || r.lambda || r.enclosing || r.polymorphic || r.destructor)
-            fail(site, "module interface requires a complete, non-polymorphic data record");
+        const auto& r = unit.declaration(type);
+        local |= r.lambda != nullptr || type->name.contains("$anonymous");
         const auto [it, first] = records.emplace(r.type, records.size());
         key += "#" + std::to_string(it->second);
-        if (!first) return; // e.g. a pointer to the enclosing record
-        // Ordinary constructors build the object on one side of a call.
-        // Views can cross by value without transferring any ownership.
-        // Keep user-declared copy/move construction out of the contract.
-        if (r.constructors) {
-            if (r.union_ || r.inactive.copyConstructor || r.inactive.move ||
-                std::ranges::any_of(r.methods, [&](auto fn) {
-                    return fn->special == Special::constructor && transferParameter(unit, *fn);
-                }))
-                fail(site, "module interface requires a data record with implicit copy/move construction");
-            key += "ctor";
-        }
+        if (!first) return;
         if (r.union_) key += "union";
-        key += "{" + (r.primary.empty() ? type->name : r.primary) + "<";
-        for (const auto& arg : r.arguments) {
-            if (arg.primary) {
-                if (arg.primary->owner) fail(site, "module interface cannot name a nested template argument");
-                key += "template(" + arg.primary->name.text + ")";
-            } else
-                append(arg.type);
-            if (arg.value) argumentValue(arg.type, *arg.value);
-            key += ",";
-        }
-        key += ">:" + std::to_string(r.size);
+        if (r.polymorphic) key += "virtual";
+        key += "{" + (r.primary.empty() ? type->name : r.primary);
+        arguments(r.arguments);
+        key += ":" + std::to_string(r.size);
         // Non-virtual bases have fixed offsets, including repeated bases
         // via distinct paths. Member pointer receivers rely on this layout.
         for (const auto& base : r.bases) {
@@ -121,7 +100,17 @@ class InterfaceType {
         case Tag::RReference:
         case Tag::Pointer:
             key += type->tag == Tag::Pointer ? "*" : type->tag == Tag::Reference ? "&" : "&&";
-            append(type->sub);
+            // An opaque handle can point to a forward-declared record.
+            // Its ABI depends on the nominal type, not the visible fields.
+            if (type->sub->tag == Tag::Record) {
+                const auto& r = unit.declaration(type->sub);
+                local |= r.lambda != nullptr || type->sub->name.contains("$anonymous");
+                key += type->sub->readOnly ? "const{" : "{";
+                key += r.primary.empty() ? type->sub->name : r.primary;
+                arguments(r.arguments);
+                key += "}";
+            } else
+                append(type->sub);
             break;
         case Tag::Function:
             key += type->constMethod ? "fn:const" : "fn";
@@ -139,7 +128,8 @@ class InterfaceType {
             break;
         case Tag::Auto:
         case Tag::Query:
-            fail(site, "unresolved module interface type");
+            local = true;
+            break;
         default:
             key += describe(type);
         }
@@ -148,26 +138,51 @@ class InterfaceType {
 
   public:
     InterfaceType(Unit& unit, const Token& site) : unit(unit), site(site) {}
-    void assign(Symbol& symbol, Ty type) {
+    std::string signature(Ty type) {
         append(type);
-        symbol.type = std::move(key);
-        symbol.typeFunctions = std::move(typeFunctions);
+        return std::move(key);
     }
+    std::string overload(Ty fn) {
+        key = "(";
+        for (auto p : fn->parameters)
+            append(unit.types.plain(p));
+        return key + ")";
+    }
+    std::string specialization(const std::string& name, const Instance& item) {
+        key = name;
+        arguments(item.arguments);
+        return std::move(key);
+    }
+    bool internal() const { return local; }
 };
 
-Symbol dataSymbol(Unit& unit, const Global& data, bool imported) {
-    auto& name = data.syntax->name;
-    Symbol result{name.text, SymbolKind::data, data.address, unit.cells(data.type, name.location),
-                  {},        imported};
-    InterfaceType(unit, name).assign(result, data.type);
-    return result;
+// Parser names for specializations contain local serial numbers. Rebuild
+// their identities from template arguments, including non-type arguments.
+std::string externalName(Unit& unit, const Token& token, const Pattern* pattern = nullptr) {
+    std::string name = token.text;
+    if (pattern) {
+        for (const auto& item : pattern->instances) {
+            if (item.name != name) continue;
+            InterfaceType key(unit, token);
+            name = key.specialization(pattern->name.text, item);
+            if (key.internal()) return {};
+            break;
+        }
+    }
+    if (const auto sep = memberSeparator(name); sep != std::string::npos) {
+        auto owner = unit.records.find(name.substr(0, sep));
+        if (owner != unit.records.end() && !owner->second.primary.empty()) {
+            InterfaceType key(unit, token);
+            name = key.signature(owner->second.type) + name.substr(sep);
+            if (key.internal()) return {};
+        }
+    }
+    return name;
 }
 
-Symbol functionSymbol(Unit& unit, const Callable& fn, bool imported) {
-    auto& syntax = *fn.syntax;
-    Symbol result{syntax.name.text, SymbolKind::function, fn.id, 0, {}, imported};
-    InterfaceType(unit, syntax.name).assign(result, syntax.type);
-    return result;
+bool privateName(const std::string& name) {
+    return name.empty() || name.contains("$anonymous") || name.contains("$lambda") ||
+           name.contains("$inherited") || name.starts_with("$");
 }
 } // namespace
 
@@ -251,55 +266,80 @@ void Generator::staticAddresses(const Variable& var, std::size_t first) {
         const auto& value = writes[i];
         module().globals[slot] = value.bits;
         if (value.kind == Kind::function) tx.functionCells.push_back(slot);
-        if (unit.objectMode && value.kind == Kind::global)
-            (value.pastEnd ? tx.pastEndCells : tx.dataCells).push_back(slot);
+        if (value.kind == Kind::global) (value.pastEnd ? tx.pastEndCells : tx.dataCells).push_back(slot);
     }
     code.resize(first);
 }
 
-void Translation::prepareImports(Object& object) {
-    // Merge forward declarations first: an extern prototype followed by
-    // a local definition is a definition, not a request for a binding.
-    for (auto& [name, group] : functions) {
-        for (auto& fn : group) {
-            const auto& syntax = *fn.syntax;
-            if (fn.system || syntax.body || !syntax.flags.external) continue;
-            if (syntax.owner || syntax.flags.deleted || syntax.flags.constant || group.size() != 1 ||
-                name == "init")
-                fail(syntax.name, "expected a unique external function declaration");
-            schedule(fn);
-            object.symbols.push_back(functionSymbol(unit, fn, true));
-        }
-    }
-    for (auto& [name, var] : globals) {
-        if (!var.syntax->flags.external) continue;
-        if (var.type->tag == Tag::Array && !var.type->count)
-            fail(var.syntax->name, "external data import requires an array bound");
-        storage(var);
-        object.symbols.push_back(dataSymbol(unit, var, true));
-    }
+bool Translation::sharedData(const Variable& v) const {
+    if (v.flags.inlined) return true;
+    if (auto it = unit.staticMembers.find(v.name.text); it != unit.staticMembers.end())
+        return v.flags.constant || unit.declaration(it->second.owner).templatedBody();
+    return v.name.text.contains('$') && !privateName(v.name.text);
 }
 
-void Translation::finishObject(Object& object, std::span<const std::string> exports) {
-    std::set<std::string> seen;
-    for (const auto& name : exports) {
-        if (!seen.insert(name).second) throw Error({"<export>"}, "duplicate export '" + name + "'");
-        if (auto it = globals.find(name); it != globals.end()) {
-            auto& data = it->second;
-            auto& v = *data.syntax;
-            if (v.flags.internal || v.flags.external || unit.staticMembers.contains(name))
-                fail(v.name, "expected a public data definition for export");
-            storage(data); // a constexpr object may have no other runtime use
-            object.symbols.push_back(dataSymbol(unit, data, false));
-        } else if (auto it = functions.find(name); it != functions.end()) {
-            auto& fn = it->second.front();
-            auto& f = *fn.syntax;
-            if (it->second.size() != 1 || f.owner || f.flags.internal || !f.body || fn.system ||
-                f.flags.immediate || fn.id == none)
-                fail(f.name, "expected a unique public function definition for export");
-            object.symbols.push_back(functionSymbol(unit, fn, false));
-        } else
-            throw Error({"<export>"}, "unknown export '" + name + "'");
+void Translation::finishObject(Object& object) {
+    for (const auto& [name, group] : functions) {
+        for (const auto& fn : group) {
+            const auto& f = *fn.syntax;
+            if (fn.system || fn.id == none || (f.flags.internal && !f.owner) || privateName(name)) continue;
+            auto identity = externalName(unit, f.name, f.origin);
+            if (identity.empty()) continue;
+            InterfaceType args(unit, f.name), abi(unit, f.name);
+            auto overload = args.overload(f.type);
+            if (f.method()) overload += "@method";
+            if (f.special == Special::conversion)
+                overload += InterfaceType(unit, f.name).signature(f.type->sub);
+            if (f.refQualifier == RefQualifier::lvalue) overload += "&";
+            if (f.refQualifier == RefQualifier::rvalue) overload += "&&";
+            if (f.restriction)
+                for (const auto& t : f.restriction->spelling)
+                    overload += " " + t.text;
+            if (args.internal() && f.body) continue;
+            bool merge = f.flags.inlined || f.flags.constant || f.flags.defaulted || f.inherited ||
+                         (f.templateInstance && f.templateUse != TemplateUse::specialization) ||
+                         (f.owner && unit.declaration(f.owner).templatedBody());
+            // Inline copies share function-local statics, including the
+            // initialization guard. Ordinals distinguish shadowed names.
+            if (auto it = localStorage.find(&f); merge && it != localStorage.end()) {
+                unsigned ordinal = 0;
+                for (auto range : it->second)
+                    object.symbols.push_back(
+                        {"$static/" + identity + overload + "/" + std::to_string(ordinal++), SymbolKind::data,
+                         range.address, range.cells, "local-storage", false, true});
+            }
+            object.symbols.push_back({std::move(identity), SymbolKind::function, fn.id, 0,
+                                      abi.signature(f.type), !f.body, merge, std::move(overload)});
+        }
+    }
+    for (const auto& [name, data] : globals) {
+        if (data.address == none || privateName(name)) continue;
+        const auto& v = *data.syntax;
+        const bool member = unit.staticMembers.contains(name);
+        const bool shared = sharedData(v);
+        if (!member && (v.flags.internal || (readOnly(v.type) && !shared && !data.declaredExtern))) continue;
+        auto identity = externalName(unit, v.name);
+        if (name.contains('$')) {
+            auto family = unit.variableTemplates.find(name.substr(0, name.find('$')));
+            if (family != unit.variableTemplates.end())
+                identity = externalName(unit, v.name, &family->second);
+        }
+        if (identity.empty()) continue;
+        InterfaceType abi(unit, v.name);
+        // The outer extent is checked separately through the storage width.
+        const bool array = v.type->tag == Tag::Array;
+        const bool unbounded = array && !v.type->count && v.flags.external;
+        auto signature = array ? "array:" + abi.signature(v.type->sub) : abi.signature(v.type);
+        if (abi.internal() && !v.flags.external && !shared) continue;
+        object.symbols.push_back({std::move(identity),
+                                  SymbolKind::data,
+                                  data.address,
+                                  unit.cells(unbounded ? data.type->sub : data.type, v.name.location),
+                                  std::move(signature),
+                                  v.flags.external,
+                                  shared,
+                                  {},
+                                  unbounded});
     }
     auto& module = result.module;
     if (!module.functions.empty()) {
@@ -307,7 +347,6 @@ void Translation::finishObject(Object& object, std::span<const std::string> expo
         ir::verify(module);
     }
     object.module = std::move(module);
-    object.initializer = result.initializer;
     object.functionCells = std::move(functionCells);
     object.globalCells = std::move(dataCells);
     object.pastEndCells = std::move(pastEndCells);

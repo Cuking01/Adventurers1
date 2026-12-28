@@ -67,7 +67,7 @@ class RunnerTests(unittest.TestCase):
             Path(args[-1]).write_text(tool, encoding="ascii")
             return subprocess.CompletedProcess(args, 0, "")
         native = tool in ("cc", "older")
-        source = Path(args[-4] if native else args[-1])
+        source = Path(args[-4] if native else next(x for x in args if x.endswith(".cpp")))
         text = source.read_text(encoding="utf-8")
         value = str(len(text))
         if native:

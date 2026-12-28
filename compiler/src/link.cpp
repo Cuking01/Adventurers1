@@ -1,21 +1,24 @@
 #include "advcc/link.hpp"
 #include "advcc/analysis.hpp"
 #include "closed.hpp"
-#include "link_error.hpp"
+#include "object_check.hpp"
 
 #include <algorithm>
+#include <deque>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
-#include <string_view>
 
 namespace advcc {
 namespace {
 using namespace ir;
+[[noreturn]] void invalid(const std::string& message) {
+    throw std::invalid_argument("link: " + message);
+}
 
-[[noreturn]] void invalid(const std::string& message, std::string_view instance = {},
-                          std::string_view binding = {}) {
-    throw advcc::detail::LinkError(message, instance, binding);
+[[noreturn]] void error(const Object& object, const std::string& message) {
+    invalid(object.name + ": " + message);
 }
 
 Id checked(std::size_t count) {
@@ -55,102 +58,135 @@ bool sameSignature(const Function& a, const Function& b) {
 
 enum class Cell { raw, function, global, pastEnd };
 
-// Index maps have the same coordinate systems as IR references. During
-// layout, 'none' marks storage that belongs to a provider, not this instance.
+bool nullaryVoid(const Function& f) {
+    return f.result == Type::unit && f.blocks.front().parameters.empty();
+}
+
+struct Definition {
+    std::size_t file;
+    const Symbol* symbol;
+};
+using Definitions = std::map<std::string, Definition>;
+
+// Process ordinary inputs unconditionally. An archive is searched to a
+// fixed point at its command line position, never revisited later.
+struct Inputs {
+    std::vector<const Object*> files;
+    std::deque<Object> extracted;
+    std::set<std::string> provided, needed;
+
+    void account(const Object& obj) {
+        for (const auto& s : obj.symbols) {
+            auto key = s.key();
+            if (s.imported) {
+                if (!provided.contains(key)) needed.insert(key);
+            } else {
+                provided.insert(key);
+                needed.erase(key);
+            }
+        }
+    }
+
+    void include(const Object& obj) {
+        files.push_back(&obj);
+        account(obj);
+    }
+
+    void search(const Archive& library) {
+        const auto& members = library.members;
+        std::map<std::string, std::size_t> index;
+        for (std::size_t i = 0; i < members.size(); ++i)
+            for (const auto& key : members[i].keys())
+                index.try_emplace(key, i);
+
+        std::map<std::size_t, const Object*> selected;
+        std::set<std::size_t> pending;
+        auto request = [&](const std::string& key) {
+            if (auto it = index.find(key); it != index.end()) pending.insert(it->second);
+        };
+        for (const auto& key : needed)
+            request(key);
+        while (!pending.empty()) {
+            const auto i = *pending.begin();
+            pending.erase(pending.begin());
+            const auto& member = members[i];
+            if (selected.contains(i) ||
+                !std::ranges::any_of(member.keys(), [&](const auto& key) { return needed.contains(key); }))
+                continue;
+            auto& obj = extracted.emplace_back(member.unpack());
+            obj.name = library.name + "(" + member.name + ")";
+            selected.emplace(i, &obj);
+            account(obj);
+            for (const auto& s : obj.symbols)
+                if (s.imported && needed.contains(s.key())) request(s.key());
+        }
+        // Layout and initialization follow archive member order, not the
+        // order of first references or map iteration.
+        for (auto [i, obj] : selected)
+            files.push_back(obj);
+    }
+};
+
+Definitions resolve(const Inputs& inputs) {
+    Definitions defs;
+    std::map<std::string, SymbolKind> kinds;
+    for (std::size_t i = 0; i < inputs.files.size(); ++i) {
+        const auto& object = *inputs.files[i];
+        advcc::detail::checkObject(object);
+        for (const auto& s : object.symbols) {
+            if (s.imported) continue;
+            if (kinds.try_emplace(s.name, s.kind).first->second != s.kind)
+                error(object, "conflicting symbol kinds for '" + s.name + "'");
+            auto [it, inserted] = defs.try_emplace(s.key(), Definition{i, &s});
+            if (inserted) continue;
+            const auto& other = *it->second.symbol;
+            if (!s.mergeable || !other.mergeable || s.type != other.type || s.cells != other.cells)
+                error(object, "multiple definitions of '" + s.name + "' (also in " +
+                                  inputs.files[it->second.file]->name + ")");
+            it->second = {i, &s}; // rightmost copy owns storage and initialization
+        }
+    }
+    return defs;
+}
+
 struct Layout {
-    const LinkInstance& source;
-    std::map<std::string_view, const Symbol*> symbols;
-    std::vector<Id> functions;  // zero-based
-    std::vector<Index> globals; // zero-based cell -> one-based address
+    const Object& source;
+    std::vector<Id> functions;
+    std::vector<Index> globals;
     std::vector<Cell> cells;
     Id first, last;
-    Id initializer = none;
-    std::vector<Id> dependencies;
+    std::vector<Id> initializers;
 
-    [[noreturn]] void fail(const std::string& message, std::string_view binding = {}) const {
-        invalid("'" + source.name + "': " + message, source.name, binding);
-    }
+    [[noreturn]] void fail(const std::string& message) const { error(source, message); }
 
-    void declare(const Symbol& s) {
-        const auto& m = source.object->module;
-        if (s.name.empty() || !symbols.emplace(s.name, &s).second)
-            fail("empty or duplicate symbol '" + s.name + "'");
-        if (s.kind == SymbolKind::function) {
-            if (s.cells || s.index >= functions.size()) fail("invalid function symbol '" + s.name + "'");
-            if (s.imported) {
-                const auto& fn = m.functions[s.index];
-                if (functions[s.index] == none || fn.blocks.front().end.kind != End::trap)
-                    fail("invalid function placeholder '" + s.name + "'");
-                functions[s.index] = none;
-            }
-        } else if (s.kind == SymbolKind::data) {
-            if (!s.index || !s.cells || Word(s.index - 1) + s.cells > globals.size())
-                fail("invalid data symbol '" + s.name + "'");
-            if (s.imported) {
-                for (Index i = s.index - 1; i < s.index - 1 + s.cells; ++i) {
-                    if (globals[i] == none || m.globals[i] != 0)
-                        fail("invalid data placeholder '" + s.name + "'");
-                    globals[i] = none;
-                }
-            }
-        } else {
-            fail("invalid symbol kind for '" + s.name + "'");
-        }
-    }
-
-    void registerCells(std::span<const Index> slots, Cell kind) {
-        for (Index slot : slots) {
-            if (slot >= cells.size() || globals[slot] == none ||
-                (cells[slot] != Cell::raw && cells[slot] != kind))
-                fail("invalid or conflicting relocation at cell " + std::to_string(slot));
-            cells[slot] = kind;
-        }
-    }
-
-    Id typeFunctionIndex(const std::string& name) const {
-        const auto local = symbols.find(name);
-        if (local == symbols.end() || local->second->kind != SymbolKind::function)
-            fail("template argument '" + name + "' must name a function import or export");
-        return local->second->index;
-    }
-
-    Layout(const LinkInstance& input, Module& out, bool firstCopy) : source(input) {
-        const auto& obj = *source.object;
+    Layout(const Object& obj, Module& out, const Definitions& defs) : source(obj) {
         const auto& m = obj.module;
-        if (firstCopy) {
-            if (!sameSystems(out, m)) fail("SYS table mismatch");
-            try {
-                verifyObject(m);
-            } catch (const std::invalid_argument& e) {
-                fail(e.what());
-            }
-        }
+        if (!sameSystems(out, m)) fail("SYS table mismatch");
         functions.resize(m.functions.size());
         globals.resize(m.globals.size());
         cells.resize(m.globals.size());
-        for (const auto& s : obj.symbols)
-            declare(s);
         for (const auto& s : obj.symbols) {
-            for (const auto& name : s.typeFunctions)
-                typeFunctionIndex(name);
-            if (s.imported) continue;
-            const bool placeholder =
-                s.kind == SymbolKind::function
-                    ? functions[s.index] == none
-                    : std::ranges::any_of(std::span(globals).subspan(s.index - 1, s.cells),
-                                          [](Id id) { return id == none; });
-            if (placeholder) fail("cannot export a placeholder as '" + s.name + "'");
+            if (!s.imported && defs.at(s.key()).symbol == &s) continue;
+            if (s.kind == SymbolKind::function)
+                functions[s.index] = none;
+            else
+                std::fill_n(globals.begin() + (s.index - 1), s.cells, none);
         }
-        registerCells(obj.functionCells, Cell::function);
-        registerCells(obj.globalCells, Cell::global);
-        registerCells(obj.pastEndCells, Cell::pastEnd);
+        auto mark = [&](const auto& slots, Cell kind) {
+            for (auto i : slots)
+                if (globals[i] != none) cells[i] = kind;
+        };
+        mark(obj.functionCells, Cell::function);
+        mark(obj.globalCells, Cell::global);
+        mark(obj.pastEndCells, Cell::pastEnd);
+        for (auto step : obj.initializers)
+            if (step.owner && globals.at(step.owner - 1) == none) functions[step.function] = none;
 
         first = checked(out.functions.size());
         for (Id i = 0; i < functions.size(); ++i) {
             if (functions[i] == none) continue;
             functions[i] = checked(out.functions.size());
-            auto& f = out.functions.emplace_back(m.functions[i]);
-            f.name = source.name + "::" + f.name;
+            out.functions.push_back(m.functions[i]);
         }
         last = checked(out.functions.size());
         for (Index i = 0; i < globals.size(); ++i) {
@@ -158,33 +194,25 @@ struct Layout {
             globals[i] = checked(out.globals.size() + 1);
             out.globals.push_back(m.globals[i]);
         }
-        if (obj.initializer != none) {
-            if (obj.initializer >= functions.size() || functions[obj.initializer] == none)
-                fail("invalid initializer");
-            const auto& f = m.functions[obj.initializer];
-            if (f.result != Type::unit || !f.blocks.front().parameters.empty())
-                fail("initializer must have signature void()");
-            initializer = functions[obj.initializer];
-        }
+        for (auto step : obj.initializers)
+            if (functions[step.function] != none) initializers.push_back(functions[step.function]);
     }
 
     void bind(const Symbol& local, const Layout& provider, const Symbol& remote) {
-        if (local.kind != remote.kind || local.cells != remote.cells || local.type != remote.type)
-            fail("incompatible import '" + local.name + "' from '" + provider.source.name + "." +
-                     remote.name + "'",
-                 local.name);
+        const bool widthMatches =
+            local.unbounded ? remote.cells % local.cells == 0 : local.cells == remote.cells;
+        if (local.kind != remote.kind || !widthMatches || local.type != remote.type)
+            fail("incompatible definition of '" + local.name + "' in " + provider.source.name);
         if (local.kind == SymbolKind::function) {
-            const auto& a = source.object->module.functions[local.index];
-            const auto& b = provider.source.object->module.functions[remote.index];
-            if (!sameSignature(a, b))
-                fail("function signature mismatch for '" + local.name + "'", local.name);
+            const auto& a = source.module.functions[local.index];
+            const auto& b = provider.source.module.functions[remote.index];
+            if (!sameSignature(a, b)) fail("function signature mismatch for '" + local.name + "'");
             functions[local.index] = provider.functions[remote.index];
         } else {
             for (Index j = 0; j < local.cells; ++j)
                 globals[local.index - 1 + j] = provider.globals[remote.index - 1 + j];
         }
     }
-
     void relocate(Module& out, std::vector<Index>& functionCells) const {
         for (Index i = 0; i < cells.size(); ++i) {
             if (cells[i] == Cell::raw) continue;
@@ -224,104 +252,11 @@ struct Layout {
     }
 };
 
-// Both sides may refer to imports of a third module. Compare only once
-// every binding is known. Two names for one definition map to the same
-// linked function, but two instances have distinct copies of that function.
-struct ArgumentCheck {
-    const Layout& importer;
-    const Symbol& local;
-    const Layout& provider;
-    const Symbol& remote;
-
-    void verify() const {
-        auto same = [&](const auto& a, const auto& b) {
-            return importer.functions[importer.typeFunctionIndex(a)] ==
-                   provider.functions[provider.typeFunctionIndex(b)];
-        };
-        if (!std::ranges::equal(local.typeFunctions, remote.typeFunctions, same))
-            importer.fail("function pointer template argument mismatch for '" + local.name + "' from '" +
-                              provider.source.name + "." + remote.name + "'",
-                          local.name);
-    }
-};
-
-// Evaluate the condensation graph in dependency order. A static cycle has
-// no work to order, but its consumers must still wait for all its providers.
-// Both traversals use explicit stacks even for long generated module chains.
-std::vector<Id> initializationOrder(const std::vector<Layout>& layouts) {
-    const auto count = layouts.size();
-    std::vector<std::vector<Id>> consumers(count);
-    for (Id i = 0; i < count; ++i)
-        for (Id dependency : layouts[i].dependencies)
-            consumers[dependency].push_back(i);
-
-    std::vector<bool> seen(count);
-    std::vector<Id> finish;
-    std::vector<std::pair<Id, std::size_t>> visits;
-    for (Id i = 0; i < count; ++i) {
-        if (seen[i]) continue;
-        visits.emplace_back(i, 0);
-        seen[i] = true;
-        while (!visits.empty()) {
-            auto& [from, next] = visits.back();
-            const auto& edges = layouts[from].dependencies;
-            if (next == edges.size()) {
-                finish.push_back(from);
-                visits.pop_back();
-            } else {
-                const auto to = edges[next++];
-                if (seen[to]) continue;
-                seen[to] = true;
-                visits.emplace_back(to, 0);
-            }
-        }
-    }
-
-    // Kosaraju's reverse pass emits consumers before providers.
-    std::vector<Id> component(count, none);
-    std::vector<std::vector<Id>> groups;
-    while (!finish.empty()) {
-        const Id root = finish.back();
-        finish.pop_back();
-        if (component[root] != none) continue;
-        const Id group = Id(groups.size());
-        auto& members = groups.emplace_back();
-        component[root] = group;
-        members.push_back(root);
-        for (std::size_t j = 0; j < members.size(); ++j) {
-            for (Id next : consumers[members[j]]) {
-                if (component[next] != none) continue;
-                component[next] = group;
-                members.push_back(next);
-            }
-        }
-    }
-
-    std::vector<Id> depth(groups.size());
-    for (Id i = Id(groups.size()); i != 0;) {
-        --i;
-        for (Id member : groups[i]) {
-            const auto& layout = layouts[member];
-            for (Id dep : layout.dependencies) {
-                if (component[dep] != i)
-                    depth[i] = std::max(depth[i], depth[component[dep]] + 1);
-                else if (layout.initializer != none)
-                    layout.fail("dynamic initialization cycle with '" + layouts[dep].source.name + "'");
-            }
-        }
-    }
+Id initialize(const std::vector<Layout>& layouts, Module& out, Id hook) {
     std::vector<Id> order;
-    for (Id i = 0; i < count; ++i)
-        if (layouts[i].initializer != none) order.push_back(i);
-    std::stable_sort(order.begin(), order.end(),
-                     [&](Id a, Id b) { return depth[component[a]] < depth[component[b]]; });
-    for (auto& i : order)
-        i = layouts[i].initializer;
-    return order;
-}
-
-Id initialize(const std::vector<Layout>& layouts, Module& out) {
-    const auto order = initializationOrder(layouts);
+    for (auto it = layouts.rbegin(); it != layouts.rend(); ++it)
+        order.insert(order.end(), it->initializers.begin(), it->initializers.end());
+    if (hook != none && hook != out.entry) order.push_back(hook);
     if (order.empty()) return none;
     if (order.size() == 1) return order.front();
     const Id id = checked(out.functions.size());
@@ -333,66 +268,106 @@ Id initialize(const std::vector<Layout>& layouts, Module& out) {
 }
 } // namespace
 
-Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entry, unsigned optimization) {
-    if (instances.empty()) invalid("missing instances");
-    if (optimization > 2) invalid("expected optimization level 0, 1 or 2");
-    checked(instances.size());
+void advcc::detail::checkObject(const Object& obj) {
+    const auto& m = obj.module;
+    verifyObject(m);
+    std::vector<bool> functions(m.functions.size()), storage(m.globals.size()), reserved(m.globals.size());
+    std::vector<Cell> cells(m.globals.size());
+    std::set<std::string> keys;
+    for (const auto& s : obj.symbols) {
+        if (s.name.empty() || !keys.insert(s.key()).second)
+            error(obj, "empty or duplicate symbol '" + s.name + "'");
+        if (s.unbounded && (!s.imported || s.kind != SymbolKind::data))
+            error(obj, "invalid unbounded array import");
+        if (s.kind == SymbolKind::function) {
+            if (s.cells || s.index >= functions.size() || functions[s.index])
+                error(obj, "invalid function symbol '" + s.name + "'");
+            functions[s.index] = true;
+            if (s.imported && m.functions[s.index].blocks.front().end.kind != End::trap)
+                error(obj, "invalid function placeholder");
+        } else if (s.kind == SymbolKind::data) {
+            if (!s.index || !s.cells || Word(s.index - 1) + s.cells > storage.size())
+                error(obj, "invalid data symbol '" + s.name + "'");
+            for (Index j = s.index - 1; j < s.index - 1 + s.cells; ++j) {
+                if (storage[j] || (s.imported && m.globals[j])) error(obj, "invalid data placeholder");
+                storage[j] = true;
+                reserved[j] = s.imported;
+            }
+        } else
+            error(obj, "invalid symbol kind");
+    }
+    for (auto step : obj.initializers) {
+        if (step.function >= functions.size() || functions[step.function] ||
+            !nullaryVoid(m.functions[step.function]) || step.owner > storage.size() ||
+            (step.owner && reserved[step.owner - 1]))
+            error(obj, "invalid initializer");
+        functions[step.function] = true;
+    }
+    auto mark = [&](const auto& slots, Cell kind) {
+        for (auto slot : slots) {
+            if (slot >= cells.size() || reserved[slot] || (cells[slot] != Cell::raw && cells[slot] != kind))
+                error(obj, "invalid or conflicting relocation");
+            cells[slot] = kind;
+            Word value = m.globals[slot];
+            if (!value) continue;
+            const bool fn = kind == Cell::function;
+            Word number = fn ? functionNumber(value) : value - (kind == Cell::pastEnd);
+            if (!number || number > (fn ? functions.size() : storage.size()))
+                error(obj, "invalid pointer at cell " + std::to_string(slot));
+        }
+    };
+    mark(obj.functionCells, Cell::function);
+    mark(obj.globalCells, Cell::global);
+    mark(obj.pastEndCells, Cell::pastEnd);
+}
 
+Compilation link(std::span<const Object> objects, const LinkOptions& options,
+                 std::span<const Archive> libraries) {
+    if (objects.empty()) invalid("missing object files");
+    if (options.optimization > 2) invalid("expected optimization level 0, 1 or 2");
+    Inputs inputs;
+    for (const auto& obj : objects)
+        inputs.include(obj);
+    std::set<std::string> names;
+    for (const auto& lib : libraries) {
+        if (!lib.name.empty() && !names.insert(lib.name).second) invalid("duplicate library " + lib.name);
+        inputs.search(lib);
+    }
+    auto defs = resolve(inputs);
     Compilation result;
     auto& m = result.module;
+    m.systems = objects.front().module.systems;
     std::vector<Layout> layouts;
-    std::map<std::string_view, Id> names;
-    // Source IR is immutable for the duration of this call. A repeated
-    // instance still needs its own bindings, storage and relocations.
-    std::set<const Object*> verified;
-    layouts.reserve(instances.size());
-    for (const auto& instance : instances) {
-        if (instance.name.empty() || !names.emplace(instance.name, Id(layouts.size())).second)
-            invalid("empty or duplicate instance '" + instance.name + "'");
-        if (!instance.object) invalid("missing object for '" + instance.name + "'");
-        if (layouts.empty()) m.systems = instance.object->module.systems;
-        layouts.emplace_back(instance, m, verified.insert(instance.object).second);
-    }
-    auto resolve = [&](const LinkTarget& target, std::string_view owner = {},
-                       std::string_view binding = {}) -> std::pair<Id, const Symbol&> {
-        auto instance = names.find(target.instance);
-        if (instance == names.end()) invalid("unknown instance '" + target.instance + "'", owner, binding);
-        const auto& provider = layouts[instance->second];
-        const auto symbol = provider.symbols.find(target.symbol);
-        if (symbol == provider.symbols.end() || symbol->second->imported)
-            invalid("'" + target.instance + "': no export named '" + target.symbol + "'", owner, binding);
-        return {instance->second, *symbol->second};
-    };
-
-    std::vector<ArgumentCheck> checks;
+    for (auto file : inputs.files)
+        layouts.emplace_back(*file, m, defs);
     for (auto& layout : layouts) {
-        const auto& bindings = layout.source.bindings;
-        for (const auto& [name, target] : bindings) {
-            const auto it = layout.symbols.find(name);
-            if (it == layout.symbols.end() || !it->second->imported)
-                layout.fail("no import named '" + name + "'", name);
-        }
-        for (const auto& s : layout.source.object->symbols) {
-            if (!s.imported) continue;
-            auto binding = bindings.find(s.name);
-            if (binding == bindings.end()) layout.fail("unresolved import '" + s.name + "'");
-            const auto [provider, remote] = resolve(binding->second, layout.source.name, s.name);
-            layout.bind(s, layouts[provider], remote);
-            if (!s.typeFunctions.empty() || !remote.typeFunctions.empty())
-                checks.push_back({layout, s, layouts[provider], remote});
-            layout.dependencies.push_back(provider);
+        for (const auto& s : layout.source.symbols) {
+            auto it = defs.find(s.key());
+            if (it == defs.end()) layout.fail("undefined reference to '" + s.name + "'");
+            const auto& [file, symbol] = it->second;
+            if (symbol != &s) layout.bind(s, layouts[file], *symbol);
         }
         layout.relocate(m, result.functionCells);
     }
-    for (const auto& check : checks)
-        check.verify();
-
-    const auto [root, symbol] = resolve(entry);
-    if (symbol.kind != SymbolKind::function) invalid("entry must be an exported function");
-    m.entry = layouts[root].functions[symbol.index];
-    result.initializer = initialize(layouts, m);
-    ir::detail::optimizeProgram(result, optimization);
+    auto find = [&](std::string_view name) {
+        Id id = none;
+        for (auto& [key, provider] : defs) {
+            auto& s = *provider.symbol;
+            if (s.name != name || s.kind != SymbolKind::function) continue;
+            if (id != none) invalid("expected a single definition of '" + s.name + "'");
+            id = layouts[provider.file].functions[s.index];
+        }
+        return id;
+    };
+    auto entry = options.entry.empty() ? "decide" : options.entry;
+    m.entry = find(entry);
+    if (m.entry == none && options.entry.empty()) m.entry = find(entry = "main");
+    if (m.entry == none) invalid("no entry function '" + entry + "'");
+    const auto hook = find("init");
+    if (hook != none && !nullaryVoid(m.functions[hook]))
+        invalid("expected a single definition of void init()");
+    result.initializer = initialize(layouts, m, hook);
+    ir::detail::optimizeProgram(result, options.optimization);
     return result;
 }
-
 } // namespace advcc

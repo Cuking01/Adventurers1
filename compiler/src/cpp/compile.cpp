@@ -1,5 +1,5 @@
-#include "../closed.hpp"
 #include "generator.hpp"
+#include <memory>
 
 #include <algorithm>
 
@@ -38,15 +38,6 @@ void Generator::initializeGlobal(const Variable& global) {
 }
 
 void Generator::finishInitializer() {
-    if (auto it = tx.functions.find("init"); it != tx.functions.end() && f.name != "init") {
-        auto& group = it->second;
-        auto& user = group.front();
-        if (group.size() != 1 || user.syntax->type != t.function(t.unit, {}) || user.system ||
-            user.id == none)
-            fail(user.syntax->name, "expected a single definition of void init()");
-        if (user.id != module().entry)
-            invoke(user.syntax->name, user.syntax->type, ir::Kind::call, user.id, {});
-    }
     if (!f.blocks[0].code.empty() || f.blocks.size() != 1) {
         prologue();
         f.ret(block);
@@ -106,34 +97,22 @@ void Translation::define(Callable target) {
     --generationDepth;
 }
 
-void Translation::build(Object* object, std::span<const std::string> exports) {
-    auto& m = result.module;
-    m.systems = options.systems;
+void Translation::build(Object& object) {
+    result.module.systems = options.systems;
+    result.module.entry = none;
     synchronize();
-    if (object) {
-        m.entry = none; // init() is never the entry while building an object
-        prepareImports(*object);
-        // An exported constant may be the only use of a callback template.
-        // Materialize these roots in the same order as a manifest export
-        // set, before draining the work list. Keep the caller's order for
-        // the list of public symbols returned by finishObject().
-        std::vector<std::string> ordered(exports.begin(), exports.end());
-        std::ranges::sort(ordered);
-        for (const auto& name : ordered)
-            if (auto it = globals.find(name); it != globals.end() && it->second.syntax->flags.constant)
-                storage(it->second);
-    } else {
-        const auto entry =
-            options.entry.empty() ? (functions.contains("decide") ? "decide" : "main") : options.entry;
-        auto found = functions.find(entry);
-        if (found == functions.end()) throw Error({"<entry>"}, "no entry function '" + entry + "'");
-        const auto& choices = found->second;
-        const auto& fn = *choices.front().syntax;
-        if (choices.size() != 1 || !fn.body || choices.front().system || fn.flags.immediate)
-            fail(fn.name, "entry must have a single definition");
-        m.entry = require(choices.front()).id;
-    }
-    Generator setup(*this, "$initialize", unit.types.unit);
+    // An inline variable must keep its own initializer so the linker
+    // can discard the other copies without changing declaration order.
+    auto makeSetup = [&] { return std::make_unique<Generator>(*this, "$initialize", unit.types.unit); };
+    auto setup = makeSetup();
+    auto flush = [&](Index owner) {
+        setup->finishInitializer();
+        if (result.initializer != none) {
+            object.initializers.push_back({result.initializer, owner});
+            result.initializer = none;
+        }
+        setup = makeSetup();
+    };
     // Instantiating a function or an initializer can add functions, assertions
     // and static members. Drain all three lists before terminating the setup
     // function. Never keep a reference into a growable work list across a call.
@@ -141,26 +120,29 @@ void Translation::build(Object* object, std::span<const std::string> exports) {
     for (;;) {
         synchronize();
         if (checked < unit.assertions.size())
-            setup.emit(unit.assertions[checked++]);
+            setup->emit(unit.assertions[checked++]);
         else if (generated < work.size())
             define(work[generated++]);
         else if (initialized < unit.globals.size()) {
             const auto& var = unit.globals[initialized++];
             if (var.flags.external) continue;
+            const bool shared = sharedData(var);
+            if (var.flags.constant && globals.at(var.name.text).declaredExtern)
+                storage(globals.at(var.name.text));
+            if (shared && !var.flags.constant) flush(0);
             if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
-                setup.staticContext = it->second.owner;
-            const auto start = setup.block;
-            const auto first = setup.f.blocks[start].code.size();
-            setup.initializeGlobal(var);
-            if (setup.block == start) setup.staticAddresses(var, first);
-            setup.staticContext = nullptr;
+                setup->staticContext = it->second.owner;
+            const auto start = setup->block;
+            const auto first = setup->f.blocks[start].code.size();
+            setup->initializeGlobal(var);
+            if (setup->block == start) setup->staticAddresses(var, first);
+            setup->staticContext = nullptr;
+            if (shared && !var.flags.constant) flush(globals.at(var.name.text).address);
         } else
             break;
     }
-    setup.finishInitializer();
-    if (object) return finishObject(*object, exports);
-    result.functionCells = std::move(functionCells);
-    ir::detail::optimizeProgram(result, options.optimization);
+    flush(0);
+    finishObject(object);
 }
 } // namespace advcc::cpp
 
@@ -174,21 +156,18 @@ void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) 
 }
 } // namespace
 
-Object compileObject(Source source, std::span<const std::string> exports, const CompileOptions& options) {
+Object compileObject(Source source, const CompileOptions& options) {
     cpp::Unit unit;
-    unit.objectMode = true;
+    Object object;
+    object.name = source.name;
     parseSource(unit, std::move(source), options);
     cpp::Translation translation(unit, options);
-    Object object;
-    translation.build(&object, exports);
+    translation.build(object);
     return object;
 }
 
 Compilation compile(Source source, const CompileOptions& options) {
-    cpp::Unit unit;
-    parseSource(unit, std::move(source), options);
-    cpp::Translation translation(unit, options);
-    translation.build();
-    return std::move(translation.result);
+    auto obj = compileObject(std::move(source), options);
+    return link(std::span(&obj, 1), {options.entry, options.optimization});
 }
 } // namespace advcc

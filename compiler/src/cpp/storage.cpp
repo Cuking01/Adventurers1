@@ -67,8 +67,8 @@ E Parser::allocation() {
 
 Value Generator::heapCall(const Token& at, const char* function, Value argument) {
     auto name = at;
-    name.text = std::string("__adv_heap::") + function;
-    Ty expected = name.text.ends_with("::allocate") ? t.pointer(t.unit) : t.unit;
+    name.text = function;
+    Ty expected = name.text.starts_with("operator new") ? t.pointer(t.unit) : t.unit;
     if (unevaluated) return {expected, expected == t.unit ? none : constant(0, expected)};
     if (!tx.functions.contains(name.text)) fail(at, "dynamic allocation requires #include <new>");
     auto result = direct(name, {argument});
@@ -131,7 +131,7 @@ Value Generator::allocate(E e) {
             fail(at, "placement new requires a writable data pointer");
         start = pointer.id;
     } else {
-        start = heapCall(at, "allocate", {t.natural, size}).id;
+        start = heapCall(at, length ? "operator new[]" : "operator new", {t.natural, size}).id;
     }
     requireStorage(start);
     if (!length) {
@@ -202,7 +202,8 @@ Value Generator::release(E e) {
         }
     } else
         storage = destroyDynamic({type, p.id}, at);
-    heapCall(at, "deallocate", {t.pointer(t.unit), storage});
+    heapCall(at, e->form == Form::deleteArray ? "operator delete[]" : "operator delete",
+             {t.pointer(t.unit), storage});
     go(done);
     block = done;
     return {t.unit, none};

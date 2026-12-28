@@ -2,58 +2,73 @@
 
 #include "advcc/compile.hpp"
 
-#include <map>
+#include <iosfwd>
 
 namespace advcc {
 
-// Link symbols are explicit. Unlisted definitions stay local to one copy of
-// the object. Each imported symbol names a placeholder of the correct shape.
+// Internal-linkage names never enter this table. A reference points at
+// a typed placeholder. Definitions and references use the same key.
 enum class SymbolKind { function, data };
 struct Symbol {
     std::string name;
     SymbolKind kind;
-    ir::Index index;  // zero-based function ID, or one-based global address
-    ir::Index cells;  // zero for functions, data width otherwise
-    std::string type; // language ABI key, includes qualifiers and indirection
+    ir::Index index;  // zero-based function ID or one-based global address
+    ir::Index cells;  // zero for functions
+    std::string type; // full ABI including return type and record layouts
     bool imported{};
-    // Non-null function arguments in the ABI type, in key traversal order.
-    // Resolve each local name through the instance's bindings before
-    // comparing it. Never put a translation unit's function ID in the key.
-    std::vector<std::string> typeFunctions{};
+    bool mergeable{};       // inline entity or template instantiation
+    std::string overload{}; // parameter types and member qualifiers
+    bool unbounded{};       // import of an array of unknown bound, placeholder covers one element
+    std::string key() const { return name + overload; }
+};
+
+struct InitStep {
+    ir::Id function;
+    // For inline data, run only the winning definition's initializer.
+    ir::Index owner = 0;
 };
 
 struct Object {
-    ir::Module module; // pre-optimization IR; module.entry is ignored
-    ir::Id initializer = ir::none;
+    ir::Module module; // unoptimized, entry ignored
+    std::vector<InitStep> initializers;
     std::vector<Symbol> symbols;
-    // Zero-based indices of global cells with one-based symbolic values.
-    // Ordinary integer cells are never relocated. Zero denotes null.
-    // Function relocation preserves the upper half (see functionNumber).
-    std::vector<ir::Index> functionCells;
-    std::vector<ir::Index> globalCells;
-    // Rebase the preceding word, then add one. The numeric end address
-    // itself may name a different object or be outside this module.
-    std::vector<ir::Index> pastEndCells{};
+    // Only these zero-based global cells hold symbolic addresses. For a
+    // past-end address rebase the preceding cell, then add one.
+    std::vector<ir::Index> functionCells, globalCells, pastEndCells;
+    std::string name; // diagnostic label, not part of the symbol identity
 };
 
-struct LinkTarget {
-    std::string instance;
-    std::string symbol;
+struct LinkOptions {
+    std::string entry; // defaults to decide, then main
+    unsigned optimization = 1;
 };
 
-struct LinkInstance {
+struct Archive;
+struct ArchiveMember {
     std::string name;
-    const Object* object;
-    std::map<std::string, LinkTarget> bindings{}; // local import name -> remote export
+    ArchiveMember(std::string name, const Object& object);
+    const auto& keys() const { return index; }
+    Object unpack() const;
+
+  private:
+    ArchiveMember() = default;
+    std::vector<std::string> index;
+    std::string bytes;
+    friend Archive readArchive(std::istream&);
+    friend void writeArchive(std::ostream&, const Archive&);
+};
+struct Archive {
+    std::vector<ArchiveMember> members;
+    std::string name;
 };
 
-// Compile an independent translation unit. The options entry and optimization
-// are deferred to link(). Exported names must identify unique definitions.
-// External data and body-less external function declarations are imports.
-Object compileObject(Source source, std::span<const std::string> exports, const CompileOptions& options = {});
+Object compileObject(Source source, const CompileOptions& options = {});
+Compilation link(std::span<const Object> objects, const LinkOptions& options = {},
+                 std::span<const Archive> libraries = {});
 
-// The instance list fixes physical layout. Initialization additionally
-// respects dependencies. This produces a normal closed, optimized program.
-Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entry, unsigned optimization = 1);
+void writeObject(std::ostream& out, const Object& object);
+Object readObject(std::istream& in);
+void writeArchive(std::ostream& out, const Archive& archive);
+Archive readArchive(std::istream& in);
 
 } // namespace advcc

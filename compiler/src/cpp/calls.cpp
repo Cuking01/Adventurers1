@@ -77,6 +77,8 @@ void Translation::declare(Function& f) {
             else
                 existing.init = fresh.init;
         }
+        f.flags.inlined = c.syntax->flags.inlined |= f.flags.inlined;
+        f.flags.internal |= c.syntax->flags.internal;
         if (!f.body) {
             if (!c.syntax->body) c.syntax->flags.external |= f.flags.external;
             return;
@@ -148,7 +150,13 @@ void Translation::schedule(Callable& symbol) {
 // a function slot. All copies of a Callable share its canonical declaration.
 Callable Translation::require(Callable symbol) {
     auto& fn = *symbol.syntax;
-    if (symbol.id != none || !fn.body || fn.flags.immediate) return symbol;
+    if (symbol.id != none || fn.flags.immediate) return symbol;
+    // A prototype is an overload candidate only. Create a relocation
+    // placeholder when an evaluated call or address actually needs it.
+    if (!fn.body &&
+        (fn.flags.pure || fn.flags.deleted || fn.flags.constant || (fn.flags.internal && !fn.owner) ||
+         fn.name.text.contains("$anonymous") || (fn.templateInstance && !fn.owner)))
+        return symbol;
     for (auto& canonical : functions.at(fn.name.text)) {
         if (canonical.syntax != &fn) continue;
         if (canonical.id == none) schedule(canonical);

@@ -29,12 +29,22 @@ if(NOT observed STREQUAL "14")
     message(FATAL_ERROR "Unexpected result from the relocated advcc driver: ${observed}")
 endif()
 
+file(WRITE "${root}/heap.cpp" "#include <new>\nint main(){return *new int(42);}")
+execute_process(COMMAND "${cli}" --run "${root}/heap.cpp" -lnew
+    WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY
+    OUTPUT_VARIABLE observed OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT observed STREQUAL "42")
+    message(FATAL_ERROR "Cannot load relocated libnew.a")
+endif()
+
 # The SDK carries complete, runnable multi-file projects. Compile them
 # from outside their directories, then execute only the saved images.
 set(examples "${prefix}/share/advcc/examples")
 function(check_team name expected)
     set(image "${root}/${name}.advm")
-    run("${cli}" -O2 -o "${image}" "${examples}/${name}/${name}.advlink")
+    file(GLOB sources "${examples}/${name}/*.cpp")
+    list(FILTER sources EXCLUDE REGEX "/direct[.]cpp$")
+    run("${cli}" -O2 -o "${image}" ${sources})
     execute_process(COMMAND "${cli}" --run --repeat 3 ${ARGN} "${image}"
         WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY
         OUTPUT_VARIABLE actual OUTPUT_STRIP_TRAILING_WHITESPACE)

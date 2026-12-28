@@ -81,10 +81,11 @@ void knownObject() {
 }
 
 void linkedMembers() {
-    auto object = [](std::string code, std::string name) {
-        return compileObject({"module.cpp", "using U=unsigned long long;\n" + code}, std::array{name});
+    auto object = [](std::string code) {
+        return compileObject({"module.cpp", "using U=unsigned long long;\n" + code});
     };
-    auto policy = object(R"(
+    auto policy = [&](std::string side) {
+        return object("namespace " + side + " {" + R"(
         U dead(){return 42;}
         struct Pad { U seed=3; };
         struct Action { U bias=0; virtual U apply(U)const=0; };
@@ -94,19 +95,17 @@ void linkedMembers() {
         U (Unit::*fn)(U)const=&Action::apply;
         U tick=0;
         U step(U x){Unit d; d.bias=++tick; return (d.*fn)(x);}
-    )",
-                         "step");
+    })");
+    };
     auto team = object(R"(
-        extern U first(U);extern U second(U);
-        U decide(U x){U a=first(x);U b=second(x);U c=first(x);return 100*a+10*b+c;}
-    )",
-                       "decide");
-    std::array plan{LinkInstance{"team", &team, {{"first", {"a", "step"}}, {"second", {"b", "step"}}}},
-                    LinkInstance{"a", &policy}, LinkInstance{"b", &policy}};
+        namespace a {U step(U);} namespace b {U step(U);}
+        U decide(U x){U x1=a::step(x);U x2=b::step(x);U x3=a::step(x);return 100*x1+10*x2+x3;}
+    )");
+    std::array plan{team, policy("a"), policy("b")};
     for (unsigned level : {0u, 1u, 2u}) {
-        auto result = advcc::link(plan, {"team", "decide"}, level);
+        auto result = advcc::link(plan, {"decide", level});
         CHECK(result.initializer == none);
-        CHECK(result.functionCells.size() == policy.functionCells.size() * 2);
+        CHECK(result.functionCells.size() == plan[1].functionCells.size() * 2);
         unsigned adjusted = 0;
         for (auto i : result.functionCells) {
             auto bits = result.module.globals.at(i);
@@ -173,8 +172,7 @@ Compilation fixture(Mode mode) {
     if (mode == Mode::mutableDelta) store(block, delta, x);
     f.ret(block, f.compute(block, Op::ADD, Type::u64, {value, adjustment}));
     o.symbols = {{"decide", SymbolKind::function, 2, 0, "entry"}};
-    const std::array plan{LinkInstance{"root", &o}};
-    return advcc::link(plan, {"root", "decide"}, 2);
+    return advcc::link(std::span(&o, 1), {"decide", 2});
 }
 
 void boundaries() {

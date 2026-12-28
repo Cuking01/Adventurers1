@@ -1,5 +1,20 @@
 #pragma once
 
+#if defined(__ADVCC__) && !defined(ADVCC_HEAP_CELLS)
+#define ADVCC_HEAP_CELLS 512
+void* operator new(unsigned);
+void* operator new[](unsigned);
+void operator delete(void*);
+void operator delete[](void*);
+namespace __adv_heap {
+void* allocate(unsigned);
+void deallocate(void*);
+unsigned available();
+unsigned largest_available();
+}
+#else
+// Explicit pool sizes instantiate the allocator in the user's translation
+// unit. The default library is built through the same path.
 #ifndef ADVCC_HEAP_CELLS
 #define ADVCC_HEAP_CELLS 512
 #endif
@@ -87,3 +102,11 @@ inline unsigned available() { return 0; }
 inline unsigned largest_available() { return 0; }
 #endif
 }
+
+#ifdef __ADVCC__
+inline void* operator new(unsigned n) { return __adv_heap::allocate(n); }
+inline void* operator new[](unsigned n) { return __adv_heap::allocate(n); }
+inline void operator delete(void* p) { __adv_heap::deallocate(p); }
+inline void operator delete[](void* p) { __adv_heap::deallocate(p); }
+#endif
+#endif

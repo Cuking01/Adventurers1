@@ -40,7 +40,7 @@ B 开始运行后，A 仍然记得上一次攻击的目标 5。B 用目标 0 验
 
 ## 在独立 CMake 工程中使用内存链接器
 
-compiler/examples/embedded 是可单独复制的最小宿主工程。它在内存中编译一份策略和一个团队入口，把同一策略绑定到两个位置。链接完成后，源码与中间对象都先销毁，调用者只保留最终映像。三次决策输出 11、22、33。两位数的每一位分别来自一个实例的计数器。
+compiler/examples/embedded 是可单独复制的最小宿主工程。它在内存中编译一份策略和一个团队入口，用两个模板特化分别维护计数。链接完成后，源码与中间对象都先销毁，调用者只保留最终映像。三次决策输出 11、22、33。两位数的每一位分别来自一个实例的计数器。
 
 在仓库根目录执行以下命令。安装目录包含完整示例。可以移动整个目录，重新配置宿主时传入新的安装前缀。
 
@@ -54,17 +54,17 @@ cmake --build build/advcc-embedded
 ctest --test-dir build/advcc-embedded --output-on-failure
 ```
 
-外部工程用 `find_package(advcc CONFIG REQUIRED)` 和 `target_link_libraries(strategy PRIVATE advcc::cpp advcc::runtime)`。包还导出 advcc::source、advcc::ir、advcc::vm 和可执行目标 advcc::advcc。库使用 C++23，宿主和安装包应使用兼容的工具链、目标架构与运行库。交叉编译时用目标平台的包链接宿主，如需在构建机上执行编译器，请另建本机版本。
+外部工程用 `find_package(advcc CONFIG REQUIRED)` 和 `target_link_libraries(strategy PRIVATE advcc::cpp advcc::runtime)`。包还导出 advcc::source、advcc::ir、advcc::vm 和可执行目标 advcc::advcc、advcc::advar。库使用 C++23，宿主和安装包应使用兼容的工具链、目标架构与运行库。交叉编译时用目标平台的包链接宿主，如需在构建机上执行编译器，请另建本机版本。
 
 C++ 接口在 include/advcc。脚本头文件放在 share/advcc/include，宿主可通过 CompileOptions.include 提供给脚本，不要将它们加入本机 C++ 的头文件搜索路径。重新配置或移动安装包时，不需要改变脚本中的头文件名。
 
 ## 从安装目录运行团队脚本
 
-安装包的 share/advcc/examples 中有 team、lineup、rescue、salvo 四份内存链接示例和 embedded 宿主。每份清单都引用同目录下的文件，移动目录后仍然有效。运行自带示例可以先把当前工作目录切换到安装前缀。以 Windows PowerShell 为例，以下命令会将映像写入用户临时目录。
+安装包的 share/advcc/examples 中有 team、lineup、rescue、salvo 四份内存链接示例和 embedded 宿主。示例引用同目录中的头文件，移动目录后仍然有效。运行自带示例可以先把当前工作目录切换到安装前缀。以 Windows PowerShell 为例，以下命令会将映像写入用户临时目录。
 
 ```powershell
 $image = Join-Path $env:TEMP "lineup.advm"
-.\bin\advcc.exe -O2 -o $image .\share\advcc\examples\lineup\lineup.advlink
+.\bin\advcc.exe -O2 -o $image .\share\advcc\examples\lineup\arbiter.cpp .\share\advcc\examples\lineup\policy.cpp
 if ($LASTEXITCODE -ne 0) { throw "策略编译失败" }
 .\bin\advcc.exe --run --arg 5 --repeat 3 $image
 ```

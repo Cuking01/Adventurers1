@@ -21,6 +21,7 @@ add_library(advcc_ir STATIC
     src/combine.cpp
     src/dump.cpp
     src/image.cpp
+    src/object_io.cpp
     src/inline.cpp
     src/ir.cpp
     src/licm.cpp
@@ -92,13 +93,50 @@ add_library(advcc_runtime STATIC src/runtime.cpp)
 target_link_libraries(advcc_runtime PUBLIC advcc_ir)
 advcc_target(advcc_runtime)
 
-add_executable(advcc src/main.cpp src/manifest.cpp)
+add_executable(advcc src/main.cpp)
+add_executable(advar src/ar.cpp)
+target_link_libraries(advar PRIVATE advcc_ir)
+advcc_target(advar)
 if(MINGW)
     target_link_options(advcc PRIVATE -municode)
+    target_link_options(advar PRIVATE -municode)
 endif()
 target_link_libraries(advcc PRIVATE advcc_cpp advcc_runtime)
 target_compile_definitions(advcc PRIVATE ADVCC_STDLIB="${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
 advcc_target(advcc)
+
+# ADVO and ADVA are host-independent. Cross builds can reuse a native
+# toolchain without executing any target binaries during the build.
+set(ADVCC_HOST_TOOLS "" CACHE PATH "Directory containing native advcc and advar for cross builds")
+if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
+    if(CMAKE_CROSSCOMPILING)
+        set(script_cc "${ADVCC_HOST_TOOLS}/advcc")
+        set(script_ar "${ADVCC_HOST_TOOLS}/advar")
+        if(CMAKE_HOST_WIN32)
+            string(APPEND script_cc ".exe")
+            string(APPEND script_ar ".exe")
+        endif()
+        set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS "${script_cc}" "${script_ar}")
+    else()
+        add_dependencies(advcc advar)
+        set(script_cc "$<TARGET_FILE:advcc>")
+        set(script_ar "$<TARGET_FILE:advar>")
+    endif()
+    set(libdir "$<TARGET_FILE_DIR:advcc>/lib")
+    set(new_source "${CMAKE_CURRENT_SOURCE_DIR}/lib/new.cpp")
+    set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS
+        "${new_source}" "${CMAKE_CURRENT_SOURCE_DIR}/stdlib/new")
+    add_custom_command(TARGET advcc POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${libdir}"
+        COMMAND "${script_cc}" -nostdinc++ "-I${CMAKE_CURRENT_SOURCE_DIR}/stdlib"
+            -c "${new_source}" -o "${libdir}/new.o"
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${libdir}/libnew.a"
+        COMMAND "${script_ar}" rcs "${libdir}/libnew.a" "${libdir}/new.o"
+        VERBATIM)
+    install(FILES "${libdir}/libnew.a" DESTINATION share/advcc/lib COMPONENT advcc)
+else()
+    message(STATUS "Skipping libnew.a in cross build without ADVCC_HOST_TOOLS")
+endif()
 # Offer the same host targets from a checkout and a relocated installation.
 # Script headers must never enter the native compiler's include search path.
 foreach(part IN ITEMS source ir cpp runtime)
@@ -108,7 +146,7 @@ endforeach()
 set_target_properties(strategy_vm PROPERTIES EXPORT_NAME vm)
 add_library(advcc::vm ALIAS strategy_vm)
 add_executable(advcc::advcc ALIAS advcc)
-install(TARGETS advcc advcc_source advcc_ir advcc_cpp advcc_runtime strategy_vm
+install(TARGETS advcc advar advcc_source advcc_ir advcc_cpp advcc_runtime strategy_vm
     EXPORT advccTargets
     RUNTIME DESTINATION bin COMPONENT advcc
     ARCHIVE DESTINATION lib COMPONENT advcc)
@@ -116,11 +154,11 @@ install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc)
 install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/floating.hpp
     DESTINATION include/advcc/vm COMPONENT advcc)
 install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
-# Keep each manifest beside its sources and private headers. The embedded
+# Keep each project beside its private headers. The embedded
 # consumer is usable directly from a relocated SDK, without this checkout.
 install(DIRECTORY examples/embedded examples/lineup examples/rescue examples/salvo examples/team
     DESTINATION share/advcc/examples COMPONENT advcc
-    FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp" PATTERN "*.advlink")
+    FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp")
 install(EXPORT advccTargets NAMESPACE advcc:: FILE advcc-config.cmake
     DESTINATION lib/cmake/advcc COMPONENT advcc)
 
@@ -178,6 +216,8 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed.cmake")
         find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME advcc_archive COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/archive.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
