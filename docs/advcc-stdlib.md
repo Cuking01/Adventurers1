@@ -31,7 +31,7 @@
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
 | tuple | tuple、get、make_tuple、tie、forward_as_tuple、tuple_cat、apply、make_from_tuple | 引用元素不会延长实参寿命，见 docs/advcc-tuple.md |
-| type_traits | integral_constant、类型判断与变换、数组维度、条件类型、构造与赋值检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
+| type_traits | integral_constant、类型判断与变换、数组维度、公共类型与引用、条件类型、构造与赋值检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
 | utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range、to_underlying 和整数序列 | 支持仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 
@@ -97,6 +97,10 @@ static_assert(std::is_same_v<std::remove_all_extents_t<Grid>, const int>);
 is_scoped_enum 区分作用域枚举和可隐式转换为底层整数的普通枚举。utility 的 std::to_underlying 保留枚举声明的有符号或无符号底层类型。std::is_convertible 的覆盖范围见 docs/advcc-sfinae.md。
 
 is_object、is_scalar 和 is_compound 组合基本的类型分类。conjunction、disjunction 和 negation 可把多个条件合成一个类型。前两项在第一个决定结果的条件处停止，保留该条件的 value 和其他成员，不会要求后续类型也定义 value。
+
+`common_type_t` 先将数组、函数和引用衰变，再推导公共值类型。`common_reference_t` 优先保留引用。例如对 `int(&)[3]` 和 `const int(&)[3]`，前者得到 `const int*`，后者得到 `const int(&)[3]`。混合左值和临时值时应检查具体结果，公共引用特征也可能给出一个值类型。使用引用不会延长参数的生存期。
+
+两个特征都从左到右合并多项。任一步无法合并时没有 type 成员，可用 void_t 或 requires 探测。自定义类型可以特化 common_type，或为 basic_common_reference 提供两个去掉限定的类型和用于恢复 const 与引用类别的别名模板。完整例子见 compiler/tests/corpus/constraints/common_custom.cpp。
 
 相关用例位于 compiler/tests/corpus/type_traits 和 compiler/tests/corpus/modern/type_identity.cpp。尚未覆盖 volatile 或独立带 CV 和引用限定的函数类型。
 

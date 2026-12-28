@@ -351,4 +351,108 @@ struct is_invocable_r : __adv_invocable<R, void, F, A...> {};
 template<class F, class... A> inline constexpr bool is_invocable_v = is_invocable<F, A...>::value;
 template<class R, class F, class... A> inline constexpr bool is_invocable_r_v = is_invocable_r<R, F, A...>::value;
 
+// Fold the binary traits from left to right. A failed pair must leave no
+// type for detection idioms, without instantiating the remaining pairs.
+template<template<class...> class Trait, class Pair, class, class... Rest>
+struct __adv_fold_pair {};
+template<template<class...> class Trait, class Pair, class... Rest>
+struct __adv_fold_pair<Trait, Pair, void_t<typename Pair::type>, Rest...>
+    : Trait<typename Pair::type, Rest...> {};
+
+template<class T, class U>
+using __adv_conditional_t = decltype(false ? std::declval<T>() : std::declval<U>());
+template<class T>
+using __adv_const_lvalue_t = add_lvalue_reference_t<add_const_t<remove_reference_t<T>>>;
+
+template<class T, class U, class = void> struct __adv_const_common {};
+template<class T, class U>
+struct __adv_const_common<T, U, void_t<__adv_conditional_t<__adv_const_lvalue_t<T>, __adv_const_lvalue_t<U>>>>
+    : decay<__adv_conditional_t<__adv_const_lvalue_t<T>, __adv_const_lvalue_t<U>>> {};
+
+template<class T, class U, class = void> struct __adv_decayed_common : __adv_const_common<T, U> {};
+template<class T, class U>
+struct __adv_decayed_common<T, U, void_t<__adv_conditional_t<T, U>>>
+    : decay<__adv_conditional_t<T, U>> {};
+
+template<class... T> struct common_type {};
+template<class T> struct common_type<T> : common_type<T, T> {};
+template<class T, class U>
+struct common_type<T, U> : conditional_t<
+    is_same_v<T, decay_t<T>> && is_same_v<U, decay_t<U>>,
+    __adv_decayed_common<T, U>, common_type<decay_t<T>, decay_t<U>>> {};
+template<class T, class U, class V, class... Rest>
+struct common_type<T, U, V, Rest...>
+    : __adv_fold_pair<common_type, common_type<T, U>, void, V, Rest...> {};
+template<class... T> using common_type_t = typename common_type<T...>::type;
+
+// Reference pairs first try to preserve a reference. Both lvalues see
+// the combined cv-qualification even when one is an array or base class.
+template<class T, class U>
+using __adv_cv_t = conditional_t<is_const_v<U>, add_const_t<T>, T>;
+template<class T, class U>
+using __adv_lref_t = __adv_conditional_t<__adv_cv_t<T, U>&, __adv_cv_t<U, T>&>;
+template<class T, class U, class = void> struct __adv_simple_ref {};
+template<class T, class U>
+struct __adv_simple_ref<T&, U&, enable_if_t<is_reference_v<__adv_lref_t<T, U>>>>
+    : type_identity<__adv_lref_t<T, U>> {};
+
+template<class T, class U>
+using __adv_rref_t = remove_reference_t<typename __adv_simple_ref<T&, U&>::type>&&;
+template<class T, class U>
+struct __adv_simple_ref<T&&, U&&, enable_if_t<
+    is_convertible_v<T&&, __adv_rref_t<T, U>> && is_convertible_v<U&&, __adv_rref_t<T, U>>>>
+    : type_identity<__adv_rref_t<T, U>> {};
+
+template<class T, class U>
+using __adv_mixed_ref_t = typename __adv_simple_ref<const T&, U&>::type;
+template<class T, class U>
+struct __adv_simple_ref<T&&, U&, enable_if_t<is_convertible_v<T&&, __adv_mixed_ref_t<T, U>>>>
+    : type_identity<__adv_mixed_ref_t<T, U>> {};
+template<class T, class U>
+struct __adv_simple_ref<T&, U&&, void> : __adv_simple_ref<U&&, T&> {};
+
+// A non-reference operand here is a prvalue. declval<T>() would be an
+// xvalue and could incorrectly manufacture a reference to a temporary.
+template<class T, class U>
+using __adv_cond_value_t = decltype(false ? std::__adv_value<T>() : std::__adv_value<U>());
+template<class T, class U, class = void> struct __adv_common_value : common_type<T, U> {};
+template<class T, class U>
+struct __adv_common_value<T, U, void_t<__adv_cond_value_t<T, U>>>
+    : type_identity<__adv_cond_value_t<T, U>> {};
+
+// A customization receives the unqualified object types and two templates
+// for reapplying each argument's qualifiers to a proposed reference.
+template<class T, class U, template<class> class TQual, template<class> class UQual>
+struct basic_common_reference {};
+template<class T, class U>
+using __adv_requal_t = conditional_t<is_lvalue_reference_v<T>, add_lvalue_reference_t<U>,
+    conditional_t<is_rvalue_reference_v<T>, add_rvalue_reference_t<U>, U>>;
+template<class T> struct __adv_qualifier {
+    template<class U>
+    using apply = __adv_requal_t<T, __adv_cv_t<U, remove_reference_t<T>>>;
+};
+template<class T, class U>
+using __adv_custom_t = basic_common_reference<remove_cvref_t<T>, remove_cvref_t<U>,
+    __adv_qualifier<T>::template apply, __adv_qualifier<U>::template apply>;
+
+template<class T, class U, class = void>
+struct __adv_custom_ref : __adv_common_value<T, U> {};
+template<class T, class U>
+struct __adv_custom_ref<T, U, void_t<typename __adv_custom_t<T, U>::type>>
+    : __adv_custom_t<T, U> {};
+
+template<class T, class U, class = void>
+struct __adv_common_ref : __adv_custom_ref<T, U> {};
+template<class T, class U>
+struct __adv_common_ref<T, U, void_t<typename __adv_simple_ref<T, U>::type>>
+    : __adv_simple_ref<T, U> {};
+
+template<class... T> struct common_reference {};
+template<class T> struct common_reference<T> : type_identity<T> {};
+template<class T, class U> struct common_reference<T, U> : __adv_common_ref<T, U> {};
+template<class T, class U, class V, class... Rest>
+struct common_reference<T, U, V, Rest...>
+    : __adv_fold_pair<common_reference, common_reference<T, U>, void, V, Rest...> {};
+template<class... T> using common_reference_t = typename common_reference<T...>::type;
+
 }

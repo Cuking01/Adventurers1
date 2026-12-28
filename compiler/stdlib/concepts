@@ -19,6 +19,25 @@ template<class From, class To>
 concept convertible_to = is_convertible_v<From, To> &&
                          requires { static_cast<To>(std::declval<From>()); };
 
+template<class T, class U>
+concept common_reference_with = same_as<common_reference_t<T, U>, common_reference_t<U, T>> &&
+    convertible_to<T, common_reference_t<T, U>> && convertible_to<U, common_reference_t<T, U>>;
+
+template<class T, class U>
+concept common_with = same_as<common_type_t<T, U>, common_type_t<U, T>> && requires {
+    static_cast<common_type_t<T, U>>(std::declval<T>());
+    static_cast<common_type_t<T, U>>(std::declval<U>());
+} && common_reference_with<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>> &&
+    common_reference_with<add_lvalue_reference_t<common_type_t<T, U>>,
+        common_reference_t<add_lvalue_reference_t<const T>, add_lvalue_reference_t<const U>>>;
+
+template<class L, class R>
+concept assignable_from = is_lvalue_reference_v<L> &&
+    common_reference_with<__adv_const_lvalue_t<L>, __adv_const_lvalue_t<R>> &&
+    requires(L lhs, R&& rhs) {
+        { lhs = static_cast<R&&>(rhs) } -> same_as<L>;
+    };
+
 template<class F, class... Args>
 concept invocable = is_invocable_v<F, Args...>;
 template<class F, class... Args>
@@ -34,6 +53,14 @@ concept copy_constructible = move_constructible<T> &&
     constructible_from<T, T&> && convertible_to<T&, T> &&
     constructible_from<T, const T&> && convertible_to<const T&, T> &&
     constructible_from<T, const T> && convertible_to<const T, T>;
+
+// A move-constructible object assignable from its own value already
+// satisfies the move-based fallback for ranges::swap.
+template<class T>
+concept movable = is_object_v<T> && move_constructible<T> && assignable_from<T&, T>;
+template<class T>
+concept copyable = copy_constructible<T> && movable<T> &&
+    assignable_from<T&, T&> && assignable_from<T&, const T&> && assignable_from<T&, const T>;
 
 template<class T>
 concept __adv_boolean_testable = convertible_to<T, bool> && requires(T&& x) {
@@ -52,6 +79,31 @@ concept totally_ordered = equality_comparable<T> &&
         { x > y } -> __adv_boolean_testable;
         { x >= y } -> __adv_boolean_testable;
     };
+
+template<class T, class U>
+using __adv_comparison_t = common_reference_t<__adv_const_lvalue_t<T>, __adv_const_lvalue_t<U>>;
+
+template<class T, class U>
+concept equality_comparable_with = equality_comparable<T> && equality_comparable<U> &&
+    common_reference_with<__adv_const_lvalue_t<T>, __adv_const_lvalue_t<U>> &&
+    equality_comparable<__adv_comparison_t<T, U>> &&
+    requires(__adv_const_lvalue_t<T> x, __adv_const_lvalue_t<U> y) {
+        { x == y } -> __adv_boolean_testable;
+        { x != y } -> __adv_boolean_testable;
+        { y == x } -> __adv_boolean_testable;
+        { y != x } -> __adv_boolean_testable;
+    };
+template<class T, class U>
+concept __adv_ordered_pair = requires(__adv_const_lvalue_t<T> x, __adv_const_lvalue_t<U> y) {
+    { x < y } -> __adv_boolean_testable;
+    { x <= y } -> __adv_boolean_testable;
+    { x > y } -> __adv_boolean_testable;
+    { x >= y } -> __adv_boolean_testable;
+};
+template<class T, class U>
+concept totally_ordered_with = totally_ordered<T> && totally_ordered<U> &&
+    equality_comparable_with<T, U> && totally_ordered<__adv_comparison_t<T, U>> &&
+    __adv_ordered_pair<T, U> && __adv_ordered_pair<U, T>;
 
 template<class F, class... Args>
 concept predicate = regular_invocable<F, Args...> && __adv_boolean_testable<invoke_result_t<F, Args...>>;

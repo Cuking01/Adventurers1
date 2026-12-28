@@ -19,13 +19,17 @@ template<class T> concept MutableRank = requires(T& x) {
 
 | 类别 | 概念 |
 | --- | --- |
-| 类型与转换 | same_as、derived_from、convertible_to |
+| 类型与转换 | same_as、derived_from、convertible_to、common_reference_with、common_with、assignable_from |
 | 数值 | integral、signed_integral、unsigned_integral、floating_point |
-| 生命周期 | destructible、constructible_from、move_constructible、copy_constructible |
-| 比较 | equality_comparable、totally_ordered |
+| 生命周期 | destructible、constructible_from、move_constructible、copy_constructible、movable、copyable |
+| 比较 | equality_comparable、equality_comparable_with、totally_ordered、totally_ordered_with |
 | 调用与比较器 | invocable、regular_invocable、predicate、relation、equivalence_relation、strict_weak_order |
 
 继承转换只检查脚本类型系统支持的 const 修饰。脚本没有可抛出的析构函数，destructible 使用 is_destructible。编译器只验证语法、表达式和类型，等价关系、严格弱序、转换的语义一致性等仍由调用方保证。函数引用在表达式类型查询时保留左值身份，作为标量参与比较时退化为函数指针。不要依赖不同函数地址之间的顺序。
+
+`common_reference_with<T, U>` 要求交换参数后得到同一公共类型，且两边都能转换过去。`common_with` 还检查公共值类型、只读引用及二者之间的转换。赋值概念 `assignable_from<L, R>` 要求 L 是左值引用，左右的只读引用满足公共引用约束，且赋值结果类型恰好是 L。一个只提供 `Receiver& operator=(int)` 的独立类型可以从整数赋值，仍可能因缺少公共引用而不满足这个概念。
+
+`movable` 检查对象类型、移动构造和从自身值赋值。符合这些条件时，交换操作能使用移动构造与移动赋值的后备路径。脚本库尚未提供通用的 ranges::swap 自定义点。`copyable` 另外检查复制构造及从不同引用类别赋值。
 
 ## 受约束的形参
 
@@ -91,7 +95,7 @@ template<class T> constexpr int score(const T& x) {
 
 ## 验证
 
-compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。另有 11 种条件两两组合，按 8 组字段构造 440 次重载，对照适用性、唯一选择和歧义。另有 575 组标准库概念查询，按宿主头、脚本头和 advcc 三种路径比对。
+compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。另有 11 种条件两两组合，按 8 组字段构造 440 次重载，对照适用性、唯一选择和歧义。另有 1365 组标准库概念查询，按宿主头、脚本头和 advcc 三种路径比对。
 
 ```sh
 python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-headers

@@ -278,8 +278,14 @@ using Method = int(Key::*)()const;
              "Valid", "Filter", "Rank", "Check", "Binary", "Field", "Method", "Fn", "Fn&")
     unary = ("integral", "signed_integral", "unsigned_integral", "floating_point", "destructible",
              "constructible_from", "move_constructible", "copy_constructible", "equality_comparable",
-             "totally_ordered")
-    result = [f"std::{q}<{t}>" for q in unary for t in types]
+             "totally_ordered", "movable", "copyable")
+    # Group by operand to reuse specializations within each source batch.
+    result = [f"std::{q}<{t}>" for t in types for q in unary]
+    operands = ("int", "const int&", "int&&", "int*", "const int*", "int(&)[3]",
+                "const int(&)[3]", "int(&)[2]", "Base&", "const Derived&", "Private&", "void")
+    binary = ("common_reference_with", "common_with", "assignable_from",
+              "equality_comparable_with", "totally_ordered_with")
+    result += [f"std::{q}<{t},{u}>" for t in operands for u in operands for q in binary]
     for fn in ("Fn", "Check", "Binary", "Field", "Method", "Valid", "Filter", "Rank", "int"):
         for args in ("", ",int", ",int,int", ",double", ",Key", ",Key&", ",const Key*", ",Key,Key"):
             result += [f"std::{c}<{fn}{args}>" for c in ("invocable", "predicate")]
