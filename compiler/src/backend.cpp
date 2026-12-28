@@ -30,7 +30,7 @@ bool isCall(Kind k) {
 // parallel copy cycles, and instructions dereferencing a pointer literal.
 struct Frame {
     std::vector<Operand> value;
-    std::vector<std::uint8_t> uses; // saturated at two, for adjacent instruction selection
+    std::vector<std::uint8_t> uses; // saturated at three, for instruction selection
     std::vector<Index> offsets;
     Index objects;
     Index scratch;
@@ -79,7 +79,7 @@ struct Frame {
         std::vector<Hint> hints;
         Position position = 0;
         auto read = [&](Id id) {
-            if (optimize && uses[id] < 2) ++uses[id];
+            if (optimize && uses[id] < 3) ++uses[id];
             last[id] = position;
         };
         for (Id b : cfg.order) {
@@ -235,6 +235,7 @@ class Emitter {
         if (n.kind == Kind::global) return vm::absolute(n.data);
         const auto pointer = frame.value[id];
         if (pointer.mode == vm::Mode::local) return vm::indirect(pointer.value);
+        if (pointer.mode == vm::Mode::absolute) return vm::indirectAbsolute(pointer.value);
         // Even a constant address may be invalid or depend on VM options. Keep
         // the run-time check rather than rejecting the whole image at load time.
         frame.reserve(1);
@@ -303,32 +304,79 @@ class Emitter {
 
     // A direct object cell cannot alias a recycled temporary. Its read is
     // total and can be delayed across a few other reads and computations,
-    // including another field used by the same comparison. Stop before
-    // every possible write, even through an apparently unrelated pointer.
+    // including another field used by the same comparison. Both reads
+    // of a pointer in *p += x can use the same fixed cell. A write or
+    // call can consume this value but cannot be crossed.
     bool fixedSource(const Block& block, std::size_t pos, Id id) const {
+        auto remaining = frame.uses[id];
+        if (!remaining || remaining > 2) return false;
         Id address = fn.nodes[id].inputs[0];
         if (frame.local(address) == none && fn.nodes[address].kind != Kind::global) return false;
         for (unsigned steps = 0; steps < 8; ++steps, ++pos) {
             if (pos == block.code.size()) {
                 const auto& t = block.end;
-                return t.value == id && (t.kind == End::branch || t.kind == End::ret);
+                return remaining == 1 && t.value == id && (t.kind == End::branch || t.kind == End::ret);
             }
             const auto& n = fn.nodes[block.code[pos]];
-            if (n.kind == Kind::store) return false;
-            const bool call = isCall(n.kind);
-            if ((call || n.kind == Kind::compute) && std::ranges::find(n.inputs, id) != n.inputs.end())
-                return true;
-            if (call) return false;
+            for (Id input : n.inputs)
+                if (input == id && --remaining == 0) return true;
+            if (n.kind == Kind::store || isCall(n.kind)) return false;
         }
         return false;
     }
 
-    void instructions(const Block& block) {
+    // Delaying a callback-table load until CALLR crosses the stores
+    // staging its arguments. Prove the source is inside the globals, not
+    // in that scratch area. Nothing here assumes the table is immutable.
+    bool tableCell(Id b, Id pointer) const {
+        const auto& address = fn.nodes[pointer];
+        if (address.kind != Kind::compute || address.op != Op::ADD ||
+            frame.value[pointer].mode != vm::Mode::local)
+            return false;
+        Id base = address.inputs[0], index = address.inputs[1];
+        if (fn.nodes[base].kind != Kind::global) std::swap(base, index);
+        if (fn.nodes[base].kind != Kind::global) return false;
+        const Word count = p.globals.size() - fn.nodes[base].data + 1;
+        const auto& offset = fn.nodes[index];
+        if (offset.kind == Kind::compute && (offset.op == Op::AND || offset.op == Op::UREM)) {
+            const auto& bound = fn.nodes[offset.inputs[1]];
+            if (bound.kind == Kind::constant &&
+                (offset.op == Op::AND ? bound.data < count : bound.data && bound.data <= count))
+                return true;
+        }
+        // Accept a short dominating unsigned guard only if this child
+        // is reachable exclusively via its true edge. A join between
+        // the two edges (including the same destination) proves nothing.
+        for (int n = 0; b && n < 4; ++n, b = cfg.idom[b]) {
+            if (cfg.predecessors[b].size() != 1) continue;
+            const auto& test = fn.blocks[cfg.idom[b]].end;
+            if (test.kind != End::branch || test.yes.block != b) continue;
+            const auto& cmp = fn.nodes[test.value];
+            if (cmp.kind != Kind::compute || cmp.op != Op::ULT || cmp.inputs[0] != index) continue;
+            const auto& bound = fn.nodes[cmp.inputs[1]];
+            if (bound.kind == Kind::constant && bound.data <= count) return true;
+        }
+        return false;
+    }
+
+    bool consumeLoad(Id b, std::size_t pos, Id id, const Node* next) const {
+        const auto& block = fn.blocks[b];
+        if (fixedSource(block, pos, id)) return true;
+        if (frame.uses[id] != 1) return false;
+        if (!next) return block.end.kind == End::branch && block.end.value == id;
+        if (next->kind == Kind::callIndirect && next->inputs[0] == id)
+            return tableCell(b, fn.nodes[id].inputs[0]);
+        return next->kind == Kind::compute && std::ranges::find(next->inputs, id) != next->inputs.end();
+    }
+
+    void instructions(Id b) {
+        const auto& block = fn.blocks[b];
         for (std::size_t i = 0; i < block.code.size(); ++i) {
             const Id id = block.code[i];
             auto dest = frame.value[id];
-            if (optimize && dest.mode == vm::Mode::local && frame.uses[id] == 1) {
-                const auto& n = fn.nodes[id];
+            const auto& n = fn.nodes[id];
+            const auto uses = optimize ? frame.uses[id] : 0;
+            if (dest.mode == vm::Mode::local && (uses == 1 || (uses == 2 && n.kind == Kind::load))) {
                 // Immediates have no emitted instruction and occupy no slot.
                 std::size_t j = i + 1;
                 while (j < block.code.size() && frame.value[block.code[j]].mode == vm::Mode::immediate)
@@ -336,17 +384,13 @@ class Emitter {
                 const Node* next = j < block.code.size() ? &fn.nodes[block.code[j]] : nullptr;
                 // The VM reads every source before writing the result. No
                 // intervening operation may change the address or its contents.
-                if (n.kind == Kind::load &&
-                    ((next && next->kind == Kind::compute &&
-                      std::ranges::find(next->inputs, id) != next->inputs.end()) ||
-                     (!next && block.end.kind == End::branch && block.end.value == id) ||
-                     fixedSource(block, j, id))) {
+                if (n.kind == Kind::load && consumeLoad(b, j, id, next)) {
                     frame.value[id] = dereference(n.inputs[0]);
                     continue;
                 }
                 // Destination addresses are checked *before* source addresses
                 // and arithmetic, so only fuse a statically valid destination.
-                if (next && next->kind == Kind::store && next->inputs[1] == id) {
+                if (uses == 1 && next && next->kind == Kind::store && next->inputs[1] == id) {
                     const Id address = next->inputs[0];
                     if (frame.local(address) != none || fn.nodes[address].kind == Kind::global) {
                         dest = dereference(address);
@@ -358,7 +402,7 @@ class Emitter {
                 // until it returns. Never place CALLR's target there. The
                 // local addresses rematerialized by call() are not counted
                 // as uses, so their sole ordinary use might be much later.
-                if (frame.local(id) == none && next && isCall(next->kind)) {
+                if (uses == 1 && frame.local(id) == none && next && isCall(next->kind)) {
                     const auto args = std::span(next->inputs).subspan(next->kind == Kind::callIndirect);
                     if (auto arg = std::ranges::find(args, id); arg != args.end()) {
                         const auto offset = (next->type != Type::unit) + std::size_t(arg - args.begin());
@@ -583,7 +627,7 @@ class Emitter {
             const auto next = i + 1 < order.size() ? order[i + 1] : none;
             labels[b] = pc();
             const auto& block = fn.blocks[b];
-            instructions(block);
+            instructions(b);
             const auto& t = block.end;
             switch (t.kind) {
             case End::missing:

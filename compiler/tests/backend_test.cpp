@@ -568,6 +568,124 @@ void fixedInputs() {
     }
 }
 
+// The cell holding the pointer is directly addressable. The pointee
+// still needs an ordinary VM address check. An intervening update via an
+// alias must not change the original pointer's second use.
+void pointerCells() {
+    using enum Type;
+    for (bool global : {false, true})
+        for (bool overwrite : {false, true}) {
+            Module m;
+            m.globals = {0, 23, 47};
+            auto& f = m.functions.emplace_back("pointer snapshot");
+            f.locals = 1;
+            const Id input = f.parameter(0, pointer), alias = f.parameter(0, pointer);
+            const Id cell =
+                global ? f.emit(0, {Kind::global, pointer, 1}) : f.emit(0, {Kind::local, pointer});
+            auto write = [&](Id target, Id value) { f.emit(0, {Kind::store, unit, 0, {target, value}}); };
+            write(cell, input);
+            const Id saved = f.emit(0, {Kind::load, pointer, 0, {cell}});
+            const Id old = f.emit(0, {Kind::load, u64, 0, {saved}});
+            const Id delta = f.constant(0, 3, u64);
+            if (overwrite) write(alias, delta);
+            write(saved, f.compute(0, Op::ADD, u64, {old, delta}));
+            f.ret(0);
+            for (bool optimize : {false, true}) {
+                const auto p = lower(m, optimize);
+                if (optimize && !overwrite) {
+                    CHECK(p.code.size() == 4);
+                    const auto mode = global ? vm::Mode::indirectAbsolute : vm::Mode::indirect;
+                    CHECK(p.code[1].op == Op::ADD && p.code[1].mode(1) == mode);
+                    CHECK(p.code[2].op == Op::MOV && p.code[2].mode(0) == mode);
+                }
+                const Word home = global ? 1 : 6;
+                for (Word target : std::array<Word, 4>{0, ~Word{}, 2, home}) {
+                    vm::Machine machine(p);
+                    machine.entryFrame()[0] = target;
+                    machine.entryFrame()[1] = home;
+                    const auto result = machine.execute();
+                    if (target == 2) {
+                        CHECK(result && machine.memory()[2] == 26);
+                        CHECK(machine.memory()[home] == (overwrite ? 3 : 2));
+                    } else if (target == home) {
+                        CHECK(result && machine.memory()[home] == home + 3);
+                    } else {
+                        CHECK(result.fault == vm::Fault::address && machine.memory()[home] == target);
+                    }
+                    CHECK(machine.memory()[3] == 47);
+                }
+            }
+        }
+}
+
+void callbackTable() {
+    using enum Type;
+    enum class Guard { upper, mask, remainder, join, signedLess, loose };
+    for (auto mode :
+         {Guard::upper, Guard::mask, Guard::remainder, Guard::join, Guard::signedLess, Guard::loose}) {
+        Module m;
+        m.globals = {2, 3};
+        auto& f = m.functions.emplace_back("dispatch", u64);
+        const Id x = f.parameter(0, u64);
+        const Id use = f.addBlock(), skip = f.addBlock();
+        const Id two = f.constant(0, 2, u64);
+        Id index = x;
+        if (mode == Guard::mask || mode == Guard::remainder) {
+            index = mode == Guard::mask ? f.compute(0, Op::AND, u64, {x, f.constant(0, 1)})
+                                        : f.compute(0, Op::UREM, u64, {x, two});
+            f.jump(0, use);
+        } else {
+            const Id limit = mode == Guard::loose ? f.constant(0, 123) : two;
+            const auto op = mode == Guard::signedLess ? Op::SLT : Op::ULT;
+            f.branch(0, f.compute(0, op, Type::mask, {x, limit}), {use}, {mode == Guard::join ? use : skip});
+        }
+        f.ret(skip, f.constant(skip, 0, u64));
+        const Id base = f.emit(use, {Kind::global, pointer, 1});
+        const Id address = f.compute(use, Op::ADD, pointer, {index, base});
+        const Id target = f.emit(use, {Kind::load, pointer, 0, {address}});
+        const Id arg = f.constant(use, 3, u64);
+        f.ret(use, f.emit(use, {Kind::callIndirect, u64, 0, {target, arg}}));
+        for (auto amount : {11, 19}) {
+            auto& g = m.functions.emplace_back("adjust", u64);
+            const Id input = g.parameter(0, u64);
+            // Replace the first callback. The next dispatch must read it.
+            const Id table = g.emit(0, {Kind::global, pointer, 1});
+            const Id next = g.emit(0, {Kind::function, pointer, 2});
+            g.emit(0, {Kind::store, unit, 0, {table, next}});
+            g.ret(0, g.compute(0, Op::ADD, u64, {input, g.constant(0, amount)}));
+        }
+        for (bool optimize : {false, true}) {
+            auto p = lower(m, optimize);
+            auto call = std::ranges::find(p.code, Op::CALLR, &vm::Instruction::op);
+            CHECK(call != p.code.end());
+            const bool bounded = mode == Guard::upper || mode == Guard::mask || mode == Guard::remainder;
+            CHECK((call->mode(0) == vm::Mode::indirect) == (optimize && bounded));
+            vm::Machine machine(p);
+            CHECK(machine.execute() && machine.entryFrame()[0] == 14);
+            CHECK(machine.execute() && machine.entryFrame()[0] == 22);
+            machine.entryFrame()[1] = ~Word{};
+            const auto result = machine.execute();
+            if (bounded) {
+                CHECK(result && machine.entryFrame()[0] == (mode == Guard::upper ? 0u : 22u));
+            } else if (mode == Guard::loose) {
+                CHECK(result && machine.entryFrame()[0] == 0);
+            } else {
+                CHECK(result.fault == vm::Fault::address);
+            }
+            if (mode == Guard::join || mode == Guard::loose) {
+                // Point at the outgoing argument itself. This raw IR
+                // target must be read before the value 3 overwrites it.
+                const auto slot = call->value[1] + 1;
+                machine.entryFrame()[slot] = 2;
+                machine.entryFrame()[1] = p.globals.size() + slot;
+                CHECK(machine.execute() && machine.entryFrame()[0] == 14);
+            }
+            p.globals[0] = 0;
+            CHECK(vm::Machine(p).execute().fault == vm::Fault::functionPointer);
+        }
+    }
+}
+
 void argumentArea() {
     using enum Type;
     Module m;
@@ -710,6 +828,8 @@ int main() {
     frameOffsets();
     fusedAccesses();
     fixedInputs();
+    pointerCells();
+    callbackTable();
     argumentArea();
     callResults();
     randomLoops();
