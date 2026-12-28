@@ -89,6 +89,29 @@ build/advcc/advcc --arg 17 --repeat 4 --run build/advcc/lineup.advm
 
 compiler/tests/link_differential.py 还会在同一个实例中按格雷码顺序切换占位，每次只改变一个槽位。128 次连续决策覆盖全部组合四遍，离场期间该位置不接收调用，重新出现时沿用原状态。对照程序分别按一个翻译单元和独立翻译单元构建，再比较三档 advcc 输出与保存并重载后的结果。
 
+### 只替换第三个位置
+
+把 compiler/examples/lineup 整个目录复制到 build/lineup。保留仲裁器和原策略，在副本中新建 UTF-8 文件 `冰棍 自定义.cpp`。
+
+```cpp
+#include "proposal.hpp"
+#include <array>
+
+Proposal propose(unsigned) {
+    static unsigned decisions;
+    std::array<unsigned, 4> actions = {0, 2, 1, 2};
+    return Proposal{actions[decisions++ % 4], 5};
+}
+```
+
+只把副本中 lineup.advlink 的 `module c` 一行改为 `module c "冰棍 自定义.cpp" propose`。保留 `bind team.third c.propose`，这样仲裁器仍通过同一个函数接收第三个位置的提案。
+
+```sh
+build/advcc/advcc -Wall -O2 --run --arg 5 --repeat 8 build/lineup/lineup.advlink
+```
+
+只让第一、第三个位置在场。第一次两人都等待。之后第三个位置以较高紧急度依次提议施法、普攻、施法。八次结果为 `0 32 31 32 0 32 31 32`。如果没有修改清单，前三次会是 `31 32 11`。
+
 ## 选出两个救助目标
 
 compiler/examples/rescue/rescue.advlink 把观测回放、目标评分和治疗者轮换分成三个模块。team.cpp 循环读取六组固定观测，不依赖游戏接口。想替换评分规则时，只需让新模块用同一份 party.hpp 提供 `Targets prioritize(const Party&)`，再更换清单里 targets 的文件路径。

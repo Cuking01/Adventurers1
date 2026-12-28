@@ -379,3 +379,4 @@ build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
 - 2026-12-28，可用 using 导入非静态基类字段，支持访问调整、引用与数组、常量求值和成员指针。限定名的 decltype、sizeof 复用相同的声明查找。35 项和 1,717 个三档程序通过，另有 246 个程序经 GCC、Clang UBSan 核对。232 个访问与声明样例中，宿主一致的 230 个均匹配，另两种写法保留拒绝。见 docs/advcc-templates.md。
 - 2026-12-28，安装包附带四组完整的多文件策略和一个独立宿主工程。安装测试移动目录后编译各清单、保存并重载映像，再用包内示例构建消费方。5bd3e44 的 Linux x86-64、MinGW-w64 经 Wine、Android arm64 平板均通过 24 项原生检查和 42 次映像比对。三个独立安装目录的四份 O2 映像字节相同，外部 CMake 宿主各输出 11、22、33。见 docs/advcc-host.md。
 - 2026-12-28，交接验证使用 5bd3e44 的编译器代码和 e07a15b 的安装布局。Linux 根工程 44 项、独立 GCC 13 Release 和 Clang 18 ASan/UBSan 各 35 项全部通过。1,965 个程序三档通过，两套 Release 编译器生成的 5,895 对映像逐字节相同。2f8d172 另以种子 480192 起分别生成 768 组策略与 768 组别名程序，每组 128 次决策通过双宿主 UBSan 对照。复现步骤见 docs/advcc-corpus.md 和 docs/advcc-targets.md。
+- 2026-12-28，补充只替换第三个英雄策略的完整操作。Linux 和 Windows 安装包（经 Wine）均从含中文和空格的路径读取新模块，在三档优化下以 -Wall -Werror 编译，逐字节比较映像并交叉加载，各连续执行八次，结果一致。见 docs/advcc-modules.md。
