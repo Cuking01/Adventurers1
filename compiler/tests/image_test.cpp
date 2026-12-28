@@ -76,7 +76,7 @@ void golden() {
         reject([&] { decode(tmp); });
     };
     // Invalid magic, version, entry, initializer, extension, section lengths.
-    for (auto offset : {0, 4, 8, 12, 16, 23, 27, 31, 35, 36, 40, 41, 48, 52})
+    for (auto offset : {0, 4, 5, 6, 7, 8, 12, 16, 23, 27, 31, 35, 36, 40, 41, 48, 52})
         mutate(offset, 128);
     mutate(53, 10);   // line break in function label
     mutate(36, 1);    // non-void result doesn't fit the declared empty frame

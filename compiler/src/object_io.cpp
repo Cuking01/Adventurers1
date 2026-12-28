@@ -16,7 +16,8 @@ using ir::Word;
 
 // ADVO and ADVA share framing, not the executable image ABI. Changes to
 // IR tag numbering, symbol identity or layout require a new object version.
-constexpr Index objectVersion = 3, archiveVersion = 1;
+constexpr Index objectVersion = adventure::vm::Version{0, 0, 3}.packed();
+constexpr Index archiveVersion = adventure::vm::Version{0, 0, 1}.packed();
 constexpr std::size_t objectLimit = 64u << 20, archiveLimit = 256u << 20;
 constexpr std::size_t headerSize = 24;
 void require(bool ok, std::string_view reason) {

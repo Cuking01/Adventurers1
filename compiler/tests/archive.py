@@ -19,12 +19,15 @@ def call(*args, error=None):
 
 def check_binary(cc, ar, file, magic):
     data = Path(file).read_bytes()
-    version = 3 if magic == b"ADVO" else 1
+    major, minor, patch = (0, 0, 3) if magic == b"ADVO" else (0, 0, 1)
+    version = (major << 24) | (minor << 16) | patch
     assert struct.unpack('<4sIQII', data[:24]) == (magic, version, len(data)-24, zlib.crc32(data[24:]), 0)
     corrupt = Path('bad' + Path(file).suffix)
     command = [cc, '--check', corrupt] if magic == b'ADVO' else [ar, 't', corrupt]
+    for shift in (0, 8, 16, 24):
+        corrupt.write_bytes(data[:4] + struct.pack('<I', version ^ (1 << shift)) + data[8:])
+        call(*command, error='version')
     for bad, reason in [(data[:8], 'truncated'), (b'NOPE'+data[4:], 'magic'),
-                        (data[:4]+struct.pack('<I', version+1)+data[8:], 'version'),
                         (data[:-1], 'truncated'), (data+b'!', 'trailing'),
                         (data[:-1]+bytes([data[-1] ^ 1]), 'checksum'),
                         (data[:20]+b'ABCD'+data[24:], 'reserved')]:

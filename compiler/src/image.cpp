@@ -21,12 +21,12 @@ using ir::Word;
 using vm::Mode;
 
 constexpr Index magic = 0x4d564441; // ADVM
-constexpr Index version = 2;
+constexpr Index imageVersion = vm::Version{0, 0, 2}.packed();
 constexpr Word maxBytes = 64 * 1024 * 1024;
 constexpr Index maxName = 65535;
 constexpr Word maxArguments = 1 << 20; // aggregate across all signatures
 
-// Wire tags are positions in the v2 tables, never host enum values.
+// Wire tags are positions in the wire tables, never host enum values.
 constexpr std::array types{Type::unit, Type::i64, Type::u64, Type::f64, Type::pointer, Type::mask};
 constexpr std::array modes{Mode::unused,           Mode::local,    Mode::indirect, Mode::absolute,
                            Mode::indirectAbsolute, Mode::immediate};
@@ -212,7 +212,7 @@ void writeImage(std::ostream& out, const Image& image) {
     const auto& p = image.program;
     Writer w{out};
     w.u32(magic);
-    w.u32(version);
+    w.u32(imageVersion);
     w.u32(p.entry);
     w.u32(image.initializer);
     w.u32(p.extensions);
@@ -242,7 +242,7 @@ void writeImage(std::ostream& out, const Image& image) {
 Image readImage(std::istream& in, const vm::Options& limits) {
     Reader r{in};
     require(r.u32() == magic, "wrong magic");
-    require(r.u32() == version, "unsupported version");
+    require(r.u32() == imageVersion, "unsupported version");
     Image image;
     auto& p = image.program;
     p.entry = r.u32();

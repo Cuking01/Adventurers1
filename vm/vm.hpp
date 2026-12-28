@@ -131,7 +131,22 @@ struct Function {
     Index slots;
 };
 
-inline constexpr Index abiVersion = 2, globalBase = 64;
+// Numeric order follows major.minor.patch. Never serialize the host struct.
+struct Version {
+    std::uint8_t major, minor;
+    std::uint16_t patch;
+
+    constexpr Index packed() const {
+        return (Index(major) << 24) | (Index(minor) << 16) | patch;
+    }
+    static constexpr Version unpack(Index value) {
+        return {std::uint8_t(value >> 24), std::uint8_t(value >> 16), std::uint16_t(value)};
+    }
+    constexpr bool operator==(const Version&) const = default;
+};
+
+inline constexpr Index abiVersion = Version{0, 0, 2}.packed();
+inline constexpr Index globalBase = 64;
 enum class Metadata : Index {
     version = 1,
     memorySize,
