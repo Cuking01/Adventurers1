@@ -30,6 +30,19 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"namespace N{struct R{};}int* begin(N::R&);int* end(N::R&);int main(){N::R r;for(int x:r){}}",
+     "range requires a begin/end pair"},
+    {"struct R{int* begin();};int* end(R&);int main(){R r;for(int x:r){}}",
+     "range requires a begin/end pair"},
+    {"struct R{int begin,end;};int* begin(R&);int* end(R&);int main(){R r;for(int x:r){}}",
+     "expression is not callable"},
+    {"struct R{private:int* begin();int* end();};int* begin(R&);int* end(R&);int main(){R r;for(int x:r){}}",
+     "inaccessible function"},
+    {"struct R{int* begin()=delete;int* end();};int* begin(R&);int* end(R&);int main(){R r;for(int x:r){}}",
+     "use of deleted function"},
+    {"struct R{int* begin()&&;int* end()&&;};int main(){for(int x:R{}){}}", "no matching call"},
+    {"struct R{enum{begin,end};};int* begin(R&);int* end(R&);int main(){R r;for(int x:r){}}",
+     "range member is not callable"},
     {"struct B{int& x;};constexpr B f(){int n=3;return {n};}static_assert(f().x==3);int main(){}",
      "dangling pointer in constant expression"},
     {"struct B{int& x;};constexpr int f(){int x=3,y=4;B a{x},b{y};a=b;return x;}static_assert(f()==4);int "

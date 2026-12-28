@@ -259,3 +259,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，2f9ba04 的 GCC Release 和 Clang 18 ASan、UBSan、浮点转换检查构建都通过 34 项测试、1263 个三档程序。进一步比较两份编译器的 1767 个三档程序和各自 ADVM，另有 472 个程序对照脚本头。Clang 18 缺原生 expected。Windows x64 经 Wine 及 Android arm64 平板各验证十组样例、30 份映像互换。见 docs/advcc-targets.md。
 - 2026-12-28，标准库补齐子序列查找、相邻查找、首尾匹配、字典序与二分等值范围。独立 34 项测试、1298 个三档程序、128 个双宿主专项程序和 16065 组二值序列穷举通过。见 docs/advcc-algorithms.md。
 - 2026-12-28，支持当前翻译单元内的函数模板显式实例化定义，检查未被调用的实例。跨模块仍使用显式导入与私有链接。独立 34 项测试、1310 个三档程序和 272 个专项交叉程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，范围 for 成对查找 begin 和 end，支持 ADL 模板、可调用字段和函数指针。常量求值可遍历不同类型的游标与结束标记。34 项独立测试、1317 个三档程序、249 个双宿主 UBSan 程序及 7 个查找反例通过。见 docs/advcc-constexpr.md。

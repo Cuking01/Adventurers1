@@ -160,22 +160,31 @@ void Generator::range(S statement) {
 
     // Evaluate the source, begin and end once. Reuse ordinary loop lowering
     // for update, break/continue targets and the iteration variable lifetime.
+    auto access =
+        rangeAccess(unit, source.type, statement->token, active, inDefaultMember ? self.type : staticContext);
+    if (access.members) define(token("$range"), source);
     auto iterator = [&](bool first) {
         const auto name = token(first ? "$begin" : "$end");
         Value value;
         if (source.type->tag == Tag::Array) {
             value = {t.pointer(source.type->sub),
                      first ? source.id : offset(source.id, unit.cells(source.type, name.location))};
-        } else if (source.type->tag == Tag::Record) {
+        } else {
             auto operation = token(first ? "begin" : "end");
-            if (hasMethod(source.type, operation.text))
-                value = method(source, operation, {});
-            else if (tx.functions.contains(operation.text))
-                value = direct(operation, {source});
-            else
-                fail(name, "range requires a begin/end pair");
-        } else
-            fail(name, "expected an array or iterable class");
+            if (access.members) {
+                // Callable fields and methods both use ordinary member calls.
+                auto member = expr(Form::member, ".", {expr(Form::name, "$range")});
+                member->member = operation.text;
+                value = eval(expr(Form::call, "(", {member}));
+            } else {
+                Expr call{Form::name, operation};
+                call.lookup = first ? &access.begin : &access.end;
+                std::vector<Value> args{source};
+                auto candidates = associated(operation, args, &call);
+                auto target = select(operation, args, candidates);
+                value = invokeSelected(target, operation, std::move(args), {}, false);
+            }
+        }
         value = read(value, name);
         auto type = t.plain(value.type);
         if (type->object() && !value.place) {

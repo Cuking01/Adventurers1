@@ -17,4 +17,13 @@ struct BindingAccessor {
 std::vector<BindingAccessor> tupleAccessors(Unit& unit, Ty type, bool lvalue, const Variable& var,
                                             const Function* active, Ty context);
 
+// Range-for performs one lookup decision for the pair. A single begin
+// member must not prevent ADL from finding both free functions.
+struct RangeAccess {
+    bool members = false;
+    FunctionLookup begin, end;
+};
+
+RangeAccess rangeAccess(Unit& unit, Ty type, const Token& at, const Function* active, Ty context);
+
 } // namespace advcc::cpp

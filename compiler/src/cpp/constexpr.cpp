@@ -3143,49 +3143,84 @@ Flow Evaluator::range(S s, Frame& frame) {
         object.category = Category::lvalue;
         return object;
     }();
-    auto iterator = [&](const char* name) {
+    auto& var = s->variables.front();
+    auto iterate = [&](auto test, auto current, auto advance) {
+        while (test()) {
+            {
+                Frame::Scope scope{frame, lives};
+                {
+                    Expression init{*this};
+                    bind(frame, var, current(), frame);
+                }
+                auto flow = statement(s->body.front(), frame);
+                if (flow == Flow::ret) return flow;
+                if (flow == Flow::stop) break;
+            }
+            advance();
+        }
+        return Flow::normal;
+    };
+    auto loc = s->token.location;
+    Token different{TokenKind::symbol, "!=", loc};
+    Token add{TokenKind::symbol, "+", loc};
+    auto pointers = [&](Literal first, Literal last) {
+        return iterate([&] { return pointerArithmetic(different, first, last, true).bits; },
+                       [&] { return capture(dereference(first, s->token, true), s->token, true); },
+                       [&] { first = pointerArithmetic(add, first, {t.integer, 1}, true); });
+    };
+    if (source.type->tag == Tag::Array) {
+        auto first = pointer(source, s->token, true, true);
+        return pointers(first, pointerArithmetic(add, first, {t.integer, source.type->count}, true));
+    }
+
+    auto access = rangeAccess(unit, source.type, s->token, frame.active, frame.context());
+    if (access.members) frame.locals.push_back({"$range", source});
+    auto iterator = [&](bool first, const Token& hidden) {
         Expression init{*this};
-        Token at{TokenKind::identifier, name, s->token.location};
+        Token at{TokenKind::identifier, first ? "begin" : "end", loc};
         Argument value;
-        if (auto self = methodOwner(source, at, frame); self.type) {
-            Expr method{Form::member, at};
-            method.member = name;
-            value = invoke(select(&method, {}, self, frame), frame, at, {}, true);
+        if (access.members) {
+            Expr base{Form::name, {TokenKind::identifier, "$range", loc}};
+            Expr member{Form::member, {TokenKind::symbol, ".", loc}, {&base}};
+            member.member = at.text;
+            Expr invokeMember{Form::call, {TokenKind::symbol, "(", loc}, {&member}};
+            value = call(&invokeMember, frame, true);
         } else {
+            Expr call{Form::name, at};
+            call.lookup = first ? &access.begin : &access.end;
             std::vector<Argument> args{{{}, source}};
-            auto& fn = choose(at, freeFunctions(at, args), args, {});
+            auto& fn = choose(at, freeFunctions(at, args, &call), args, {});
             value = invoke({&fn}, frame, at, args, true);
         }
-        if (!value.type()->pointer()) fail(at, "constexpr range requires pointer iterators");
-        return scalar(value, at, true);
+        // auto begin = ... and auto end = ... are independent locals. This
+        // copies an iterator returned by reference and keeps prvalues alive.
+        Variable local{hidden, t.plain(value.type())};
+        bind(frame, local, value, frame);
+        frame.locals.back().name = hidden.text;
+        return frame.locals.back().place;
     };
-    Token add{TokenKind::symbol, "+", s->token.location};
-    Token different{TokenKind::symbol, "!=", s->token.location};
-    Literal first, last;
-    if (source.type->tag == Tag::Array) {
-        first = pointer(source, s->token, true, true);
-        last = pointerArithmetic(add, first, {t.integer, source.type->count}, true);
-    } else {
-        if (source.type->tag != Tag::Record) fail(s->token, "expected an array or iterable class");
-        first = iterator("begin");
-        last = iterator("end");
-    }
-    auto& var = s->variables.front();
-    while (pointerArithmetic(different, first, last, true).bits) {
-        {
-            Frame::Scope scope{frame, lives};
-            {
-                Expression init{*this};
-                auto item = dereference(first, s->token, true);
-                bind(frame, var, capture(item, s->token, true), frame);
-            }
-            auto flow = statement(s->body.front(), frame);
-            if (flow == Flow::ret) return flow;
-            if (flow == Flow::stop) break;
-        }
-        first = pointerArithmetic(add, first, {t.integer, 1}, true);
-    }
-    return Flow::normal;
+    Expr first{Form::name, {TokenKind::identifier, "$begin", loc}};
+    Expr last{Form::name, {TokenKind::identifier, "$end", loc}};
+    auto begin = iterator(true, first.token);
+    auto end = iterator(false, last.token);
+    if (begin.type->pointer() && end.type->pointer())
+        return pointers(read(begin, first.token, true), read(end, last.token, true));
+
+    // Use the regular overload machinery for heterogeneous iterators and
+    // sentinels, including conversion of the comparison to bool.
+    Expr test{Form::binary, different, {&first, &last}};
+    Expr item{Form::unary, {TokenKind::symbol, "*", loc}, {&first}};
+    Expr increment{Form::unary, {TokenKind::symbol, "++", loc}, {&first}};
+    return iterate(
+        [&] {
+            Expression guard{*this};
+            return truth(&test, frame);
+        },
+        [&] { return argument(&item, frame, true); },
+        [&] {
+            Expression guard{*this};
+            argument(&increment, frame, true);
+        });
 }
 
 Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {

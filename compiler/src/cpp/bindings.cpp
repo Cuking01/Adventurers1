@@ -94,4 +94,32 @@ std::vector<BindingAccessor> tupleAccessors(Unit& unit, Ty type, bool lvalue, co
     }
     return accessors;
 }
+
+RangeAccess rangeAccess(Unit& unit, Ty type, const Token& at, const Function* active, Ty context) {
+    if (type->tag == Tag::Array) return {};
+    if (type->tag != Tag::Record) fail(at, "expected an array or iterable class");
+    enum class Found { absent, value, other };
+    auto member = [&](const std::string& name) {
+        if (unit.memberPath(type, name, true, active, context) ||
+            unit.memberPath(type, name, false, active, context))
+            return Found::value;
+        if (unit.typeMembers.contains(type->name + "::" + name) ||
+            unit.constants.contains(type->name + "::" + name))
+            return Found::other;
+        return Found::absent;
+    };
+    auto first = member("begin"), last = member("end");
+    if (first != Found::absent && last != Found::absent) {
+        if (first != Found::value || last != Found::value) fail(at, "range member is not callable");
+        return {true, {}, {}};
+    }
+    // Provide a complete lookup set, including the global namespace only
+    // when it is actually associated. Never add ordinary unqualified names.
+    RangeAccess access;
+    access.begin.ordinary = unit.associated("begin", {type});
+    access.end.ordinary = unit.associated("end", {type});
+    if (access.begin.ordinary.empty() || access.end.ordinary.empty())
+        fail(at, "range requires a begin/end pair");
+    return access;
+}
 } // namespace advcc::cpp
