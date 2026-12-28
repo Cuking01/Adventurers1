@@ -362,6 +362,37 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
         for mask in range(32):
             output(decisions(mask), "--run", "--arg", mask, "--repeat", 8, image)
 
+    # Quoting must not erase a path separator and open another source.
+    # On POSIX a backslash is a legal character in a filename. On Windows
+    # the same spelling resolves to a file in a subdirectory.
+    manifest = root / "paths.advlink"
+    nested = root / r"team\policy one.cpp"
+    nested.parent.mkdir(exist_ok=True)
+    nested.write_text("int run(){return 42;}\n")
+    (root / "teampolicy one.cpp").write_text("int run(){return 99;}\n")
+    for spelling in (r"team\policy one.cpp", r"team\\policy one.cpp"):
+        manifest.write_text(f'module hero "{spelling}" run\nentry hero.run\n')
+        output("42\n", "--run", manifest)
+    if os.name == "posix":
+        # Test UNC spellings without accessing a network share.
+        (root / r"\\host\folder\a b.cpp").write_text("int run(){return 31;}\n")
+        for spelling in (r"\\host\folder\a b.cpp", r"\\\\host\\folder\\a b.cpp"):
+            manifest.write_text(f'module hero "{spelling}" run\nentry hero.run\n')
+            output("31\n", "--run", manifest)
+        (root / 'a "b".cpp').write_text("int run(){return 15;}\n")
+        manifest.write_text('module hero "a \\"b\\".cpp" run\nentry hero.run\n')
+        output("15\n", "--run", manifest)
+    for spec, message in (
+        ('"teampolicy one.cpp"run', "expected module"),
+        ('"teampolicy one.cpp run', "expected module"),
+        ('"teampolicy one.cpp" bad', "module 'hero': unknown export 'bad'"),
+        ('"teampolicy one.cpp" run run', "module 'hero': duplicate export 'run'"),
+        ('"teampolicy one.cpp\0ignored" run', "unexpected null"),
+        ('missing-module.cpp run', "module 'hero':"),
+    ):
+        manifest.write_text(f"# plan\nmodule hero {spec}\nentry hero.run\n")
+        run("--check", manifest, fails=True, contains=f"paths.advlink:2:1: {message}")
+
     team = root / "团队 链接"
     shutil.copytree(Path(__file__).resolve().parents[1] / "examples/team", team)
     plan = team / "team.advlink"
