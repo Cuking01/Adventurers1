@@ -322,3 +322,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，函数简写、模板形参、泛型 Lambda 和推导指引复用约束筛选与偏序，独立 35 项测试、1635 个三档程序、247 个双宿主专项程序通过。见 docs/advcc-constraints.md。
 - 2026-12-28，ranges 排序、部分排序、选取与投影扩展，独立 35 项测试、1641 个三档程序、198 个双宿主专项程序和 1480 组含重复键的边界对照通过。见 docs/advcc-algorithms.md。
 - 2026-12-28，五实例互相引用的链接回归覆盖初始化、128 次决策、ADVM 重载和三种预算的临界值。独立 35 项测试、1641 个三档程序和两种原生编译器的单文件、多文件对照通过。见 docs/advcc-link.md。
+- 2026-12-28，链接清单错误定位到 bind、module 或 entry 指令。独立 35 项测试、1641 个三档程序和 12 种清单错误定位通过。见 docs/advcc-modules.md。

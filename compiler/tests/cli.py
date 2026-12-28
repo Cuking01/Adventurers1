@@ -434,15 +434,28 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
             raise RuntimeError("failed link clobbered the previous image")
 
     # A stale action ID must be caught even when both sides return a word.
-    plan.write_text("module team act.cpp decide\nmodule hero skill.cpp pick\n"
-                    "bind team.offer hero.pick\nentry team.decide\n", encoding="utf-8")
+    script = ("module team act.cpp decide\nmodule hero skill.cpp pick\n"
+              "bind team.offer hero.pick\nentry team.decide\n")
+    plan.write_text(script, encoding="utf-8")
     (team / "act.cpp").write_text("enum class Act {wait, cast}; extern Act offer();\n"
                                   "int decide(){return offer()==Act::cast ? 42 : 0;}\n")
     (team / "skill.cpp").write_text("enum class Act {wait, cast=2}; Act pick(){return Act::cast;}\n")
-    run(plan, "-o", combined, fails=True, contains="incompatible import 'offer' from 'hero.pick'")
+    run(plan, "-o", combined, fails=True,
+        contains="team.advlink:3:1: link: 'team': incompatible import 'offer' from 'hero.pick'")
     if combined.read_bytes() != prior:
         raise RuntimeError("incompatible module replaced the previous image")
     (team / "skill.cpp").write_text("enum class Act {wait, cast=1}; Act pick(){return Act::cast;}\n")
+    for change, line, message in (
+        (("bind team.offer", "# omitted binding"), 1, "'team': unresolved import 'offer'"),
+        (("team.offer", "team.bad"), 3, "'team': no import named 'bad'"),
+        (("hero.pick", "absent.pick"), 3, "unknown instance 'absent'"),
+        (("hero.pick", "hero.bad"), 3, "'hero': no export named 'bad'"),
+        (("team.decide", "absent.pick"), 4, "unknown instance 'absent'"),
+        (("team.decide", "hero.bad"), 4, "'hero': no export named 'bad'"),
+    ):
+        plan.write_text(script.replace(*change), encoding="utf-8")
+        run(plan, fails=True, contains=f"team.advlink:{line}:1: link: {message}")
+    plan.write_text(script, encoding="utf-8")
     output("42\n", "--run", plan, "-o", combined)
     output("42\n", "--run", combined)
 

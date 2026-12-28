@@ -1,6 +1,7 @@
 #include "advcc/link.hpp"
 #include "advcc/analysis.hpp"
 #include "closed.hpp"
+#include "link_error.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -12,8 +13,9 @@ namespace advcc {
 namespace {
 using namespace ir;
 
-[[noreturn]] void invalid(const std::string& message) {
-    throw std::invalid_argument("link: " + message);
+[[noreturn]] void invalid(const std::string& message, std::string_view instance = {},
+                          std::string_view binding = {}) {
+    throw advcc::detail::LinkError(message, instance, binding);
 }
 
 Id checked(std::size_t count) {
@@ -65,7 +67,9 @@ struct Layout {
     Id initializer = none;
     std::vector<Id> dependencies;
 
-    [[noreturn]] void fail(const std::string& message) const { invalid("'" + source.name + "': " + message); }
+    [[noreturn]] void fail(const std::string& message, std::string_view binding = {}) const {
+        invalid("'" + source.name + "': " + message, source.name, binding);
+    }
 
     void declare(const Symbol& s) {
         const auto& m = source.object->module;
@@ -167,11 +171,13 @@ struct Layout {
     void bind(const Symbol& local, const Layout& provider, const Symbol& remote) {
         if (local.kind != remote.kind || local.cells != remote.cells || local.type != remote.type)
             fail("incompatible import '" + local.name + "' from '" + provider.source.name + "." +
-                 remote.name + "'");
+                     remote.name + "'",
+                 local.name);
         if (local.kind == SymbolKind::function) {
             const auto& a = source.object->module.functions[local.index];
             const auto& b = provider.source.object->module.functions[remote.index];
-            if (!sameSignature(a, b)) fail("function signature mismatch for '" + local.name + "'");
+            if (!sameSignature(a, b))
+                fail("function signature mismatch for '" + local.name + "'", local.name);
             functions[local.index] = provider.functions[remote.index];
         } else {
             for (Index j = 0; j < local.cells; ++j)
@@ -234,7 +240,8 @@ struct ArgumentCheck {
         };
         if (!std::ranges::equal(local.typeFunctions, remote.typeFunctions, same))
             importer.fail("function pointer template argument mismatch for '" + local.name + "' from '" +
-                          provider.source.name + "." + remote.name + "'");
+                              provider.source.name + "." + remote.name + "'",
+                          local.name);
     }
 };
 
@@ -346,13 +353,14 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
         if (layouts.empty()) m.systems = instance.object->module.systems;
         layouts.emplace_back(instance, m, verified.insert(instance.object).second);
     }
-    auto resolve = [&](const LinkTarget& target) -> std::pair<Id, const Symbol&> {
+    auto resolve = [&](const LinkTarget& target, std::string_view owner = {},
+                       std::string_view binding = {}) -> std::pair<Id, const Symbol&> {
         auto instance = names.find(target.instance);
-        if (instance == names.end()) invalid("unknown instance '" + target.instance + "'");
+        if (instance == names.end()) invalid("unknown instance '" + target.instance + "'", owner, binding);
         const auto& provider = layouts[instance->second];
         const auto symbol = provider.symbols.find(target.symbol);
         if (symbol == provider.symbols.end() || symbol->second->imported)
-            provider.fail("no export named '" + target.symbol + "'");
+            invalid("'" + target.instance + "': no export named '" + target.symbol + "'", owner, binding);
         return {instance->second, *symbol->second};
     };
 
@@ -362,13 +370,13 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
         for (const auto& [name, target] : bindings) {
             const auto it = layout.symbols.find(name);
             if (it == layout.symbols.end() || !it->second->imported)
-                layout.fail("no import named '" + name + "'");
+                layout.fail("no import named '" + name + "'", name);
         }
         for (const auto& s : layout.source.object->symbols) {
             if (!s.imported) continue;
             auto binding = bindings.find(s.name);
             if (binding == bindings.end()) layout.fail("unresolved import '" + s.name + "'");
-            const auto [provider, remote] = resolve(binding->second);
+            const auto [provider, remote] = resolve(binding->second, layout.source.name, s.name);
             layout.bind(s, layouts[provider], remote);
             if (!s.typeFunctions.empty() || !remote.typeFunctions.empty())
                 checks.push_back({layout, s, layouts[provider], remote});
