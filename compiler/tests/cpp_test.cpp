@@ -173,6 +173,42 @@ void captures() {
 }
 
 void constantValues() {
+    reject(R"cpp(
+        struct Key { int n; Key& operator=(Key) = default; };
+        constexpr int read() { Key x{1}, y{2}; x = y; return x.n; }
+        static_assert(read() == 2);
+        int main() {}
+    )cpp",
+           "invalid defaulted member signature");
+    reject("int main(){ int n=1; auto f=[n]{return n;}; auto g=f; g=f; }",
+           "assignment to a capturing lambda");
+    reject(R"cpp(
+        struct Entry {
+            int n;
+            template<class T> Entry& operator=(T&) = delete;
+        };
+        constexpr int read() { Entry a{3}, b{4}; b = a; return b.n; }
+        static_assert(read() == 3);
+        int main() {}
+    )cpp",
+           "deleted assignment operator");
+    reject(R"cpp(
+        struct Entry {
+            int n;
+        private:
+            template<class T> constexpr Entry& operator=(T& source) { n = source.n; return *this; }
+        };
+        constexpr int read() { Entry a{3}, b{4}; b = a; return b.n; }
+        static_assert(read() == 3);
+        int main() {}
+    )cpp",
+           "inaccessible member function");
+    reject("struct Entry { int n; template<class T> Entry& operator=(T&)=delete; };"
+           "int main(){ Entry a{3}, b{4}; b=a; }",
+           "deleted function");
+    reject("struct Entry { int n; private: template<class T> Entry& operator=(T&) {return *this;} };"
+           "int main(){ Entry a{3}, b{4}; b=a; }",
+           "inaccessible function");
     // Script arguments are evaluated in source order. A forwarding
     // constructor runs before evaluating the next argument.
     check(R"cpp(
@@ -298,12 +334,12 @@ void constantValues() {
     )cpp",
            "unsupported constexpr copy");
     reject(R"cpp(
-        struct A { int x; constexpr A& operator=(const A& v){ x=v.x+1; return *this; } };
+        struct A { int x; A& operator=(const A& v){ x=v.x+1; return *this; } };
         constexpr int run(){A a{1}, b{2}; a=b; return a.x;}
         constexpr int bad=run();
         int main(){}
     )cpp",
-           "unsupported constexpr copy");
+           "requires a constexpr definition");
     reject(R"cpp(
         struct A { const int x; };
         constexpr int run(){A a{1}, b{2}; a=b; return a.x;}
@@ -953,7 +989,7 @@ void constantMove() {
     reject(R"cpp(
         struct Item {
             int n;
-            constexpr Item& operator=(Item&& other) { n = other.n + 1; return *this; }
+            Item& operator=(Item&& other) { n = other.n + 1; return *this; }
         };
         constexpr int run() {
             Item source{3}, target{4};
@@ -963,7 +999,7 @@ void constantMove() {
         constexpr int result = run();
         int main(){}
     )cpp",
-           "unsupported constexpr move operation");
+           "requires a constexpr definition");
 }
 
 void constantLambdas() {

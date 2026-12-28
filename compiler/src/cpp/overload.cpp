@@ -18,6 +18,7 @@ struct Rank {
     Function* conversion{};
     Grade trailing{};
     bool initializerList{};
+    Function* constructor{};
 };
 
 std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
@@ -136,8 +137,11 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     else if (!target->object() && arg.type->tag == Tag::Record)
         fn = conversionOperator(unit, arg, parameter, false);
     if (!fn) return {};
-    if (fn->special == Special::constructor)
-        return Rank{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
+    if (fn->special == Special::constructor) {
+        Rank result{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
+        result.constructor = fn;
+        return result;
+    }
     auto type = fn->type->sub;
     auto step =
         standardRank(unit, {type->reference() ? type->sub : type, type->tag == Tag::Reference}, parameter);
@@ -155,7 +159,11 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
         unit.types.plain(a.target->sub) == unit.types.plain(b.target->sub))
         return a.target->count < b.target->count ? -1 : 1;
     if (a.grade == Grade::user) {
-        if (!a.conversion || a.conversion != b.conversion) return 0;
+        // Converting through the same constructor yields one temporary.
+        // Its binding to T&& beats binding to const T&, just as a
+        // conversion operator's result uses the trailing standard rank.
+        bool sameConstructor = a.constructor && a.constructor == b.constructor;
+        if (!sameConstructor && (!a.conversion || a.conversion != b.conversion)) return 0;
         auto first = a, second = b;
         first.grade = first.trailing;
         second.grade = second.trailing;
@@ -439,7 +447,7 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
 namespace {
 // An implicit copy takes a mutable reference if any class subobject
 // only declares a mutable copy. Walk distinct types, not array elements.
-bool constCopySource(Unit& unit, const Record& root) {
+bool constCopySource(Unit& unit, const Record& root, bool assignment) {
     std::vector<const Record*> todo{&root};
     std::set<Ty> seen;
     auto add = [&](Ty type) {
@@ -453,12 +461,16 @@ bool constCopySource(Unit& unit, const Record& root) {
         if (rec != &root) {
             bool declared = false, acceptsConst = false;
             for (auto fn : rec->methods) {
-                if (fn->special != Special::constructor || fn->origin || fn->parameters.size() < 2) continue;
+                if (fn->origin || fn->parameters.size() < 2) continue;
+                if (assignment ? !fn->name.text.ends_with("::operator=")
+                               : fn->special != Special::constructor)
+                    continue;
                 auto p = fn->parameters[1].type;
-                if (p->tag != Tag::Reference || unit.types.plain(p->sub) != rec->type) continue;
+                if (p->tag == Tag::RReference || (!assignment && !p->reference())) continue;
+                if (unit.types.plain(p->reference() ? p->sub : p) != rec->type) continue;
                 if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
                 declared = true;
-                acceptsConst |= readOnly(p->sub);
+                acceptsConst |= !p->reference() || readOnly(p->sub);
             }
             if (declared && !acceptsConst) return false;
             if (declared) continue;
@@ -470,46 +482,82 @@ bool constCopySource(Unit& unit, const Record& root) {
     }
     return true;
 }
-} // namespace
-
-CopyChoice chooseCopy(Unit& unit, const Record& rec, ArgumentType arg, const Token& at, bool direct,
-                      bool substituting) {
+CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, ArgumentType arg,
+                          const Token& at, bool direct, bool substituting) {
     auto& t = unit.types;
+    bool assignment = receiver.type != nullptr;
+    if (assignment && rec.lambda && (rec.lambda->captureDefault || !rec.lambda->captures.empty()))
+        rejectOperand(substituting, at, "assignment to a capturing lambda");
+    auto name = at;
+    name.text = rec.type->name + "::" + (assignment ? "operator=" : rec.name.text);
+    std::vector<Function*> choices;
     bool declaredCopy = false, declaredMove = false;
     bool suppressMove = rec.destructor && !rec.implicitDestructor;
     for (auto fn : rec.methods) {
-        if (!fn->method() || fn->origin || fn->parameters.size() < 2) continue;
+        if (!fn->method() || fn->parameters.size() < 2) continue;
+        if (assignment && fn->name.text == name.text) choices.push_back(fn);
+        if (fn->origin) continue;
         bool ctor = fn->special == Special::constructor;
         if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
         auto p = fn->parameters[1].type;
         if (t.plain(p->reference() ? p->sub : p) != rec.type || (ctor && !p->reference())) continue;
         if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
         suppressMove = true;
-        declaredCopy |= ctor && p->tag == Tag::Reference;
+        declaredCopy |= ctor != assignment && p->tag != Tag::RReference;
         declaredMove |= p->tag == Tag::RReference;
     }
 
-    auto choices = conversionConstructors(unit, arg, rec.type);
-    std::erase_if(choices, [&](Function* fn) {
-        // A constructor template never specializes into T(T).
-        return (!direct && fn->flags.explicit_) || t.plain(fn->parameters[1].type) == rec.type;
-    });
-    Function implicit{};
+    if (!assignment) {
+        receiver = {rec.type, true};
+        choices = conversionConstructors(unit, arg, rec.type);
+        std::erase_if(choices, [&](Function* fn) {
+            // A constructor template never specializes into T(T).
+            return (!direct && fn->flags.explicit_) || t.plain(fn->parameters[1].type) == rec.type;
+        });
+    } else if (unit.functionTemplates.contains(name.text)) {
+        auto specializations = Parser::specialize(unit, name, {}, {arg});
+        choices.insert(choices.end(), specializations.begin(), specializations.end());
+    }
+    Function implicit{}, convertedMove{};
     if (!declaredCopy) {
         // For a mutable xvalue an implicit T(T&&) always beats T(const T&).
         // Only that better implicit candidate needs to enter the ranking.
-        bool move = !suppressMove && !arg.lvalue && !readOnly(arg.type);
-        Ty param = t.reference(t.qualified(rec.type, !move && constCopySource(unit, rec)), move);
-        if (choices.empty() && standardRank(unit, arg, param)) return {nullptr, param, declaredMove};
-        implicit.owner = rec.type;
-        implicit.parameters = {{{}, t.pointer(rec.type)}, {{}, param}};
-        implicit.flags.deleted = declaredMove;
-        choices.push_back(&implicit);
+        bool converting = assignment && !unit.base(arg.type, rec.type);
+        bool move = !suppressMove && !converting && !arg.lvalue && !readOnly(arg.type);
+        Ty param = t.reference(t.qualified(rec.type, !move && constCopySource(unit, rec, assignment)), move);
+        if (!readOnly(receiver.type) && choices.empty() && standardRank(unit, arg, param))
+            return {nullptr, param, declaredMove};
+        auto add = [&](Function& fn, Ty source) {
+            fn.owner = rec.type;
+            fn.parameters = {{{}, t.pointer(rec.type)}, {{}, source}};
+            fn.name.text = source->tag == Tag::RReference ? "$move" : "$copy";
+            fn.flags.deleted = declaredMove;
+            choices.push_back(&fn);
+        };
+        add(implicit, param);
+        // A user conversion can yield either a reference or a temporary.
+        // In that case the source expression alone cannot predict the binding.
+        if (converting && !suppressMove) add(convertedMove, t.reference(rec.type, true));
     }
-    auto name = at;
-    name.text = rec.type->name + "::" + rec.name.text;
-    auto& fn = chooseOverload(unit, name, choices, {&arg, 1}, {rec.type, true}, substituting);
-    return {&fn == &implicit ? nullptr : &fn, fn.parameters[1].type, fn.flags.deleted};
+    auto& fn = chooseOverload(unit, name, choices, {&arg, 1}, receiver, substituting);
+    // A user-defined assignment may take its operand by value. A defaulted
+    // operation must bind a reference before inspecting its subobjects.
+    auto param = fn.parameters[1].type;
+    if (fn.flags.defaulted &&
+        (fn.parameters.size() != 2 || !param->reference() || t.plain(param->sub) != rec.type))
+        rejectOperand(substituting, at, "invalid defaulted member signature");
+    return {&fn == &implicit || &fn == &convertedMove ? nullptr : &fn, param, fn.flags.deleted};
+}
+} // namespace
+
+CopyChoice chooseCopy(Unit& unit, const Record& rec, ArgumentType arg, const Token& at, bool direct,
+                      bool substituting) {
+    return chooseTransfer(unit, rec, {}, arg, at, direct, substituting);
+}
+
+CopyChoice chooseAssignment(Unit& unit, const Record& rec, ArgumentType lhs, ArgumentType rhs,
+                            const Token& at, bool substituting) {
+    return chooseTransfer(unit, rec, lhs, rhs, at, false, substituting);
 }
 
 Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, const Token* at) {

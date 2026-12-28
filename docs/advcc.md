@@ -302,3 +302,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，枚举参与一元、二元和复合运算符查找，内建逻辑运算保留短路。独立 35 项测试、1573 个三档程序、139 个双宿主专项程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，统一 begin/end/size/data 等区间访问和 const 限定。独立 35 项测试、1576 个三档程序通过。见 docs/advcc-views.md。
 - 2026-12-28，逗号重载参与普通与折叠表达式，内建回退保留引用，修复已删除函数的常量诊断。独立 35 项测试、1579 个三档程序、119 个双宿主专项程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，统一赋值特征、常量求值与运行时对普通、模板、隐式赋值的选择，非法默认签名给出诊断。模块增加初始化依赖图和晚期失败后复用检查。独立 35 项测试、1592 个三档程序通过。见 docs/advcc-constexpr.md 和 docs/advcc-link.md。

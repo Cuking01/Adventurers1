@@ -100,43 +100,19 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
         return;
     }
     auto& rec = unit.record(type);
-    if (!assignment) {
-        auto choice = chooseCopy(unit, rec, from.argumentType(), at, direct);
-        if (auto fn = choice.fn) {
-            auto name = at;
-            name.text = fn->name.text;
-            invokeSelected(conversionTarget(*fn, name), name, {{t.pointer(rec.type), dest}, from}, {}, false);
-            return;
-        }
-        if (choice.deleted) fail(at, "use of implicitly deleted copy operation");
-        from.type = choice.parameter->sub;
-        from.place = true;
-        from.expiring = choice.parameter->tag == Tag::RReference;
-        return memberwise(dest, type, from, at, false);
-    }
-    bool suppressMove = rec.destructor && !rec.implicitDestructor;
-    bool declaredMove = false;
-    for (auto fn : rec.methods) {
-        if (fn->parameters.size() < 2) continue;
-        bool ctor = fn->special == Special::constructor;
-        if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-        auto p = fn->parameters[1].type;
-        if (fn->parameters.size() > 2 && !fn->parameters[2].init) continue;
-        if (p->reference() ? t.plain(p->sub) != rec.type : ctor || t.plain(p) != rec.type) continue;
-        suppressMove = true;
-        declaredMove |= p->tag == Tag::RReference;
-        if (ctor) continue;
-        // Include deleted and explicitly defaulted declarations in overload
-        // resolution. Only the selected defaulted body expands its members.
-        method({rec.type, dest, true}, fn->name, {from});
+    auto choice = assignment ? chooseAssignment(unit, rec, {type, true}, from.argumentType(), at)
+                             : chooseCopy(unit, rec, from.argumentType(), at, direct);
+    if (auto fn = choice.fn) {
+        auto name = at;
+        name.text = fn->name.text;
+        invokeSelected(conversionTarget(*fn, name), name, {{t.pointer(rec.type), dest}, from}, {},
+                       assignment);
         return;
     }
-    if (declaredMove) fail(at, "use of implicitly deleted copy operation");
-    if (suppressMove) {
-        from.place = true;
-        from.expiring = false;
-        from.type = t.qualified(from.type);
-    }
+    if (choice.deleted) fail(at, "use of implicitly deleted copy operation");
+    from.type = choice.parameter->sub;
+    from.place = true;
+    from.expiring = choice.parameter->tag == Tag::RReference;
     memberwise(dest, type, from, at, assignment);
 }
 

@@ -56,8 +56,8 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target);
-// An implicitly declared constructor participates in overload resolution
-// even in the presence of constructor templates. It has no AST declaration.
+// Implicit copy/move operations still participate in overload resolution
+// in the presence of templates. They have no AST declarations.
 struct CopyChoice {
     Function* fn;
     Ty parameter;
@@ -65,6 +65,8 @@ struct CopyChoice {
 };
 CopyChoice chooseCopy(Unit& unit, const Record& rec, ArgumentType arg, const Token& at, bool direct,
                       bool substituting = false);
+CopyChoice chooseAssignment(Unit& unit, const Record& rec, ArgumentType lhs, ArgumentType rhs,
+                            const Token& at, bool substituting = false);
 // Resolve a single user conversion to a class or a class reference. The
 // result is either a converting constructor or a conversion function.
 // Without a diagnostic location, failure is a non-viable conversion.

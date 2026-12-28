@@ -348,7 +348,24 @@ Value Generator::evaluate(E e) {
                 if (auto result = overloaded(at, s, left, {right}, nullptr, e)) return *result;
             }
             if (target->tag == Tag::Record) {
-                if (auto owner = memberOwner(target, op.text, true)) {
+                auto owner = memberOwner(target, op.text, true);
+                if (owner && s == "=" && args[1]->form != Form::list && !functionName(args[1])) {
+                    auto right = inspect(args[1]);
+                    if (t.plain(right.type) == t.plain(target)) {
+                        // The implicit assignment operator can beat every
+                        // visible template, even if all templates disappear.
+                        auto left = inspect(args[0]);
+                        auto choice = chooseAssignment(unit, unit.record(target), left.argumentType(),
+                                                       right.argumentType(), op);
+                        if (auto fn = choice.fn) {
+                            op.text = fn->name.text;
+                            return callSet(op, {conversionTarget(*fn, op)}, std::span(args).subspan(1), left,
+                                           {}, CallMode::dynamic, args[0]);
+                        }
+                        owner.reset();
+                    }
+                }
+                if (owner) {
                     if (owner->offset == none) fail(at, "ambiguous base class");
                     auto type = t.qualified(owner->type, target->readOnly);
                     op.text = type->name + "::" + op.text;
@@ -361,6 +378,10 @@ Value Generator::evaluate(E e) {
                     auto rhs = args[1]->form == Form::list ? materialize(target, args[1], at) : eval(args[1]);
                     if (!unit.base(rhs.type, target)) rhs = convertObject(rhs, target, at);
                     auto lhs = eval(args[0]);
+                    // Unqualified implicit operator= accepts rvalue receivers
+                    // and always returns a reference to its destination.
+                    lhs.place = true;
+                    lhs.expiring = false;
                     assign(lhs, rhs, at);
                     return lhs;
                 }

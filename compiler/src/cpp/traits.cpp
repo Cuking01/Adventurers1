@@ -152,75 +152,32 @@ struct Assignment {
             return lhs.lvalue && !readOnly(target) &&
                    validArgument(unit, rhs, target, false, nullptr, context);
         auto& rec = complete(unit, target, at);
-        auto base = unit.base(rhs.type, target);
-        bool special = false, moveCtor = false;
-        bool suppressMove = rec.destructor && !rec.implicitDestructor;
-        std::vector<Function*> choices;
-        for (auto fn : rec.methods) {
-            if (fn->parameters.size() < 2) continue;
-            bool ctor = fn->special == Special::constructor;
-            if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-            if (!ctor) choices.push_back(fn);
-            if (fn->origin || (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2))) continue;
-            auto p = fn->parameters[1].type;
-            if (unit.types.plain(p->reference() ? p->sub : p) != rec.type || (ctor && !p->reference()))
-                continue;
-            suppressMove = true;
-            if (!ctor)
-                special = true;
-            else if (p->tag == Tag::RReference)
-                moveCtor = true;
+        CopyChoice choice;
+        try {
+            choice = chooseAssignment(unit, rec, lhs, rhs, at, true);
+        } catch (const SubstitutionFailure&) {
+            return false;
         }
-        Token name = rec.name;
-        name.text = rec.type->name + "::operator=";
-        if (unit.functionTemplates.contains(name.text)) {
-            auto extra = Parser::specialize(unit, name, {}, {rhs});
-            choices.insert(choices.end(), extra.begin(), extra.end());
-        }
-        bool memberwise = false;
-        if (!choices.empty()) {
-            Function* selected = nullptr;
-            try {
-                selected = &chooseOverload(unit, name, choices, {&rhs, 1}, lhs, true);
-            } catch (const SubstitutionFailure&) {
-                if (special) return false;
-            }
-            if (selected) {
-                auto param = selected->parameters[1].type;
-                if (selected->flags.deleted ||
-                    !unit.accessible(selected->owner, selected->flags.access, nullptr, context) ||
-                    !validArgument(unit, rhs, param, false, nullptr, context))
-                    return false;
-                if (!selected->flags.defaulted) return true;
-                memberwise = true;
-                rhs = asArgument(param);
-            }
+        if (choice.deleted || !validArgument(unit, rhs, choice.parameter, false, nullptr, context))
+            return false;
+        if (auto fn = choice.fn) {
+            if (!unit.accessible(fn->owner, fn->flags.access, nullptr, context)) return false;
+            if (!fn->flags.defaulted) return true;
         }
         if (readOnly(target) || (rec.lambda && (rec.lambda->captureDefault || !rec.lambda->captures.empty())))
             return false;
-        if (!memberwise) {
-            if (special || moveCtor) return false;
-            if (!base) {
-                // An implicit conversion may form a temporary for the
-                // implicit copy or move assignment.
-                if (!validArgument(unit, rhs, rec.type, false, nullptr, context)) return false;
-                rhs = {rec.type, false};
-            } else if (!unit.accessibleBase(rhs.type, *base, nullptr, context))
-                return false;
-            if (suppressMove || rhs.lvalue || readOnly(rhs.type))
-                rhs = {unit.types.qualified(rec.type), true};
-        }
-        auto subobject = [&](Ty type) {
+        rhs = asArgument(choice.parameter);
+        auto subobject = [&](Ty type, bool mutableField = false) {
             while (type->tag == Tag::Array)
                 type = type->sub;
             if (type->reference()) return false;
-            auto source = unit.types.qualified(type, readOnly(type) || readOnly(rhs.type));
+            auto source = unit.types.qualified(type, readOnly(type) || (readOnly(rhs.type) && !mutableField));
             return check({type, true}, {source, rhs.lvalue}, rec.type);
         };
         for (auto b : rec.bases)
             if (!subobject(b.type)) return false;
         for (auto& field : rec.fields)
-            if (!subobject(field.var.type)) return false;
+            if (!subobject(field.var.type, field.var.flags.mutable_)) return false;
         return true;
     }
 };

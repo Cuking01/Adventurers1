@@ -1444,78 +1444,23 @@ const Function* Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool
         return nullptr;
     }
     if (!supportedClass(rec)) fail(at, "unsupported constexpr class");
-    if (!assign) {
-        ArgumentType source{t.qualified(rec.type, immutable), !expiring};
-        auto choice = chooseCopy(unit, rec, source, at, direct, substituting);
-        if (auto fn = choice.fn) {
-            // A forwarding constructor can beat the ordinary copy. Invoke it
-            // on the actual source, never by substituting a cell transfer.
-            if (fn->origin && caller && !choice.deleted) return fn;
-            if (choice.deleted || !fn->flags.defaulted ||
-                !unit.accessible(fn->owner, fn->flags.access, caller ? caller->active : nullptr,
-                                 caller ? caller->context() : nullptr))
-                fail(at, choice.parameter->tag == Tag::RReference ? "unsupported constexpr move operation"
-                                                                  : "unsupported constexpr copy operation");
-        } else if (choice.deleted) {
-            fail(at, "unsupported constexpr copy of a move-only object");
-        }
-        immutable = readOnly(choice.parameter->sub);
-        moving = choice.parameter->tag == Tag::RReference;
-    } else {
-        auto name = rec.type->name + "::operator=";
-        if (auto it = unit.functionTemplates.find(name);
-            it != unit.functionTemplates.end() && std::ranges::any_of(it->second, [](auto& pattern) {
-                return pattern.required <= 1 && !pattern.formals.empty();
-            })) {
-            auto key = at;
-            key.text = name;
-            auto candidates =
-                Parser::specialize(unit, key, {}, {{t.qualified(rec.type, immutable), !expiring}});
-            auto same = [&](const Function* fn) {
-                return fn->method() && fn->parameters.size() == 2 &&
-                       fn->parameters[1].type == t.reference(t.qualified(rec.type));
-            };
-            // Substitution can remove every template, leaving only the usual
-            // implicitly generated or declared special members to check below.
-            if (!std::ranges::all_of(candidates, same))
-                fail(at, "unsupported constexpr copy with a competing member template");
-        }
-        const Function* copy = nullptr;
-        const Function* move = nullptr;
-        bool suppressMove = false, declaredMove = false;
-        for (auto fn : rec.methods) {
-            if (!fn->method() || fn->origin || fn->parameters.size() < 2) continue;
-            const bool ctor = fn->special == Special::constructor;
-            if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-            auto p = fn->parameters[1].type;
-            if (t.plain(p->reference() ? p->sub : p) != rec.type) continue;
-            if (fn->parameters.size() > 2 && !fn->parameters[2].init) continue;
-            suppressMove = true;
-            declaredMove |= p->tag == Tag::RReference;
-            if (ctor) continue;
-            if (assign && fn->refQualifier == RefQualifier::rvalue)
-                fail(at, "unsupported constexpr rvalue-qualified copy or move assignment");
-            if (p->tag == Tag::Reference && p->sub->readOnly && !copy)
-                copy = fn;
-            else if (p->tag == Tag::RReference && !p->sub->readOnly && !move)
-                move = fn;
-            else
-                fail(at, "unsupported constexpr copy or move overload");
-        }
-        // Do not silently replace a custom or deleted special member with a
-        // cell transfer. If no move is viable, try the normal const-reference
-        // copy. An explicitly declared move can suppress an implicit copy.
-        auto chosen = moving && move ? move : copy;
-        if (chosen) {
-            if (!chosen->flags.defaulted || chosen->flags.deleted || chosen->flags.access != Access::public_)
-                fail(at, chosen == move ? "unsupported constexpr move operation"
-                                        : "unsupported constexpr copy operation");
-            moving = chosen == move;
-        } else {
-            if (declaredMove) fail(at, "unsupported constexpr copy of a move-only object");
-            moving &= !suppressMove;
-        }
+    ArgumentType source{t.qualified(rec.type, immutable), !expiring};
+    auto choice = assign ? chooseAssignment(unit, rec, {rec.type, true}, source, at, substituting)
+                         : chooseCopy(unit, rec, source, at, direct, substituting);
+    if (auto fn = choice.fn) {
+        // A forwarding constructor can beat the ordinary copy. Invoke it
+        // on the actual source, never by substituting a cell transfer.
+        if (!assign && fn->origin && caller && !choice.deleted) return fn;
+        if (choice.deleted || !fn->flags.defaulted ||
+            !unit.accessible(fn->owner, fn->flags.access, caller ? caller->active : nullptr,
+                             caller ? caller->context() : nullptr))
+            fail(at, choice.parameter->tag == Tag::RReference ? "unsupported constexpr move operation"
+                                                              : "unsupported constexpr copy operation");
+    } else if (choice.deleted) {
+        fail(at, "unsupported constexpr copy of a move-only object");
     }
+    immutable = readOnly(choice.parameter->sub);
+    moving = choice.parameter->tag == Tag::RReference;
     for (auto base : rec.bases)
         checkCopy(base.type, at, assign, moving, immutable);
     for (auto& field : rec.fields) {
@@ -2427,13 +2372,37 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     }
     auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute, callbackType);
     if (at.text == "=" && value.type()->tag == Tag::Record) {
-        auto target = argument(lhs, frame, false).type();
+        auto receiver = argument(lhs, frame, false);
+        auto target = receiver.type();
         if (target->tag != Tag::Record)
             value = converted(value, frame, at, execute, target);
         else if (unit.base(value.type(), target))
             value = asBase(value, target, frame, at, Slice::assignment);
         else if (!tupleRecord(unit.record(target)))
             value = converted(value, frame, at, execute, target);
+        if (target->tag == Tag::Record && t.plain(target) == t.plain(value.type()) &&
+            !tupleRecord(unit.record(target))) {
+            auto choice = chooseAssignment(unit, unit.record(target), argumentType(receiver),
+                                           argumentType(value), at, substituting);
+            if (auto fn = choice.fn) {
+                if (choice.deleted) mismatch(at, "use of deleted assignment operator");
+                if (!unit.accessible(fn->owner, fn->flags.access, frame.active, frame.context()))
+                    mismatch(at, "inaccessible member function");
+                if (!fn->flags.defaulted) {
+                    // A by-value RHS must already have its own storage when
+                    // evaluating the receiver. References keep the alias.
+                    if (execute && choice.parameter->tag == Tag::Record) {
+                        value = converted(value, frame, at, true, choice.parameter);
+                        value.place = byValue(choice.parameter, value, at, frame);
+                        value.place.category = Category::temporary;
+                    }
+                    auto left = argument(lhs, frame, execute);
+                    return invoke({fn, left.place, true}, frame, at, {value}, execute);
+                }
+            } else if (choice.deleted) {
+                mismatch(at, "unsupported constexpr copy of a move-only object");
+            }
+        }
     }
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
@@ -2463,15 +2432,22 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         // operation yields its old value, even in an unevaluated operand.
         if (!execute && e->form == Form::postfix) return {{t.plain(left.type()), 0}};
     }
+    if (slot.type && slot.type->tag == Tag::Record && at.text == "=") {
+        // An implicit or defaulted assignment returns a reference to
+        // the receiver even if the receiver itself was an xvalue.
+        if (execute) {
+            if (slot.first == none) fail(lhs->token, "constant expression may only modify local variables");
+            if (!active(slot)) activate(slot, lhs, at);
+            transfer(slot, value, at, frame, true);
+        }
+        slot.temporaryReference |= slot.category == Category::temporary;
+        slot.category = Category::lvalue;
+        return {{}, slot};
+    }
     if (!execute) return left;
     if (!slot.type || slot.first == none)
         fail(lhs->token, "constant expression may only modify local variables");
     if (!left.lvalue()) fail(lhs->token, "expected a modifiable lvalue in constant expression");
-    if (slot.type->tag == Tag::Record && at.text == "=") {
-        if (!active(slot)) activate(slot, lhs, at);
-        transfer(slot, value, at, frame, true);
-        return {{t.unit, 0}}; // only discarded record assignments are supported
-    }
     if (slot.type->object()) fail(lhs->token, "expected a modifiable scalar in constant expression");
     auto rhs = scalar(value, at, true);
     Literal before{};
