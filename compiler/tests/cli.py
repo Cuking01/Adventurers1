@@ -135,7 +135,13 @@ int decide(int n) {
     for case in range(1, 5):
         message = "no converting constructor" if case == 2 else "modifiable lvalue"
         run("--check", f"-DREJECT_CASE={case}", reverse, fails=True, contains=message)
-    ranges = Path(__file__).resolve().parent / "corpus" / "modern" / "ranges_lifetime.cpp"
+    modern = Path(__file__).resolve().parent / "corpus" / "modern"
+    # Identity projections, common sentinels and dangling results discard
+    # different parameters and locals in if constexpr branches.
+    for family in ("borrow", "bounds", "heap_edges", "lifetime", "partition_edges",
+                   "selection_edges", "truth"):
+        run("--check", "-Wall", "-Werror", modern / f"ranges_{family}.cpp")
+    ranges = modern / "ranges_lifetime.cpp"
     for case, message in enumerate((
         "std::ranges::dangling", "no matching function", "std::ranges::dangling", "modifiable lvalue",
     ), 1):
