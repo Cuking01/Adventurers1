@@ -625,6 +625,22 @@ class Preprocessor {
         while (!queue.empty()) {
             auto t = std::move(queue.front());
             queue.pop_front();
+            // A spelling such as ID(__has_include(<NAME>)) initially
+            // resembles a direct probe. Inside an argument it consists of
+            // ordinary pp-tokens, so NAME participates in the prescan.
+            if (t.angleHeader) {
+                Source spelling{t.location.file, std::move(t.text)};
+                Lexer lexer(spelling, remaining.maxTokens);
+                lexer.remap(t.location.line, std::nullopt);
+                Tokens pieces;
+                lexer.line(pieces);
+                pieces.front().spaced = t.spaced;
+                for (auto& piece : std::views::reverse(pieces)) {
+                    piece.location.column += t.location.column - 1;
+                    queue.push_front(std::move(piece));
+                }
+                continue;
+            }
             if (!nesting && t.text == ")") {
                 // Only macro names disabled at both ends stay disabled.
                 mask = intersect(mask, t.hidden);
@@ -800,9 +816,9 @@ class Preprocessor {
             auto t = std::move(queue.front());
             queue.pop_front();
             if (t.kind == TokenKind::identifier) {
-                if (context.conditionSource && t.text == "defined") {
-                    // Consume the raw operand in place, just like __has_include.
-                    // In particular, a header called <defined> is not an operator.
+                if (context.conditionSource && !context.depth && t.text == "defined") {
+                    // Only the conditional expression consumes this operator.
+                    // Argument and header prescans may contain a name such as <defined>.
                     bool paren = !queue.empty() && queue.front().text == "(";
                     if (paren) queue.pop_front();
                     if (queue.empty() || queue.front().kind != TokenKind::identifier)
@@ -869,8 +885,11 @@ class Preprocessor {
             return {raw.substr(1, raw.size() - 2), true};
         }
         Tokens expanded;
-        if (!args.empty() && args.front().text != "<" && args.front().kind != TokenKind::string) {
-            expanded = expand(Tokens(args.begin(), args.end()), context);
+        // A raw '<' after an alias for __has_include still begins a
+        // literal path. A '<' from replacement or argument prescan does not.
+        if (!args.empty() && args.front().kind != TokenKind::string &&
+            (args.front().text != "<" || args.front().hidden || context.depth)) {
+            expanded = expand(Tokens(args.begin(), args.end()), context.conditionSource ? context.nested() : context);
             args = expanded;
         }
         std::string name;
@@ -902,7 +921,7 @@ class Preprocessor {
             auto token = std::move(queue.front());
             queue.pop_front();
             if (token.text == ")" && !nesting) {
-                auto [name, angled] = headerName(operand, where, context.nested());
+                auto [name, angled] = headerName(operand, where, context);
                 return include && include(name, *context.conditionSource, angled).has_value();
             }
             if (token.text == "(") ++nesting;

@@ -50,4 +50,6 @@ constexpr auto label = CAPTION(scout@north);
 
 直接写出的尖括号头名按一个完整记号读取，保留路径里的连续空格和标点，也不会把路径的一部分当作宏名。通过宏生成的头名会先展开，再组合成路径。宿主接口位于 compiler/include/advcc/source.hpp。传入的 Include 回调同时处理 `#include` 和 `__has_include`，后者只判断回调有没有返回源，不执行头文件。
 
+例如定义 `#define FILE_KEY array` 之后，直接写 `__has_include(<FILE_KEY>)` 查询名为 FILE_KEY 的头。如果在宏定义中写 `#define PROBE __has_include(<FILE_KEY>)` 再使用 `#if PROBE`，路径中的宏会展开，查询的是 array。探测表达式作为函数式宏的实参时同样会先做实参展开。用例见 compiler/tests/corpus/preprocessor/header_query.cpp。
+
 SourceLimits 分别限制源码与宏展开的字节数、记号数以及包含和展开深度。中间记号和空形参占位也计入展开工作。验证用例见 compiler/tests/source_test.cpp、compiler/tests/corpus/preprocessor 和 compiler/tests/corpus/modern/pp_placemarkers.cpp。

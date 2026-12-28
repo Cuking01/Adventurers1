@@ -507,6 +507,46 @@ wrong
     fails("__has_include(\"x\")", "requires #if");
 }
 
+void computedProbes() {
+    std::vector<std::string> names;
+    Include lookup = [&](auto name, auto from, bool angle) -> std::optional<Source> {
+        CHECK(angle && from == "root");
+        names.emplace_back(name);
+        return Source{std::string(name), "#error probes must not process the header"};
+    };
+    CHECK(run(R"cpp(
+#define FILE_KEY unit
+#define EXT hpp
+#define CHECK_FILE __has_include(<FILE_KEY.EXT>)
+#define WITH_EXTENSION(ext) __has_include(<FILE_KEY.ext>)
+#define WRAP(x) x
+#define ALIAS __has_include
+#define SKIP(x) true
+#define PATH <defined.hpp>
+#if __has_include(<FILE_KEY.EXT>) && ALIAS(<FILE_KEY.EXT>)
+literal
+#endif
+#if CHECK_FILE && WITH_EXTENSION(EXT)
+body
+#endif
+#if WRAP(__has_include(<FILE_KEY.EXT>)) && WRAP(ALIAS(<FILE_KEY.EXT>))
+argument
+#endif
+#if __has_include(PATH) && SKIP(__has_include(<unwanted>))
+keyword
+#endif
+#line 73 "logical.cpp"
+#if WRAP(__has_include(<__LINE__.txt>))
+line
+#endif
+)cpp", lookup) == "literal body argument keyword line");
+    CHECK(names == (std::vector<std::string>{"FILE_KEY.EXT", "FILE_KEY.EXT", "unit.hpp", "unit.hpp",
+                                              "unit.hpp", "unit.hpp", "defined.hpp", "73.txt"}));
+    fails("#define WRAP(x) x\n#if WRAP(__has_include(<x(y.hpp>))\n#endif", "unterminated macro invocation", 2);
+    fails("#define WRAP(x) x\n#if WRAP(__has_include(<dir/a/b/c>))\n#endif", "source token limit", 2,
+          {.maxTokens = 20});
+}
+
 void preamble() {
     Include resolve = [](auto name, auto from, bool angled) -> std::optional<Source> {
         CHECK(!angled && name == "local" && from == "root");
@@ -598,6 +638,7 @@ int main() {
     headers();
     variadics();
     probes();
+    computedProbes();
     preamble();
     lineControl();
     std::cout << "advcc source checks passed\n";
