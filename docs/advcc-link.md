@@ -109,6 +109,8 @@ compiler/tests/link/team/team.advlink 两次实例化同一份策略。各自维
 
 compiler/tests/link_differential.py 用带 UBSan 的原生 C++17 单文件和多文件程序作为参考。多文件版本的跨单元动态初始化仅读取已完成静态初始化的数据，避免依赖原生链接器的启动顺序。脚本逐项比较 128 次连续决策，覆盖 advcc 三档的单文件、清单和各自 ADVM 重新加载。
 
+其中 ring 样例将同一模块实例化五次。每个实例沿一个方向调用相邻模块，沿反方向写入另一份数组。清单把团队入口放在最前面，它的动态初始化就会调用这组相互引用的函数。测试还按实测结果设置静态指令、初始化和单次决策的预算，检查恰好够用时的结果，以及分别少一条指令时停止的位置。
+
 ~~~sh
 python3 compiler/tests/link_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++
 ~~~

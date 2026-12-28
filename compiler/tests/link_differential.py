@@ -64,6 +64,48 @@ unsigned long long decide() {
     return files
 
 
+def ring_sources(root: Path) -> list[str]:
+    # One static cycle with opposite directions for code and data. The
+    # caller is declared first and invokes the cycle in a dynamic initializer.
+    root.mkdir()
+    (root / "peer.cpp").write_text("""\
+extern unsigned long long next(unsigned long long);
+extern unsigned long long previous[2];
+unsigned long long cells[2]={3,11};
+constexpr auto callback=&next;
+constexpr auto remote=previous+1;
+unsigned long long pulse(unsigned long long depth) {
+    *remote+=++cells[0];
+    auto value=depth ? callback(depth-1) : cells[0];
+    return value*131+cells[1]+*remote;
+}
+""")
+    (root / "team.cpp").write_text("""\
+extern unsigned long long first(unsigned long long);
+unsigned long long seed=first(3);
+unsigned long long turn;
+unsigned long long decide() {return seed+first(++turn%37);}
+""")
+    plan = ["module team team.cpp decide", "bind team.first p0.pulse", "entry team.decide"]
+    files = ["start.cpp"]
+    (root / files[0]).write_text('#define first pulse0\n#include "team.cpp"\n#undef first\n')
+    for i in range(5):
+        after, before = (i + 1) % 5, (i - 1) % 5
+        # The same exports appear in different orders in the manifest.
+        exports = "cells pulse" if i % 2 else "pulse cells"
+        plan += [f"module p{i} peer.cpp {exports}", f"bind p{i}.next p{after}.pulse",
+                 f"bind p{i}.previous p{before}.cells"]
+        names = {"next": f"pulse{after}", "previous": f"cells{before}"}
+        names.update({name: f"{name}{i}" for name in ("cells", "pulse", "callback", "remote")})
+        files.append(f"p{i}.cpp")
+        (root / files[-1]).write_text(
+            "".join(f"#define {name} {target}\n" for name, target in names.items())
+            + '#include "peer.cpp"\n' + "".join(f"#undef {name}\n" for name in names))
+    (root / "ring.advlink").write_text("\n".join(plan) + "\n")
+    (root / "complete.cpp").write_text("".join(f'#include "{name}"\n' for name in files))
+    return files
+
+
 def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
     driver = root / "main.cpp"
     sources = [str(driver)]
@@ -78,7 +120,26 @@ def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
     return execute([program], 10)
 
 
-def reload_image(command: list[str], label: str, reference: str) -> None:
+def check_limits(command: list[str], label: str, reference: str, size: int, init: int,
+                 costs: list[int]) -> None:
+    # Use the measured costs so instruction improvements do not require
+    # changing any fixtures. A failing decision must leave just the prefix
+    # produced before the first invocation that needs the peak budget.
+    peak = max(costs)
+    exact = ["--max-instructions", str(size), "--init-budget", str(init), "--budget", str(peak)]
+    check(f"{label} exact budgets", execute([*command, *exact], 10), reference)
+    for option, value, error, prefix in (
+        ("--max-instructions", size, "bad code size", 0),
+        ("--init-budget", init, "initialization failed", 0),
+        ("--budget", peak, "decision failed", costs.index(peak)),
+    ):
+        result = invoke([*command, option, str(value - 1)], 10)
+        if not result.returncode or error not in result.stderr or (
+                result.stdout.splitlines() != reference.splitlines()[:prefix]):
+            raise RuntimeError(f"{label} wrong failure at {option} {value - 1}\n{result.stderr}")
+
+
+def reload_image(command: list[str], label: str, reference: str, limits: bool) -> None:
     # Measure the saved image, without counting compilation or optimization.
     result = invoke([*command, "--stats"], 10)
     if result.returncode:
@@ -89,6 +150,8 @@ def reload_image(command: list[str], label: str, reference: str) -> None:
     costs = [int(v) for v in re.findall(r"^decision cost (\d+)/", result.stderr, re.M)]
     if not size or not init or len(costs) != len(reference.splitlines()):
         raise RuntimeError(f"{label} incomplete statistics\n{result.stderr}")
+    if limits:
+        check_limits(command, label, reference, int(size[1]), int(init[1]), costs)
     print(f"{label}: instructions={size[1]} functions={size[2]} globals={size[3]} "
           f"init={init[1]} total={sum(costs)} peak={max(costs)}")
 
@@ -110,7 +173,7 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
             cmd = [advcc, level, "-o", binary, *run, str(root / name)]
             label = f"{root.name} {level} {name}"
             check(label, execute(cmd, 10), reference)
-            reload_image([advcc, *run, binary], label, reference)
+            reload_image([advcc, *run, binary], label, reference, limits=name == "ring.advlink")
     print(f"{root.name}: 128 decisions matched for single and linked sources, O0/O1/O2 and ADVM, "
           f"native UBSan {', '.join(compilers)}")
 
@@ -122,7 +185,7 @@ def main() -> None:
     args = parser.parse_args()
     compilers = args.cxx or ["g++"]
     with tempfile.TemporaryDirectory() as temp:
-        for name, prepare in (("team", team_sources), ("lineup", lineup_sources)):
+        for name, prepare in (("team", team_sources), ("lineup", lineup_sources), ("ring", ring_sources)):
             root = Path(temp) / name
             compare(args.advcc, compilers, root, prepare(root))
 
