@@ -19,7 +19,7 @@ def call(*args, error=None):
 
 def check_binary(cc, ar, file, magic):
     data = Path(file).read_bytes()
-    major, minor, patch = (0, 0, 3) if magic == b"ADVO" else (0, 0, 1)
+    major, minor, patch = (0, 0, 4) if magic == b"ADVO" else (0, 0, 1)
     version = (major << 24) | (minor << 16) | patch
     assert struct.unpack('<4sIQII', data[:24]) == (magic, version, len(data)-24, zlib.crc32(data[24:]), 0)
     corrupt = Path('bad' + Path(file).suffix)
@@ -125,6 +125,10 @@ def test(cc, ar):
             if expected is not None:
                 assert output.splitlines() == expected.split(), (first, second, output)
 
+    layout = "struct E{}; struct D:E{int n;}; "
+    pair(layout + "int get(D*); int decide(){D d{}; d.n=42; return get(&d);}",
+         layout + "int get(D* d){return d->n;}", "42 42")
+    pair("struct E{}; struct D:E{const E e;}; int decide(){return sizeof(D);}", "", "2 2")
     pair('int f(); extern int n; int decide(){return sizeof(f())+sizeof(n);}', '', '2 2')
     pair('struct C{static int n;}; int decide(){return C::n++;}',
          'struct C{static int n;}; int C::n=42;', '42 43')

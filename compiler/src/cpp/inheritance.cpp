@@ -38,6 +38,35 @@ Base covariantResult(Unit& unit, const Function& fn, const Function& slot) {
     return *path;
 }
 
+// Only an empty base can overlap a previously placed subobject. Look up
+// one address at a time so a large array never needs a per-element map.
+bool containsEmpty(Unit& unit, Ty type, Index pos, Ty target, const Token& at) {
+    if (pos >= unit.cells(type, at.location)) return false;
+    while (type->tag == Tag::Array) {
+        type = type->sub;
+        pos %= unit.cells(type, at.location);
+    }
+    if (type->tag != Tag::Record) return false;
+    const auto& r = unit.record(type);
+    if (!pos && r.type == target) return true;
+    for (auto b : r.bases)
+        if (pos >= b.offset && containsEmpty(unit, b.type, pos - b.offset, target, at)) return true;
+    for (const auto& f : r.fields)
+        if (pos >= f.offset && containsEmpty(unit, f.var.type, pos - f.offset, target, at)) return true;
+    return false;
+}
+
+// Check the entire empty hierarchy, including repeated indirect bases.
+bool conflicts(Unit& unit, Base empty, Ty other, Index offset, const Token& at) {
+    if (empty.offset >= offset && containsEmpty(unit, other, empty.offset - offset, empty.type, at))
+        return true;
+    for (auto b : unit.record(empty.type).bases) {
+        b.offset += empty.offset;
+        if (conflicts(unit, b, other, offset, at)) return true;
+    }
+    return false;
+}
+
 Base combine(Base enclosing, Base part) {
     if (part.offset != none) part.offset += enclosing.offset;
     part.access = std::max(part.access, enclosing.access);
@@ -181,8 +210,11 @@ void Unit::layout(Record& owner) {
         owner.bases.empty() &&
         std::ranges::none_of(owner.methods, [](auto fn) { return fn->name.text.ends_with("::operator="); });
     owner.assignableStorage = true;
-    Word size = !owner.virtuals.empty();
-    auto append = [&](Ty type, Index& offset, const Token& where) {
+    // Data advances the next free cell. Empty bases only contribute to
+    // the complete extent, so later members can reuse their addresses.
+    Word size = !owner.virtuals.empty(), extent = size;
+    std::size_t placed = 0;
+    auto append = [&](Ty type, Index& offset, const Token& where, bool base = false) {
         auto element = type;
         while (element->tag == Tag::Array)
             element = element->sub;
@@ -197,13 +229,31 @@ void Unit::layout(Record& owner) {
             fail(where, "union alternatives require plain storage without references or special members");
         owner.plainStorage &= plain;
         owner.assignableStorage &= !readOnly(element) && (!nested || record(element).assignableStorage);
-        offset = owner.union_ ? 0 : Index(size);
-        Word width = cells(type, where.location);
-        size = owner.union_ ? std::max(size, width) : size + width;
-        if (size > 1'000'000) fail(where, "object exceeds storage limit");
+        const bool empty = base && record(type).empty;
+        const Word width = cells(type, where.location);
+        offset = empty || owner.union_ ? 0 : Index(size);
+        if (nested && !owner.union_ && offset < extent) {
+            auto collision = [&] {
+                for (const auto& prev : std::span(owner.bases).first(placed)) {
+                    if (empty) {
+                        if (conflicts(*this, {type, offset, Access::public_}, prev.type, prev.offset, where))
+                            return true;
+                    } else if (record(prev.type).empty && conflicts(*this, prev, type, offset, where))
+                        return true;
+                }
+                return false;
+            };
+            while (offset < extent && collision())
+                offset = std::max(offset + 1, Index(size));
+        }
+        extent = std::max(extent, offset + width);
+        if (extent > 1'000'000) fail(where, "object exceeds storage limit");
+        if (!empty) size = offset + width;
     };
-    for (auto& b : owner.bases)
-        append(b.type, b.offset, owner.name);
+    for (auto& b : owner.bases) {
+        append(b.type, b.offset, owner.name, true);
+        ++placed;
+    }
     // Imported names refer to complete base records. Wait until every
     // direct base has its final offset before computing the adjustment.
     for (auto& [name, imported] : owner.usingFields) {
@@ -229,7 +279,7 @@ void Unit::layout(Record& owner) {
         owner.mutableStorage |= field.var.flags.mutable_;
         append(field.var.type, field.offset, field.var.name);
     }
-    owner.size = std::max(Index(size), Index(1));
+    owner.size = std::max(Index(extent), Index(1));
     ++layoutCount;
 }
 

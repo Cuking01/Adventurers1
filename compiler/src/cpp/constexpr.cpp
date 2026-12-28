@@ -347,6 +347,7 @@ class Evaluator {
     void constructorBody(Place dest, Frame& frame, const Token& at, const Function& ctor, bool zero);
     void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
                        const std::vector<Argument>& args, bool zero);
+    void initializePadding(Place dest, const Record& record, const Token& at);
     void members(Place dest, E init, Frame& frame, const Token& at, Initialization mode,
                  const Function* ctor);
     Argument invokeConversion(Argument value, const Function& conversion, const Frame& frame, const Token& at,
@@ -1498,6 +1499,30 @@ void Evaluator::transferCells(Place dest, Place src, const Token& at, bool elide
     }
 }
 
+// Complete empty objects and gaps required for distinct addresses need
+// initialized image cells. An empty base owns no cells, even when its
+// standalone representation would occupy the same slot as a live field.
+void Evaluator::initializePadding(Place dest, const Record& record, const Token& at) {
+    if (record.union_ || (record.empty && dest.complete)) return;
+    if (record.bases.empty() && !record.empty) return;
+    Index next = 0;
+    auto padTo = [&](Index end) {
+        while (next < end)
+            cells[dest.first + next++] = {0, true};
+    };
+    for (const auto& base : record.bases) {
+        const auto& parent = unit.record(base.type);
+        if (parent.empty) continue;
+        padTo(base.offset);
+        next += parent.size;
+    }
+    for (const auto& field : record.fields) {
+        padTo(field.offset);
+        next += unit.cells(field.var.type, at.location);
+    }
+    padTo(record.size);
+}
+
 void Evaluator::transferMembers(Place dest, Place src, const Record& rec, const Function* operation,
                                 const Token& at, bool assign) {
     // A defaulted operation has its class's access rights, independent
@@ -1506,6 +1531,7 @@ void Evaluator::transferMembers(Place dest, Place src, const Record& rec, const 
     Frame context;
     context.active = operation;
     context.staticContext = rec.type;
+    if (!assign) initializePadding(dest, rec, at);
     dest.category = Category::lvalue;
     auto sourceType = [&](Ty type) { return readOnly(src.type) ? t.qualified(type) : type; };
     for (auto base : rec.bases) {
@@ -1530,7 +1556,10 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
     if (!src.type || t.plain(src.type) != t.plain(dest.type))
         fail(at, "constant object transfer requires matching types");
     if (dest.first == none) fail(at, "constant expression may only modify local variables");
-    if (!assign && src.category == Category::temporary) return transferCells(dest, src, at, true);
+    if (!assign && src.category == Category::temporary) {
+        if (dest.complete && dest.type->tag == Tag::Record && unit.record(dest.type).empty) return;
+        return transferCells(dest, src, at, true);
+    }
     if (assign && readOnly(dest.type)) fail(at, "assignment to a const object in constant expression");
 
     auto type = dest.type;
@@ -1577,11 +1606,10 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
         fail(at, "unsupported constexpr copy of a move-only object");
     }
     // Union alternatives have already been restricted to plain storage.
-    // An empty class also owns one initialized cell in the VM layout.
-    if (rec.union_ || (rec.fields.empty() && rec.bases.empty())) {
+    if (rec.union_) {
         // The defaulted union operation copies the entire representation,
         // even when another alternative happens to be active.
-        if (rec.union_ && rec.mutableStorage && src.image)
+        if (rec.mutableStorage && src.image)
             fail(at, "copy of union with mutable members outside its constant evaluation");
         if (assign && !rec.assignableStorage) fail(at, "assignment to a const object in constant expression");
         return transferCells(dest, src, at);
@@ -1748,8 +1776,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     defaults.self = dest;
     defaults.self.type = record.type;
     defaults.self.constObject = false;
-    // The VM reserves one cell even for an empty class.
-    if (record.fields.empty() && record.bases.empty()) cells[dest.first] = {0, true};
+    initializePadding(dest, record, at);
     std::unordered_map<std::string_view, E> initializers;
     if (ctor)
         for (const auto& [name, value] : ctor->members)
@@ -1767,7 +1794,8 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
             if (base.access != Access::public_) fail(at, "inaccessible aggregate base");
             value = init->args[next++];
         }
-        auto partObject = part(dest, base.type, base.offset, at);
+        auto partObject = unit.record(base.type).empty ? baseView(dest, base.type, base.offset, at)
+                                                       : part(dest, base.type, base.offset, at);
         if (ctor && ctor->inherited && ctor->inherited->owner == base.type) {
             // The inherited parameters are already bound. Only the receiver
             // changes when entering this base's original constructor.
