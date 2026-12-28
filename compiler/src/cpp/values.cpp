@@ -607,7 +607,7 @@ void Translation::materializePointers(Index first, const ConstantObject& image, 
             // Materializing a target can grow globals. Never hold a reference
             // into the image across the recursive storage() call.
             result.module.globals[slot] = Word(base) + r.offset + Word(stride) * r.index;
-            if (objectMode) {
+            if (unit.objectMode) {
                 bool end = r.index == (r.elements ? r.type->count : 1);
                 (end ? pastEndCells : dataCells).push_back(slot);
             }
@@ -650,7 +650,7 @@ void Translation::allocate() {
         auto found = globals.find(v.name.text);
         if (found == globals.end() || found->second.syntax != &v) allocate(v);
     }
-    if (!objectMode) {
+    if (!unit.objectMode) {
         for (auto i = first; i < allocated; ++i) {
             const auto& v = unit.globals[i];
             if (v.flags.external && globals.at(v.name.text).syntax->flags.external)

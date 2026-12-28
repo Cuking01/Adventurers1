@@ -108,7 +108,6 @@ void Translation::define(Callable target) {
 
 void Translation::build(Object* object, std::span<const std::string> exports) {
     auto& m = result.module;
-    objectMode = object != nullptr;
     m.systems = options.systems;
     synchronize();
     if (object) {
@@ -177,6 +176,7 @@ void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) 
 
 Object compileObject(Source source, std::span<const std::string> exports, const CompileOptions& options) {
     cpp::Unit unit;
+    unit.objectMode = true;
     parseSource(unit, std::move(source), options);
     cpp::Translation translation(unit, options);
     Object object;

@@ -239,7 +239,7 @@ void Generator::staticAddresses(const Variable& var, std::size_t first) {
         const auto& value = writes[i];
         module().globals[slot] = value.bits;
         if (value.kind == Kind::function) tx.functionCells.push_back(slot);
-        if (tx.objectMode && value.kind == Kind::global)
+        if (unit.objectMode && value.kind == Kind::global)
             (value.pastEnd ? tx.pastEndCells : tx.dataCells).push_back(slot);
     }
     code.resize(first);

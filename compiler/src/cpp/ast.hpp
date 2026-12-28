@@ -588,6 +588,8 @@ enum class LiteralKind { integer, floating, character, string, raw, digits };
 struct Unit {
     Types types;
     const CompileOptions* options{};
+    // Constant evaluation can run before IR translation starts.
+    bool objectMode{};
     std::deque<Attributes> attributes;
     std::map<Ty, const Attributes*> annotated;
     std::set<std::tuple<std::string, unsigned, unsigned, std::string>> warned;

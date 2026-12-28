@@ -185,6 +185,67 @@ std::string bytes(const Image& image) {
     return out.str();
 }
 
+void aliasComparisons() {
+    const std::string header = R"(
+        extern int a(int); extern int b(int);
+        extern int x[2]; extern int y[2];
+        constexpr auto fn=&a;
+        constexpr auto data=&x[1];
+    )";
+    // Distinct import names do not imply distinct identities, even in
+    // an expression that looks only at frozen pointer values.
+    for (auto expression : {"constexpr bool same=&a==&b;", "constinit bool same=&x[0]!=&y[0];",
+                            "constexpr auto other=&y[1]; static_assert(data!=other);",
+                            "int test(){if constexpr(fn!=&b)return 1;return 0;}"})
+        rejects([&] { object(header + expression, {}); }, "comparison depends on module bindings");
+    // Binding to an export of the importing instance is possible too.
+    rejects([&] { object(header + "int f(int n){return n;} static_assert(fn!=&f);", {"f"}); },
+            "comparison depends on module bindings");
+    rejects([&] { object(header + "int v[2]; static_assert(data!=&v[1]);", {"v"}); },
+            "comparison depends on module bindings");
+    object(R"(
+        extern int f(int); extern int n;
+        int f(int i){return i;} int g(int i){return i;} int n, m;
+        static_assert(&f!=&g && &n!=&m);
+    )",
+           {});
+    compile({"single.cpp", R"(
+        extern int f(int); extern int g(int); extern int n; extern int m;
+        constexpr bool different=&f!=&g && &n!=&m;
+        int f(int i){return i;} int g(int i){return i;} int n, m;
+        int main(){return different;}
+    )"});
+    const auto provider = object("int rate(int n){return n;} int cells[2]={5,6};", {"rate", "cells"});
+    const auto reader = object(header + R"(
+        static int local(int n){return n;} static int v[2];
+        static_assert(fn==&a && fn!=nullptr && data==&x[1] && data!=&x[0]);
+        static_assert(fn!=&local && data!=&v[1] && (true || fn==&b));
+        bool sameFunction=fn==&b;
+        const bool sameData=data==&y[1];
+        int run(){return sameFunction*1000+(&a==&b)*100+sameData*10+(&x[1]==&y[1]);}
+    )",
+                               {"run"});
+    // Reuse the object with all four combinations of shared and
+    // independent providers. Global initializers and run() must agree.
+    for (auto f : {false, true})
+        for (auto d : {false, true}) {
+            const std::array plan{LinkInstance{"left", &provider}, LinkInstance{"right", &provider},
+                                  LinkInstance{"team",
+                                               &reader,
+                                               {{"a", {"left", "rate"}},
+                                                {"b", {f ? "left" : "right", "rate"}},
+                                                {"x", {"left", "cells"}},
+                                                {"y", {d ? "left" : "right", "cells"}}}}};
+            for (auto level : {0u, 1u, 2u}) {
+                auto program = advcc::link(plan, {"team", "run"}, level);
+                std::istringstream in(bytes(buildImage(program, level != 0)), std::ios::binary);
+                Instance vm(readImage(in));
+                CHECK(vm.initialize() && vm.run({}));
+                CHECK(vm.result() == (f ? 1100u : 0u) + (d ? 11u : 0u));
+            }
+        }
+}
+
 // A single record holds a raw integer that resembles a member pointer,
 // two imported data addresses and two different kinds of code address.
 // Only the relevant parts of each cell may change during link and pruning.
@@ -1073,6 +1134,7 @@ int main() {
     exportedCallbacks();
     exportOrder();
     callbackArguments();
+    aliasComparisons();
     mixedRelocations();
     teamStrategy();
     importedCallbacks();

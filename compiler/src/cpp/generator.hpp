@@ -26,7 +26,6 @@ struct Translation {
     Unit& unit;
     const CompileOptions& options;
     Compilation result;
-    bool objectMode{};
     std::map<std::string, std::vector<Callable>> functions;
     std::map<std::string, Global> globals;
     std::vector<std::pair<Index, Index>> globalRanges; // (address, width), in allocation order
