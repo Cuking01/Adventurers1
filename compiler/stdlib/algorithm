@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_ordered>
 #include <cstddef>
 #include <initializer_list>
 #include <type_traits>
@@ -65,11 +66,6 @@ constexpr It find_if_not(It first, It last, Predicate matches) {
         if (!matches(*first)) return first;
     return last;
 }
-
-struct __adv_equal {
-    template<class A, class B>
-    constexpr bool operator()(const A& a, const B& b) const { return a == b; }
-};
 
 template<class It, class Matches>
 constexpr It adjacent_find(It first, It last, Matches matches) {
@@ -326,15 +322,6 @@ constexpr bool none_of(It first, It last, Predicate matches) {
     return !std::any_of(first, last, matches);
 }
 
-template<class It, class Output>
-constexpr Output copy(It first, It last, Output out) {
-    for (; first != last; ++first) {
-        *out = *first;
-        ++out;
-    }
-    return out;
-}
-
 template<class It, class Size, class Output>
 constexpr Output copy_n(It first, Size n, Output out) {
     while (n > 0) {
@@ -502,16 +489,6 @@ constexpr Output transform(It first, It last, Other second, Output out, Binary a
         ++out;
     }
     return out;
-}
-
-template<class It>
-constexpr void reverse(It first, It last) {
-    while (first != last) {
-        --last;
-        if (first == last) break;
-        std::swap(*first, *last);
-        ++first;
-    }
 }
 
 template<class It>
@@ -692,11 +669,6 @@ constexpr void __adv_sift_down(It first, ptrdiff_t root, ptrdiff_t n, Less& less
     } while (less(value, first[child]));
     first[root] = std::move(value);
 }
-
-struct __adv_less {
-    template<class A, class B>
-    constexpr bool operator()(const A& a, const B& b) const { return a < b; }
-};
 
 // For the default order the root is the maximum. A child violates the
 // heap exactly when its parent compares less than the child.

@@ -58,6 +58,11 @@ int main() {
 | transform | 支持一元映射和两个区间的逐项组合，返回输出尾迭代器 | O(n) |
 | reverse | 原地反转，奇数长度的中间元素保持原位 | 向下取整的 n/2 次交换 |
 | rotate | 将 middle 及之后的部分移到开头，返回原前段在新排列中的起点 | O(n) |
+| next_permutation、prev_permutation | 原地生成字典序的下一种、上一种排列，越过端点时复位并返回 false | 每次 O(n) |
+| is_permutation | 检查两段序列的元素与重复次数是否都相同 | 顺序一致时 O(n)，最坏 O(n²) |
+| merge | 按比较规则保序合并两个有序区间，等价项中左侧在前 | O(n+m) |
+| includes | 检查右侧的每种元素在左侧是否都有足够数量 | O(n+m) |
+| set_union、set_intersection、set_difference、set_symmetric_difference | 按等价项的重复次数生成并集、交集、差集或对称差集，返回输出终点 | O(n+m) |
 | partial_sum | 依次输出前缀累积值，默认相加。累积量使用输入元素类型 | O(n) |
 | adjacent_difference | 先复制首项，之后输出当前项减前项。自定义运算按当前项、前项传参 | O(n) |
 | inclusive_scan、exclusive_scan | 输出包含当前项、排除当前项的前缀累积值，后者必须提供初值 | O(n) |
@@ -132,6 +137,40 @@ int main() {
 - 需要一次读出全部有序结果时可调用 `sort_heap`。默认最大堆会排成升序。如果接着用作堆，要先恢复堆序。
 
 堆内部的具体排列以及同优先级项目的先后顺序可能因实现而异。完整的事件队列示例见 compiler/tests/corpus/algorithms/heap_orders.cpp，按外部表查询优先级的例子见 compiler/tests/corpus/algorithms/heap_reference.cpp。
+
+## 枚举行动顺序
+
+从最小的排列开始，在每次循环中评估当前顺序，再用 `next_permutation` 生成下一种。若起始顺序未排序，会从当前顺序继续，遇到最后一种后恢复到最小排列并返回 false。`prev_permutation` 反向遍历。比较器判为等价的元素互换时不会形成一种新的排列。
+
+```cpp
+#include <algorithm>
+int main() {
+    int slots[] = {0, 1, 2, 3, 4};
+    int count = 0;
+    do {
+        ++count;
+    } while (std::next_permutation(slots, slots + 5));
+    return count;
+}
+```
+
+5 个不同站位共有 120 种排列。这个入口只计数，使用 2f9ba04 的编译器和当前脚本头，-O0、-O1、-O2 分别消耗 21,338、14,242、6,647 条指令。实际策略还要为每次评分预留预算，站位数增加时排列数按阶乘增长。
+
+只在意两组选择是否相同、允许顺序不同，可以调用 `is_permutation`，无需真的枚举。它保留重复次数，接受两段完整区间，也接受只传第二段起点的写法，后者要求第二段至少有 n 个元素。自定义二元谓词必须给出等价关系。
+
+## 合并有序记录
+
+`merge`、`includes` 和四种集合运算要求两个输入区间按同一规则排序。写入结果时要准备独立且容量足够的输出区间。若某个键在两段输入中各有 a、b 次，输出数量如下。
+
+| 操作 | 数量 | 如何选择记录 |
+|---|---:|---|
+| merge | a+b | 左侧全部，接着右侧全部 |
+| set_union | max(a,b) | 左侧全部，接着右侧超出 a 的尾部 |
+| set_intersection | min(a,b) | 左侧起始的配对项 |
+| set_difference | max(a−b, 0) | 左侧未配对的尾部 |
+| set_symmetric_difference | `abs(a−b)` | 数量更多一侧未配对的尾部 |
+
+同一时刻的行动需要全部保留时用 `merge`。若要从队伍记录中扣除已失效的站位编号，可以用 `set_difference`。两侧可以使用不同类型，比较器需要支持这两个类型之间的双向比较。见 compiler/tests/corpus/algorithms/ordered_merge.cpp 和 compiler/tests/corpus/algorithms/set_records.cpp。
 
 ## 过滤、分组与累积
 

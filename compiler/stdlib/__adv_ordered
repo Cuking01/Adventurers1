@@ -1,0 +1,240 @@
+#pragma once
+#include <cstddef>
+#include <utility>
+
+namespace std {
+struct __adv_equal {
+    template<class A, class B>
+    constexpr bool operator()(const A& a, const B& b) const { return a == b; }
+};
+
+struct __adv_less {
+    template<class A, class B>
+    constexpr bool operator()(const A& a, const B& b) const { return a < b; }
+};
+
+template<class It, class Output>
+constexpr Output copy(It first, It last, Output out) {
+    for (; first != last; ++first) {
+        *out = *first;
+        ++out;
+    }
+    return out;
+}
+
+template<class It>
+constexpr void reverse(It first, It last) {
+    while (first != last) {
+        --last;
+        if (first == last) break;
+        std::swap(*first, *last);
+        ++first;
+    }
+}
+
+// Search from the right for the last position which can increase, then
+// reverse the suffix to put it in its least possible order.
+template<class It, class Less>
+constexpr bool next_permutation(It first, It last, Less less) {
+    if (first == last) return false;
+    It pivot = last;
+    --pivot;
+    while (pivot != first) {
+        It suffix = pivot;
+        --pivot;
+        if (!less(*pivot, *suffix)) continue;
+        It next = last;
+        do {
+            --next;
+        } while (!less(*pivot, *next));
+        std::swap(*pivot, *next);
+        std::reverse(suffix, last);
+        return true;
+    }
+    std::reverse(first, last);
+    return false;
+}
+
+template<class It>
+constexpr bool next_permutation(It first, It last) {
+    return std::next_permutation(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr bool prev_permutation(It first, It last, Less less) {
+    return std::next_permutation(first, last, [&less](const auto& a, const auto& b) { return less(b, a); });
+}
+
+template<class It>
+constexpr bool prev_permutation(It first, It last) {
+    return std::prev_permutation(first, last, __adv_less{});
+}
+
+// Lengths already match. Skip the common prefix and compare occurrence
+// counts only for the first representative of each remaining equivalence class.
+template<class It, class Other, class Matches>
+constexpr bool __adv_permutation(It first, It last, Other second, Other end, Matches& matches) {
+    while (first != last && matches(*first, *second)) {
+        ++first;
+        ++second;
+    }
+    for (It current = first; current != last; ++current) {
+        It seen = first;
+        while (seen != current && !matches(*seen, *current)) ++seen;
+        if (seen != current) continue;
+        ptrdiff_t balance = 0;
+        for (It a = current; a != last; ++a)
+            if (matches(*a, *current)) ++balance;
+        for (Other b = second; b != end; ++b)
+            if (matches(*b, *current)) --balance;
+        if (balance != 0) return false;
+    }
+    return true;
+}
+
+template<class It, class Other, class Matches>
+constexpr bool is_permutation(It first, It last, Other second, Other end, Matches matches) {
+    if (first == last || second == end) return first == last && second == end;
+    if constexpr (is_pointer_v<It> && is_pointer_v<Other>) {
+        if (last - first != end - second) return false;
+    } else {
+        It a = first;
+        Other b = second;
+        while (a != last && b != end) {
+            ++a;
+            ++b;
+        }
+        if (a != last || b != end) return false;
+    }
+    return std::__adv_permutation(first, last, second, end, matches);
+}
+
+template<class It, class Other>
+constexpr bool is_permutation(It first, It last, Other second, Other end) {
+    return std::is_permutation(first, last, second, end, __adv_equal{});
+}
+
+template<class It, class Other, class Matches>
+constexpr bool is_permutation(It first, It last, Other second, Matches matches) {
+    if (first == last) return true;
+    Other end = second;
+    if constexpr (is_pointer_v<It> && is_pointer_v<Other>)
+        end += last - first;
+    else
+        for (It a = first; a != last; ++a) ++end;
+    return std::__adv_permutation(first, last, second, end, matches);
+}
+
+template<class It, class Other>
+constexpr bool is_permutation(It first, It last, Other second) {
+    return std::is_permutation(first, last, second, __adv_equal{});
+}
+
+template<class It, class Other, class Out, class Less>
+constexpr Out merge(It first, It last, Other second, Other end, Out out, Less less) {
+    while (first != last && second != end) {
+        if (less(*second, *first)) {
+            *out = *second;
+            ++second;
+        } else {
+            *out = *first;
+            ++first;
+        }
+        ++out;
+    }
+    if (first != last) return std::copy(first, last, out);
+    return std::copy(second, end, out);
+}
+
+template<class It, class Other, class Out>
+constexpr Out merge(It first, It last, Other second, Other end, Out out) {
+    return std::merge(first, last, second, end, out, __adv_less{});
+}
+
+template<class It, class Other, class Less>
+constexpr bool includes(It first, It last, Other second, Other end, Less less) {
+    while (second != end) {
+        if (first == last || less(*second, *first)) return false;
+        if (!less(*first, *second)) ++second;
+        ++first;
+    }
+    return true;
+}
+
+template<class It, class Other>
+constexpr bool includes(It first, It last, Other second, Other end) {
+    return std::includes(first, last, second, end, __adv_less{});
+}
+
+// Each switch controls one output case. Equivalent elements cancel in
+// pairs or produce the left item. A right-only item need not even be
+// assignable to the output for intersection or difference.
+template<bool Left, bool Shared, bool Right, class It, class Other, class Out, class Less>
+constexpr Out __adv_set(It first, It last, Other second, Other end, Out out, Less& less) {
+    while (first != last && second != end) {
+        if (less(*first, *second)) {
+            if constexpr (Left) {
+                *out = *first;
+                ++out;
+            }
+            ++first;
+        } else if (less(*second, *first)) {
+            if constexpr (Right) {
+                *out = *second;
+                ++out;
+            }
+            ++second;
+        } else {
+            if constexpr (Shared) {
+                *out = *first;
+                ++out;
+            }
+            ++first;
+            ++second;
+        }
+    }
+    if constexpr (Left) out = std::copy(first, last, out);
+    if constexpr (Right) out = std::copy(second, end, out);
+    return out;
+}
+
+template<class It, class Other, class Out, class Less>
+constexpr Out set_union(It first, It last, Other second, Other end, Out out, Less less) {
+    return std::__adv_set<true, true, true>(first, last, second, end, out, less);
+}
+
+template<class It, class Other, class Out>
+constexpr Out set_union(It first, It last, Other second, Other end, Out out) {
+    return std::set_union(first, last, second, end, out, __adv_less{});
+}
+
+template<class It, class Other, class Out, class Less>
+constexpr Out set_intersection(It first, It last, Other second, Other end, Out out, Less less) {
+    return std::__adv_set<false, true, false>(first, last, second, end, out, less);
+}
+
+template<class It, class Other, class Out>
+constexpr Out set_intersection(It first, It last, Other second, Other end, Out out) {
+    return std::set_intersection(first, last, second, end, out, __adv_less{});
+}
+
+template<class It, class Other, class Out, class Less>
+constexpr Out set_difference(It first, It last, Other second, Other end, Out out, Less less) {
+    return std::__adv_set<true, false, false>(first, last, second, end, out, less);
+}
+
+template<class It, class Other, class Out>
+constexpr Out set_difference(It first, It last, Other second, Other end, Out out) {
+    return std::set_difference(first, last, second, end, out, __adv_less{});
+}
+
+template<class It, class Other, class Out, class Less>
+constexpr Out set_symmetric_difference(It first, It last, Other second, Other end, Out out, Less less) {
+    return std::__adv_set<true, false, true>(first, last, second, end, out, less);
+}
+
+template<class It, class Other, class Out>
+constexpr Out set_symmetric_difference(It first, It last, Other second, Other end, Out out) {
+    return std::set_symmetric_difference(first, last, second, end, out, __adv_less{});
+}
+}

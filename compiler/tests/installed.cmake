@@ -15,6 +15,20 @@ endfunction()
 
 run("${CMAKE_COMMAND}" --install "${build}" --component advcc --prefix "${root}/original" ${config_args})
 file(RENAME "${root}/original" "${prefix}")
+
+# Compile through the moved driver without -I. This fixture uses <algorithm>
+# and its private headers in both a static assertion and a VM entry point.
+set(cli "${prefix}/bin/advcc")
+if(CMAKE_HOST_WIN32)
+    string(APPEND cli ".exe")
+endif()
+execute_process(COMMAND "${cli}" -O2 --run "${CMAKE_CURRENT_LIST_DIR}/corpus/modern/constexpr_ordered.cpp"
+    WORKING_DIRECTORY "${root}" COMMAND_ERROR_IS_FATAL ANY
+    OUTPUT_VARIABLE observed OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT observed STREQUAL "14")
+    message(FATAL_ERROR "Unexpected result from the relocated advcc driver: ${observed}")
+endif()
+
 set(generator_args -G "${generator}")
 if(platform)
     list(APPEND generator_args -A "${platform}")
