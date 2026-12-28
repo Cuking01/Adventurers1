@@ -199,6 +199,18 @@ constexpr Invalid cases[] = {
     {"struct B{int& x;};constexpr int f(){const int x=3;B a{x};return a.x;}static_assert(f()==3);int "
      "main(){}",
      "constexpr reference element requires a matching lvalue"},
+    {"struct V{const int& x;};constexpr V v(3);int main(){}", "reference element cannot escape"},
+    {"struct V{const int& x;};constexpr V make(){return {3};}constexpr V v=make();int main(){}",
+     "reference element cannot escape"},
+    {"struct V{const int& x;};constexpr const int& f(const int& n){return n;}constexpr V v{f(3)};int "
+     "main(){}",
+     "reference element cannot escape"},
+    {"struct V{const int& x;constexpr V(const int& n):x(n){}};constexpr V v{3};int main(){}",
+     "reference element cannot escape"},
+    {"struct T{int n;};struct V{const int& x;};constexpr V v{T{3}.n};static_assert(v.x==3);int main(){}",
+     "read of non-constant global"},
+    {"struct V{const int& x;};constexpr const int& alias=V{3}.x;int main(){}",
+     "non-null pointer cannot escape"},
     {"struct B{int& x;};constexpr int& f(){int n=3;return B{n}.x;}static_assert(f()==3);int main(){}",
      "dangling constexpr reference return"},
     {"struct T{int a[2];constexpr const int* begin()const{return a;}"
@@ -897,9 +909,11 @@ constexpr Invalid cases[] = {
     {"template<class T>concept None=false; int main(){int x[]={1,2};for(None auto n:x){}}",
      "does not satisfy"},
     {"template<class T>concept None=false; constexpr int f(){None auto x=1;return x;}"
-     "static_assert(f()==1);int main(){}", "does not satisfy"},
+     "static_assert(f()==1);int main(){}",
+     "does not satisfy"},
     {"template<class T>concept None=false; constexpr None auto f(){return 1;}"
-     "static_assert(f()==1);int main(){}", "does not satisfy"},
+     "static_assert(f()==1);int main(){}",
+     "does not satisfy"},
     {"template<class T>concept None=false; int main(){auto f=[]()->None auto{return 3;};return f();}",
      "does not satisfy"},
     {"template<class T>concept None=false; int main(){auto f=[](auto x)->None auto{return x;};return f(2);}",

@@ -798,6 +798,33 @@ void staticReferences() {
     CHECK(unused.module.globals.empty() && unused.initializer == ir::none);
 }
 
+void referenceMembers() {
+    auto policy = object(R"(
+        int state[] = {1, 2};
+        struct View { int& value; const int& scale; };
+        constexpr View views[] = {{state[0], 2}, {state[1], 3}};
+        constexpr auto observe(int& n) { return [&n]{return n;}; }
+        constexpr auto stock = observe(state[1]);
+        int run(int slot) {
+            views[slot].value += views[slot].scale;
+            return views[0].value * 10 + stock();
+        }
+    )",
+                         {"run"});
+    CHECK(policy.initializer == ir::none && policy.globalCells.size() == 5);
+    auto team =
+        object("extern int a(int); extern int b(int); int decide(){return a(0)*100+b(1);}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"first", "run"}}, {"b", {"second", "run"}}}},
+                    LinkInstance{"first", &policy}, LinkInstance{"second", &policy}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 3215);
+        CHECK(vm.run({}) && vm.result() == 5218);
+    }
+}
+
 void referenceCallbacks() {
     auto provider = object("int state; int apply(int x){state+=x;return state;}", {"apply"});
     auto rules = object(R"(
@@ -1203,6 +1230,7 @@ int main() {
     exportedCallbacks();
     referenceCallbacks();
     staticReferences();
+    referenceMembers();
     exportOrder();
     callbackArguments();
     aliasComparisons();

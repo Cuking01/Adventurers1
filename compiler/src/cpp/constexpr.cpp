@@ -81,6 +81,7 @@ struct Lifetime {
     // A braced aggregate can keep directly bound temporary objects alive.
     // Each has a unique owner. Copying a reference copies no lifetime edges.
     Index child = none, sibling = none;
+    bool immutableView = false; // the owning reference is read-only
     void release(std::vector<Lifetime>& lives) {
         while (child != none) {
             auto& object = lives[child];
@@ -117,12 +118,12 @@ struct Local {
     Place place;
 };
 
-// A static object can own backing arrays created during direct list
-// initialization of its subobjects. This permission follows initialization,
+// Static objects can own backing arrays and directly bound temporaries
+// of their subobjects. This permission follows initialization,
 // never the evaluation of an arbitrary expression or function argument.
 struct Initialization {
     bool zero = true;
-    bool persistLists = false;
+    bool staticStorage = false;
     bool extendReferences = false;
     bool staticReference = false;
 };
@@ -305,7 +306,7 @@ class Evaluator {
     Place immutable(const std::string& key);
     Place namedStorage(const Variable& var);
     Place global(const std::string& name, Frame& frame, const Token& at, bool execute);
-    ConstantPointer freeze(Index slot, Word handle, const Token& at);
+    ConstantPointer freeze(Index slot, const Cell& cell, const Token& at);
     ConstantObject freezeObject(Place dest, const Token& at);
     Ty listDeduction(Ty type, E init, Frame& frame);
     Cell frozenCell(const Place& source, Index index, const Token& at);
@@ -550,7 +551,8 @@ Place Evaluator::immutable(const std::string& key) {
     return place;
 }
 
-ConstantPointer Evaluator::freeze(Index slot, Word handle, const Token& at) {
+ConstantPointer Evaluator::freeze(Index slot, const Cell& cell, const Token& at) {
+    auto handle = cell.bits;
     if (!handle || handle > pointers.size()) fail(at, "invalid constant pointer");
     const auto& value = pointers[handle - 1];
     const auto& object = value.owner;
@@ -559,8 +561,11 @@ ConstantPointer Evaluator::freeze(Index slot, Word handle, const Token& at) {
     if (!object.literal && !object.declaration &&
         (!object.symbol || object.symbol->starts_with("$constant") ||
          std::ranges::none_of(unit.globals,
-                              [&](const auto& var) { return var.name.text == *object.symbol; })))
+                              [&](const auto& var) { return var.name.text == *object.symbol; }))) {
+        if (cell.borrow == Borrow::capture) fail(at, "reference capture cannot escape constant evaluation");
+        if (cell.borrow == Borrow::element) fail(at, "reference element cannot escape constant evaluation");
         fail(at, "non-null pointer cannot escape constant evaluation");
+    }
     // Taking a member address does not read it. An immutable object
     // cannot later change alternatives, so a single bit survives thawing.
     auto range = [&](const Cursor& cursor) -> ConstantRange {
@@ -1664,9 +1669,9 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
             if (dest.lifetime != none && lives[dest.lifetime].bound) own(frame, array);
             for (Index i = 0; i < size; ++i) {
                 auto item = element(array, i, at);
-                initialize(item, init->args[i], frame, at, {.persistLists = mode.persistLists});
+                initialize(item, init->args[i], frame, at, {.staticStorage = mode.staticStorage});
             }
-            if (mode.persistLists) {
+            if (mode.staticStorage) {
                 // Use the same static storage and relocation machinery as a
                 // named constexpr array, including code and nested pointers.
                 auto name = at;
@@ -1684,7 +1689,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
         // Parenthesized aggregate initialization does not extend the
         // lifetime of temporaries bound to its members.
         mode.extendReferences = init && init->token.text == "{";
-        mode.persistLists &= mode.extendReferences;
+        mode.staticStorage &= mode.extendReferences;
         return members(dest, init, frame, at, mode, nullptr);
     }
     const Function* ctor = nullptr;
@@ -1811,6 +1816,10 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
 // original range and any complete-object base adjustment.
 void Evaluator::persistTemporary(Index lifetime, bool immutableView, const Token& at) {
     auto& life = lives[lifetime];
+    // Save owned subobjects before freezing the references to them.
+    // Merely copying an aggregate or returning one transfers no ownership.
+    for (auto id = life.child; id != none; id = lives[id].sibling)
+        persistTemporary(id, lives[id].immutableView, at);
     auto name = at;
     name.text = "$temporary" + std::to_string(unit.uniqueName++);
     saveObject(unit, name, freezeObject({life.type, life.first}, at));
@@ -1873,17 +1882,22 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
     auto address = pointer(value.place, at, true);
     bool directTemporary = id != none && id >= first && !value.place.temporaryReference &&
                            !value.place.viaReference && !lives[id].bound;
-    if (mode.staticReference && directTemporary) {
-        persistTemporary(id, readOnly(type), at);
+    // Binding a const reference to a member keeps the entire object
+    // alive, but does not make that enclosing temporary const.
+    bool immutableView = directTemporary && readOnly(type) &&
+                         (readOnly(lives[id].type) || t.plain(lives[id].type) == t.plain(type));
+    if ((mode.staticReference || (mode.staticStorage && mode.extendReferences)) && directTemporary) {
+        persistTemporary(id, immutableView, at);
     } else if (mode.extendReferences && dest.lifetime != none && directTemporary) {
         auto& owner = lives[dest.lifetime];
         auto& child = lives[id];
         child.sibling = owner.child;
         owner.child = id;
         child.bound = true;
+        child.immutableView = immutableView;
     }
-    // Code addresses and static references are relocatable. A reference
-    // element borrowing local storage must not escape in a frozen image.
+    // Keep the kind of borrow for escape diagnostics. The address itself
+    // is checked only when serializing the complete object.
     cells[dest.first] = ref->functionReference() || mode.staticReference
                             ? Cell::scalar(address)
                             : Cell{address.bits, true, Borrow::element};
@@ -1905,7 +1919,7 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, In
         ArrayCursor cursor{init};
         for (Index i = 0; i < type->count; ++i) {
             initialize(element(dest, i, at), cursor.take(type->sub), frame, at,
-                       {.zero = mode.zero || init, .persistLists = mode.persistLists});
+                       {.zero = mode.zero || init, .staticStorage = mode.staticStorage});
         }
         if (init && cursor.next != init->args.size())
             fail(init->args[cursor.next]->token, "invalid array initializer");
@@ -1999,7 +2013,7 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
         dest = storage(var.type, var.name);
         initialize(dest, var.init, frame, var.name,
                    {.zero = zero,
-                    .persistLists = !var.local || var.flags.internal,
+                    .staticStorage = !var.local || var.flags.internal,
                     .staticReference = var.type->reference()});
     }
     return freezeObject(dest, var.name);
@@ -2012,11 +2026,9 @@ ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
     copyMembers(result.members, 0, dest, count, at);
     for (Index i = 0; i < count; ++i) {
         const auto& cell = cells[dest.first + i];
-        if (cell.borrow == Borrow::capture) fail(at, "reference capture cannot escape constant evaluation");
-        if (cell.borrow == Borrow::element) fail(at, "reference element cannot escape constant evaluation");
         if (!cell.initialized) fail(at, "uninitialized element in constexpr object");
-        if (cell.borrow == Borrow::pointer) {
-            result.pointers.push_back(freeze(i, cell.bits, at));
+        if (cell.borrow != Borrow::none) {
+            result.pointers.push_back(freeze(i, cell, at));
             result.cells.push_back(0); // never store an evaluator cursor in the image
         } else
             result.cells.push_back(cell.bits);
