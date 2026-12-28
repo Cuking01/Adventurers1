@@ -185,6 +185,8 @@ class Parser {
     Ty memberScope(const Token& name, std::optional<Scope>& scope);
     void member(Record& owner, Access visibility, std::vector<Variable*>* delayed = nullptr);
     void memberUsing(Record& owner, Access visibility);
+    static Function* inheritConstructor(Unit& unit, Record& owner, Function* source, bool specialization);
+    static void inheritConstructors(Unit& unit, Record& owner);
 
     struct Decl {
         Token name;

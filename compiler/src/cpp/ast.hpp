@@ -349,12 +349,22 @@ struct Function {
     // Independent of overload ranking. A class template's non-template
     // member can be requested explicitly too.
     TemplateUse templateUse{};
+    // A constructor inherited via using has a distinct receiver and the
+    // base constructor's original parameters, access and explicitness.
+    Function* inherited{};
+    const Function& original() const {
+        auto fn = this;
+        while (fn->inherited)
+            fn = fn->inherited;
+        return *fn;
+    }
     bool method() const { return owner && !flags.internal; }
     // A::f() and static A::f(A*) can have identical lowered parameter
     // types. Their implicit object requirements still distinguish them.
     bool sameDeclaration(const Function& other) const {
         return name.text == other.name.text && type == other.type && method() == other.method() &&
-               refQualifier == other.refQualifier && restriction == other.restriction;
+               refQualifier == other.refQualifier && restriction == other.restriction &&
+               inherited == other.inherited;
     }
 };
 
@@ -418,6 +428,7 @@ struct Record {
     const Field* selectedField(E first, const Function* ctor = nullptr) const;
     bool final_ = false;
     bool constructors = false;
+    std::vector<Ty> constructorBases{};
     bool destructor = false;
     bool implicitDestructor = false;
     // Constraints can remove a special member from the viable set.
@@ -652,6 +663,12 @@ struct Unit {
     std::map<std::string, Pattern> classTemplates;
     std::map<std::string, Pattern> variableTemplates;
     std::map<std::string, std::deque<Pattern>> functionTemplates;
+    struct InheritedTemplates {
+        Ty owner{};
+        std::vector<std::string> sources;
+        std::map<Function*, Function*> instances;
+    };
+    std::map<std::string, InheritedTemplates> inheritedTemplates;
     std::set<std::string> memberTemplateNames;
     std::size_t instanceCount{}, templateDepth{}, queryDepth{}, uniqueName{}, packTokens{};
     std::size_t layoutCount{};

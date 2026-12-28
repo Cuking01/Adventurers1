@@ -344,6 +344,7 @@ class Evaluator {
     Place closure(E expr, Frame& frame, bool execute);
     ArgumentType singleArgument(E init, Frame& frame);
     void construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
+    void constructorBody(Place dest, Frame& frame, const Token& at, const Function& ctor, bool zero);
     void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
                        const std::vector<Argument>& args, bool zero);
     void members(Place dest, E init, Frame& frame, const Token& at, Initialization mode,
@@ -1567,7 +1568,7 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
                                             argumentType(arg), at, substituting)
                          : chooseCopy(unit, rec, argumentType(arg), at, direct, substituting);
     if (auto fn = choice.fn) {
-        if (!unit.accessible(fn->owner, fn->flags.access, caller.active, caller.context()))
+        if (!unit.accessible(fn->original().owner, fn->flags.access, caller.active, caller.context()))
             fail(at, "inaccessible member function");
         if (choice.deleted)
             fail(at, choice.parameter->tag == Tag::RReference ? "unsupported constexpr move operation"
@@ -1724,6 +1725,10 @@ void Evaluator::constructWith(Place dest, const Frame& caller, const Token& at, 
     child.self.constObject = false;
     Parser::completeBody(unit, ctor);
     enter(child, caller, at, ctor, args);
+    constructorBody(dest, child, at, ctor, zero);
+}
+
+void Evaluator::constructorBody(Place dest, Frame& child, const Token& at, const Function& ctor, bool zero) {
     if (auto delegate = delegation(ctor)) {
         auto key = std::pair{dest.first, &ctor};
         if (std::ranges::find(delegating, key) != delegating.end())
@@ -1771,7 +1776,21 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
             value = init->args[next++];
         }
         auto partObject = part(dest, base.type, base.offset, at);
-        initialize(partObject, value, frame, at, mode);
+        if (ctor && ctor->inherited && ctor->inherited->owner == base.type) {
+            // The inherited parameters are already bound. Only the receiver
+            // changes when entering this base's original constructor.
+            Step step(*this, at, Step::initialization);
+            auto& fn = *ctor->inherited;
+            if (!fn.body) fail(at, "inherited constructor has no definition");
+            Parser::completeBody(unit, fn);
+            auto active = std::exchange(frame.active, &fn);
+            auto self = std::exchange(frame.self, partObject);
+            frame.self.constObject = false;
+            constructorBody(partObject, frame, at, fn, false);
+            frame.self = self;
+            frame.active = active;
+        } else
+            initialize(partObject, value, frame, at, mode);
     }
     const Field* selected = nullptr;
     if (record.union_) {
@@ -2293,7 +2312,7 @@ void Evaluator::checkConstruction(E e, Frame& frame, ConstructionSite site) {
         }
         if (auto fn = listConstructor(unit, rec, e, probe)) {
             if (fn->flags.deleted ||
-                !unit.accessible(fn->owner, fn->flags.access, frame.active, frame.context()))
+                !unit.accessible(fn->original().owner, fn->flags.access, frame.active, frame.context()))
                 mismatch(at, "inaccessible list constructor");
             return;
         }
@@ -2714,7 +2733,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
                                            argumentType(value), at, substituting);
             if (auto fn = choice.fn) {
                 if (choice.deleted) mismatch(at, "use of deleted assignment operator");
-                if (!unit.accessible(fn->owner, fn->flags.access, frame.active, frame.context()))
+                if (!unit.accessible(fn->original().owner, fn->flags.access, frame.active, frame.context()))
                     mismatch(at, "inaccessible member function");
                 if (!fn->flags.defaulted) {
                     // A by-value RHS must already have its own storage when
@@ -3247,7 +3266,8 @@ const Function& Evaluator::choose(const Token& name, const std::vector<Function*
 void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const Function& fn,
                       const std::vector<Argument>& args, bool accessChecked) {
     child.active = &fn;
-    if (!accessChecked && !unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
+    if (!accessChecked &&
+        !unit.accessible(fn.original().owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
     if (fn.owner && !fn.method()) {
         const auto& owner = unit.record(fn.owner);
@@ -3269,7 +3289,7 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
         child.self.temporaryReference = false;
     }
     Frame defaults;
-    defaults.staticContext = fn.owner;
+    defaults.staticContext = fn.original().owner;
     defaults.active = &fn;
     for (std::size_t i = 0; i + skip < fn.parameters.size(); ++i) {
         auto& p = fn.parameters[i + skip];
@@ -3485,7 +3505,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     if (fn.flags.deleted) mismatch(name, "use of deleted function");
     if (substituting) {
         if (!target.accessChecked &&
-            !unit.accessible(fn.owner, fn.flags.access, frame.active, frame.context()))
+            !unit.accessible(fn.original().owner, fn.flags.access, frame.active, frame.context()))
             mismatch(name, "inaccessible member function");
         const std::size_t skip = fn.method();
         for (std::size_t i = 0; i < args.size(); ++i) {

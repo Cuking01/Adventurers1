@@ -184,6 +184,14 @@ void Generator::members(const Function& fn) {
             fail(name, "unknown member initializer '" + name.text + "'");
     }
     for (auto b : rec.bases) {
+        if (fn.inherited && fn.inherited->owner == b.type) {
+            // Access was checked where the derived constructor was selected.
+            auto callee = requireSelected(fn.name, {fn.inherited}, nullptr, Access::public_);
+            auto inputs = f.blocks[0].parameters;
+            inputs.front() = offset(self.id, b.offset);
+            f.emit(block, {ir::Kind::call, ir::Type::unit, callee.id, std::move(inputs)});
+            continue;
+        }
         auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == b.type->name; });
         construct(offset(self.id, b.offset), b.type, it == fn.members.end() ? nullptr : it->second, fn.name,
                   true);

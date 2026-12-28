@@ -72,6 +72,7 @@ static Function* listCandidate(Unit& unit, const Token& name, const std::functio
             return !pattern.formals.empty() &&
                    !Parser::listPattern(unit, pattern, pattern.formals.front()).empty();
         });
+    deduce |= unit.inheritedTemplates.contains(name.text);
     if (candidates.empty() && !deduce) return nullptr;
     std::vector<ArgumentType> shape{{unit.types.unit, false, false, inspect()}};
     if (deduce)

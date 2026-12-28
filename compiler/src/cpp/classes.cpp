@@ -77,6 +77,81 @@ Access Parser::access(Access fallback) {
     return fallback;
 }
 
+Function* Parser::inheritConstructor(Unit& unit, Record& owner, Function* base, bool specialization) {
+    auto& t = unit.types;
+    auto name = owner.name;
+    name.text = owner.type->name + "::" + owner.name.text;
+    auto self = name;
+    self.text = "this";
+    auto params = base ? base->parameters : std::vector<Variable>(1);
+    params[0] = {self, t.pointer(owner.type)};
+    std::vector<Ty> signature;
+    for (auto& param : params)
+        signature.push_back(param.type);
+    auto type = t.function(t.unit, std::move(signature));
+    for (auto fn : owner.methods)
+        if (!fn->inherited && fn->special == Special::constructor &&
+            std::ranges::equal(fn->type->parameters, type->parameters,
+                               [&](Ty a, Ty b) { return t.plain(a) == t.plain(b); }))
+            return nullptr;
+    if (specialization) name.text += "$inherited" + std::to_string(unit.uniqueName++);
+    Flags flags = base ? base->flags : Flags{.constant = true, .defaulted = true};
+    auto body = flags.deleted ? nullptr : unit.make(Stmt::block, name);
+    auto& fn = unit.functions.emplace_back(name, type, std::move(params), body, flags, owner.type,
+                                           Special::constructor);
+    fn.inherited = base;
+    if (base) fn.restriction = base->restriction;
+    if (specialization) {
+        fn.origin = base->origin;
+        fn.templateInstance = true;
+    } else
+        owner.methods.push_back(&fn);
+    return &fn;
+}
+
+// Complete the candidate set after parsing all user-declared constructors.
+// Inheritance alone suppresses aggregate initialization, but does not
+// suppress the implicit default or copy/move constructors.
+void Parser::inheritConstructors(Unit& unit, Record& owner) {
+    if (owner.constructorBases.empty()) return;
+    // If no constructor was declared, the derived class gets its own
+    // implicit default constructor, which takes precedence for D{}.
+    bool ownDefault = !owner.constructors || std::ranges::any_of(owner.methods, [](auto fn) {
+        return fn->special == Special::constructor && (fn->parameters.size() == 1 || fn->parameters[1].init);
+    });
+    if (!owner.constructors) inheritConstructor(unit, owner, nullptr, false);
+    owner.constructors = true;
+    for (auto base : owner.constructorBases) {
+        const auto& parent = unit.record(base);
+        if (!ownDefault && !parent.constructors) {
+            inheritConstructor(unit, owner, nullptr, false);
+            ownDefault = true;
+        }
+        for (auto fn : parent.methods) {
+            if (fn->special != Special::constructor) continue;
+            if (fn->parameters.size() == 1) {
+                if (!ownDefault) inheritConstructor(unit, owner, fn, false);
+                continue;
+            }
+            auto first = fn->parameters[1].type;
+            if (first->reference() && unit.types.plain(first->sub) == base &&
+                (fn->parameters.size() == 2 || fn->parameters[2].init))
+                continue;
+            inheritConstructor(unit, owner, fn, false);
+        }
+        auto source = base->name + "::" + parent.name.text;
+        if (unit.functionTemplates.contains(source)) {
+            auto key = owner.type->name + "::" + owner.name.text;
+            // Register template lookup even if the derived class declares
+            // no templates of its own. Deduction stays in the base scope.
+            unit.functionTemplates.try_emplace(key);
+            auto& imported = unit.inheritedTemplates[key];
+            imported.owner = owner.type;
+            imported.sources.push_back(std::move(source));
+        }
+    }
+}
+
 void Parser::record(Ty enclosing, Access typeAccess) {
     Depth guard(*this);
     const auto kind = take().text;
@@ -175,6 +250,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             member(owner, visibility, &delayed);
     }
     instance = outerInstance;
+    inheritConstructors(unit, owner);
     unit.layout(owner);
     // Match definitions only once every overload declared by the class is known.
     if (owner.origin == Record::Origin::primary && pattern && owner.primary == pattern->name.text)
@@ -186,13 +262,14 @@ void Parser::record(Ty enclosing, Access typeAccess) {
 }
 
 // Keep an overload set attached to the derived type. A using-declaration
-// changes name lookup and access, but does not create forwarding functions.
+// changes name lookup and access. Constructors are handled separately.
 void Parser::memberUsing(Record& owner, Access visibility) {
     expect("using");
     auto import = [&](Parser& p) {
         bool typeOnly = p.eat("typename");
         auto name = p.qualifiedName();
         Ty base = nullptr;
+        bool constructorAlias = false;
         if (p.at("<") && unit.classTemplates.contains(p.templateName(name.text))) {
             base = p.specializeClass(name);
             p.expect("::");
@@ -200,8 +277,10 @@ void Parser::memberUsing(Record& owner, Access visibility) {
         } else {
             auto split = name.text.rfind("::");
             if (split == std::string::npos) fail(name, "expected a base member in using-declaration");
-            base = p.findType(name.text.substr(0, split));
+            auto qualifier = name.text.substr(0, split);
+            base = p.findType(qualifier);
             name.text.erase(0, split + 2);
+            constructorAlias = qualifier == name.text || qualifier.ends_with("::" + name.text);
         }
         if (!base || base->tag != Tag::Record || base == owner.type)
             fail(name, "expected a base class in using-declaration");
@@ -209,6 +288,15 @@ void Parser::memberUsing(Record& owner, Access visibility) {
         if (!path || path->offset == none) fail(name, "expected an unambiguous base in using-declaration");
         if (!unit.accessibleBase(owner.type, *path, nullptr, owner.type))
             fail(name, "inaccessible base in using-declaration");
+        if (!typeOnly && (constructorAlias || name.text == unit.record(base).name.text)) {
+            if (std::ranges::find(owner.bases, base, &Base::type) == owner.bases.end())
+                fail(name, "an inherited constructor must name a direct base");
+            auto& bases = owner.constructorBases;
+            if (std::ranges::find(bases, base) != bases.end())
+                fail(name, "duplicate inherited constructor declaration");
+            bases.push_back(base);
+            return;
+        }
         auto full = base->name + "::" + name.text;
         if (auto it = unit.aliases.find(full); it != unit.aliases.end()) {
             if (auto member = unit.typeMembers.find(full);

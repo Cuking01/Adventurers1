@@ -30,6 +30,25 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{A(int){}};struct B:A{using A::A;};struct C:B{using A::A;};int main(){return 0;}",
+     "an inherited constructor must name a direct base"},
+    {"struct B{protected:B(int){}};struct D:B{using B::B;};int main(){D a(3);return 7;}",
+     "inaccessible function"},
+    {"struct B{B(int)=delete;};struct D:B{using B::B;};int main(){D a(4);return 0;}",
+     "use of deleted function"},
+    {"struct B{B(int){}};struct D:B{using B::B;using B::B;};int main(){return 0;}",
+     "duplicate inherited constructor declaration"},
+    {"struct A{A(){}A(int){}};struct B{B(){}B(int){}};struct D:A,B{using B::B;using A::A;};"
+     "int main(){D a(3);return 2;}",
+     "ambiguous call"},
+    {"struct B{B(int){}};struct A{A(int){}};struct D:A,B{using B::B;};int main(){D a(2);return 0;}",
+     "implicitly deleted inherited constructor"},
+    {"struct B{B(int){}};struct D:B{using B::B;int& x;};int main(){D a(2);return 0;}",
+     "implicitly deleted inherited constructor"},
+    {"struct B{B(int){}};struct D:B{using B::B;const int x;};int main(){D a(2);return 0;}",
+     "implicitly deleted inherited constructor"},
+    {"struct B{explicit B(int){}};struct D:B{using B::B;};int main(){D a=3;return 3;}",
+     "explicit constructor in copy initialization"},
     {"struct X{X()=default;X(const X&)=default;X(X&&)=delete;};"
      "int main(){X a;X b=static_cast<X&&>(a);}",
      "use of deleted function"},

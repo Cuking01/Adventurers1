@@ -548,6 +548,26 @@ std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
             continue;
         }
     }
+    if (auto it = unit.inheritedTemplates.find(name.text);
+        it != unit.inheritedTemplates.end() && !actual.empty()) {
+        auto& imported = it->second;
+        auto& owner = unit.record(imported.owner);
+        for (auto& source : imported.sources) {
+            auto key = name;
+            key.text = source;
+            // Reuse the selected base specialization, including its lexical
+            // bindings and constraints. Each derived receiver gets a separate
+            // wrapper, cached even when a derived overload hides it.
+            for (auto fn : specialize(unit, key, arguments, actual)) {
+                if (actual.size() == 1 && actual.front().type &&
+                    unit.base(actual.front().type, fn->original().owner))
+                    continue;
+                auto [entry, added] = imported.instances.try_emplace(fn);
+                if (added) entry->second = inheritConstructor(unit, owner, fn, true);
+                if (auto forward = entry->second) matches.push_back(forward);
+            }
+        }
+    }
     return matches;
 }
 } // namespace advcc::cpp

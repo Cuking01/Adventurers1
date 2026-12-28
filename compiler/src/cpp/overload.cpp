@@ -524,7 +524,7 @@ bool memberwiseAvailable(Unit& unit, const Record& rec, bool assignment, Ty para
         }
         if (choice.deleted) return false;
         if (auto fn = choice.fn) {
-            if (!unit.accessible(fn->owner, fn->flags.access, active, rec.type)) return false;
+            if (!unit.accessible(fn->original().owner, fn->flags.access, active, rec.type)) return false;
             if (!fn->flags.defaulted)
                 return validArgument(unit, arg, choice.parameter, false, active, rec.type);
         }
@@ -741,7 +741,8 @@ Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, Argume
     auto scalar = [&](ArgumentType arg) -> Ty {
         if (arg.type->tag != Tag::Record) return decay(arg.type);
         auto fn = conversionOperator(unit, arg, nullptr, false);
-        if (!fn || fn->flags.deleted || !unit.accessible(fn->owner, fn->flags.access, active, context))
+        if (!fn || fn->flags.deleted ||
+            !unit.accessible(fn->original().owner, fn->flags.access, active, context))
             rejectOperand(substituting, at, "incompatible conditional operands");
         auto result = fn->type->sub;
         return decay(result->reference() ? result->sub : result);
@@ -765,7 +766,7 @@ struct Initialization {
     Ty context;
 
     bool usable(const Function& fn) const {
-        return !fn.flags.deleted && unit.accessible(fn.owner, fn.flags.access, active, context);
+        return !fn.flags.deleted && unit.accessible(fn.original().owner, fn.flags.access, active, context);
     }
 
     bool path(Ty from, Ty to) const {
@@ -913,6 +914,11 @@ Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* con
         const std::size_t skip = fn->method();
         bool memberOperator = operatorOwner && fn->method();
         auto args = operands.subspan(memberOperator);
+        if (fn->inherited && args.empty() && std::ranges::any_of(candidates, [&](auto other) {
+                return !other->inherited && other->special == Special::constructor &&
+                       (other->parameters.size() == 1 || defaultArgument(unit, *other, 1));
+            }))
+            continue;
         if (fn->parameters.size() < args.size() + skip) continue;
         bool complete = true;
         for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
@@ -957,6 +963,8 @@ Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* con
     for (auto& candidate : viable)
         if (&candidate != best && !better(unit, *best, candidate, operatorOwner))
             rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
+    if (best->fn->inherited && !validInheritedConstructor(unit, *best->fn))
+        rejectOperand(substituting, name, "implicitly deleted inherited constructor");
     if (best->fn->method() && !receiver.type && !operatorOwner)
         rejectOperand(substituting, name, "non-static member function requires an object");
     return best->fn;

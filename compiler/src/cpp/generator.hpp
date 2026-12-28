@@ -304,7 +304,7 @@ class Generator {
     Value convertMember(Value value, Ty to, const Token& at, bool explicitCast);
     Value call(E expr, Value destination = {});
     Value invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
-                 Value destination = {});
+                 Value destination = {}, bool constructor = false);
     Callable select(const Token& name, std::span<const Value> args, const std::vector<Callable>& group,
                     Value receiver = {});
     Callable requireSelected(const Token& name, Callable target, Ty owner, Access access);

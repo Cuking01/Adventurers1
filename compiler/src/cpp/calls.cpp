@@ -31,6 +31,7 @@ void Translation::declare(Function& f) {
     auto& group = functions[f.name.text];
     Callable* symbol = nullptr;
     for (auto& c : group) {
+        if (c.syntax->inherited != f.inherited) continue;
         bool mixed = c.syntax->method() != f.method();
         if (mixed || c.syntax->refQualifier != f.refQualifier) {
             // A ref-qualified declaration cannot coexist with an unqualified
@@ -116,7 +117,11 @@ void Translation::declare(Function& f) {
                          (f.special == Special::constructor ||
                           (f.name.text.ends_with("::operator=") && !f.parameters[0].type->sub->readOnly &&
                            f.type->sub == unit.types.reference(f.owner)));
-    if (!f.body || f.flags.immediate || (!requested && (f.templateInstance || classMember || defaultedMove)))
+    bool inheritedSet =
+        f.special == Special::constructor &&
+        (f.inherited || (f.flags.defaulted && !unit.record(f.owner).constructorBases.empty()));
+    if (!f.body || f.flags.immediate ||
+        (!requested && (f.templateInstance || classMember || defaultedMove || inheritedSet)))
         return;
     schedule(*symbol);
 }
@@ -168,6 +173,7 @@ Callable Generator::select(const Token& name, std::span<const Value> args, const
 Callable Generator::requireSelected(const Token& name, Callable target, Ty owner, Access access) {
     auto& winner = *target.syntax;
     if (winner.flags.deleted) fail(name, "use of deleted function '" + name.text + "'");
+    if (owner && winner.inherited) owner = winner.original().owner;
     if (owner && !accessible(owner, access)) fail(name, "inaccessible function '" + name.text + "'");
     auto selected = !unevaluated || winner.type->sub->undeduced() ? tx.require(target) : target;
     if (selected.id == none && !winner.flags.pure && !unevaluated)
@@ -176,7 +182,7 @@ Callable Generator::requireSelected(const Token& name, Callable target, Ty owner
 }
 
 Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, const std::vector<Value>& args,
-                        Value destination) {
+                        Value destination, bool constructor) {
     if (signature->parameters.size() != args.size()) fail(at, "wrong number of arguments");
     auto type = signature->sub;
     std::vector<Id> inputs;
@@ -187,11 +193,12 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
                                                                                 : temporary(type, at);
         inputs.push_back(object);
     }
+    std::vector<Value> parameters;
     for (std::size_t i = 0; i < args.size(); ++i) {
         Ty param = signature->parameters[i];
         if (param->tag == Tag::Record) {
-            // The caller provides storage for the parameter. The callee owns
-            // destruction, so prvalues can transfer their storage directly.
+            // Prvalues can become the parameter without a copy. Constructor
+            // forwarding shares this storage through the entire base chain.
             auto source = args[i];
             if (!unit.base(source.type, param)) source = convertObject(source, param, at);
             if (!source.place && t.plain(source.type) == t.plain(param)) {
@@ -202,11 +209,16 @@ Value Generator::invoke(const Token& at, Ty signature, ir::Kind kind, Id id, con
                 copy(slot, param, source, at);
                 inputs.push_back(slot);
             }
+            if (constructor && needsDestruction(param)) parameters.push_back({param, inputs.back()});
         } else
             inputs.push_back(param->reference() ? bind(args[i], param, at) : convert(args[i], param, at).id);
     }
     auto result = f.emit(block, {kind, type->object() ? ir::Type::unit : wordType(type),
                                  kind == ir::Kind::callIndirect ? 0 : id, std::move(inputs)});
+    // Ordinary functions own their parameters. Only the outer call to a
+    // constructor destroys them, after all bases and fields are initialized.
+    for (auto it = parameters.rbegin(); it != parameters.rend(); ++it)
+        destroy(*it, at);
     if (type->object()) {
         Value value{type, object};
         if (object != destination.id) schedule(value, at);
@@ -418,7 +430,7 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
     if (args.size() < fun.parameters.size()) {
         // Default arguments are evaluated at the call but looked up in the
         // declaration's context. Never capture the caller's locals or this.
-        auto caller = std::exchange(active, &fun);
+        auto caller = std::exchange(active, &fun.original());
         auto saved = std::exchange(self, Value{});
         auto hidden = std::exchange(inDefaultMember, true);
         for (auto i = args.size(); i < fun.parameters.size(); ++i)
@@ -434,7 +446,7 @@ Value Generator::invokeSelected(Callable target, const Token& name, std::vector<
         kind = ir::Kind::callIndirect;
     } else if (callee == none && !unevaluated)
         fail(name, "pure virtual function has no direct definition");
-    auto value = invoke(name, fun.type, kind, callee, args, destination);
+    auto value = invoke(name, fun.type, kind, callee, args, destination, fun.special == Special::constructor);
     auto attrs = fun.flags.attributes;
     value.warning = attrs && attrs->nodiscard ? attrs : unit.typeAttributes(fun.type->sub);
     return value;
@@ -733,9 +745,13 @@ ir::Function Generator::body(Function& fun) {
         Id arg = params[index++];
         if (fun.method() && var.name.text == "this") {
             self = {var.type->sub, arg, true};
+        } else if (fun.inherited) {
+            // Pass incoming cells directly to the selected base. Its
+            // parameter objects are constructed and destroyed exactly once.
+            continue;
         } else if (var.type->tag == Tag::Record) {
             define(var.name, {var.type, arg, true});
-            remember({var.type, arg}, var.name);
+            if (fun.special != Special::constructor) remember({var.type, arg}, var.name);
         } else if (var.type->reference())
             define(var.name, {var.type->sub, arg, true, false, var.type});
         else {

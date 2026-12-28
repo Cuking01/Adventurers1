@@ -6,8 +6,7 @@
 
 namespace advcc::cpp {
 
-// C++20 aggregates have no user-declared constructors. The front end
-// rejects virtual bases and inherited constructors separately.
+// C++20 aggregates have no user-declared or inherited constructors.
 bool Record::aggregate() const {
     return !lambda && !constructors && !polymorphic &&
            std::ranges::all_of(fields, [](auto& f) { return f.var.flags.access == Access::public_; }) &&
@@ -31,7 +30,7 @@ struct Construction {
     const Token& at;
 
     bool accessible(const Function& fn, Ty context) const {
-        return !fn.flags.deleted && unit.accessible(fn.owner, fn.flags.access, nullptr, context);
+        return !fn.flags.deleted && unit.accessible(fn.original().owner, fn.flags.access, nullptr, context);
     }
 
     std::optional<bool> recordOperator(ArgumentType arg, Ty target, Ty context) {
@@ -103,7 +102,7 @@ struct Construction {
                                        context))
                         return false;
                 }
-                if (!chosen->flags.defaulted) return true;
+                if (chosen->inherited || !chosen->flags.defaulted) return true;
             } catch (const SubstitutionFailure&) {
                 return false;
             }
@@ -221,6 +220,27 @@ bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
     return r.aggregate();
 }
 } // namespace
+
+// Only the selected base receives arguments. Check every other subobject
+// in the access context of its own class, including intermediate layers of
+// inherited constructors. This check is shared by conversions and calls.
+bool validInheritedConstructor(Unit& unit, const Function& fn) {
+    Construction check{unit, fn.name};
+    for (auto cur = &fn; cur->inherited; cur = cur->inherited) {
+        const auto& rec = unit.record(cur->owner);
+        // A defaulted constructor inherited from an intermediate base
+        // can itself be implicitly deleted by a deeper base or field.
+        if (!cur->inherited->inherited && cur->inherited->flags.defaulted &&
+            !check.check(cur->inherited->owner, {}, rec.type, true))
+            return false;
+        for (const auto& b : rec.bases)
+            if (b.type != cur->inherited->owner && !check.check(b.type, {}, rec.type, true)) return false;
+        for (const auto& f : rec.fields)
+            if (!f.var.init && !check.check(f.var.type, {}, rec.type, false, nullptr, readOnly(f.var.type)))
+                return false;
+    }
+    return true;
+}
 
 bool canConstruct(Unit& unit, const Token& at, Ty type, const std::vector<ArgumentType>& args, Ty context,
                   const Function*& selected, bool singleAllocation) {
