@@ -147,19 +147,139 @@ template<class R> using range_value_t = remove_cvref_t<range_reference_t<R>>;
 template<class R> using range_size_t = decltype(std::ranges::size(std::declval<R&>()));
 template<class R> using range_difference_t = decltype(std::ranges::distance(std::declval<R&>()));
 
-// Iterator pairs remain valid independently of this small view. Neither
-// a pair of iterators nor a query on a temporary view owns elements.
+struct __adv_advance {
+    template<class I>
+    constexpr void operator()(I& it, ptrdiff_t n) const {
+        std::advance(it, n);
+    }
+
+    template<class I, class S, class = enable_if_t<!is_integral_v<S>>,
+             class = decltype(std::declval<I&>() == std::declval<S&>())>
+    constexpr void operator()(I& it, S bound) const {
+        if constexpr (is_same_v<I, S>) it = bound;
+        else while (it != bound) ++it;
+    }
+
+    template<class I, class S>
+    constexpr ptrdiff_t operator()(I& it, ptrdiff_t n, S bound) const {
+        if (!n || it == bound) return n;
+        if constexpr (__adv_offset_iterator<I>::value && __adv_offset_iterator<S>::value) {
+            ptrdiff_t available = std::ranges::distance(it, bound);
+            ptrdiff_t moved = n > 0 ? (n < available ? n : available)
+                                    : (n > available ? n : available);
+            std::advance(it, moved);
+            return n - moved;
+        } else {
+            while (n > 0 && it != bound) {
+                ++it;
+                --n;
+            }
+            if constexpr (__adv_backward<I>::value) {
+                while (n < 0 && it != bound) {
+                    --it;
+                    ++n;
+                }
+            }
+            return n;
+        }
+    }
+};
+
+inline constexpr __adv_advance advance{};
+
+struct __adv_next {
+    template<class I>
+    constexpr I operator()(I it) const {
+        ++it;
+        return it;
+    }
+    template<class I, class Step>
+    constexpr I operator()(I it, Step step) const {
+        std::ranges::advance(it, step);
+        return it;
+    }
+    template<class I, class S>
+    constexpr I operator()(I it, ptrdiff_t n, S bound) const {
+        std::ranges::advance(it, n, bound);
+        return it;
+    }
+};
+
+struct __adv_prev {
+    template<class I, class = enable_if_t<__adv_backward<I>::value>>
+    constexpr I operator()(I it, ptrdiff_t n = 1) const {
+        std::advance(it, -n);
+        return it;
+    }
+    template<class I, class = enable_if_t<__adv_backward<I>::value>>
+    constexpr I operator()(I it, ptrdiff_t n, I bound) const {
+        std::ranges::advance(it, -n, bound);
+        return it;
+    }
+};
+
+inline constexpr __adv_next next{};
+inline constexpr __adv_prev prev{};
+
+// Converting the first iterator must preserve the element stride.
+template<class From, class To>
+inline constexpr bool __adv_safe_position = is_convertible_v<From, To> &&
+    (!is_pointer_v<From> || !is_pointer_v<To> ||
+     is_same_v<remove_cv_t<remove_pointer_t<From>>, remove_cv_t<remove_pointer_t<To>>>);
+
+// The pair remains valid after this view is destroyed. Require the same
+// property from a source range, so its storage outlives the conversion.
 template<class I, class S = I>
 struct subrange {
     I first{};
     S last{};
 
     constexpr subrange() = default;
-    constexpr subrange(I start, S stop) : first(start), last(stop) {}
+    template<class J, class = enable_if_t<__adv_safe_position<J, I>>>
+    constexpr subrange(J start, S stop) : first(start), last(stop) {}
+
+    template<class R, class = enable_if_t<__adv_borrowed<R> && __adv_range<R>::value &&
+                                         !is_same_v<remove_cvref_t<R>, subrange>>,
+             class = enable_if_t<__adv_safe_position<iterator_t<R>, I> &&
+                                 is_convertible_v<sentinel_t<R>, S>>>
+    constexpr subrange(R&& range)
+        : first(std::ranges::begin(range)), last(std::ranges::end(range)) {}
 
     constexpr I begin() const { return first; }
     constexpr S end() const { return last; }
     constexpr bool empty() const { return first == last; }
+    constexpr explicit operator bool() const { return !empty(); }
+    constexpr decltype(auto) front() const { return *first; }
+
+    template<class A = I, class = enable_if_t<is_pointer_v<A>>>
+    constexpr I data() const { return first; }
+
+    template<class A = I, class = enable_if_t<__adv_offset_iterator<A>::value>>
+    constexpr decltype(auto) operator[](ptrdiff_t n) const { return first[n]; }
+
+    template<class A = I, class B = S, class = enable_if_t<is_same_v<A, B> && __adv_backward<A>::value>>
+    constexpr decltype(auto) back() const {
+        auto it = last;
+        --it;
+        return *it;
+    }
+
+    constexpr subrange& advance(ptrdiff_t n) {
+        if (n < 0) std::ranges::advance(first, n);
+        else std::ranges::advance(first, n, last);
+        return *this;
+    }
+
+    constexpr subrange next(ptrdiff_t n = 1) const {
+        auto copy = *this;
+        copy.advance(n);
+        return copy;
+    }
+
+    template<class A = I, class = enable_if_t<__adv_backward<A>::value>>
+    constexpr subrange prev(ptrdiff_t n = 1) const {
+        return next(-n);
+    }
 
     template<class A = I, class B = S,
              class = enable_if_t<__adv_offset_iterator<A>::value && __adv_offset_iterator<B>::value>>
@@ -169,6 +289,8 @@ struct subrange {
 };
 template<class I, class S>
 subrange(I, S) -> subrange<I, S>;
+template<class R>
+subrange(R&&) -> subrange<iterator_t<R>, sentinel_t<R>>;
 template<class I, class S>
 struct __adv_view<subrange<I, S>> : true_type {};
 template<class R>

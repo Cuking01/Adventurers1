@@ -124,6 +124,9 @@ int decide(int n) {
     return x.value();
 }
 """)
+    subrange = Path(__file__).resolve().parent / "corpus" / "views" / "subrange_owner.cpp"
+    for case in (1, 2):
+        run("--check", f"-DREJECT_CASE={case}", subrange, fails=True, contains="too many arguments")
     owner = Path(__file__).resolve().parent / "corpus" / "views" / "ranges_owner.cpp"
     for case in range(1, 7):
         message = "modifiable lvalue" if case == 6 else "no matching function"

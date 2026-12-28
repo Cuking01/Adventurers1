@@ -19,13 +19,13 @@
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
 | functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn 和透明运算对象 | 绑定器按值保存对象，见 docs/advcc-functional.md |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
-| iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、reverse_iterator 和正反向位置查询 | 支持内建数组、array、span 和 initializer_list。移动和测距使用随机访问，见 docs/advcc-views.md |
+| iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、reverse_iterator 和正反向位置查询 | 支持内建数组、array、span 和 initializer_list。指针及其反向迭代器可直接偏移，普通前向迭代器可逐项前进，见 docs/advcc-views.md |
 | limits | numeric_limits 的类型属性、精度、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型 |
 | memory | addressof | 取对象实际地址，可绕过重载的取址运算符 |
 | new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
 | numeric | iota、accumulate、inner_product、partial_sum、adjacent_difference、inclusive_scan、exclusive_scan 及其变换版本 | 从左到右执行。累加和内积允许自定义二元运算，累积量的类型由初值决定 |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
-| ranges | 正反向端点、data、size、ssize、empty、distance、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 查询，可按成员投影选择目标，见 docs/advcc-range-queries.md |
+| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 查询，可按成员投影选择目标，见 docs/advcc-range-queries.md |
 | span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |

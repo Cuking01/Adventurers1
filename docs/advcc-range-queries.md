@@ -74,6 +74,24 @@ int main() {
 
 `data` 返回指向连续元素的首指针，取自 data 成员或指针形式的起始迭代器。反向遍历不满足此条件。`cbegin`、`cend`、`crbegin`、`crend`、`cdata` 按 C++20 规则把区间对象作为 const 访问。对 array 得到只读元素，对 `span<T>` 仍能写 T，完全只读时使用 `span<const T>`。所有这些入口都会拒绝临时所有者。
 
+## 有边界的移动
+
+在有限数量的目标中推进迭代器，可以让 `std::ranges::advance` 在到达末尾时停下。三参数形式原地修改位置，返回有符号的剩余步数。例子里最多跳过三个单位。
+
+```cpp
+int slots[] = {1, 4};
+auto cursor = std::ranges::begin(slots);
+auto end = std::ranges::end(slots);
+auto left = std::ranges::advance(cursor, 3, end);
+// cursor == end, left == 1
+```
+
+- `advance(it, n)` 无边界。两参数形式的第二项也可用哨兵，此时一直移动到给定位置。脚本按整数步数和非整数哨兵区分这两种调用。
+- `next` 和 `prev` 返回移动后的副本。负向移动要求双向迭代器。调用者须保证边界位于移动方向上，区间内每一步都合法。
+- `subrange::advance(n)` 原地调整起点，`next(n)` 和 `prev(n)` 保留原视图。向末尾移动最多到达尾后。反向移动只知道当前起点，调用者须保留底层存储并确保前方有足够元素。
+
+相关测试见 compiler/tests/corpus/views/movement.cpp、compiler/tests/corpus/views/movement_forward.cpp、compiler/tests/corpus/views/movement_backward.cpp 和 compiler/tests/corpus/views/movement_empty.cpp。
+
 ## 临时对象和返回值
 
 | 输入 | 返回位置的查询 |
@@ -89,7 +107,7 @@ int main() {
 ## 支持范围
 
 - `<ranges>` 提供 begin、end、size、ssize、empty、distance、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
-- `subrange(first, last)` 保存迭代器和哨兵，提供 begin、end、empty，指针对和对应的反向迭代器还提供 size。只支持从端点构造和按值分解，未实现从容器直接构造、自选大小存储和完整的元组接口。
+- `subrange(first, last)` 保存迭代器和哨兵，`subrange(range)` 也可以接收左值或临时借用视图。拒绝临时所有者。提供 begin、end、empty、布尔检查和 front。首尾同型的双向迭代器支持 back，指针或其反向迭代器支持下标和同类端点间的 size，普通指针还支持 data。仅在非空时使用 front、back，下标必须在范围内。支持按值分解，未实现自选大小存储和完整的元组接口。
 - `range_reference_t<R>` 表示迭代器解引用结果，`range_value_t<R>` 去掉其引用和顶层 const，`range_difference_t<R>` 和 `range_size_t<R>` 分别取测距和长度结果的类型。例子见 compiler/tests/corpus/views/ranges_access.cpp。
 - 迭代器须能解引用、前置递增并与哨兵比较。脚本库按可复制迭代器设计，选择最值还须允许保留较早的位置。指针末端须指向同类型元素，允许 const 差异，也可以提供单独的哨兵类。
 - 比较对象 less、greater、less_equal、greater_equal、equal_to、not_equal_to 复用 `<functional>` 中的透明版本。脚本库检查所用表达式，未实现完整的概念约束、依赖自由函数的区间发现、视图管道或通用迭代器适配器。

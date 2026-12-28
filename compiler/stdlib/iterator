@@ -157,27 +157,50 @@ constexpr auto crend(const R& range) {
     return std::rend(range);
 }
 
-// The script containers all use random access iterators. Allow an empty
-// span to be represented by two null pointers without subtracting them.
+// Pointer-like script iterators support constant-time offsets. Keep a
+// sequential path for forward iterators paired with custom sentinels.
+template<class I, class = void> struct __adv_backward : false_type {};
+template<class I>
+struct __adv_backward<I, void_t<decltype(--std::declval<I&>())>> : true_type {};
+
 template<class It>
 constexpr ptrdiff_t distance(It first, It last) {
-    return first == last ? 0 : last - first;
+    if constexpr (__adv_offset_iterator<It>::value) return first == last ? 0 : last - first;
+    else {
+        ptrdiff_t n = 0;
+        for (; first != last; ++first) ++n;
+        return n;
+    }
 }
 
 template<class It, class Distance>
 constexpr void advance(It& current, Distance n) {
-    if (n != 0) current += n;
+    if constexpr (__adv_offset_iterator<It>::value) {
+        if (n != 0) current += n;
+    } else {
+        while (n > 0) {
+            ++current;
+            --n;
+        }
+        if constexpr (__adv_backward<It>::value) {
+            while (n < 0) {
+                --current;
+                ++n;
+            }
+        }
+    }
 }
 
 template<class It>
 constexpr It next(It current, ptrdiff_t n = 1) {
-    if (n != 0) current += n;
+    std::advance(current, n);
     return current;
 }
 
 template<class It>
 constexpr It prev(It current, ptrdiff_t n = 1) {
-    if (n != 0) current -= n;
+    static_assert(__adv_backward<It>::value, "prev requires a bidirectional iterator");
+    std::advance(current, -n);
     return current;
 }
 }
