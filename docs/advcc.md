@@ -292,3 +292,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，span 构造在重载匹配阶段检查静态长度、元素限定和数组步长。独立 35 项测试、1510 个三档程序、189 个专项程序及 2560 组构造与转换检查通过。982e98b 的 Windows x64（Wine）和 Android ARM64 平板各 33 份映像与 Linux 一致。见 docs/advcc-views.md 和 docs/advcc-targets.md。
 - 2026-12-28，转换函数模板支持使用已知成员函数指针签名取址，修复赋值时的目标传递和限定目标类型查找。独立 35 项测试、1528 个三档程序和 577 个双宿主专项程序通过。见 docs/advcc-conversion-definitions.md。
 - 2026-12-28，形参可直接写成员函数指针声明，覆盖类模板、限定名、默认实参和引用限定。独立 35 项测试、1533 个三档程序及 53 个专项程序通过。982e98b 的 Clang 18 ASan、UBSan 和浮点转换检查也通过全部 35 项及 1509 个三档程序。见 docs/advcc-conversion-definitions.md。
+- 2026-12-28，成员与自由运算符统一比较接收对象、实参绑定和模板偏序，按引用保留原对象，修复复合赋值求值顺序。独立 35 项测试、1540 个三档程序、144 个双宿主专项程序通过。3168 组混合重载中，GCC 与 Clang 同意的 2935 组全部匹配。见 docs/advcc-templates.md。

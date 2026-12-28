@@ -2848,16 +2848,41 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
         return {};
     Token name = at;
     name.text = "operator" + symbol;
-    if (auto self = methodOwner(first.place, name, frame); self.type) {
-        Expr member{Form::member, name};
-        member.member = name.text;
-        return invoke(select(&member, rest, self, frame), frame, name, rest, execute);
+    if (unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
+        unit.names.contains(name.text)) {
+        rest.insert(rest.begin(), first);
+        auto candidates = freeFunctions(name, rest);
+        if (!candidates.empty()) {
+            // Lookup does not require the path to be accessible. Check
+            // base and member access only if a member wins.
+            std::optional<Base> owner;
+            if (first.type()->tag == Tag::Record)
+                owner = unit.memberPath(first.type(), name.text, true, frame.active, frame.context(),
+                                        [&] { charge(name); });
+            if (!owner) {
+                auto& fn = choose(name, candidates, rest, {});
+                return invoke({&fn}, frame, name, rest, execute);
+            }
+            std::vector<ArgumentType> types;
+            for (auto& arg : rest)
+                types.push_back(argumentType(arg));
+            auto [fn, part] = chooseOperator(unit, owner->type, name, candidates, types, {}, substituting);
+            if (!fn->method()) return invoke({fn}, frame, name, rest, execute);
+            auto self = methodOwner(first.place, name, frame);
+            if (!unit.accessible(self.type, part.access, frame.active, frame.context()))
+                mismatch(name, "inaccessible member function");
+            if (part.type != t.plain(self.type))
+                self = baseView(self, t.qualified(part.type, readOnly(self.type)), part.offset, name);
+            rest.erase(rest.begin());
+            return invoke({fn, self, true}, frame, name, rest, execute);
+        }
+        rest.erase(rest.begin());
     }
-    rest.insert(rest.begin(), first);
-    auto candidates = freeFunctions(name, rest);
-    if (candidates.empty()) return {};
-    auto& fn = choose(name, candidates, rest, {});
-    return invoke({&fn}, frame, name, rest, execute);
+    auto self = methodOwner(first.place, name, frame);
+    if (!self.type) return {};
+    Expr member{Form::member, name};
+    member.member = name.text;
+    return invoke(select(&member, rest, self, frame), frame, name, rest, execute);
 }
 
 const Function& Evaluator::choose(const Token& name, const std::vector<Function*>& candidates,

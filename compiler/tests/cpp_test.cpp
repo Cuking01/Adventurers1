@@ -272,6 +272,28 @@ void constantValues() {
 }
 
 void constantConversions() {
+    // A compound assignment evaluates the right operand first, regardless
+    // of whether the selected operator is a member or a free function.
+    // GCC 13 gives different answers at -O0 and -O2 for this case.
+    check(R"cpp(
+        struct Points {
+            int n;
+            constexpr void operator+=(double x) { n += int(2 * x); }
+        };
+        constexpr void operator+=(Points& p, int x) { p.n += x; }
+        constexpr Points& left(int& log, Points& p) { log = log * 10 + 2; return p; }
+        constexpr int right(int& log) { log = log * 10 + 1; return 3; }
+        constexpr int run() {
+            int log = 0;
+            Points p{0};
+            left(log, p) += right(log);
+            left(log, p) += double(right(log));
+            return log * 10 + p.n;
+        }
+        static_assert(run() == 12129);
+        int main() {return run();}
+    )cpp",
+          12129);
     // Conversion is part of evaluating the argument. It can mutate the
     // object before the following argument, for constructors as for calls.
     check(R"cpp(

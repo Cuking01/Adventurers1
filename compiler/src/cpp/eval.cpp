@@ -328,9 +328,20 @@ Value Generator::evaluate(E e) {
         if (s == "&&" || s == "||") return logical(e);
         if (s.ends_with('=') && s != "!=" && s != "==" && s != "<=" && s != ">=") {
             auto target = typeOf(args[0]);
+            auto op = at;
+            op.text = "operator" + s;
+            // If a free operator can participate, compare the signatures
+            // before evaluating either operand. Evaluate the right side
+            // first once its reference/value binding is known.
+            if (s != "=" && args[1]->form != Form::list &&
+                (unit.adlNames.contains(op.text) || unit.functionTemplates.contains(op.text) ||
+                 tx.functions.contains(op.text)) &&
+                !functionName(args[1])) {
+                auto left = inspect(args[0]);
+                auto right = inspect(args[1]);
+                if (auto result = overloaded(at, s, left, {right}, nullptr, e)) return *result;
+            }
             if (target->tag == Tag::Record) {
-                auto op = at;
-                op.text = "operator" + s;
                 if (auto owner = memberOwner(target, op.text, true)) {
                     if (owner->offset == none) fail(at, "ambiguous base class");
                     auto type = t.qualified(owner->type, target->readOnly);
@@ -365,10 +376,14 @@ Value Generator::evaluate(E e) {
             assign(lhs, rhs, at);
             return lhs;
         }
-        auto a = rvalue(args[0]);
-        auto b = rvalue(args[1]);
-        if (auto value = overloaded(at, s, a, {b})) return *value;
-        return binary(at, a, b);
+        // References in operator overloads still need the original place.
+        // Keep the value read before the right operand for built-ins and
+        // by-value parameters, as required by script evaluation order.
+        auto lhs = eval(args[0]);
+        auto before = read(lhs, args[0]->token);
+        auto rhs = eval(args[1]);
+        if (auto value = overloaded(at, s, lhs, {rhs}, &before)) return *value;
+        return binary(at, before, read(rhs, args[1]->token));
     }
     case Form::size:
     case Form::align: {

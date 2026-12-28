@@ -35,6 +35,8 @@ bool acceptsList(Unit& unit, const Record& record, const BracedElements& items);
 // Negative if a is strictly more specialized, positive if b is. Zero
 // includes both equivalent and incomparable patterns.
 int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call);
+int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Function& other,
+                          std::size_t count);
 bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 
@@ -75,6 +77,11 @@ struct MemberChoice {
     Function* fn;
     Base receiver; // subobject offset and access through the using-declaration
 };
+// Operators compare the implicit object against the first parameter of
+// free functions. A free-function winner has no receiver subobject.
+MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<Function* const> free,
+                            std::span<const ArgumentType> operands,
+                            const std::function<void()>& synchronize = {}, bool substituting = false);
 std::vector<ArgumentType> callbackArguments(Ty signature);
 std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& name,
                                            std::span<const ArgumentType> args,

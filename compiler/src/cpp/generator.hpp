@@ -290,7 +290,8 @@ class Generator {
     void arguments(std::vector<Value>& values, std::span<const E> expressions, Ty signature);
     std::vector<Callable> associated(const Token& name, std::span<const Value> args, E source = nullptr);
     Value direct(Token name, std::vector<Value> args, Value receiver = {});
-    std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest);
+    std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest,
+                                    const Value* snapshot = nullptr, E compound = nullptr);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});
     bool hasMethod(Ty owner, const std::string& name) const;
 
@@ -308,6 +309,7 @@ class Generator {
     Callable select(const Token& name, std::span<const Value> args, const std::vector<Callable>& group,
                     Value receiver = {});
     Callable requireSelected(const Token& name, Callable target, Ty owner, Access access);
+    Callable memberTarget(const Token& name, Ty owner, Function* fn, Base& subobject);
     std::pair<Callable, Base> importedTarget(Value receiver, const Token& name, std::span<const Value> args,
                                              const std::vector<TemplateArgument>* explicitArgs = nullptr);
     Value invokeSelected(Callable target, const Token& name, std::vector<Value> args, Value destination,

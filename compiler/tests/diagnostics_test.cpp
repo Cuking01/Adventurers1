@@ -30,6 +30,17 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{int operator-(int)const;};int operator-(const A&,int);int main(){return A{}-1;}",
+     "ambiguous call to 'operator-'"},
+    {"struct A{int operator-(double);};int operator-(const A&,int);int main(){A a;return a-1;}",
+     "ambiguous call to 'operator-'"},
+    {"struct A{int operator-(double)const;};int operator-(const A&,int)=delete;int main(){return A{}-1;}",
+     "deleted function"},
+    {"struct A{private:int operator-(int)const;};int operator-(const A&,double);int main(){return A{}-1;}",
+     "inaccessible function"},
+    {"struct A{int operator-(int)const;};int operator-(const A&,int);constexpr int f(){return A{}-1;}"
+     "static_assert(f());int main(){}",
+     "ambiguous call to 'operator-'"},
     {"struct A{constexpr A& operator->(){return *this;} int n;};constexpr int f(){A a{1};return a->n;}"
      "static_assert(f());int main(){}",
      "recursive operator->"},

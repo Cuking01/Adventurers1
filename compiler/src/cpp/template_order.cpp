@@ -170,19 +170,51 @@ struct Binding {
     }
 };
 
-bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count, bool call) {
+// A member operator has one more operand than its written parameter
+// list. Model the declaring class as a concrete pattern, including any
+// arguments already bound by its enclosing class template.
+Shape concrete(Unit& unit, Ty type, unsigned depth = 0) {
+    auto plain = unit.types.plain(type);
+    Shape result{describe(plain), false, type->readOnly};
+    if (depth >= 64) return result;
+    if (plain->pointer() || plain->reference()) {
+        result.name = plain->pointer() ? "*" : plain->tag == Tag::Reference ? "&" : "&&";
+        result.children.push_back(concrete(unit, plain->sub, depth + 1));
+    } else if (plain->tag == Tag::Record) {
+        auto& record = unit.declaration(plain);
+        result.name = record.name.text;
+        if (!record.primary.empty()) {
+            result.name = "<>";
+            result.children.push_back({record.name.text});
+            for (auto& arg : record.arguments) {
+                if (arg.value)
+                    result.children.push_back({std::to_string(*arg.value)});
+                else if (arg.primary)
+                    result.children.push_back({arg.primary->name.text});
+                else
+                    result.children.push_back(concrete(unit, arg.type, depth + 1));
+            }
+        }
+    }
+    return result;
+}
+
+bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count, bool call,
+             const Shape* leftObject = nullptr, const Shape* rightObject = nullptr) {
     auto fixed = [](const Pattern& p) { return p.formals.size() - p.parameterPack; };
-    const auto a = fixed(general), b = fixed(candidate);
+    const auto a = fixed(general) + bool(leftObject), b = fixed(candidate) + bool(rightObject);
     if (candidate.parameterPack && (a > b || (!general.parameterPack && a == b))) return false;
     Binding match;
     for (std::size_t i = 0; i < count; ++i) {
-        auto argument = [&](const Pattern& p, std::size_t n) -> std::optional<Shape> {
+        auto argument = [&](const Pattern& p, std::size_t n, const Shape* object) -> std::optional<Shape> {
+            if (object && i == 0) return *object;
             auto index = std::min(i, n);
-            if (index >= p.formals.size()) return {};
-            return Reader(p, i - index).formal(p.formals[index], call);
+            auto formal = index - bool(object);
+            if (formal >= p.formals.size()) return {};
+            return Reader(p, i - index).formal(p.formals[formal], call);
         };
-        auto pattern = argument(general, a);
-        auto actual = argument(candidate, b);
+        auto pattern = argument(general, a, leftObject);
+        auto actual = argument(candidate, b, rightObject);
         if (!pattern || !actual) return false;
         if (call ? !match.functionArgument(std::move(*pattern), std::move(*actual))
                  : !match.accepts(*pattern, *actual))
@@ -218,6 +250,16 @@ int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool ca
     if (&a == &b) return 0;
     const bool ab = accepts(a, b, count, call);
     const bool ba = accepts(b, a, count, call);
+    return int(ab) - int(ba);
+}
+
+int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Function& other,
+                          std::size_t count) {
+    auto object = unit.types.qualified(owner, member.parameters.front().type->sub->readOnly);
+    auto type = unit.types.reference(object, member.refQualifier == RefQualifier::rvalue);
+    auto self = concrete(unit, type);
+    bool ab = accepts(*member.origin, *other.origin, count, true, &self);
+    bool ba = accepts(*other.origin, *member.origin, count, true, nullptr, &self);
     return int(ab) - int(ba);
 }
 

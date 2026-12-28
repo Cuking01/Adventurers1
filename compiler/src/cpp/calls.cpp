@@ -283,14 +283,19 @@ std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token&
         types.push_back(arg.argumentType());
     auto [fn, subobject] = chooseImported(unit, {receiver.type, receiver.lvalue()}, name, types, explicitArgs,
                                           [&] { tx.synchronize(); });
+    auto target = memberTarget(name, receiver.type, fn, subobject);
+    return {target, subobject};
+}
+
+Callable Generator::memberTarget(const Token& name, Ty owner, Function* fn, Base& subobject) {
     auto& group = tx.functions.at(fn->name.text);
     auto match = std::ranges::find(group, fn, &Callable::syntax);
-    if (match == group.end()) fail(name, "missing declaration for imported member");
-    auto target = requireSelected(name, *match, receiver.type, subobject.access);
+    if (match == group.end()) fail(name, "missing declaration for selected member");
+    auto target = requireSelected(name, *match, owner, subobject.access);
     // Access was checked on the using-declaration. The original method
     // can be protected, or exposed through a privately inherited base.
     subobject.access = Access::public_;
-    return {target, subobject};
+    return target;
 }
 
 Value Generator::callNamed(const Token& name, std::span<const E> expressions, Value receiver,
@@ -462,25 +467,57 @@ std::vector<Callable> Generator::associated(const Token& name, std::span<const V
 }
 
 std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, Value lhs,
-                                           std::vector<Value> rest) {
+                                           std::vector<Value> rest, const Value* snapshot, E compound) {
     if (lhs.type->tag != Tag::Record &&
         std::ranges::none_of(rest, [](const Value& v) { return v.type->tag == Tag::Record; }))
         return {};
     auto name = at;
     name.text = "operator" + symbol;
-    if (lhs.type->tag == Tag::Record && hasMethod(lhs.type, name.text))
-        return method(lhs, name, std::move(rest));
-    if (unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text)) {
+    auto owner = lhs.type->tag == Tag::Record ? memberOwner(lhs.type, name.text, true) : std::nullopt;
+    if (unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
+        tx.functions.contains(name.text)) {
         rest.insert(rest.begin(), lhs);
         auto group = associated(name, rest);
-        if (!group.empty()) return invokeSelected(select(name, rest, group), name, rest, {}, false);
+        if (!group.empty()) {
+            auto invokeFree = [&](Callable target) {
+                if (compound) {
+                    const auto& params = target.syntax->parameters;
+                    rest[1] = argument(compound->args[1], params[1].type);
+                    rest[0] = argument(compound->args[0], params[0].type);
+                } else if (snapshot && !target.syntax->parameters.front().type->reference())
+                    rest.front() = *snapshot;
+                return invokeSelected(target, name, std::move(rest), {}, false);
+            };
+            if (!owner) return invokeFree(select(name, rest, group));
+            std::vector<ArgumentType> types;
+            for (auto& v : rest)
+                types.push_back(v.argumentType());
+            std::vector<Function*> free;
+            for (auto& c : group)
+                free.push_back(c.syntax);
+            auto [fn, part] = chooseOperator(unit, owner->type, name, free, types, [&] { tx.synchronize(); });
+            if (!fn->method()) {
+                auto entry = std::ranges::find(group, fn, &Callable::syntax);
+                return invokeFree(requireSelected(name, *entry, fn->owner, fn->flags.access));
+            }
+            auto target = memberTarget(name, owner->type, fn, part);
+            if (compound) {
+                rest[1] = argument(compound->args[1], fn->parameters[1].type);
+                lhs = eval(compound->args[0]);
+            }
+            auto base = adjust(lhs, *owner, name);
+            if (part.type != owner->type) base = adjust(base, part, name);
+            rest.front() = {t.pointer(base.type), base.id};
+            return invokeSelected(target, name, std::move(rest), {}, true);
+        }
         rest.erase(rest.begin());
-    } else if (tx.functions.contains(name.text)) {
-        rest.insert(rest.begin(), lhs);
-        return direct(name, std::move(rest));
     }
+    // A delayed compound assignment still has its original expressions.
+    // Leave a member-only set to callNamed, which also handles braced arguments.
+    if (compound) return {};
+    if (owner) return method(lhs, name, std::move(rest));
     if (symbol == "!=")
-        if (auto eq = overloaded(at, "==", lhs, std::move(rest))) return asBool(*eq, at, true);
+        if (auto eq = overloaded(at, "==", lhs, std::move(rest), snapshot)) return asBool(*eq, at, true);
     return {};
 }
 

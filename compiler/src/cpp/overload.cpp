@@ -228,7 +228,8 @@ struct Candidate {
 
 // A lower sum is insufficient: a candidate must not lose on any argument.
 // If no argument distinguishes the functions, prefer a non-template.
-bool better(Unit& unit, const Candidate& a, const Candidate& b) {
+bool better(Unit& unit, const Candidate& a, const Candidate& b, Ty operatorOwner) {
+    bool operators = operatorOwner != nullptr;
     bool wins = false;
     if (a.object && b.object) {
         int order = compare(*a.object, *b.object);
@@ -236,7 +237,15 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
         wins = order < 0;
     }
     for (std::size_t i = 0; i < a.ranks.size(); ++i) {
-        int order = compare(unit, a.ranks[i], b.ranks[i]);
+        auto left = a.ranks[i], right = b.ranks[i];
+        if (operators && !i) {
+            if (a.object && b.object) continue; // already compared above
+            // An unqualified member accepts a temporary without gaining
+            // the rvalue preference of an explicitly &&-qualified one.
+            if (a.object && a.object->ref == RefQualifier::none) left.rvalueBinding = right.rvalueBinding;
+            if (b.object && b.object->ref == RefQualifier::none) right.rvalueBinding = left.rvalueBinding;
+        }
+        int order = compare(unit, left, right);
         if (order > 0) return false;
         wins |= order < 0;
     }
@@ -245,7 +254,12 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b) {
         // A non-generic closure also uses lazy code generation, but it is
         // an ordinary overload. Its lack of captures can elide the VM 'this'.
         if (bool(a.fn->origin) != bool(b.fn->origin)) return !a.fn->origin;
-        return a.fn->origin && orderPatterns(*a.fn->origin, *b.fn->origin, a.ranks.size(), true) < 0;
+        if (!a.fn->origin) return false;
+        if (operators && bool(a.object) != bool(b.object)) {
+            if (a.object) return orderOperatorPatterns(unit, operatorOwner, *a.fn, *b.fn, a.ranks.size()) < 0;
+            return orderOperatorPatterns(unit, operatorOwner, *b.fn, *a.fn, a.ranks.size()) > 0;
+        }
+        return orderPatterns(*a.fn->origin, *b.fn->origin, a.ranks.size() - operators, true) < 0;
     }
     return preferredTemplate(*a.fn, *b.fn, a.ranks.size());
 }
@@ -691,20 +705,34 @@ std::optional<bool> memberConst(Unit& unit, const Function& fn) {
 }
 
 Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                          std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
+                          std::span<const ArgumentType> operands, ArgumentType receiver, bool substituting,
+                          Ty operatorOwner = nullptr) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
         // The hidden this pointer is never a source argument. For a
         // qualified call without an object, rank the explicit arguments
         // first; a selected instance method then needs a receiver.
         const std::size_t skip = fn->method();
+        bool memberOperator = operatorOwner && fn->method();
+        auto args = operands.subspan(memberOperator);
         if (fn->parameters.size() < args.size() + skip) continue;
         bool complete = true;
         for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
             if (!defaultArgument(unit, *fn, i)) complete = false;
         if (!complete) continue;
         Candidate candidate{fn, {}};
-        if (receiver.type) {
+        if (memberOperator) {
+            auto object = operands.front();
+            bool isConst = fn->parameters.front().type->sub->readOnly;
+            candidate.object = bindObject(object, fn->refQualifier, isConst);
+            if (!candidate.object) continue;
+            auto type = unit.types.qualified(operatorOwner, isConst);
+            bool rvalue = fn->refQualifier == RefQualifier::rvalue ||
+                          (fn->refQualifier == RefQualifier::none && !object.lvalue);
+            auto step = standardRank(unit, object, unit.types.reference(type, rvalue));
+            if (!step) continue;
+            candidate.ranks.push_back(*step);
+        } else if (receiver.type) {
             // using makes each imported overload bind to the derived object.
             if (auto isConst = memberConst(unit, *fn)) {
                 candidate.object = bindObject(receiver, fn->refQualifier, *isConst);
@@ -716,7 +744,7 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
             if (!step) break;
             candidate.ranks.push_back(*step);
         }
-        if (candidate.ranks.size() != args.size()) continue;
+        if (candidate.ranks.size() != operands.size()) continue;
         auto prior = std::ranges::find_if(viable, [&](auto& c) { return c.fn->sameDeclaration(*fn); });
         if (prior == viable.end())
             viable.push_back(std::move(candidate));
@@ -726,11 +754,11 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
     if (viable.empty()) rejectOperand(substituting, name, "no matching call to '" + name.text + "'");
     auto* best = &viable.front();
     for (auto& candidate : viable)
-        if (better(unit, candidate, *best)) best = &candidate;
+        if (better(unit, candidate, *best, operatorOwner)) best = &candidate;
     for (auto& candidate : viable)
-        if (&candidate != best && !better(unit, *best, candidate))
+        if (&candidate != best && !better(unit, *best, candidate, operatorOwner))
             rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
-    if (best->fn->method() && !receiver.type)
+    if (best->fn->method() && !receiver.type && !operatorOwner)
         rejectOperand(substituting, name, "non-static member function requires an object");
     return *best->fn;
 }
@@ -824,6 +852,19 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
     };
     collect(collect, owner, std::nullopt);
     return group;
+}
+
+MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<Function* const> free,
+                            std::span<const ArgumentType> operands, const std::function<void()>& synchronize,
+                            bool substituting) {
+    auto members = memberCandidates(unit, owner, name, operands.subspan(1), nullptr, true);
+    if (synchronize) synchronize();
+    std::vector<Function*> all(free.begin(), free.end());
+    for (auto& member : members)
+        if (member.fn->method()) all.push_back(member.fn);
+    auto& winner = resolveOverload(unit, name, all, operands, {}, substituting, owner);
+    if (!winner.method()) return {&winner, {}};
+    return *std::ranges::find(members, &winner, &MemberChoice::fn);
 }
 
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
