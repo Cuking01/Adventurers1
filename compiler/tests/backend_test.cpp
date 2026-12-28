@@ -127,6 +127,33 @@ void edgeChoice(bool optimize) {
     }
 }
 
+void sharedReturn() {
+    using enum Type;
+    Module m;
+    auto& f = m.functions.emplace_back("conditional result", u64);
+    const Id hit = f.addBlock(), done = f.addBlock();
+    const Id x = f.parameter(0, u64), y = f.parameter(0, u64);
+    f.branch(0, x, {hit}, {done, {f.constant(0, 99, u64)}});
+    const Id result = f.compute(hit, Op::UDIV, u64, {y, x});
+    f.jump(hit, done, {result});
+    f.ret(done, f.parameter(done, u64));
+    for (bool optimize : {false, true}) {
+        const auto p = lower(m, optimize);
+        if (optimize) {
+            const auto div = std::ranges::find(p.code, Op::UDIV, &vm::Instruction::op);
+            CHECK(div != p.code.end() && div->mode(0) == vm::Mode::local && div->value[0] == 0);
+            CHECK(std::ranges::count(p.code, Op::MOV, &vm::Instruction::op) == 1);
+            CHECK(std::ranges::count(p.code, Op::JMP, &vm::Instruction::op) == 0);
+        }
+        vm::Machine machine(p);
+        for (Word input : {0, 1, 8, 0, 3}) {
+            machine.entryFrame()[1] = input;
+            machine.entryFrame()[2] = 127;
+            CHECK(machine.execute() && machine.entryFrame()[0] == (input ? 127 / input : 99));
+        }
+    }
+}
+
 void recursive(bool optimize) {
     Module m;
     auto& f = m.functions.emplace_back("factorial", Type::i64);
@@ -823,6 +850,7 @@ int main() {
     largeRecursive(true);
     wideLoop();
     scan();
+    sharedReturn();
     rotatedLoop();
     initialTest();
     frameOffsets();

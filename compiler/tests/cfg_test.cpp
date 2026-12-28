@@ -352,6 +352,67 @@ void valueChoices() {
     CHECK(run(lower(m), {0}) == 42 && run(lower(m), {3}) == 14);
 }
 
+void returnedFields() {
+    using enum Type;
+    enum class Test { same, sharedField, pointerFields, differentOffset, differentValues, localValue, load };
+    for (auto mode : {Test::same, Test::sharedField, Test::pointerFields, Test::differentOffset,
+                      Test::differentValues, Test::localValue, Test::load}) {
+        Module m;
+        m.globals = {5, 7};
+        auto& f = m.functions.emplace_back("return fields");
+        const Id yes = f.addBlock(), no = f.addBlock();
+        const Id condition = f.parameter(0, u64), base = f.parameter(0, pointer);
+        const auto fieldType = mode == Test::pointerFields ? pointer : u64;
+        const Id first = f.parameter(0, fieldType), second = f.parameter(0, fieldType);
+        const Id one = f.constant(0, 1, u64), two = f.constant(0, 2, u64);
+        f.branch(0, condition, {yes}, {no});
+        for (Id arm : {yes, no}) {
+            Id v = arm == yes ? first : second;
+            if (mode == Test::localValue) v = first;
+            if (mode == Test::load) v = f.emit(arm, {Kind::load, u64, 0, {base}});
+            f.emit(arm, {Kind::store, unit, 0, {base, v}});
+            const Id offset = mode == Test::differentOffset && arm == no ? two : one;
+            const Id next = f.compute(arm, Op::ADD, pointer, {base, offset});
+            if (mode == Test::sharedField) v = second;
+            if (mode == Test::differentValues && arm == yes) v = one;
+            if (mode == Test::localValue) v = next;
+            f.emit(arm, {Kind::store, unit, 0, {next, v}});
+            f.ret(arm);
+        }
+        const auto original = lower(m);
+        const bool shouldSelect =
+            mode == Test::same || mode == Test::sharedField || mode == Test::pointerFields;
+        CHECK(selectValues(f) == shouldSelect);
+        verify(m);
+        if (!shouldSelect) continue;
+        const auto selected = lower(m);
+        CHECK(selected.code.size() < original.code.size());
+        CHECK(std::ranges::count(selected.code, Op::SEL, &vm::Instruction::op) == 1);
+        for (Word target : {0, 1, 31}) {
+            for (Word flag : {0, 1, 23}) {
+                for (const auto* program : {&original, &selected}) {
+                    vm::Machine machine(*program, {.words = 32});
+                    auto frame = machine.entryFrame();
+                    frame[0] = flag;
+                    frame[1] = target;
+                    frame[2] = 41;
+                    frame[3] = 73;
+                    const auto result = machine.execute();
+                    const Word chosen = flag ? 41 : 73;
+                    if (target == 1) {
+                        CHECK(result && machine.memory()[1] == chosen);
+                        CHECK(machine.memory()[2] == (mode == Test::sharedField ? 73 : chosen));
+                    } else {
+                        CHECK(result.fault == vm::Fault::address && machine.memory()[1] == 5);
+                        // The second write may run off the end of memory.
+                        if (target == 31) CHECK(machine.memory()[31] == chosen);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Two Boolean cells give each block only four input states. The budget
 // comfortably exceeds every terminating path, even with unoptimized copies.
 void randomGraphs() {
@@ -448,6 +509,7 @@ int main() {
     retainedTests();
     mergedParameterInSuccessor();
     valueChoices();
+    returnedFields();
     randomGraphs();
     longChains();
     repeatedTests();

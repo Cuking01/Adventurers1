@@ -178,6 +178,69 @@ bool mergeChains(Function& f, const std::vector<Id>& order) {
     }
     return changed;
 }
+
+// A returned record is commonly written through a hidden pointer. If
+// both terminal arms perform the very same writes in the same order,
+// select one value once and retain one copy of the writes. No access
+// is speculated, including on a path where the second field can fault.
+bool selectStores(Function& f, Id b, const std::vector<std::size_t>& incoming) {
+    auto& end = f.blocks[b].end;
+    auto terminal = [&](Id id) {
+        const auto& arm = f.blocks[id];
+        return incoming[id] == 1 && arm.parameters.empty() && arm.end.kind == End::ret &&
+               arm.end.value == none;
+    };
+    if (!terminal(end.yes.block) || !terminal(end.no.block)) return false;
+    const auto& yes = f.blocks[end.yes.block].code;
+    const auto& no = f.blocks[end.no.block].code;
+    if (yes.empty() || yes.size() != no.size() || yes.size() > 8) return false;
+    // Each arm may carry its own copy of the field offset literal.
+    auto same = [&](Id i, Id j) {
+        const auto& a = f.nodes[i];
+        const auto& z = f.nodes[j];
+        return i == j ||
+               (a.kind == Kind::constant && z.kind == Kind::constant && a.type == z.type && a.data == z.data);
+    };
+    Id x = none, y = none;
+    for (std::size_t i = 0; i < yes.size(); ++i) {
+        const auto& left = f.nodes[yes[i]];
+        const auto& right = f.nodes[no[i]];
+        if (left.kind != right.kind) return false;
+        if (left.kind == Kind::constant && same(yes[i], no[i])) continue;
+        if (left.kind == Kind::compute) {
+            if (left.type != Type::pointer || right.type != Type::pointer || left.op != Op::ADD ||
+                right.op != Op::ADD || !std::ranges::equal(left.inputs, right.inputs, same))
+                return false;
+            continue;
+        }
+        if (left.kind != Kind::store) return false;
+        // Either the exact same pointer or the two matching field
+        // addresses computed immediately before these stores.
+        if (left.inputs[0] != right.inputs[0] &&
+            (!i || left.inputs[0] != yes[i - 1] || right.inputs[0] != no[i - 1]))
+            return false;
+        if (same(left.inputs[1], right.inputs[1])) continue;
+        if (x == none) {
+            x = left.inputs[1];
+            y = right.inputs[1];
+        } else if (x != left.inputs[1] || y != right.inputs[1])
+            return false;
+    }
+    // Values from outside either single-entry terminal arm necessarily
+    // dominate the original branch.
+    if (x == none || f.nodes[x].type != f.nodes[y].type || std::ranges::find(yes, x) != yes.end() ||
+        std::ranges::find(no, y) != no.end())
+        return false;
+    const Id condition = end.value, keep = end.yes.block;
+    end = {};
+    const Id selected = f.compute(b, Op::SEL, f.nodes[x].type, {condition, x, y});
+    for (std::size_t i = 0; i < yes.size(); ++i) {
+        auto& n = f.nodes[yes[i]];
+        if (n.kind == Kind::store && !same(n.inputs[1], f.nodes[no[i]].inputs[1])) n.inputs[1] = selected;
+    }
+    f.jump(b, keep);
+    return true;
+}
 } // namespace
 
 bool simplifyCFG(Function& f) {
@@ -226,9 +289,12 @@ bool selectValues(Function& f) {
         auto choose = [&](Id x, Id y) { return f.compute(b, Op::SEL, f.nodes[x].type, {condition, x, y}); };
         if (end.yes.block != end.no.block) {
             Id x = result(end.yes.block), y = result(end.no.block);
-            if (x == none || y == none) continue;
-            end = {};
-            f.ret(b, choose(x, y));
+            if (x == none || y == none) {
+                if (!selectStores(f, b, incoming)) continue;
+            } else {
+                end = {};
+                f.ret(b, choose(x, y));
+            }
         } else {
             if (incoming[end.yes.block] != 2) continue;
             const auto& yes = end.yes.arguments;

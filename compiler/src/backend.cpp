@@ -42,6 +42,7 @@ struct Frame {
           objects(checked((fn.result != Type::unit) + fn.blocks[0].parameters.size())),
           scratch(checked(Word(objects) + fn.locals)), slots(0) {
         allocate(fn, cfg, optimize);
+        if (optimize && fn.result != Type::unit) coalesceReturns(fn, cfg);
         slots = scratch;
     }
 
@@ -50,6 +51,43 @@ struct Frame {
 
   private:
     using Position = std::size_t;
+
+    // A shared exit that only returns its argument can receive the
+    // argument directly in ABI slot zero. Preserve any already-free
+    // edge copy unless its producer itself can safely target that slot.
+    void coalesceReturns(const Function& fn, const CFG& cfg) {
+        for (Id b : cfg.order) {
+            const auto& out = fn.blocks[b];
+            if (!b || out.end.kind != End::ret || !out.code.empty() || out.parameters.size() != 1 ||
+                out.end.value != out.parameters.front())
+                continue;
+            const auto param = out.end.value;
+            auto producer = [&](const Block& from) {
+                if (from.end.kind != End::jump || from.code.empty()) return none;
+                const Id id = from.end.yes.arguments[0];
+                // A MOV may already be free because the allocator
+                // coalesced it with its source.
+                if (from.code.back() != id || uses[id] != 1 || value[id].mode != vm::Mode::local ||
+                    fn.nodes[id].op == Op::MOV)
+                    return none;
+                return id;
+            };
+            auto safe = [&](Id pred) {
+                const auto& from = fn.blocks[pred];
+                if (producer(from) != none) return true;
+                for (auto edge : {&from.end.yes, &from.end.no}) {
+                    if (edge->block != b) continue;
+                    const auto source = value[edge->arguments[0]];
+                    if (source.mode == vm::Mode::local && source.value == value[param].value) return false;
+                }
+                return true;
+            };
+            if (!std::ranges::all_of(cfg.predecessors[b], safe)) continue;
+            value[param] = vm::local(0);
+            for (Id pred : cfg.predecessors[b])
+                if (Id id = producer(fn.blocks[pred]); id != none) value[id] = vm::local(0);
+        }
+    }
 
     // Fold address arithmetic without moving an object or making any
     // no-alias assumption. The VM's ADD/SUB operate modulo 2^64. Only an
@@ -512,12 +550,19 @@ class Emitter {
     void jump(const Edge& edge, Id next) {
         copies(edge);
         if (edge.block != next) {
+            const auto& header = fn.blocks[edge.block];
+            const auto& test = header.end;
+            // Edge copies already established the return slot.
+            if (optimize && header.code.empty() && test.kind == End::ret &&
+                (test.value == none ||
+                 (frame.value[test.value].mode == vm::Mode::local && !frame.value[test.value].value))) {
+                emit(Op::RET);
+                return;
+            }
             // A rotated loop can start with its body. If the header
             // only tests a value, branch on the just-copied parameters
             // instead of jumping to another branch. Bound header scans
             // to the two incoming edges of a conventional loop.
-            const auto& header = fn.blocks[edge.block];
-            const auto& test = header.end;
             auto immediate = [&](Id id) {
                 const auto k = fn.nodes[id].kind;
                 return k == Kind::constant || k == Kind::global || k == Kind::function;
