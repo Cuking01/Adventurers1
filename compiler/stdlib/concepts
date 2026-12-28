@@ -57,10 +57,60 @@ concept copy_constructible = move_constructible<T> &&
     constructible_from<T, const T&> && convertible_to<const T&, T> &&
     constructible_from<T, const T> && convertible_to<const T, T>;
 
-// A move-constructible object assignable from its own value already
-// satisfies the move-based fallback for ranges::swap.
+namespace __adv_swap {
+// Exclude ordinary lookup of std::swap. An associated namespace may
+// supply an overload more specific than this deleted function.
+template<class T> void swap(T&, T&) = delete;
+
 template<class T>
-concept movable = is_object_v<T> && move_constructible<T> && assignable_from<T&, T>;
+concept associated = is_class_v<remove_cvref_t<T>> || is_union_v<remove_cvref_t<T>> ||
+    is_enum_v<remove_cvref_t<T>>;
+template<class T, class U>
+concept custom = (associated<T> || associated<U>) && requires(T&& a, U&& b) {
+    swap(static_cast<T&&>(a), static_cast<U&&>(b));
+};
+template<class T, class U>
+concept transfer = is_lvalue_reference_v<T> && same_as<T, U> &&
+    move_constructible<remove_reference_t<T>> && assignable_from<T, remove_reference_t<T>>;
+
+template<class T, class U>
+struct allowed : bool_constant<custom<T, U> || transfer<T, U>> {};
+template<class T, class U, size_t N>
+struct allowed<T(&)[N], U(&)[N]> : allowed<T&, U&> {};
+
+struct exchange {
+    template<class T, class U> requires allowed<T, U>::value
+    constexpr void operator()(T&& a, U&& b) const {
+        if constexpr (custom<T, U>) {
+            swap(static_cast<T&&>(a), static_cast<U&&>(b));
+        } else if constexpr (is_array_v<remove_reference_t<T>>) {
+            for (size_t i = 0; i < extent_v<remove_reference_t<T>>; ++i)
+                (*this)(a[i], b[i]);
+        } else {
+            using V = remove_reference_t<T>;
+            V saved = static_cast<V&&>(a);
+            a = static_cast<V&&>(b);
+            b = static_cast<V&&>(saved);
+        }
+    }
+};
+}
+namespace ranges {
+inline constexpr __adv_swap::exchange swap{};
+}
+
+template<class T>
+concept swappable = requires(T& a, T& b) { std::ranges::swap(a, b); };
+template<class T, class U>
+concept swappable_with = common_reference_with<T, U> && requires(T&& a, U&& b) {
+    std::ranges::swap(static_cast<T&&>(a), static_cast<T&&>(a));
+    std::ranges::swap(static_cast<U&&>(b), static_cast<U&&>(b));
+    std::ranges::swap(static_cast<T&&>(a), static_cast<U&&>(b));
+    std::ranges::swap(static_cast<U&&>(b), static_cast<T&&>(a));
+};
+
+template<class T>
+concept movable = is_object_v<T> && move_constructible<T> && assignable_from<T&, T> && swappable<T>;
 template<class T>
 concept copyable = copy_constructible<T> && movable<T> &&
     assignable_from<T&, T&> && assignable_from<T&, const T&> && assignable_from<T&, const T>;
