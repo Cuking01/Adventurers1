@@ -29,11 +29,10 @@ bool Parser::memberPointerStart(std::size_t i) const {
     return false;
 }
 
-// &Derived::inherited has the declaring class's member pointer type.
-// The object's base offset is added only on application or conversion.
-std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty context, bool substituting) {
-    if (e->form != Form::name || e->parenthesized) return {};
-    auto& at = e->token;
+// In an unevaluated operand, the declaration can be named without an
+// object. Apply access at the class that introduced the visible name.
+std::optional<FieldLookup> Unit::qualifiedField(const Token& at, const Function* active, Ty context,
+                                                bool substituting) {
     auto split = at.text.rfind("::");
     if (split == std::string::npos) return {};
     auto recordIt = records.find(at.text.substr(0, split));
@@ -43,20 +42,28 @@ std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty conte
     auto path = memberPath(owner, name, false, active, context);
     if (!path) return {};
     if (path->offset == none) rejectOperand(substituting, at, "ambiguous data member");
-    auto declaring = path->type;
-    auto& cls = record(declaring);
-    if (staticMembers.contains(declaring->name + "::" + name)) return {};
-    const auto field = std::ranges::find_if(cls.fields, [&](auto& f) { return f.var.name.text == name; });
-    if (field == cls.fields.end()) return {};
-    if (!cls.size) rejectOperand(substituting, at, "member address requires completed class layout");
-    const auto& var = field->var;
-    if (var.type->reference()) rejectOperand(substituting, at, "pointer to a reference member");
-    if (!accessible(declaring, var.flags.access, active, context))
+    auto found = record(path->type).localField(name);
+    if (!found) return {};
+    if (!accessible(path->type, found->access, active, context))
         rejectOperand(substituting, at, "inaccessible member '" + name + "'");
     if (!accessibleBase(owner, *path, active, context))
         rejectOperand(substituting, at, "inaccessible base class");
+    return found;
+}
+
+// &Derived::inherited has the declaring class's member pointer type.
+// The object's base offset is added only on application or conversion.
+std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty context, bool substituting) {
+    if (e->form != Form::name || e->parenthesized) return {};
+    auto& at = e->token;
+    auto found = qualifiedField(at, active, context, substituting);
+    if (!found) return {};
+    if (!record(found->declaring).size)
+        rejectOperand(substituting, at, "member address requires completed class layout");
+    const auto& var = found->field->var;
+    if (var.type->reference()) rejectOperand(substituting, at, "pointer to a reference member");
     deprecated(at, var.flags.attributes);
-    return Literal{types.memberPointer(declaring, var.type), Word(field->offset) + memberBias};
+    return Literal{types.memberPointer(found->declaring, var.type), Word(found->field->offset) + memberBias};
 }
 
 Ty Unit::commonMember(Ty a, Ty b, const Token& at) {

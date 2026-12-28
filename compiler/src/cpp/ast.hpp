@@ -401,6 +401,15 @@ struct Base {
     Access access;
 };
 
+// A using declaration changes lookup and access, never storage. The
+// original declaration and offset in that class define &Derived::field.
+struct FieldLookup {
+    const Field* field;
+    Ty declaring;
+    Index offset; // from the class in which lookup found the name
+    Access access;
+};
+
 struct MethodImport {
     Ty type; // class selected by the qualified using-declaration
     Access access;
@@ -417,6 +426,8 @@ struct Record {
     std::vector<Field> fields{};
     std::vector<Function*> methods{};
     std::map<std::string, std::vector<MethodImport>> usingMethods{};
+    std::map<std::string, FieldLookup, std::less<>> usingFields{};
+    std::optional<FieldLookup> localField(std::string_view name) const;
     std::vector<Base> bases{};
     Index size{};
     bool union_ = false;
@@ -738,6 +749,8 @@ struct Unit {
     std::optional<Base> base(Ty derived, Ty target);
     std::optional<Base> base(Ty derived, Ty target) const;
     Ty memberClass(Ty member) const { return records.at(member->name).type; }
+    std::optional<FieldLookup> qualifiedField(const Token& at, const Function* active, Ty context,
+                                              bool substituting = false);
     std::optional<Literal> memberAddress(E name, const Function* active, Ty context,
                                          bool substituting = false);
     Ty commonMember(Ty a, Ty b, const Token& at);

@@ -321,6 +321,7 @@ void Parser::memberUsing(Record& owner, Access visibility) {
                     fail(name, "inaccessible member in using-declaration");
                 found = true;
             };
+            if (auto field = rec.localField(name.text)) check(field->access);
             for (auto fn : rec.methods)
                 if (fn->special == Special::ordinary && fn->name.text == key) check(fn->flags.access);
             if (auto it = unit.functionTemplates.find(key); it != unit.functionTemplates.end())
@@ -343,6 +344,12 @@ void Parser::memberUsing(Record& owner, Access visibility) {
         };
         auto source = lookup(lookup, base);
         if (!source) fail(name, "unknown member in using-declaration");
+        if (auto field = unit.record(source).localField(name.text)) {
+            field->access = visibility;
+            if (!owner.usingFields.emplace(name.text, *field).second)
+                fail(name, "duplicate data member using-declaration");
+            return;
+        }
         auto& entries = owner.usingMethods[name.text];
         if (std::ranges::any_of(entries, [&](auto entry) { return entry.type == source; }))
             fail(name, "duplicate member using-declaration");

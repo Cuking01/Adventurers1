@@ -100,6 +100,14 @@ const Field* Record::selectedField(E first, const Function* ctor) const {
     return first || ctor ? nullptr : &fields.front();
 }
 
+std::optional<FieldLookup> Record::localField(std::string_view name) const {
+    for (const auto& field : fields)
+        if (field.var.name.text == name)
+            return FieldLookup{&field, type, field.offset, field.var.flags.access};
+    if (auto it = usingFields.find(name); it != usingFields.end()) return it->second;
+    return {};
+}
+
 void Unit::layout(Record& owner) {
     // A derived class inherits a virtual destructor even without spelling
     // one. It needs its own override to destroy members and adjust 'this'
@@ -196,6 +204,20 @@ void Unit::layout(Record& owner) {
     };
     for (auto& b : owner.bases)
         append(b.type, b.offset, owner.name);
+    // Imported names refer to complete base records. Wait until every
+    // direct base has its final offset before computing the adjustment.
+    for (auto& [name, imported] : owner.usingFields) {
+        auto key = owner.type->name + "::" + name;
+        if (staticMembers.contains(key) || aliases.contains(key) || owner.usingMethods.contains(name) ||
+            functionTemplates.contains(key) ||
+            std::ranges::any_of(owner.methods, [&](auto fn) { return fn->name.text == key; }) ||
+            std::ranges::any_of(owner.fields, [&](const auto& f) { return f.var.name.text == name; }))
+            fail(owner.name, "conflicting data member using-declaration for '" + name + "'");
+        auto path = base(owner.type, imported.declaring);
+        // A repeated subobject only makes an actual object access
+        // ambiguous. The declaration still denotes one field of A.
+        imported.offset = path && path->offset != none ? path->offset + imported.field->offset : none;
+    }
     bool hasDefault = false;
     for (auto& field : owner.fields) {
         if (field.var.init) {
@@ -372,8 +394,7 @@ std::optional<Base> Unit::memberPath(Ty type, std::string_view name, bool method
         bool callable = (rec.lambda && key == "operator()") || rec.usingMethods.contains(key) ||
                         functionTemplates.contains(full) ||
                         std::ranges::any_of(rec.methods, [&](auto fn) { return fn->name.text == full; });
-        if (callable || staticMembers.contains(full) ||
-            std::ranges::any_of(rec.fields, [&](auto& item) { return item.var.name.text == name; })) {
+        if (callable || staticMembers.contains(full) || rec.localField(name)) {
             if (found) {
                 if (found->type != path.type || !staticMember(path.type, name, callable)) return false;
                 // Keep any accessible path to the same static declaration.

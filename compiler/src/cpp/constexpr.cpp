@@ -1005,10 +1005,11 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         if (auto pos = name.rfind("::"); pos != std::string_view::npos) name.remove_prefix(pos + 2);
     }
     auto& record = unit.record(base.type);
-    for (const auto& member : record.fields) {
+    if (auto found = record.localField(name)) {
+        if (found->offset == none) mismatch(at, "ambiguous data member");
+        const auto& member = *found->field;
         const auto& var = member.var;
-        if (var.name.text != name) continue;
-        if (!unit.accessible(base.type, var.flags.access, frame.active, frame.context()))
+        if (!unit.accessible(base.type, found->access, frame.active, frame.context()))
             mismatch(at, "inaccessible data member");
         if (!execute) {
             auto type = var.type->reference()                        ? var.type->sub
@@ -1021,14 +1022,14 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
             return result;
         }
         if (var.type->reference()) {
-            auto slot = part(base, t.pointer(var.type->sub), member.offset, at);
+            auto slot = part(base, t.pointer(var.type->sub), found->offset, at);
             auto result = dereference(read(slot, at, execute), at, execute);
             result.viaReference = true;
             result.declared = var.type;
             return result;
         }
         auto type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
-        auto result = part(base, type, member.offset, at);
+        auto result = part(base, type, found->offset, at);
         if (var.flags.mutable_) result.constObject = false;
         if (record.union_) {
             result.view = &views.emplace_back(record, member, access, base.view, base.displacement);
@@ -1293,6 +1294,14 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             if (!local->integer)
                 fail(at, "non-constant local variable '" + name + "' in constant expression");
             return {local->type, none, {&*local->integer, 1}};
+        }
+        if (!execute) {
+            if (auto found = unit.qualifiedField(at, frame.active, frame.context(), substituting)) {
+                auto type = found->field->var.type;
+                Place result{type->reference() ? type->sub : type};
+                result.declared = type;
+                return result;
+            }
         }
         if (auto place = global(name, frame, at, execute); place.type) return place;
     }

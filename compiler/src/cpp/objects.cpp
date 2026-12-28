@@ -59,11 +59,12 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
     auto at = token;
     base = resolve(base, at, false);
     auto& owner = unit.record(base.type);
-    for (auto& [var, position] : owner.fields) {
-        if (var.name.text != at.text) continue;
+    if (auto found = owner.localField(at.text)) {
+        if (found->offset == none) fail(at, "ambiguous data member");
+        const auto& var = found->field->var;
         unit.deprecated(at, var.flags.attributes);
-        if (!accessible(base.type, var.flags.access)) fail(at, "inaccessible member '" + at.text + "'");
-        Id addr = offset(base.id, position);
+        if (!accessible(base.type, found->access)) fail(at, "inaccessible member '" + at.text + "'");
+        Id addr = offset(base.id, found->offset);
         if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true, false, var.type};
         subobject(base, addr);
         Ty type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;

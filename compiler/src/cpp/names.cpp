@@ -259,8 +259,7 @@ MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty co
     for (auto fn : rec.methods)
         if (fn->special == Special::ordinary && fn->name.text == qualified)
             return {true, unit.staticMember(owner, name, true) ? owner : nullptr};
-    for (const auto& field : rec.fields)
-        if (field.var.name.text == name) return {true};
+    if (rec.localField(name)) return {true};
     MemberName result;
     for (auto base : rec.bases) {
         auto inherited = findMember(unit, base.type, name, context);
@@ -407,18 +406,8 @@ Ty Parser::declaredType(E e) {
         it != unit.staticMembers.end() &&
         !unit.accessible(it->second.owner, it->second.access, enclosingFunction(), enclosingClass()))
         rejectOperand(substituting, e->token, "inaccessible static data member");
-    if (auto pos = name.rfind("::"); pos != std::string::npos) {
-        auto it = unit.records.find(name.substr(0, pos));
-        if (it != unit.records.end()) {
-            auto& rec = unit.record(it->second.type);
-            for (auto& field : rec.fields) {
-                if (field.var.name.text != name.substr(pos + 2)) continue;
-                if (!unit.accessible(rec.type, field.var.flags.access, enclosingFunction(), enclosingClass()))
-                    rejectOperand(substituting, e->token, "inaccessible data member");
-                return knownType(field.var.type);
-            }
-        }
-    }
+    if (auto found = unit.qualifiedField(e->token, enclosingFunction(), enclosingClass(), substituting))
+        return knownType(found->field->var.type);
     for (auto i = unit.globals.rbegin(); i != unit.globals.rend(); ++i)
         if (i->name.text == name) return knownType(i->type);
     if (auto it = unit.constantObjects.find(name); it != unit.constantObjects.end())

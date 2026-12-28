@@ -316,6 +316,14 @@ Value Generator::lookup(const Token& token) {
 Value Generator::lookupNamespace(const Token& token) {
     const auto& name = token.text;
     if (auto global = lookupGlobal(token)) return *global;
+    if (unevaluated) {
+        auto context = inDefaultMember ? self.type : staticContext;
+        if (auto found = unit.qualifiedField(token, active, context)) {
+            auto declared = found->field->var.type;
+            auto type = declared->reference() ? declared->sub : declared;
+            return {type, constant(0, t.pointer(type)), true, false, declared};
+        }
+    }
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
         auto [type, bits] = it->second;
         return {type, constant(bits, type)};

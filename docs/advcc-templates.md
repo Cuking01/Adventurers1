@@ -109,7 +109,24 @@ int main() {
 
 示例返回 515。运行时可以用一条或多条 using 声明合并普通函数、成员模板、运算符和 Lambda 的调用运算符。先比较实参与隐式对象的限定，再按选中的基类偏移调整 this。选择阶段无需生成转发函数，也不会调用未选中的闭包。基类使用 protected 或私有继承时，可以通过公开的 using 声明调整可见性。
 
-派生类同签名的成员隐藏原声明。两个兄弟基类的等价候选仍有歧义。测试还覆盖重载赋值、虚调用、可变与只读闭包，位于 compiler/tests/corpus/using_methods。当前不支持通过 using 导入同名数据成员或处理重复的基类子对象。重复的类型别名遵循当前方言的名字查找规则。
+派生类同签名的成员隐藏原声明。两个兄弟基类的等价候选仍有歧义。测试还覆盖重载赋值、虚调用、可变与只读闭包，位于 compiler/tests/corpus/using_methods。重复的类型别名遵循当前方言的名字查找规则。
+
+## 选择基类数据成员
+
+```cpp
+struct Basic { int score = 1; };
+struct Bonus { int score = 9; };
+struct Pick : Basic, Bonus {
+    using Bonus::score;
+    constexpr int total() const { return Basic::score + score; }
+};
+static_assert(Pick{}.total() == 10);
+constexpr int Bonus::* bonus = &Pick::score;
+```
+
+`using Bonus::score;` 在派生类中引入原字段的名字，受这条声明所在的访问级别约束。它不增加字段、不改变构造或析构顺序。普通读写、引用成员、mutable、数组、默认成员初值、Lambda 捕获 this 与常量求值使用相同的子对象位置。指向成员的指针保留原始声明类，转换成 `int Pick::*` 时才加上基类偏移。没有对象时也可以用 `sizeof(Pick::score)` 和 `decltype(Pick::score)` 查询。
+
+不能将两个不同基类的同名字段一起导入。若同一个声明类有多个非虚子对象，仅导入名字仍无法指定具体存储，访问时要显式选择唯一的基类路径。这一功能限于非静态数据成员，静态数据仍可用声明类限定名。见 compiler/tests/corpus/using_methods/fields*.cpp。
 
 ## 继承构造函数
 
