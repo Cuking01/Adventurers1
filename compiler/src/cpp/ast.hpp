@@ -394,8 +394,10 @@ struct Record {
     std::vector<Function*> virtuals{};
     Index depth = 1;
     std::string primary{};
-    bool pending{};     // stable type identity, no class definition selected yet
-    bool fromPrimary{}; // specializations declare their own nested templates
+    bool pending{}; // stable type identity, no class definition selected yet
+    enum class Origin { ordinary, primary, partial, specialization };
+    Origin origin{};
+    bool templatedBody() const { return origin == Origin::primary || origin == Origin::partial; }
     std::vector<TemplateArgument> arguments{};
     Lambda* lambda{};
     std::vector<Function*> callOperators{};

@@ -364,14 +364,9 @@ const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local,
     if (auto type = findType(prefix); type && type->tag == Tag::Record) {
         unit.requireDefinition(type, decl.name);
         const auto& owner = unit.declaration(type);
-        if (!owner.primary.empty() && !explicitOwner) {
-            // A fully specialized outer class introduces its own independent
-            // member templates. A partial specialization is still a template.
-            auto& outer = unit.classTemplates.at(owner.primary);
-            if (std::ranges::find(outer.specializations, owner.arguments, &ClassSpecialization::arguments) ==
-                outer.specializations.end())
-                fail(decl.name, "member of a class template requires a separate template head");
-        }
+        // A fully specialized outer class introduces independent member templates.
+        if (owner.templatedBody() && !explicitOwner)
+            fail(decl.name, "member of a class template requires a separate template head");
         key = type->name + "::" + local.text;
     } else
         key = resolveName(key);
@@ -497,7 +492,7 @@ void Parser::memberClassTemplate(Pattern outer, const Token& start) {
     auto count = primary.instances.size();
     for (std::size_t i = 0; i < count; ++i) {
         auto& existing = unit.records.at(primary.instances[i].name);
-        if (existing.fromPrimary) replayMemberClass(member, existing);
+        if (existing.origin == Record::Origin::primary) replayMemberClass(member, existing);
     }
 }
 
@@ -512,7 +507,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
             auto& nested = unit.classTemplates.emplace(key, std::move(decl)).first->second;
             if (nested.owner && pattern && !pattern->memberClasses.empty()) {
                 auto& owner = unit.record(nested.owner);
-                if (owner.primary == pattern->name.text && owner.fromPrimary) {
+                if (owner.primary == pattern->name.text && owner.origin == Record::Origin::primary) {
                     auto member = pattern->memberClasses.find(key.substr(key.rfind("::") + 2));
                     if (member != pattern->memberClasses.end())
                         for (auto& definition : member->second)
@@ -531,7 +526,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         }
         if (!primary.tokens.empty()) fail(start, "redefinition of class template");
         mergeDefaults(decl, &primary);
-        if (primary.owner && unit.declaration(primary.owner).fromPrimary &&
+        if (primary.owner && unit.declaration(primary.owner).origin == Record::Origin::primary &&
             std::ranges::any_of(primary.parameters, [](auto& p) { return !p.fallback.empty(); })) {
             // Evaluate defaults under the original two heads, not the new
             // spelling of either parameter list at the definition site.

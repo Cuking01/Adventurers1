@@ -680,6 +680,15 @@ constexpr Invalid cases[] = {
      "int main(){}",
      "duplicate explicit specialization"},
     {"template<>template<>struct Missing<int>::X<char>{};int main(){}", "missing enclosing class template"},
+    {"template<class T>struct Entry{int read(){typename T::Missing x;return x.sub;} T live;};"
+     "int main(){Entry<int> e{5};return e.read();}",
+     "unknown type 'T::Missing'"},
+    {"template<class T>struct Entry;template<>struct Entry<int>{int read(){Bad x;return x.sub;}};"
+     "int main(){}",
+     "expected ';'"},
+    {"template<int N>struct R{static constexpr int read(){constexpr int x=R<N+1>::read();return x;}};"
+     "static_assert(R<1>::read()==1);int main(){}",
+     "template recursion limit exceeded"},
     {"template<class T> struct S; template<> struct S<int>{}; template<> struct S<int>{}; int main(){}",
      "duplicate explicit specialization"},
     {"template<class T> struct S; template<class U> struct S<U*>{}; template<class V> struct S<V*>{}; int "

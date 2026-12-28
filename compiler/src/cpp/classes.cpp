@@ -584,10 +584,13 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     // An ordinary declaration may mention an incomplete class by value.
     // A template's selected definition performs this check with its body.
     if (!pattern) unit.requireSignature(fn);
+    // Instantiating a class makes a member's declaration available, not its
+    // definition. A later member-class specialization may still be selected
+    // inside this function. Keep the ordinary method's overload rank.
+    bool functionTemplate = pattern && !pattern->record && instance && instance->function == &fn;
+    bool classMethod = pattern && pattern->record && owner && owner->templatedBody();
     fn.body =
-        pattern && !pattern->record && instance && instance->function == &fn && special == Special::ordinary
-            ? deferBody()
-            : functionBody();
+        special == Special::ordinary && (functionTemplate || classMethod) ? deferBody() : functionBody();
     return true;
 }
 

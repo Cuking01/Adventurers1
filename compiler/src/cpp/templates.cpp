@@ -6,6 +6,15 @@
 
 namespace advcc::cpp {
 namespace {
+struct TemplateDepth {
+    Unit& unit;
+    TemplateDepth(Unit& unit, const Token& name) : unit(unit) {
+        if (unit.templateDepth >= 64) fail(name, "template recursion limit exceeded");
+        ++unit.templateDepth;
+    }
+    ~TemplateDepth() { --unit.templateDepth; }
+};
+
 Token eof(const Token& last) {
     return {TokenKind::end, {}, last.location};
 }
@@ -624,11 +633,7 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
     if (decl.variadic() && arguments.size() > decl.fixed() + 256)
         fail(decl.name, "parameter pack size limit exceeded");
-    struct Guard {
-        Unit& unit;
-        ~Guard() { --unit.templateDepth; }
-    } guard{unit};
-    if (++unit.templateDepth > 64) fail(decl.name, "template recursion limit exceeded");
+    TemplateDepth guard(unit, decl.name);
 
     auto item = bindings(unit, decl, arguments, substituting);
     auto cached = std::ranges::find(decl.instances, item.arguments, &Instance::arguments);
@@ -689,7 +694,12 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         unit.records.at(result.name).pending = true;
         return result;
     }
-    if (decl.record) unit.records.at(result.name).fromPrimary = !explicitMatch && selected == &decl;
+    if (decl.record) {
+        using Origin = Record::Origin;
+        unit.records.at(result.name).origin = explicitMatch       ? Origin::specialization
+                                              : selected == &decl ? Origin::primary
+                                                                  : Origin::partial;
+    }
     Parser parser(unit, definition);
     parser.pattern = &decl;
     parser.instance = &result;
@@ -735,6 +745,7 @@ S Parser::deferBody() {
         if (at("}")) --depth;
         ++pos;
     }
+    if (pattern && pattern->record) chargeExpansion(body->token, pos - first);
     PendingBody pending{{tokens.begin() + first, tokens.begin() + pos}, names, space, pattern, instance};
     pending.tokens.push_back(eof(body->token));
     unit.pendingBodies.emplace(body, std::move(pending));
@@ -742,9 +753,10 @@ S Parser::deferBody() {
 }
 
 bool Parser::completeBody(Unit& unit, const Function& fn) {
-    if (!fn.templateInstance) return false;
+    if (!fn.templateInstance && !fn.owner) return false;
     auto it = unit.pendingBodies.find(fn.body);
     if (it == unit.pendingBodies.end()) return false;
+    TemplateDepth depth(unit, fn.name);
     auto& pending = it->second;
     if (pending.parsing) fail(fn.name, "recursive instantiation of function body");
     struct Guard {
