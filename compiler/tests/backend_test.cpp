@@ -184,6 +184,165 @@ void loopEntrySlots() {
     }
 }
 
+// Two arms update an accumulator. Either may overwrite it on its
+// backedge, except when a second argument still needs the old value.
+void accumulatorEdges() {
+    using enum Type;
+    for (bool keep : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("accumulator", u64);
+        const Id head = f.addBlock(), body = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        const Id done = f.addBlock(), seed = f.parameter(0, u64);
+        const Id one = f.constant(0, 1, u64);
+        f.jump(0, head, {seed, one, f.parameter(0, u64)});
+        const Id x = f.parameter(head, u64), y = f.parameter(head, u64), i = f.parameter(head, u64);
+        f.branch(head, i, {body}, {done});
+        const Id down = f.compute(body, Op::SUB, u64, {i, one});
+        f.branch(body, f.compute(body, Op::AND, u64, {i, one}), {yes}, {no});
+        f.jump(yes, head, {f.compute(yes, Op::IMAD, u64, {x, i, one}), keep ? x : y, down});
+        f.jump(no, head, {f.compute(no, Op::XOR, u64, {x, i}), keep ? x : y, down});
+        f.ret(done, f.compute(done, Op::ADD, u64, {x, y}));
+
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && !keep) {
+                // The last producer on either unconditional edge writes
+                // straight into the accumulator, with no extra MOV.
+                for (Op op : {Op::IMAD, Op::XOR}) {
+                    auto it = std::ranges::find(p.code, op, &vm::Instruction::op);
+                    CHECK(it != p.code.end() && it->value[0] == it->value[1]);
+                }
+            }
+            vm::Machine machine(p);
+            for (Word input : {Word(0), Word(13), ~Word(0)}) {
+                for (Word n : {0, 1, 2, 7, 18}) {
+                    Word value = input, prior = 1;
+                    for (Word j = n; j; --j) {
+                        if (keep) prior = value;
+                        value = j & 1 ? value * j + 1 : value ^ j;
+                    }
+                    machine.entryFrame()[1] = input;
+                    machine.entryFrame()[2] = n;
+                    CHECK(machine.execute() && machine.entryFrame()[0] == value + prior);
+                }
+            }
+        }
+    }
+}
+
+// The skipped arm of a fixed-size scan forwards a count. An inner
+// loop on the other arm can keep the count's slot live in RPO.
+void forwardLatch() {
+    using enum Type;
+    for (bool readOld : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("forward count", u64);
+        const Id bits = f.parameter(0, u64), one = f.constant(0, 1, u64), zero = f.constant(0, 0, u64);
+        const Id head = f.addBlock(), body = f.addBlock(), latch = f.addBlock(), done = f.addBlock();
+        const Id add = f.addBlock(), inner = f.addBlock(), advance = f.addBlock(), save = f.addBlock();
+        f.jump(0, head, {zero, zero});
+        const Id count = f.parameter(head, u64), i = f.parameter(head, u64);
+        f.branch(head, f.compute(head, Op::ULT, mask, {i, f.constant(head, 8, u64)}), {body}, {done});
+        const Id word = f.compute(body, Op::SHR, u64, {bits, i});
+        f.branch(body, f.compute(body, Op::AND, u64, {word, one}), {add}, {latch, {count}});
+        const Id more = f.compute(add, Op::ADD, u64, {count, one});
+        f.jump(add, inner, {count});
+        const Id j = f.parameter(inner, u64);
+        f.branch(inner, j, {advance}, {save});
+        f.jump(advance, inner, {f.compute(advance, Op::SUB, u64, {j, one})});
+        f.jump(save, latch, {more});
+        const Id next = f.parameter(latch, u64);
+        Id pos = f.compute(latch, Op::ADD, u64, {i, one});
+        if (readOld) pos = f.compute(latch, Op::ADD, u64, {pos, count});
+        f.jump(latch, head, {next, pos});
+        f.ret(done, count);
+
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && !readOld) {
+                // Two initial values, one increment on the hot path
+                // and one return. No copies via a third temporary.
+                CHECK(std::ranges::count(p.code, Op::MOV, &vm::Instruction::op) <= 4);
+            }
+            vm::Machine machine(p);
+            for (Word input = 0; input < 256; ++input) {
+                Word expected = 0, index = 0;
+                while (index < 8) {
+                    Word bit = (input >> index) & 1;
+                    index += 1 + (readOld ? expected : 0);
+                    expected += bit;
+                }
+                machine.entryFrame()[1] = input;
+                CHECK(machine.execute() && machine.entryFrame()[0] == expected);
+            }
+        }
+    }
+}
+
+// CALL, CALLR and SYS all return into the same scratch cell. It
+// survives a single-parameter edge, but not an intervening clobber.
+void joinedCalls() {
+    using enum Type;
+    enum class Use { first, literal, call, again };
+    for (auto use : {Use::first, Use::literal, Use::call, Use::again}) {
+        Module m;
+        m.globals = {37};
+        m.systems = {{"test", {u64}, u64}};
+        auto& f = m.functions.emplace_back("choose callback", u64);
+        const Id mode = f.parameter(0, u64), input = f.parameter(0, u64), cb = f.parameter(0, pointer);
+        const Id test = f.addBlock(), select = f.addBlock(), direct = f.addBlock(), indirect = f.addBlock();
+        const Id system = f.addBlock(), join = f.addBlock();
+        const Id skip = f.compute(0, Op::EQ, mask, {mode, f.constant(0, 3, u64)});
+        f.branch(0, skip, {join, {f.constant(0, 53, u64)}}, {test});
+        f.branch(test, mode, {select}, {direct});
+        f.branch(select, f.compute(select, Op::AND, u64, {mode, f.constant(select, 1, u64)}), {indirect},
+                 {system});
+        f.jump(direct, join, {f.emit(direct, {Kind::call, u64, 1, {input}})});
+        f.jump(indirect, join, {f.emit(indirect, {Kind::callIndirect, u64, 0, {cb, input}})});
+        f.jump(system, join, {f.emit(system, {Kind::system, u64, 0, {input}})});
+        const Id x = f.parameter(join, u64);
+        Id more = f.constant(join, 3, u64);
+        if (use == Use::literal) more = f.emit(join, {Kind::load, u64, 0, {f.constant(join, 1, pointer)}});
+        if (use == Use::call) more = f.emit(join, {Kind::call, u64, 1, {more}});
+        Id result = f.compute(join, Op::ADD, u64, {x, more});
+        if (use == Use::again) {
+            const Id twice = f.emit(join, {Kind::call, u64, 1, {result}});
+            result = f.compute(join, Op::ADD, u64, {twice, x});
+        }
+        f.ret(join, result);
+        auto& g = m.functions.emplace_back("double", u64);
+        const Id a = g.parameter(0, u64);
+        g.ret(0, g.compute(0, Op::ADD, u64, {a, a}));
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && use == Use::first) {
+                // Three outgoing arguments and the constant fallback.
+                CHECK(std::ranges::count(p.code, Op::MOV, &vm::Instruction::op) == 4);
+            }
+            vm::Machine machine(p, {}, {{1, 1, 11, [](auto in, auto out) {
+                                             out[0] = in[0] + 9;
+                                             return in[0] != 0;
+                                         }}});
+            auto frame = machine.entryFrame();
+            frame[1] = 1;
+            CHECK(machine.execute().fault == vm::Fault::functionPointer);
+            frame[1] = 2;
+            CHECK(machine.execute().fault == vm::Fault::system);
+            frame[3] = 2;
+            for (Word choice : {0, 1, 2, 3}) {
+                for (Word n : {Word(1), Word(11), ~Word(0)}) {
+                    frame[1] = choice;
+                    frame[2] = n;
+                    const Word value = choice == 3 ? 53 : choice == 2 ? n + 9 : n * 2;
+                    Word expected = value + (use == Use::literal ? 37 : use == Use::call ? 6 : 3);
+                    if (use == Use::again) expected = expected * 2 + value;
+                    CHECK(machine.execute() && frame[0] == expected);
+                }
+            }
+        }
+    }
+}
+
 void rawMove() {
     using enum Type;
     for (bool indirect : {false, true}) {
@@ -1126,6 +1285,9 @@ int main() {
     wideLoop();
     scan();
     sharedReturn();
+    accumulatorEdges();
+    forwardLatch();
+    joinedCalls();
     loopEntrySlots();
     rawMove();
     rotatedLoop();

@@ -45,7 +45,7 @@ struct Frame {
           objects(checked((fn.result != Type::unit) + fn.blocks[0].parameters.size())),
           scratch(checked(Word(objects) + fn.locals)), slots(0) {
         allocate(fn, cfg, optimize);
-        if (optimize && fn.result != Type::unit) coalesceReturns(fn, cfg);
+        if (optimize) coalesceEdges(fn, cfg);
         slots = scratch;
     }
 
@@ -55,40 +55,104 @@ struct Frame {
   private:
     using Position = std::size_t;
 
-    // A shared exit that only returns its argument can receive the
-    // argument directly in ABI slot zero. Preserve any already-free
-    // edge copy unless its producer itself can safely target that slot.
-    void coalesceReturns(const Function& fn, const CFG& cfg) {
-        for (Id b : cfg.order) {
-            const auto& out = fn.blocks[b];
-            if (!b || out.end.kind != End::ret || !out.code.empty() || out.parameters.size() != 1 ||
-                out.end.value != out.parameters.front())
-                continue;
-            const auto param = out.end.value;
-            auto producer = [&](const Block& from) {
-                if (from.end.kind != End::jump || from.code.empty()) return none;
-                const Id id = from.end.yes.arguments[0];
-                // A MOV may already be free because the allocator
-                // coalesced it with its source.
-                if (from.code.back() != id || uses[id] != 1 || value[id].mode != vm::Mode::local ||
-                    fn.nodes[id].op == Op::MOV)
-                    return none;
-                return id;
-            };
-            auto safe = [&](Id pred) {
-                const auto& from = fn.blocks[pred];
-                if (producer(from) != none) return true;
-                for (auto edge : {&from.end.yes, &from.end.no}) {
-                    if (edge->block != b) continue;
-                    const auto source = value[edge->arguments[0]];
-                    if (source.mode == vm::Mode::local && source.value == value[param].value) return false;
+    bool occupies(Id id, Index slot) const {
+        return value[id].mode == vm::Mode::local && value[id].value == slot;
+    }
+
+    // The parameter slot is dead before the edge except for possible
+    // reads by the parallel copy itself. Preserve those sources, even
+    // for permutations. A repeated source also needs its original slot.
+    Index edgeSlot(const Function& fn, const Edge& edge, Id id) const {
+        if (uses[id] != 1 || value[id].mode != vm::Mode::local || local(id) != none) return none;
+        const auto arg = std::ranges::find(edge.arguments, id);
+        if (arg == edge.arguments.end()) return none;
+        const Id param = fn.blocks[edge.block].parameters[arg - edge.arguments.begin()];
+        const Index slot = Index(value[param].value);
+        for (Id other : edge.arguments)
+            if (occupies(other, slot)) return none;
+        return slot;
+    }
+
+    // Move a sole block parameter only if the following straight-line
+    // code proves that its new slot cannot be clobbered or read early.
+    Index joinSlot(const Function& fn, const CFG& cfg, Id b) const {
+        const auto& block = fn.blocks[b];
+        const auto& t = block.end;
+        const Id param = block.parameters.front();
+        if (t.kind == End::ret && block.code.empty() && t.value == param) return 0;
+        if (uses[param] != 1) return none;
+
+        // A loop latch can forward one value unchanged while computing
+        // e.g. the next index. Only target an ordinary multi-parameter
+        // header, so later join coalescing cannot relocate that slot.
+        if (t.kind == End::jump && t.yes.arguments.size() > 1 && cfg.dominates(t.yes.block, b)) {
+            const Index slot = edgeSlot(fn, t.yes, param);
+            if (slot == none) return none;
+            for (Id id : block.code) {
+                if (value[id].mode == vm::Mode::immediate) continue;
+                const auto& n = fn.nodes[id];
+                if (n.kind != Kind::compute || occupies(id, slot)) return none;
+                for (Id input : n.inputs)
+                    if (occupies(input, slot)) return none;
+            }
+            return slot;
+        }
+
+        // A call result can stay in scratch through the edge if the
+        // first instruction consumes it. Immediates emit no instructions.
+        if (hasCalls) {
+            for (Id id : block.code) {
+                if (value[id].mode == vm::Mode::immediate) continue;
+                const auto& n = fn.nodes[id];
+                if (n.kind == Kind::compute && n.op != Op::MOV &&
+                    std::ranges::find(n.inputs, param) != n.inputs.end())
+                    return scratch;
+                break;
+            }
+        }
+        return none;
+    }
+
+    // Preserve already-free incoming copies. Scratch is reserved only
+    // if at least one actual call will write a result into it.
+    bool profitableJoin(const Function& fn, const CFG& cfg, Id b, Index slot) const {
+        bool hasCall = false;
+        const Index previous = Index(value[fn.blocks[b].parameters.front()].value);
+        for (Id pred : cfg.predecessors[b]) {
+            const auto& from = fn.blocks[pred];
+            for (const auto* edge : {&from.end.yes, &from.end.no}) {
+                if (edge->block != b) continue;
+                const Id id = edge->arguments.front();
+                const auto& n = fn.nodes[id];
+                // The final producer can itself target the parameter.
+                // MOV may already be free due to source coalescing.
+                if (from.end.kind == End::jump && !from.code.empty() && from.code.back() == id &&
+                    uses[id] == 1 && local(id) == none && value[id].mode == vm::Mode::local &&
+                    (n.kind != Kind::compute || n.op != Op::MOV)) {
+                    hasCall |= isCall(n.kind);
+                } else if (occupies(id, previous)) {
+                    return false; // do not introduce a new edge copy
                 }
-                return true;
-            };
-            if (!std::ranges::all_of(cfg.predecessors[b], safe)) continue;
-            value[param] = vm::local(0);
-            for (Id pred : cfg.predecessors[b])
-                if (Id id = producer(fn.blocks[pred]); id != none) value[id] = vm::local(0);
+            }
+        }
+        return slot != scratch || hasCall;
+    }
+
+    void coalesceEdges(const Function& fn, const CFG& cfg) {
+        for (Id b : cfg.order) {
+            if (!b || fn.blocks[b].parameters.size() != 1) continue;
+            const Index slot = joinSlot(fn, cfg, b);
+            if (slot != none && profitableJoin(fn, cfg, b, slot))
+                value[fn.blocks[b].parameters.front()] = vm::local(slot);
+        }
+        // RPO can keep a slot live through another arm of a branch.
+        // Once all parameter slots are fixed, let the last producer on
+        // an unconditional edge write its parameter directly.
+        for (Id b : cfg.order) {
+            const auto& from = fn.blocks[b];
+            if (from.end.kind != End::jump || from.code.empty() || from.end.yes.arguments.empty()) continue;
+            const Id id = from.code.back();
+            if (const Index slot = edgeSlot(fn, from.end.yes, id); slot != none) value[id] = vm::local(slot);
         }
     }
 

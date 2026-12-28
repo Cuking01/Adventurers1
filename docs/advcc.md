@@ -22,13 +22,13 @@ ctest --test-dir build/advcc --output-on-failure
 | 组合多份策略 | [模块与绑定](advcc-modules.md)、[链接与重定位](advcc-link.md) |
 | 判断源码能否移植 | [语言取舍](cpp-script.md)、[预处理](advcc-preprocessor.md)、[字面量](advcc-literals.md)、[标签与跳转](advcc-goto.md) |
 | 分析初始化和对象寿命 | [列表初始化](advcc-initialization.md)、[花括号推导](advcc-list-deduction.md)、[常量求值](advcc-constexpr.md)、[脚本堆](advcc-allocator.md) |
-| 编写模板 | [模板与参数包](advcc-templates.md)、[前置声明](advcc-class-forward.md)、[模板实参](advcc-template-template.md)、[名字查找](advcc-namespaces.md)、[替换失败](advcc-sfinae.md) |
+| 编写模板 | [模板与参数包](advcc-templates.md)、[前置声明](advcc-class-forward.md)、[模板实参](advcc-template-template.md)、[名字查找](advcc-namespaces.md)、[替换失败](advcc-sfinae.md)、[概念与约束](advcc-constraints.md) |
 | 调用函数和对象 | [Lambda](advcc-lambda.md)、[成员引用限定](advcc-ref-qualifiers.md)、[回调与引用](advcc-functional.md) |
 | 选择容器和数据表示 | [库清单](advcc-stdlib.md)、[视图](advcc-views.md)、[元组](advcc-tuple.md)、[可选值](advcc-optional.md)、[多选一](advcc-variant.md)、[联合体](advcc-unions.md)、[结果与错误](advcc-expected.md) |
 | 处理数据 | [算法](advcc-algorithms.md)、[位运算](advcc-bit.md)、[位集合](advcc-bitset.md)、[字符串视图](advcc-string-view.md)、[整数与文本转换](advcc-charconv.md) |
 | 分析优化效果 | [跨函数传播](advcc-propagate.md)、[内联](advcc-inline.md)、[固定回调](advcc-callback-inline.md)、[虚调用](advcc-dispatch.md)、[自尾递归](advcc-tail-opt.md)、[裁剪](advcc-prune.md) |
 | 分析控制流与访存 | [分支](advcc-branches.md)、[范围](advcc-ranges.md)、[循环变量](advcc-induction.md)、[展开](advcc-unroll.md)、[标量替换](advcc-sroa.md)、[访存](advcc-memory.md) |
-| 检查 VM 指令与开销 | [指令生成](advcc-backend.md)、[数值指令](advcc-numeric-opt.md)、[压力测试](advcc-pressure.md)、[预算基准](advcc-bench.md) |
+| 检查 VM 指令与开销 | [指令生成](advcc-backend.md)、[分支交接](advcc-edge-copies.md)、[数值指令](advcc-numeric-opt.md)、[压力测试](advcc-pressure.md)、[预算基准](advcc-bench.md) |
 | 复现回归 | [语料差分](advcc-corpus.md)、[策略差分](advcc-differential.md)、[跨平台验证](advcc-targets.md) |
 
 ## 数据流和约束
@@ -334,3 +334,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，新增三模块救援策略示例 compiler/examples/rescue。对照 GCC 与 Clang 的单文件和分离编译、三档 VM 源码和映像重载各 128 次决策及预算边界。独立枚举 10368 种伤情及就绪组合对齐完整排序轮班模型。35 项、1664 个三档程序通过。
 - 2026-12-28，常量对象、闭包和 constinit 支持函数引用重定位。双实例链接测试把同一引用数组和闭包绑定到两组独立的可变状态。35 项、1667 个三档程序、367 个双宿主专项程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，将 7 个覆盖不同弃用分支的 ranges 实例加入命令行 -Wall -Werror 强制回归。35 项、1667 个三档程序通过。
+- 2026-12-28，后端合并单次使用的块参数和最后一条生产指令的槽位，覆盖循环、汇合和调用结果。35 项、1667 个三档程序通过，32768 张随机控制流图的 786432 次决策包含 173499 次预期故障，结果和状态均对齐。见 docs/advcc-edge-copies.md。
