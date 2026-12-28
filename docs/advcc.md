@@ -236,3 +236,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，d55f75f 的 Clang 18 ASan、UBSan 与浮点转整数越界检查构建通过 34 项 CTest、1175 个三档程序。strategy_differential.py 和 alias_differential.py 均从 0x5d55f 开始各生成 64 份程序，每份连续 128 次决策，三档均与 GCC 和 Clang UBSan 一致。下一处可复现的缺口是静态聚合体内直接初始化的 initializer_list 字段，其底层数组寿命需要跟随所属对象，且不得延长函数返回的临时列表。见 docs/advcc-list-deduction.md。
 - 2026-12-28，静态聚合体内的列表支持嵌套数组、基类、指定成员及列表元素，修正静态局部常量被构造两次导致的地址不一致。对象测试覆盖重复链接、尾后指针与临时列表逃逸。34 项独立测试、1177 个三档程序和 147 个 GCC、Clang UBSan 专项程序通过。另有 24 组形式对照，宿主一致的 21 组均匹配，三个有分歧的写法采用 GCC 行为。见 docs/advcc-list-deduction.md。
 - 2026-12-28，运行时列表按完整对象跟踪局部清理与静态存储，修复嵌套列表指向已复用栈帧、非首字段提前析构和内置下标丢失临时对象寿命。新增五个回归程序，34 项 CTest、1182 个三档程序、126 个双宿主 UBSan 专项程序通过。见 docs/advcc-list-deduction.md。
+- 2026-12-28，普通外围类的嵌套类模板可在命名空间作用域完成定义、全特化和偏特化，保留私有访问规则与原声明的默认实参。新增八个正例和十一项负例，合并后独立 34 项 CTest、1190 个三档程序通过。见 docs/advcc-templates.md。

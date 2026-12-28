@@ -128,7 +128,22 @@ int weight(T n) { return int(n * 5); }
 
 类内可以定义别名模板、嵌套类模板和有初始化器的静态变量模板。模板的查找保留外围类的模板实参。每组外围和内部参数共享自己的静态变量。比如 Store<int>::calls<double> 与 Store<double>::calls<int> 相互独立。
 
-在依赖类型中可用 `typename T::template Rebind<int>` 引用成员别名。当前要求嵌套类模板直接在类内定义，暂不支持类外定义、嵌套类模板的显式特化和任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
+在依赖类型中可用 `typename T::template Rebind<int>` 引用成员别名。普通类的嵌套类模板可以先在类内声明，再在所属命名空间或其外围命名空间定义、偏特化和显式特化。
+
+```cpp
+struct Attack {
+    template<class T> struct Scale;
+};
+template<class T> struct Attack::Scale {
+    static constexpr int adjust(T n) { return int(n); }
+};
+template<> struct Attack::Scale<int> {
+    static constexpr int adjust(int n) { return n * 2; }
+};
+static_assert(Attack::Scale<int>::adjust(4) == 8);
+```
+
+嵌套模板保留原声明的访问级别和默认模板参数。类外定义可以通过外围类的别名书写，类体可引用外围类中的私有成员。同一特化的指针和类型别名可以早于类体，按值使用则要求有完整定义。显式特化写在类外，且应先于要求完整类型的首次使用。当前尚未覆盖外围本身为类模板时的双重模板头和任意层次的依赖模板消歧。见 compiler/tests/corpus/nested_templates。
 
 ## 模板中的 if constexpr
 

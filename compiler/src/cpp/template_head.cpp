@@ -146,7 +146,7 @@ const Pattern* Parser::templateReference(bool expectsTemplate) {
     if (it == unit.classTemplates.end() || (!expectsTemplate && first == end && findType(name.text)))
         return nullptr;
     auto& decl = it->second;
-    if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
+    if (decl.owner && !unit.accessible(decl.owner, decl.access, enclosingFunction(), enclosingClass()))
         fail(name, "inaccessible member type template");
     pos += i;
     return &decl;
@@ -354,6 +354,33 @@ void Parser::functionTemplate(Pattern decl) {
     group.push_back(std::move(decl));
 }
 
+// A namespace-scope definition of a member template gets the lexical
+// surroundings of this definition, plus the original class and access.
+// Resolve only the qualifier first. An inherited name cannot declare a new
+// member on a different class or silently redefine a template from its base.
+const Pattern& Parser::qualifiedClassTemplate(Pattern& decl, const Token& local) {
+    auto& key = decl.name.text;
+    auto prefix = key.substr(0, key.rfind("::"));
+    if (auto type = findType(prefix); type && type->tag == Tag::Record) {
+        unit.requireDefinition(type, decl.name);
+        if (!unit.declaration(type).primary.empty())
+            fail(decl.name, "member of a class template requires a separate template head");
+        key = type->name + "::" + local.text;
+    } else
+        key = resolveName(key);
+    auto found = unit.classTemplates.find(key);
+    if (found == unit.classTemplates.end()) fail(decl.name, "missing primary class template");
+    auto& primary = found->second;
+    if (!primary.record) fail(decl.name, "cannot define or specialize an alias template");
+    if (!key.starts_with(space)) fail(decl.name, "definition outside the enclosing namespace");
+    if (at(";")) fail(decl.name, "qualified class template requires a definition");
+    decl.owner = primary.owner;
+    decl.access = primary.access;
+    decl.space = primary.space;
+    if (decl.owner) decl.context.emplace_back().owner = decl.owner;
+    return primary;
+}
+
 void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                            std::vector<TemplateArgument> arguments) {
     auto key = decl.name.text;
@@ -384,8 +411,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
     if (found == unit.classTemplates.end()) fail(start, "missing primary class template");
     auto& primary = found->second;
     if (primary.alias) fail(start, "cannot specialize an alias template");
-    if (primary.owner != decl.owner)
-        fail(start, "specialization of a nested class template is not supported");
+    if (primary.owner != decl.owner) fail(start, "wrong owner of class template specialization");
     decl.space = primary.space;
     if (!explicitSpecialization) {
         if (decl.formals.size() < primary.fixed() ||

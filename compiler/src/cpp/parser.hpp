@@ -101,6 +101,7 @@ class Parser {
     void instantiateGuide();
     void implicitGuides(Pattern& primary);
     void deducedInitializer(Variable& var);
+    const Pattern& qualifiedClassTemplate(Pattern& decl, const Token& local);
     void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                        std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);

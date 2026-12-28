@@ -584,6 +584,31 @@ constexpr Invalid cases[] = {
     {"template<class T=int,class U> struct S; int main(){}", "missing template parameter default"},
     {"template<class T> struct S; template<class U> struct S{}; template<class V> struct S{}; int main(){}",
      "redefinition of class template"},
+    {"struct A{};template<class T>struct A::X{T n;};int main(){}", "missing primary class template"},
+    {"struct A{template<class>struct X;};template<class T>struct A::X;int main(){}",
+     "qualified class template requires a definition"},
+    {"struct A{template<class T>using X=T;};template<class T>struct A::X{};int main(){}",
+     "cannot define or specialize an alias template"},
+    {"struct A{template<class T>struct X{};};template<class T>struct A::X{};int main(){}",
+     "redefinition of class template"},
+    {"struct A{template<class T>struct X;};template<>struct A::X<int>{};"
+     "template<>struct A::X<int>{};int main(){}",
+     "duplicate explicit specialization"},
+    {"struct A{template<class T>struct X{T n;};};A::X<int> x;"
+     "template<>struct A::X<int>{};int main(){}",
+     "specialization after instantiation"},
+    {"class A{template<class T>struct X;};template<class T>struct A::X{};A::X<int> x;int main(){}",
+     "inaccessible member type template"},
+    {"namespace O{struct A{template<class T>struct X;};}namespace R{template<class T>struct O::A::X{};}"
+     "int main(){}",
+     "definition outside the enclosing namespace"},
+    {"struct A{template<class T>struct X;};A::X<int> x;template<class T>struct A::X{};int main(){}",
+     "incomplete class template specialization"},
+    {"struct A{template<class T>struct X;};template<class T>struct A::X<T*>{};"
+     "template<class U>struct A::X<U*>{};int main(){}",
+     "duplicate partial specialization"},
+    {"struct A{template<class T>struct X;};template<>struct A::X<int>{Bad n;};int main(){}",
+     "unknown type 'Bad'"},
     {"template<class T> struct S; template<> struct S<int>{}; template<> struct S<int>{}; int main(){}",
      "duplicate explicit specialization"},
     {"template<class T> struct S; template<class U> struct S<U*>{}; template<class V> struct S<V*>{}; int "

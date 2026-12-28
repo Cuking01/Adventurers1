@@ -240,24 +240,27 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     std::size_t body = 0;
     std::size_t headEnd = 0;
     std::optional<Token> unqualified;
+    const Pattern* primary = nullptr;
     bool forward = false;
     decl.record = at("struct") || at("class");
     if (decl.record) {
-        if (owner && special)
-            fail(start, "explicit specialization of a nested class template is not supported");
+        if (owner && special) fail(start, "define member specializations outside the class");
         take();
         attributes();
         headEnd = pos;
         decl.name = qualifiedName();
         if (pos != headEnd + 1) {
-            if (owner || !at("<")) fail(decl.name, "expected a namespace-scope class specialization");
-            // Replay just the class-key and local name in the primary's
-            // namespace, as for a specialization written inside that namespace.
+            if (owner) fail(decl.name, "qualified class template definition requires namespace scope");
+            // Keep only the unqualified class name in the replayed body.
+            // A qualified definition must complete a prior declaration, and
+            // the written owner must declare the member itself.
             unqualified = tokens[pos - 1];
+            primary = &qualifiedClassTemplate(decl, *unqualified);
+            body = pos;
         } else
             headEnd = pos;
         if (special) {
-            keyArguments = templateArguments();
+            keyArguments = templateArguments(primary);
             body = pos;
         } else if (at("<")) {
             decl.formals = specializationArguments();
@@ -381,7 +384,8 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
         decl.tokens.push_back(eof(start));
     }
-    auto key = decl.name.text = (owner ? owner->type->name + "::" : space) + decl.name.text;
+    if (!unqualified) decl.name.text = (owner ? owner->type->name + "::" : space) + decl.name.text;
+    auto& key = decl.name.text;
     if (!owner || decl.record) unit.names.insert(key);
     if (decl.record) {
         classTemplate(std::move(decl), start, special, std::move(keyArguments));
@@ -732,7 +736,7 @@ Ty Parser::listType(Unit& unit, Ty element, const Token& at) {
 
 Ty Parser::specializeClass(const Token& name) {
     auto& decl = unit.classTemplates.at(templateName(name.text));
-    if (decl.owner && !unit.accessible(decl.owner, decl.access, nullptr, enclosingClass()))
+    if (decl.owner && !unit.accessible(decl.owner, decl.access, enclosingFunction(), enclosingClass()))
         rejectOperand(substituting, name, "inaccessible member type template");
     auto args = templateArguments(&decl);
     if (discarded) return types.integer;
