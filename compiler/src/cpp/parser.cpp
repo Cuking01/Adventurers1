@@ -516,7 +516,8 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             result.push_back({Tag::Array, op, false, count});
         } else if (at("(") && ((peek(1).text == "[" && peek(2).text == "[") ||
                                (startsType(1) && peek(2).text != "{" &&
-                                (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}))) ||
+                                (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}) ||
+                                 memberPointerStart(3))) ||
                                peek(1).text == ")" || peek(1).text == "..." ||
                                std::ranges::any_of(names, [&](auto& scope) {
                                    return !scope.typePack.empty() && scope.typePack == peek(1).text;
