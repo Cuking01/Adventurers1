@@ -63,7 +63,14 @@ int main() {
 
 array 头支持 std::array 的常用成员类型别名、max_size、fill 和逐元素 swap。交换两个数组后，旧视图仍指向原来的存储位置，读取到该位置交换后的值。零长度特化不构造任何元素，允许遍历、查询长度和空操作，不能访问元素。
 
-iterator 头为内建数组、std::array、std::span 和 std::initializer_list 提供 begin、end、cbegin、cend、size、ssize、empty 和 data。ssize 返回带符号长度。distance、advance、next、prev 对指针及其反向迭代器使用常数次运算，普通前向迭代器逐项递增。后退要求双向迭代器。移动后必须仍在所属区间内或恰好位于尾后。需要限定步数和终点时，可使用 docs/advcc-range-queries.md 中带边界的移动接口。
+iterator 头提供 begin、end、cbegin、cend、size、ssize、empty 和 data。支持内建数组、std::array、std::span、std::string_view、std::initializer_list，以及具有相应成员的 subrange 和自定义区间。ssize 返回带符号长度。
+
+- `std::begin(team)` 与 `std::data(team)` 采用成员返回类型，保留 const 限定。`std::cbegin(team)` 通过只读对象访问成员。只读 span 本身仍可指向可修改的元素。
+- 自定义区间只需实现实际使用的成员。调用 `std::empty(team)` 需要能在只读对象上调用 empty 成员。只有首尾位置时可使用 `std::ranges::empty(team)`。
+- 普通 `std::begin` 可以绑定临时所有者。不要在其销毁后保留迭代器或指针。需要静态检查时，可使用 `std::ranges::begin` 和 `std::ranges::data`。
+- 用例见 compiler/tests/corpus/views/iterator_members.cpp、compiler/tests/corpus/views/iterator_arrays.cpp 和 compiler/tests/corpus/views/iterator_detection.cpp。
+
+distance、advance、next、prev 对指针及其反向迭代器使用常数次运算，普通前向迭代器逐项递增。后退要求双向迭代器。移动后必须仍在所属区间内或恰好位于尾后。需要限定步数和终点时，可使用 docs/advcc-range-queries.md 中带边界的移动接口。
 
 algorithm 头增加 find_if_not、copy_n、swap_ranges 和 equal。copy_n 和 swap_ranges 返回写入或交换后的尾迭代器。交换区间不能重叠。equal 可以将两对迭代器传入以检查长度和元素，也可以只传第二个区间的起点，此时须保证它足够长。两种形式都可以在末尾传入二元谓词。
 

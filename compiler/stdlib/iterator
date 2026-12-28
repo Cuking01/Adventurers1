@@ -16,50 +16,29 @@ constexpr T* end(T (&values)[N]) {
 }
 
 template<class T, size_t N>
-constexpr size_t size(T (&)[N]) {
+constexpr size_t size(const T (&)[N]) {
     return N;
 }
 
-// Limit the container overloads to known library types until the frontend
-// can order a generic Container& against the array-reference overload.
-template<class T, size_t N>
-constexpr auto begin(array<T, N>& values) {
-    return values.begin();
+template<class R>
+constexpr auto begin(R& range) -> decltype(range.begin()) {
+    return range.begin();
 }
-
-template<class T, size_t N>
-constexpr auto begin(const array<T, N>& values) {
-    return values.begin();
+template<class R>
+constexpr auto begin(const R& range) -> decltype(range.begin()) {
+    return range.begin();
 }
-
-template<class T, size_t N>
-constexpr auto end(array<T, N>& values) {
-    return values.end();
+template<class R>
+constexpr auto end(R& range) -> decltype(range.end()) {
+    return range.end();
 }
-
-template<class T, size_t N>
-constexpr auto end(const array<T, N>& values) {
-    return values.end();
+template<class R>
+constexpr auto end(const R& range) -> decltype(range.end()) {
+    return range.end();
 }
-
-template<class T, size_t N>
-constexpr size_t size(const array<T, N>& values) {
-    return values.size();
-}
-
-template<class T, size_t N>
-constexpr T* begin(const span<T, N>& values) {
-    return values.begin();
-}
-
-template<class T, size_t N>
-constexpr T* end(const span<T, N>& values) {
-    return values.end();
-}
-
-template<class T, size_t N>
-constexpr size_t size(const span<T, N>& values) {
-    return values.size();
+template<class R>
+constexpr auto size(const R& range) -> decltype(range.size()) {
+    return range.size();
 }
 
 template<class T>
@@ -68,22 +47,30 @@ constexpr size_t size(initializer_list<T> values) {
 }
 
 template<class Range>
-constexpr auto cbegin(const Range& range) {
+constexpr auto cbegin(const Range& range) -> decltype(std::begin(range)) {
     return std::begin(range);
 }
 
 template<class Range>
-constexpr auto cend(const Range& range) {
+constexpr auto cend(const Range& range) -> decltype(std::end(range)) {
     return std::end(range);
 }
 
-template<class Range>
-constexpr bool empty(const Range& range) {
-    return std::size(range) == 0;
+template<class T, size_t N>
+constexpr bool empty(const T (&)[N]) {
+    return false;
+}
+template<class T>
+constexpr bool empty(initializer_list<T> values) {
+    return values.size() == 0;
+}
+template<class R>
+constexpr auto empty(const R& range) -> decltype(range.empty()) {
+    return range.empty();
 }
 
 template<class Range>
-constexpr ptrdiff_t ssize(const Range& range) {
+constexpr auto ssize(const Range& range) -> decltype(static_cast<ptrdiff_t>(std::size(range))) {
     return static_cast<ptrdiff_t>(std::size(range));
 }
 
@@ -92,19 +79,13 @@ constexpr T* data(T (&values)[N]) {
     return values;
 }
 
-template<class T, size_t N>
-constexpr T* data(array<T, N>& values) {
-    return values.data();
+template<class R>
+constexpr auto data(R& range) -> decltype(range.data()) {
+    return range.data();
 }
-
-template<class T, size_t N>
-constexpr const T* data(const array<T, N>& values) {
-    return values.data();
-}
-
-template<class T, size_t N>
-constexpr T* data(const span<T, N>& values) {
-    return values.data();
+template<class R>
+constexpr auto data(const R& range) -> decltype(range.data()) {
+    return range.data();
 }
 
 template<class T>
@@ -149,11 +130,11 @@ constexpr auto rend(initializer_list<T> values) {
 }
 
 template<class R>
-constexpr auto crbegin(const R& range) {
+constexpr auto crbegin(const R& range) -> decltype(std::rbegin(range)) {
     return std::rbegin(range);
 }
 template<class R>
-constexpr auto crend(const R& range) {
+constexpr auto crend(const R& range) -> decltype(std::rend(range)) {
     return std::rend(range);
 }
 

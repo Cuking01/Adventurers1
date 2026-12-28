@@ -300,3 +300,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，模块导出常量的存储次序与接口枚举次序分离。统一同类型模板构造和隐式复制的选择，覆盖捕获、私有和删除构造。独立 35 项测试、1564 个三档程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，范围库新增带边界的迭代推进和可借用子区间。独立 35 项测试、1569 个三档程序通过，另对照 2639 组正反向边界。见 docs/advcc-range-queries.md。
 - 2026-12-28，枚举参与一元、二元和复合运算符查找，内建逻辑运算保留短路。独立 35 项测试、1573 个三档程序、139 个双宿主专项程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，统一 begin/end/size/data 等区间访问和 const 限定。独立 35 项测试、1576 个三档程序通过。见 docs/advcc-views.md。
