@@ -1,6 +1,8 @@
 #include "numeric.hpp"
 #include "parser.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 namespace {
 int precedence(std::string_view op) {
@@ -259,29 +261,66 @@ E Parser::prefix() {
     return postfix(primary());
 }
 
-// Require the cooked signature before constructing a normal call. In
-// particular, an integer literal cannot fall back to a floating overload.
-E Parser::cookedLiteral(Token value, std::string suffix) {
+// Filter the visible declarations before overload resolution. An integer
+// cannot silently convert to a floating literal operator, and a later
+// declaration cannot extend a using-declaration's saved overload set.
+E Parser::userLiteral(Token value, std::string suffix) {
     value.text.resize(value.text.size() - suffix.size());
-    Tag category = value.kind == TokenKind::string ? Tag::Pointer : Tag::Char;
-    if (value.kind == TokenKind::number) {
+    const bool numeric = value.kind == TokenKind::number;
+    auto category = value.kind == TokenKind::string ? LiteralKind::string : LiteralKind::character;
+    if (numeric) {
         if (std::string_view("uUlL").contains(value.text.back()))
             fail(value, "cannot combine built-in and user-defined numeric suffixes");
-        if (literal(types, value).type == types.real)
-            category = Tag::Double;
-        else {
-            category = Tag::UInt;
-            value.text += 'U';
-        }
+        category = floatingSpelling(types, value) ? LiteralKind::floating : LiteralKind::integer;
     }
-    auto name = resolveName("operator\"\"" + suffix);
-    if (!unit.literalOperators.contains({name, category}))
-        fail(value, "no matching literal operator '" + name + "'");
+    LookupSet paths;
+    auto name = resolveName("operator\"\"" + suffix, &paths);
+    if (paths.empty()) paths.emplace(name, nullptr);
+    auto matching = [&](LiteralKind kind) {
+        LookupSet found;
+        for (const auto& [path, window] : paths) {
+            if (!unit.literalOperators.contains({path, kind})) continue;
+            if (window) {
+                if (kind == LiteralKind::digits) {
+                    if (window->templates.empty()) continue;
+                } else if (std::ranges::none_of(window->ordinary, [&](auto fn) {
+                               return literalKind(fn->name, fn->parameters) == kind;
+                           }))
+                    continue;
+            }
+            found.emplace(path, window);
+        }
+        return found;
+    };
+    auto candidates = matching(category);
+    if (numeric && candidates.empty()) {
+        auto raw = matching(LiteralKind::raw);
+        auto digits = matching(LiteralKind::digits);
+        if (!raw.empty() && !digits.empty())
+            fail(value, "raw literal operator conflicts with literal operator template");
+        category = raw.empty() ? LiteralKind::digits : LiteralKind::raw;
+        candidates = raw.empty() ? std::move(digits) : std::move(raw);
+    }
+    if (candidates.empty()) fail(value, "no matching literal operator '" + name + "'");
     const auto where = value.location;
-    auto op = unit.make(Form::name, {TokenKind::identifier, std::move(name), where});
+    auto op = unit.make(Form::name, {TokenKind::identifier, candidates.begin()->first, where});
+    op->lookup = &unit.lookups.emplace_back(std::move(candidates), std::string{});
+    auto call = unit.make(Form::call, {TokenKind::symbol, "(", where}, {op});
+    if (category == LiteralKind::digits) {
+        if (value.text.size() > maxPackSize) fail(value, "parameter pack size limit exceeded");
+        op->explicitTemplate = true;
+        for (unsigned char c : value.text)
+            op->arguments.emplace_back(types.character, Word(c));
+        return call;
+    }
+    if (category == LiteralKind::raw) {
+        value.kind = TokenKind::string;
+        value.text = "\"" + value.text + "\"";
+    } else if (category == LiteralKind::integer)
+        value.text += 'U';
     auto arg = unit.make(Form::literal, std::move(value));
-    auto call = unit.make(Form::call, {TokenKind::symbol, "(", where}, {op, arg});
-    if (category == Tag::Pointer) {
+    call->args.push_back(arg);
+    if (category == LiteralKind::string) {
         auto size = std::to_string(decodeLiteral(arg->token).size()) + "U";
         call->args.push_back(unit.make(Form::literal, {TokenKind::number, std::move(size), where}));
     }
@@ -364,8 +403,7 @@ E Parser::primary() {
         unit.requireDefinition(type, open);
         return unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
     }
-    if (auto suffix = literalSuffix(token); !suffix.empty())
-        return cookedLiteral(take(), std::string(suffix));
+    if (auto suffix = literalSuffix(token); !suffix.empty()) return userLiteral(take(), std::string(suffix));
     if (token.kind == TokenKind::number || token.kind == TokenKind::character ||
         token.kind == TokenKind::string || at("true") || at("false") || at("nullptr"))
         return unit.make(Form::literal, take());

@@ -69,7 +69,7 @@ Action decide() {
 | decltype、decltype(auto)、尾置返回、返回类型推导 | 保留。泛型查询包装需要正确保留引用，尤其要区分 decltype(x) 和 decltype((x)) |
 | constexpr、static_assert、编译期数组长度 | 首批支持常量表达式及带消息或单参数的断言。保留 constexpr 函数、循环、构造及查表计算。按语言规定做常量求值，不能依赖优化等级 |
 | nodiscard、maybe_unused、fallthrough、deprecated 属性 | 保留诊断用途，例如提示遗忘返回行动或意外贯穿分支 |
-| 用户定义字面量 | 已支持带下划线后缀的整数、浮点、字符和字符串字面量运算符，省略原始拼写与字面量运算符模板 |
+| 用户定义字面量 | 已支持带下划线后缀的整数、浮点、字符和字符串字面量运算符。数字也允许接收原始拼写和 char 参数包，便于验证位串与长编号。见 docs/advcc-literals.md |
 | thread_local、volatile、宿主汇编和语言链接 | 省略。没有脚本线程、内存映射设备或本机调用 ABI。跨边界通过明确的宿主接口完成 |
 
 ### 数据、存储与函数

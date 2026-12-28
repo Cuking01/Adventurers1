@@ -189,7 +189,8 @@ class Parser {
     static Function* memberDeclaration(const Record& owner, const Decl& d, Special special, bool constant,
                                        RefQualifier ref);
     void specializeMember(Function& member, Decl d, Flags spec);
-    void registerLiteral(const Decl& decl);
+    LiteralKind literalKind(const Token& name, std::span<const Variable> parameters) const;
+    void registerLiteral(const Token& name, LiteralKind kind);
     RefQualifier refQualifier();
     bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);
     struct Layer {
@@ -231,7 +232,7 @@ class Parser {
     E allocation();
     E primary();
     E typeTrait();
-    E cookedLiteral(Token value, std::string suffix);
+    E userLiteral(Token value, std::string suffix);
     void requireOperand(E operand, const Token& op);
     E nameExpression(Token name, bool global = false, bool templateKeyword = false);
     E postfix(E value);

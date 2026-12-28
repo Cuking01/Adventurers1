@@ -155,18 +155,21 @@ int decide(int n) {
     literals = Path(__file__).resolve().parent / "corpus" / "user_literals" / "signatures.cpp"
     for cases, expected in (
         ((1, 2, 3), "invalid literal operator parameters"),
-        ((4,), "raw numeric literal operators"),
-        ((5,), "literal operator templates"),
-        ((6,), "namespace-scope functions"),
+        ((4, 20, 31), "raw literal operator conflicts"),
+        ((5, 21, 22, 23), "literal operator template requires"),
+        ((6, 24), "namespace-scope functions"),
         ((7,), "default arguments"),
         ((8,), "must begin with"),
-        ((9, 10, 11, 12, 15), "no matching literal operator"),
+        ((9, 10, 11, 12, 15, 27, 28), "no matching literal operator"),
         ((13,), "cannot combine built-in"),
         ((14,), "conflicting string literal suffixes"),
         ((16,), "static_assert expects"),
         ((17,), "empty ordinary string"),
         ((18,), "literal operator must be a function"),
         ((19,), "attribute message string"),
+        ((25, 30), "invalid 64-bit integer literal"),
+        ((26, 32), "invalid double literal"),
+        ((29,), "parameter pack size limit exceeded"),
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", literals, fails=True, contains=expected)

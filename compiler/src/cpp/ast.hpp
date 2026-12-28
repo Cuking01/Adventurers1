@@ -173,6 +173,8 @@ enum class Form {
     align
 };
 
+inline constexpr std::size_t maxPackSize = 256;
+
 struct TemplateArgument {
     Ty type = nullptr;
     std::optional<Word> value{};
@@ -578,6 +580,8 @@ struct ConstantObject {
     ActiveMembers members{};
 };
 
+enum class LiteralKind { integer, floating, character, string, raw, digits };
+
 struct Unit {
     Types types;
     const CompileOptions* options{};
@@ -627,7 +631,7 @@ struct Unit {
     std::deque<FunctionLookup> lookups;
     std::deque<ImportedFunctions> importedFunctions;
     LookupSet callNames(const Token& name, E source, std::vector<Ty> types) const;
-    std::set<std::pair<std::string, Tag>> literalOperators; // exact cooked argument categories
+    std::set<std::pair<std::string, LiteralKind>> literalOperators;
     std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
     LookupSet associated(const std::string& name, std::vector<Ty> types) const;
     std::unordered_map<std::string, Ty> aliases;

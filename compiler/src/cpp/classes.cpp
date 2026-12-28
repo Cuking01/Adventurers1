@@ -476,17 +476,27 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
     expect(";");
 }
 
-void Parser::registerLiteral(const Decl& d) {
-    if (std::ranges::any_of(d.parameters, [](const Variable& var) { return var.init; }))
-        fail(d.name, "literal operators cannot have default arguments");
-    const auto count = d.parameters.size();
-    const auto first = count ? types.plain(d.parameters.front().type) : types.unit;
+LiteralKind Parser::literalKind(const Token& name, std::span<const Variable> parameters) const {
+    if (std::ranges::any_of(parameters, [](const Variable& var) { return var.init; }))
+        fail(name, "literal operators cannot have default arguments");
+    const auto count = parameters.size();
+    const auto first = count ? types.plain(parameters.front().type) : types.unit;
     const bool text = first == types.pointer(types.qualified(types.character));
-    if (count == 1 && text) fail(d.name, "raw numeric literal operators are not supported");
-    if (!(count == 1 && (first == types.natural || first == types.real || first == types.character)) &&
-        !(count == 2 && text && types.plain(d.parameters[1].type) == types.natural))
-        fail(d.name, "invalid literal operator parameters");
-    unit.literalOperators.emplace(d.name.text, first->tag);
+    if (count == 1) {
+        if (first == types.natural) return LiteralKind::integer;
+        if (first == types.real) return LiteralKind::floating;
+        if (first == types.character) return LiteralKind::character;
+        if (text) return LiteralKind::raw;
+    }
+    if (count == 2 && text && types.plain(parameters[1].type) == types.natural) return LiteralKind::string;
+    fail(name, "invalid literal operator parameters");
+}
+
+void Parser::registerLiteral(const Token& name, LiteralKind kind) {
+    if ((kind == LiteralKind::raw && unit.literalOperators.contains({name.text, LiteralKind::digits})) ||
+        (kind == LiteralKind::digits && unit.literalOperators.contains({name.text, LiteralKind::raw})))
+        fail(name, "raw literal operator conflicts with literal operator template");
+    unit.literalOperators.emplace(name.text, kind);
 }
 
 RefQualifier Parser::refQualifier() {
@@ -518,7 +528,7 @@ Function* Parser::memberDeclaration(const Record& owner, const Decl& d, Special 
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if (d.name.text.contains("operator\"\"")) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
-        registerLiteral(d);
+        if (!instance) registerLiteral(d.name, literalKind(d.name, d.parameters));
     }
     if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");

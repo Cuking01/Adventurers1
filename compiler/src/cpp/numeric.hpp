@@ -5,6 +5,9 @@
 #include <utility>
 
 namespace advcc::cpp {
+// Validate a number without imposing a machine range on its spelling.
+bool floatingSpelling(Types& types, const Token& token);
+
 // A source comparison returns a bool (0 or 1), whereas VM comparisons
 // produce word masks. "invert" also handles floating != with NaNs.
 struct Arithmetic {

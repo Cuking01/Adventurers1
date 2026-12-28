@@ -394,8 +394,6 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         }
         auto memberStart = at("operator") ? pos : pos - 1;
         if (at("operator")) {
-            if (peek(1).kind == TokenKind::string)
-                fail(peek(), "literal operator templates are not supported");
             decl.name = templateOperatorName();
         } else {
             if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
@@ -418,6 +416,15 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         auto prefixEnd = pos;
         decl.head.open = prefixEnd - first;
         templateFormals(decl);
+        if (decl.name.text.starts_with("operator\"\"")) {
+            if (owner) fail(decl.name, "literal operators must be namespace-scope functions");
+            if (decl.parameters.size() != 1 || !decl.variadic() ||
+                decl.parameters.front().valueType != types.character || !decl.formals.empty())
+                fail(decl.name, "literal operator template requires <char...> and no function parameters");
+            auto name = decl.name;
+            name.text = space + name.text;
+            registerLiteral(name, LiteralKind::digits);
+        }
         if (decl.name.text == conversionTemplate) {
             if (!owner) fail(decl.name, "conversion function template requires a class");
             if (!decl.formals.empty()) fail(decl.name, "conversion function cannot take parameters");
@@ -792,7 +799,7 @@ void Unit::requireSignature(const Function& fn) {
 Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                               bool substituting, bool deferRecord) {
     if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
-    if (decl.variadic() && arguments.size() > decl.fixed() + 256)
+    if (decl.variadic() && arguments.size() > decl.fixed() + maxPackSize)
         fail(decl.name, "parameter pack size limit exceeded");
     TemplateDepth guard(unit, decl.name);
 

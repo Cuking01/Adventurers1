@@ -795,7 +795,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         return;
     }
     if ((!primary.variadic() && arguments.size() > primary.fixed()) ||
-        (primary.variadic() && arguments.size() > primary.fixed() + 256))
+        (primary.variadic() && arguments.size() > primary.fixed() + maxPackSize))
         fail(start, "wrong number of specialization arguments");
     auto keyArguments = bindings(unit, primary, arguments).arguments;
     for (auto& prior : primary.specializations) {

@@ -19,15 +19,8 @@ int digit(char c) {
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return 16;
 }
-} // namespace
 
-Literal literal(Types& types, const Token& token) {
-    if (token.text == "true" || token.text == "false") return {types.boolean, token.text == "true"};
-    if (token.text == "nullptr") return {types.null, 0};
-    if (token.kind == TokenKind::character) {
-        return {types.character, decodeLiteral(token).front()};
-    }
-    if (token.kind != TokenKind::number) fail(token, "expected a scalar literal");
+Literal number(Types& types, const Token& token, bool spellingOnly) {
     std::string s = token.text;
     const bool hex = s.starts_with("0x") || s.starts_with("0X");
     for (std::size_t i = 0; i < s.size(); ++i) {
@@ -44,6 +37,7 @@ Literal literal(Types& types, const Token& token) {
         double x = 0;
         const auto [end, error] = std::from_chars(digits.data(), last, x,
                                                   hex ? std::chars_format::hex : std::chars_format::general);
+        if (spellingOnly && end == last && error == std::errc::result_out_of_range) return {types.real, 0};
         if (end != last || error != std::errc{} || !std::isfinite(x)) fail(token, "invalid double literal");
         return {types.real, std::bit_cast<Word>(x)};
     }
@@ -54,6 +48,7 @@ Literal literal(Types& types, const Token& token) {
     if (base == 2) digits.remove_prefix(2);
     Word x = 0;
     const auto [end, error] = std::from_chars(digits.data(), last, x, base);
+    if (spellingOnly && end == last && error == std::errc::result_out_of_range) return {types.natural, 0};
     std::string_view suffix(end, last);
     bool uns = false;
     if (suffix.starts_with('U') || suffix.starts_with('u')) {
@@ -67,6 +62,22 @@ Literal literal(Types& types, const Token& token) {
         (!suffix.empty() && suffix != "l" && suffix != "ll" && suffix != "L" && suffix != "LL"))
         fail(token, "invalid 64-bit integer literal");
     return {uns || x > Word(INT64_MAX) ? types.natural : types.integer, x};
+}
+
+} // namespace
+
+bool floatingSpelling(Types& types, const Token& token) {
+    return number(types, token, true).type == types.real;
+}
+
+Literal literal(Types& types, const Token& token) {
+    if (token.text == "true" || token.text == "false") return {types.boolean, token.text == "true"};
+    if (token.text == "nullptr") return {types.null, 0};
+    if (token.kind == TokenKind::character) {
+        return {types.character, decodeLiteral(token).front()};
+    }
+    if (token.kind != TokenKind::number) fail(token, "expected a scalar literal");
+    return number(types, token, false);
 }
 
 Ty common(Types& t, Ty a, Ty b) {

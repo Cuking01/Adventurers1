@@ -66,7 +66,7 @@ struct Parser::Deduction {
     bool resizePack(std::size_t size) {
         if (!decl.variadic() || (extent && *extent != size)) return false;
         if (decl.fixed() + size < explicitCount) return false;
-        if (size > 256) fail(decl.name, "parameter pack size limit exceeded");
+        if (size > maxPackSize) fail(decl.name, "parameter pack size limit exceeded");
         extent = size;
         bindings.resize(decl.fixed() + size);
         return true;
