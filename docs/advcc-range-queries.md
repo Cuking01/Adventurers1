@@ -35,6 +35,19 @@ int main() {
 
 谓词、比较器和投影遵循 `std::invoke` 的调用方式。普通对象的数据成员直接读取，成员函数、间接对象和 `std::reference_wrapper` 也可用。需要在调用结束后观察谓词自身的状态时，传入 `std::ref(pred)`。成员访问和接收对象的组合见 compiler/tests/corpus/modern/ranges_receivers.cpp。
 
+## 查询有序记录
+
+先按同一比较器和投影排好记录，再根据键查找。对于按 `tick` 递增的行动序列，可以用下面两行选出计时值等于 6 的整段行动。
+
+```cpp
+auto first = std::ranges::lower_bound(actions, 6, {}, &Fire::tick);
+auto last  = std::ranges::upper_bound(actions, 6, {}, &Fire::tick);
+```
+
+- `lower_bound` 返回第一条不排在搜索值之前的记录，`upper_bound` 返回第一条排在搜索值之后的记录。仅需判断是否存在等价项时用 `binary_search`。投影只作用于记录，直接传入要比较的键。
+- `is_sorted` 判断是否有序，`is_sorted_until` 返回第一个打破顺序的位置。相邻项等价时仍视为有序。两者最多线性扫描一次。
+- `distance` 接受区间或迭代器和哨兵。指针对测距耗时固定，其他情形逐项前进。二分查找用对数次比较和投影。指针对也只需对数次位移，普通前向迭代器最多需要线性次递增。相关用例见 compiler/tests/corpus/modern/ranges_ordered.cpp 和 compiler/tests/corpus/modern/ranges_iterators.cpp。
+
 ## 临时对象和返回值
 
 | 输入 | 返回位置的查询 |
@@ -47,7 +60,7 @@ int main() {
 
 ## 支持范围
 
-- `<ranges>` 提供 begin、end、size、empty、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
+- `<ranges>` 提供 begin、end、size、empty、distance、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
 - 迭代器须能解引用、前置递增并与哨兵比较。脚本库按可复制迭代器设计，选择最值还须允许保留较早的位置。指针末端须指向同类型元素，允许 const 差异，也可以提供单独的哨兵类。
 - 比较对象 less、greater、less_equal、greater_equal、equal_to、not_equal_to 复用 `<functional>` 中的透明版本。脚本库检查所用表达式，未实现完整的概念约束、依赖自由函数的区间发现、视图管道或通用迭代器适配器。
 - 对照用例位于 compiler/tests/corpus/modern/ranges_*.cpp。compiler/tests/cli.py 还检查临时所有者的解引用、临时对象的 begin 和越权写入只读元素。

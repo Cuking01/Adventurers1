@@ -33,5 +33,14 @@ int main() {
     Limit end{data + 8};
     auto first = std::ranges::find(begin, end, 2);
     auto extreme = std::ranges::max_element(begin, end);
+    if (std::ranges::is_sorted_until(begin, end).p != data + 2) return -1;
+
+    int keys[] = {2, 101, 4, 2, 4, 3, 7, 4};
+    Step start{keys};
+    Limit last{keys + 8};
+    if (std::ranges::distance(start, last) != 4 || !std::ranges::is_sorted(start, last)) return -2;
+    if (std::ranges::lower_bound(start, last, 4).p != keys + 2) return -3;
+    if (std::ranges::upper_bound(start, last, 4).p != keys + 6) return -4;
+    if (!std::ranges::binary_search(start, last, 4) || std::ranges::binary_search(start, last, 5)) return -5;
     return 100 * (first.p - data) + 10 * (extreme.p - data) + std::ranges::count(begin, end, 2);
 }
