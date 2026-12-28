@@ -113,6 +113,21 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
     from.type = choice.parameter->sub;
     from.place = true;
     from.expiring = choice.parameter->tag == Tag::RReference;
+    // An implicit special member is emitted inline, but access belongs
+    // to its class. Neither grant it the caller's friendship nor leak
+    // its own access when returning from a nested copy or a failed probe.
+    struct ImplicitScope {
+        Generator& generator;
+        Ty owner;
+        const Function* active = std::exchange(generator.active, nullptr);
+        Ty context = std::exchange(generator.staticContext, owner);
+        bool inDefault = std::exchange(generator.inDefaultMember, false);
+        ~ImplicitScope() {
+            generator.inDefaultMember = inDefault;
+            generator.staticContext = context;
+            generator.active = active;
+        }
+    } scope{*this, rec.type};
     memberwise(dest, type, from, at, assignment);
 }
 

@@ -174,6 +174,55 @@ void captures() {
 
 void constantValues() {
     reject(R"cpp(
+        struct Piece {
+            int n;
+            constexpr Piece(int x) : n(x) {}
+            constexpr Piece(const Piece& source) : n(n + source.n) {}
+        };
+        struct Group { Piece item; };
+        constexpr int read() { Group source{{4}}; Group copy = source; return copy.item.n; }
+        static_assert(read() == 4);
+        int main() {}
+    )cpp",
+           "read of uninitialized variable");
+    reject(R"cpp(
+        struct Piece {
+            int n;
+            constexpr Piece(int x) : n(x) {}
+        private:
+            constexpr Piece(const Piece& source) : n(source.n) {}
+        };
+        struct Group { Piece item; };
+        constexpr int read() { Group source{{4}}; Group copy = source; return copy.item.n; }
+        static_assert(read() == 4);
+        int main() {}
+    )cpp",
+           "inaccessible member function");
+    reject(R"cpp(
+        struct Piece {
+            int n;
+            const int* saved;
+            constexpr Piece(int x) : n(x), saved(nullptr) {}
+            constexpr Piece(const Piece& source) : n(source.n), saved(&source.n) {}
+        };
+        struct Group { Piece item; };
+        constexpr Group make() { const Group local{{4}}; return static_cast<const Group&>(local); }
+        static_assert(*make().item.saved == 4);
+        int main() {}
+    )cpp",
+           "dangling pointer");
+    reject(R"cpp(
+        struct Piece {
+            int n;
+            constexpr Piece(int x) : n(x) {}
+            constexpr Piece(const Piece& source) : n(source.n) { Piece again = source; }
+        };
+        constexpr int read() { Piece source{4}; Piece copy = source; return copy.n; }
+        static_assert(read() == 4);
+        int main() {}
+    )cpp",
+           "constant expression is too deep");
+    reject(R"cpp(
         struct Key { int n; Key& operator=(Key) = default; };
         constexpr int read() { Key x{1}, y{2}; x = y; return x.n; }
         static_assert(read() == 2);
@@ -317,14 +366,14 @@ void constantValues() {
         struct A {
             int x;
             constexpr A(int n):x(n){}
-            constexpr A(const A& v):x(v.x+1){}
+            A(const A& v):x(v.x+1){}
         };
         struct Outer { A member; };
         constexpr Outer seed{A{2}};
         constexpr auto bad = seed;
         int main(){}
     )cpp",
-           "unsupported constexpr copy");
+           "requires a constexpr definition");
     reject(R"cpp(
         struct A { int n; constexpr A(int v):n(v){} A(const A&)=delete; };
         constexpr int use(A a){return a.n;}
@@ -930,7 +979,7 @@ void constantMove() {
         struct Item {
             int n;
             constexpr Item(int n):n(n){}
-            constexpr Item(Item&& other):n(other.n + 1){}
+            Item(Item&& other):n(other.n + 1){}
         };
         struct Pair { Item first, second; };
         constexpr int run() {
@@ -941,7 +990,7 @@ void constantMove() {
         constexpr int result = run();
         int main(){}
     )cpp",
-           "unsupported constexpr move operation");
+           "requires a constexpr definition");
     reject(R"cpp(
         struct Item {
             int n;
@@ -1107,13 +1156,13 @@ void constantCaptures() {
         struct Gauge {
             int n;
             constexpr Gauge(int x):n(x){}
-            constexpr Gauge(const Gauge& other):n(other.n+1){}
+            Gauge(const Gauge& other):n(other.n+1){}
             constexpr int read(){return [*this]{return n;}();}
         };
         constexpr int bad=Gauge{1}.read();
         int main(){}
     )cpp",
-           "unsupported constexpr copy operation");
+           "requires a constexpr definition");
     reject(R"cpp(
         struct Gauge {
             int n;
@@ -1290,13 +1339,13 @@ void constantBindings() {
         struct Entry {
             int x;
             constexpr Entry(int n) : x(n) {}
-            constexpr Entry(const Entry& source) : x(source.x + 1) {}
+            Entry(const Entry& source) : x(source.x + 1) {}
         };
         constexpr int run() { Entry item(3); auto [x] = item; return x; }
         constexpr int result = run();
         int main() {}
     )cpp",
-           "unsupported constexpr copy operation");
+           "requires a constexpr definition");
 }
 
 void reentrantStatic(unsigned level) {

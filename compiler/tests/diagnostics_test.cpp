@@ -30,6 +30,16 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct Key{int n; Key(int v):n(v){} private: Key(const Key&)=default; public:static int run();};"
+     "struct Box{Key key;};int Key::run(){Box a{{3}};Box b=a;return b.key.n;}int main(){return Key::run();}",
+     "inaccessible function"},
+    {"struct Key{int n; Key(int v):n(v){} friend struct Box; private: Key(const Key&)=default;};"
+     "struct Box{Key key;};int main(){Box a{{3}};Box b=a;Key bad=b.key;return bad.n;}",
+     "inaccessible function"},
+    {"struct Key{int n; private: Key& operator=(const Key&)=default; public:static int run();};"
+     "struct Box{Key key;};int Key::run(){Box a{{3}},b{{4}};b=a;return b.key.n;}int main(){return "
+     "Key::run();}",
+     "inaccessible function"},
     {"struct A{int operator-(int)const;};int operator-(const A&,int);int main(){return A{}-1;}",
      "ambiguous call to 'operator-'"},
     {"struct A{int operator-(double);};int operator-(const A&,int);int main(){A a;return a-1;}",
