@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 
 #include <algorithm>
 
@@ -60,11 +61,22 @@ class InterfaceType {
 
     void record(Ty type) {
         const auto& r = unit.record(type);
-        if (!r.size || r.lambda || r.enclosing || !r.virtuals.empty() || r.constructors || r.destructor)
+        if (!r.size || r.lambda || r.enclosing || r.polymorphic || r.destructor)
             fail(site, "module interface requires a complete, non-polymorphic data record");
         const auto [it, first] = records.emplace(r.type, records.size());
         key += "#" + std::to_string(it->second);
         if (!first) return; // e.g. a pointer to the enclosing record
+        // Ordinary constructors build the object on one side of a call.
+        // Views can cross by value without transferring any ownership.
+        // Keep user-declared copy/move construction out of the contract.
+        if (r.constructors) {
+            if (r.union_ || r.inactive.copyConstructor || r.inactive.move ||
+                std::ranges::any_of(r.methods, [&](auto fn) {
+                    return fn->special == Special::constructor && transferParameter(unit, *fn);
+                }))
+                fail(site, "module interface requires a data record with implicit copy/move construction");
+            key += "ctor";
+        }
         if (r.union_) key += "union";
         key += "{" + (r.primary.empty() ? type->name : r.primary) + "<";
         for (const auto& arg : r.arguments) {

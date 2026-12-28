@@ -60,11 +60,15 @@ void interfaces() {
     rejects([] { object("static int f(){return 1;}", {"f"}); }, "public function");
     rejects([] { object("int f(int){return 1;} int f(double){return 2;}", {"f"}); }, "unique");
     rejects([] { object("int f(int); int g(){return f(1);}", {"g"}); }, "no definition");
-    rejects([] { object("struct A{A(){}}; A x;", {"x"}); }, "data record");
+    rejects([] { object("struct A{A(){} A(const A&){}}; A x;", {"x"}); }, "implicit copy/move");
+    rejects([] { object("struct A{A(){} A(A&&,int=0){}}; A x;", {"x"}); }, "implicit copy/move");
+    rejects([] { object("struct A{A(){} A(const A&)=delete;}; A x;", {"x"}); }, "implicit copy/move");
+    rejects([] { object("struct A{~A(){}}; void take(A){}", {"take"}); }, "data record");
     rejects([] { object("struct A{virtual int f(){return 0;}}; A x;", {"x"}); }, "data record");
     rejects([] { compile({"closed.cpp", "extern int x;int main(){return x;}"}); }, "external storage");
 
-    rejects([] { object("struct A{A(){}}; struct B:A{}; B x;", {"x"}); }, "data record");
+    rejects([] { object("struct A{A(){} A(A&){}}; struct B:A{}; B x;", {"x"}); }, "data record");
+    rejects([] { object("struct A{A(A&&){}}; struct B{A a;}; void f(B){}", {"f"}); }, "data record");
     rejects([] { object("enum {Wait,Cast}; decltype(Wait) f;", {"f"}); }, "named, non-local enumeration");
     // IR word types alone are insufficient to describe these interfaces.
     auto mismatch = [](std::string producer, std::string consumer) {
@@ -73,6 +77,9 @@ void interfaces() {
         std::array plan{LinkInstance{"a", &a}, LinkInstance{"b", &b, {{"g", {"a", "f"}}}}};
         rejects([&] { link(plan, {"b", "run"}); }, "incompatible import 'g' from 'a.f'");
     };
+    mismatch("struct Bid{int n; Bid(int k):n(k){}}; Bid f{1};", "struct Bid{int n;}; extern Bid g;");
+    mismatch("struct View{int* p; View(int* v):p(v){}}; void f(View){}",
+             "struct View{const int* p; View(const int* v):p(v){}}; extern void g(View);");
     mismatch("int f(int n){return n;}", "extern bool g(int);");
     mismatch("int f(int* p){return *p;}", "extern int g(const int*);");
     mismatch("int f(int& p){return p;}", "extern int g(int*);");
@@ -988,6 +995,50 @@ void callbackArguments() {
     CHECK(null.symbols.front().typeFunctions.empty());
 }
 
+void viewInterfaces() {
+    const std::string api = R"(
+        struct Range {
+            int* first;
+            int length;
+            constexpr Range(int* p, int n) : first(p), length(n) {}
+        };
+        struct Window : Range {
+            using Range::Range;
+            int& back() const {return first[length-1];}
+        };
+    )";
+    auto worker = object(api + R"(
+        int cells[] = {1, 2, 3};
+        Window all(cells,3);
+        Window tail(Window w) { return Window(w.first+1,w.length-1); }
+    )",
+                         {"all", "tail"});
+    auto team = object(api + R"(
+        extern Window left;
+        extern Window right;
+        extern Window select(Window);
+        int decide() {
+            auto a = select(left);
+            auto b = select(right);
+            a.back() += *a.first;
+            b.back() += 1;
+            return left.back()*100 + right.back();
+        }
+    )",
+                       {"decide"});
+    std::array plan{
+        LinkInstance{
+            "team",
+            &team,
+            {{"select", {"first", "tail"}}, {"left", {"first", "all"}}, {"right", {"second", "all"}}}},
+        LinkInstance{"first", &worker}, LinkInstance{"second", &worker}};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 504);
+        CHECK(vm.run({}) && vm.result() == 705);
+    }
+}
+
 void unionInterfaces() {
     const std::string api = "union Pick{int slot;int range[3];};";
     auto rules = object(api + R"(
@@ -1224,6 +1275,7 @@ int main() {
     methodPointers();
     adjustedMethods();
     constantMethods();
+    viewInterfaces();
     unionInterfaces();
     unionCallbacks();
     constantCallbacks();

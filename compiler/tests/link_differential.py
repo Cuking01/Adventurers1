@@ -73,6 +73,62 @@ def rescue_sources(root: Path) -> list[str]:
     return combine_sources(root, ["team.cpp", "triage.cpp", "rotation.cpp"])
 
 
+def salvo_sources(root: Path) -> list[str]:
+    shutil.copytree(EXAMPLES / "salvo", root)
+    return combine_sources(root, ["team.cpp", "choose.cpp", "replay.cpp"])
+
+
+def salvo_matrix(advcc: str, root: Path) -> None:
+    # Generate slots as text in the caller, borrow its buffer in observe(),
+    # and use the subrange returned by choose() before destroying that buffer.
+    (root / "team.cpp").write_text("""\
+#include "line.hpp"
+#include <string_view>
+extern void observe(std::string_view, std::span<Enemy>);
+extern Aim choose(std::span<const Enemy>, unsigned, unsigned);
+unsigned long long decide() {
+    static unsigned turn;
+    unsigned code = turn++;
+    unsigned width = code % 7;
+    unsigned power = code / 7 % 4;
+    code /= 28;
+    char trace[5];
+    for (auto& c : trace) {
+        c = char('0' + code % 3);
+        code /= 3;
+    }
+    Enemy line[5];
+    observe(std::string_view(trace, 5), line);
+    auto aim = choose(line, width, power);
+    if (aim.slots.empty()) return 0;
+    return 1000 * aim.slots.size() + 100 * (1 + (aim.slots.data() - line)) + aim.damage;
+}
+""")
+    expected = []
+    for code in range(3 ** 5):
+        line = [(code // 3 ** slot) % 3 for slot in range(5)]
+        for power in range(4):
+            # Prefix sums give a separate calculation of every range score.
+            prefix = [0]
+            for hp in line:
+                prefix.append(prefix[-1] + min(hp, power))
+            for width in range(7):
+                n = min(width, len(line))
+                scores = [prefix[i+n] - prefix[i] for i in range(len(line) + 1 - n)]
+                best = max(scores)
+                value = 1000 * n + 100 * (1 + scores.index(best)) + best if best else 0
+                expected.append(str(value))
+    for level in ("-O0", "-O1", "-O2"):
+        results = execute([advcc, level, "--run", "--repeat", str(len(expected)),
+                           str(root / "salvo.advlink")], 45).splitlines()
+        if len(results) != len(expected):
+            raise RuntimeError(f"salvo {level}: expected {len(expected)} results, got {len(results)}")
+        for turn, (got, want) in enumerate(zip(results, expected)):
+            if got != want:
+                raise RuntimeError(f"salvo {level} turn {turn}: expected {want}, got {got}")
+    print(f"salvo: {len(expected)} targeting cases matched at all optimization levels")
+
+
 def ring_sources(root: Path) -> list[str]:
     # One static cycle with opposite directions for code and data. The
     # caller is declared first and invokes the cycle in a dynamic initializer.
@@ -123,7 +179,7 @@ def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
         driver.write_text(DRIVER)
         sources.extend(str(root / name) for name in files)
     program = str(root / "reference")
-    standard = "-std=c++20" if root.name == "rescue" else "-std=c++17"
+    standard = "-std=c++20" if root.name in ("rescue", "salvo") else "-std=c++17"
     execute([cxx, standard, "-pedantic-errors", "-O2", "-fsanitize=undefined",
              "-fno-sanitize-recover=all", "-I", str(root), *sources, "-o", program], 30)
     return execute([program], 10)
@@ -182,6 +238,12 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
         cycle = (140, 0, 314, 0, 132, 242, 340, 0, 114, 0, 232, 342)
         expected = "\n".join(str(cycle[i % len(cycle)]) for i in range(128))
         check("rescue trace", reference, expected)
+    if root.name == "salvo":
+        # In 03005 the live units are four slots apart counting both ends.
+        # A width-three salvo cannot hit both. Tied damage prefers the left.
+        cycle = (107, 308, 0, 304, 112, 104)
+        expected = "\n".join(str(cycle[i % len(cycle)]) for i in range(128))
+        check("salvo trace", reference, expected)
     run = ["--run", "--repeat", "128"]
     for level in ("-O0", "-O1", "-O2"):
         for name in ("complete.cpp", f"{root.name}.advlink"):
@@ -203,9 +265,12 @@ def main() -> None:
     compilers = args.cxx or ["g++"]
     with tempfile.TemporaryDirectory() as temp:
         for name, prepare in (("team", team_sources), ("lineup", lineup_sources),
-                              ("ring", ring_sources), ("rescue", rescue_sources)):
+                              ("ring", ring_sources), ("rescue", rescue_sources),
+                              ("salvo", salvo_sources)):
             root = Path(temp) / name
             compare(args.advcc, compilers, root, prepare(root))
+            if name == "salvo":
+                salvo_matrix(args.advcc, root)
 
 
 if __name__ == "__main__":

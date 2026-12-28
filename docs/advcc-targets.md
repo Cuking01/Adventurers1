@@ -41,7 +41,7 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 
 ## 验证范围
 
-每套编译器分别以 -O0、-O1、-O2 编译十三组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。rescue 的入口不接收参数，其余实例传入参数 5。连续调用三次 decide，保留各次调用之间的状态。
+每套编译器分别以 -O0、-O1、-O2 编译十四组用例。全部使用 `-nostdinc++` 和同一份脚本头文件。rescue 和 salvo 的入口不接收参数，其余实例传入参数 5。连续调用三次 decide，保留各次调用之间的状态。
 
 | 用例 | 主要覆盖范围 | 三次返回值 |
 | --- | --- | --- |
@@ -58,10 +58,11 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-
 | callbacks | 模板回调表、非虚多继承的成员函数指针、同一模块的两套内部状态 | 100812、141016、181220 |
 | references | 静态引用成员、引用捕获、受约束的占位类型、扁平数组初始化与重复模块 | 3215、5218、7221 |
 | rescue | 零参数入口、跨模块聚合返回、急救目标排序和有状态的轮换 | 140、0、314 |
+| salvo | 跨模块字符串视图、可写数组、只读子区间及带构造函数的返回值 | 107、308、0 |
 
 compiler/tests/targets/callbacks/callbacks.advlink 分别导入两个实例的常量表，检查字符串地址、整数数组切片和尾后地址。两张表各自持有回调，第一套每次执行两次，第二套一次。将三次调用的结果各占两位拼接，可以观察函数编号重定位、接收对象偏移和独立计数器是否都正确。
 
-check 由测试脚本生成，team、lineup 和 rescue 使用 compiler/examples 下的同名示例，其余源文件在 compiler/tests/targets 下。
+check 由测试脚本生成，team、lineup、rescue 和 salvo 使用 compiler/examples 下的同名示例，其余源文件在 compiler/tests/targets 下。
 
 compiler/tests/targets/rotation.cpp 在打断蓄力和优先攻击低生命目标两种策略之间轮换。第一次决策时 2 号和 3 号目标评分相同，稳定排序保留 2 号领先。接下来两次都跳过已选中的 2 号，依次选择 4 号与 3 号。返回值为 `槽位编号 × 1000 + 评分 × 10 + 决策次数`。第三次回到打断策略，可以检出决策间误清空冷却记录的问题。
 

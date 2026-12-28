@@ -1,0 +1,6 @@
+module team team.cpp decide
+module replay replay.cpp observe
+module targeting choose.cpp choose
+bind team.observe replay.observe
+bind team.choose targeting.choose
+entry team.decide

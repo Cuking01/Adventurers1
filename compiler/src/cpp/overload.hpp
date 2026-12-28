@@ -76,6 +76,10 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target);
+// A declared copy/move constructor or assignment operator, including
+// one with extra defaulted parameters. Templates are never special members.
+Ty transferParameter(Unit& unit, const Function& fn);
+
 // Implicit copy/move operations still participate in overload resolution
 // in the presence of templates. They have no AST declarations.
 struct CopyChoice {

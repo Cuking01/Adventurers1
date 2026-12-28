@@ -556,12 +556,9 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
     for (auto fn : rec.methods) {
         if (!fn->method() || fn->parameters.size() < 2) continue;
         if (assignment && fn->name.text == name.text) choices.push_back(fn);
-        if (fn->origin) continue;
+        auto p = transferParameter(unit, *fn);
+        if (!p) continue;
         bool ctor = fn->special == Special::constructor;
-        if (!ctor && !fn->name.text.ends_with("::operator=")) continue;
-        auto p = fn->parameters[1].type;
-        if (t.plain(p->reference() ? p->sub : p) != rec.type || (ctor && !p->reference())) continue;
-        if (fn->parameters.size() > 2 && !defaultArgument(unit, *fn, 2)) continue;
         suppressMove = true;
         declaredCopy |= ctor != assignment && p->tag != Tag::RReference;
         declaredMove |= p->tag == Tag::RReference;
@@ -884,6 +881,16 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
     // Guaranteed elision is different from moving out of a T&&.
     if (prvalue && unit.types.plain(arg.type) == rec.type) return true;
     return check.copy(rec, arg, directCopy);
+}
+
+Ty transferParameter(Unit& unit, const Function& fn) {
+    if (!fn.method() || fn.origin || fn.parameters.size() < 2) return nullptr;
+    bool ctor = fn.special == Special::constructor;
+    if (!ctor && !fn.name.text.ends_with("::operator=")) return nullptr;
+    auto p = fn.parameters[1].type;
+    if (unit.types.plain(p->reference() ? p->sub : p) != fn.owner || (ctor && !p->reference()))
+        return nullptr;
+    return fn.parameters.size() == 2 || defaultArgument(unit, fn, 2) ? p : nullptr;
 }
 
 E defaultArgument(const Unit& unit, const Function& fn, std::size_t index) {

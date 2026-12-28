@@ -68,6 +68,7 @@ CASES = {
     "callbacks": ("callbacks/callbacks.advlink", "100812\n141016\n181220\n"),
     "references": ("references/references.advlink", "3215\n5218\n7221\n"),
     "rescue": ("rescue/rescue.advlink", "140\n0\n314\n"),
+    "salvo": ("salvo/salvo.advlink", "107\n308\n0\n"),
 }
 Invoke = Callable[..., str]
 
@@ -172,7 +173,7 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
 
     def execute(runner, stem, *args):
         expected = CASES[stem][1]
-        inputs = () if stem == "rescue" else ("--arg", "5")
+        inputs = () if stem in ("rescue", "salvo") else ("--arg", "5")
         output = runner("advcc", "--run", *inputs, "--repeat", "3", *args)
         if output != expected:
             raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
@@ -228,7 +229,7 @@ def main() -> None:
             for name, _ in SCRIPT_CASES.values():
                 shutil.copyfile(ROOT / "compiler/tests/targets" / name, tmp / name)
                 fixtures.append(tmp / name)
-            for example in ("lineup", "team", "rescue"):
+            for example in ("lineup", "team", "rescue", "salvo"):
                 shutil.copytree(ROOT / "compiler/examples" / example, tmp / example)
                 fixtures.append(tmp / example)
             for fixture in ("callbacks", "references"):
