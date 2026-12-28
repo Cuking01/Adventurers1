@@ -46,3 +46,22 @@ python3 -B compiler/tests/differential_test.py
 | 改动前串行 | 41.93 秒 |
 | --jobs 1 | 45.10 秒 |
 | --jobs 4 | 12.57 秒 |
+
+## 对照两个 Release 构建
+
+建议使用两个空构建目录，避免 CMake 继续使用旧缓存中的编译器。以下命令假设 GCC 13 和 Clang 18 已在搜索路径中。
+
+```sh
+cmake -S compiler -B build/advcc-gcc-release -G Ninja -DBUILD_TESTING=OFF \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+cmake -S compiler -B build/advcc-clang-release -G Ninja -DBUILD_TESTING=OFF \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18
+cmake --build build/advcc-gcc-release --parallel 6 --target advcc
+cmake --build build/advcc-clang-release --parallel 6 --target advcc
+python3 -B compiler/tests/differential.py --suite all \
+    --advcc build/advcc-gcc-release/advcc --peer-advcc build/advcc-clang-release/advcc \
+    --cxx g++ --cxx clang++-18 --ubsan --check-headers --jobs 7 --timeout 45 \
+    --seed 771238 --generated 256 --keep-going
+```
+
+2026-12-28 在 Linux x86-64 上用 5bd3e44 的编译器代码复核。1,709 个固定程序和 256 个生成程序全部通过，两个 Release 构建在三个优化档生成的 5,895 对 ADVM 逐字节相同。653 个程序另用脚本头对照。测试环境的 Clang 18 与 libstdc++ 组合未提供原生 std::expected，Clang 对该组使用脚本头，GCC 13 仍检查原生实现。UBSan 检查的是原生参考程序。另在 Clang 18 Debug 下对工具链本身开启 ASan、UBSan 和 float-cast-overflow，独立工程的 35 项测试全部通过。

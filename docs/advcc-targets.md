@@ -68,7 +68,9 @@ compiler/tests/targets/rotation.cpp 在打断蓄力和优先攻击低生命目�
 
 主机编译器重新加载自己的映像。每个对照构建还要执行主机生成的映像，主机也执行对照构建生成的映像。对同一用例、同一优化档逐字节比较 ADVM，并打印 SHA256 便于核对日志。不同优化档只对照约定的输出。
 
-这里的映像一致性检查只覆盖上述七组用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
+这里的跨平台映像一致性检查只覆盖表中用例。其他有定义行为程序与 GCC、Clang 的差分测试由宿主构建中的 advcc_differential 负责。Wine 覆盖 Windows 二进制及其运行库，原生 Windows 环境仍可单独运行测试程序。
+
+2026-12-28 使用 5bd3e44 的编译器代码，Linux x86-64、MinGW-w64 构建的 Windows x86-64 程序经 Wine、Android arm64 真机各通过 24 项独立检查，14 组用例的 42 份映像逐档相同且可相互加载。另用 e07a15b 的三个安装目录验证四组多文件策略和独立 CMake 宿主。Windows 包经 Wine 从含中文和空格的路径读取 lineup 清单、保存并加载映像，输出 31、32、11，映像与 Linux 一致。
 
 ## 比较两份本地编译器
 

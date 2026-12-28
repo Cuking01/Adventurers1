@@ -12,6 +12,24 @@ cmake --build build/advcc
 ctest --test-dir build/advcc --output-on-failure
 ```
 
+## 从源码到第一次决策
+
+在仓库根目录执行。第一条命令把五份单英雄策略和仲裁器链接成一个团队。第二条命令让同一实例连续决策三次。输入 5 的二进制表示为 00101，只有第一、第三个槽位可用。预期依次输出 31、32、11。
+
+```sh
+build/advcc/advcc -O2 -o build/advcc/lineup.advm compiler/examples/lineup/lineup.advlink
+build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
+```
+
+若要从 C++ 接入，可以先构建并运行 compiler/examples/embedded 里的独立工程。使用 `compileObject` 编译一份策略，在多个 `LinkInstance` 里引用它，再用 `link` 生成团队程序。每个位置都有自己的代码和全局状态。共享数据通过显式绑定实现。所有模块最终在同一地址空间执行，私有名字不构成内存隔离。只写一个团队入口时可直接调用 `compile`。两条路径后续都使用 `buildImage`、`Instance::initialize` 和 `Instance::run`。
+
+### 使用边界
+
+- C++23 是构建工具链的宿主要求。脚本采用以 C++17 为基础的方言，支持部分后续标准特性。整数、指针和寻址按 VM 单元定义，不能假定本机布局。异常、虚继承和 RTTI 未提供。模板查找、代换和常量求值仍有限制。
+- compiler/stdlib 提供按需引入的脚本头。`<new>` 自带一个脚本实现的定长内存池，容量计入实例数据空间。不引入该头的程序不会为这个池预留空间。
+- 记录可回放的程序时，应保存实际执行的 ADVM、运行参数及宿主版本。源码重新编译、改变优化档或重新排列模块都可能改变指令预算。编译器与运行时分开发布时可单独链接 `advcc::runtime`。
+- 示例的观测、行动编码和 SYS 都用于验证调用约定。游戏目前仍使用内置战术。后续接入前需明确宿主的初始化和决策阶段、哪些查询可标为 stable、费用与故障策略。可先用同一份观测序列对照脚本和内置策略，再连接真实战斗。
+
 ## 按任务查阅
 
 第一次运行可以从 compiler/examples/host.cpp 看一次初始化和多次决策，再改 compiler/examples/lineup/policy.cpp 试验提案。五个位置默认各自使用同一份源码。只改其中一个位置时，在 compiler/examples/lineup/lineup.advlink 中为该实例指定另一份源码。
@@ -360,3 +378,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 完整校验后先裁掉未用函数，再做标量提升和常规内联。结合新的内联预算，1,704 个程序静态条数合计 74,424→69,424，单次决策合计 424,451→417,623，所有结果相同。35 项和 1,712 个三档程序通过，另有 12,288 张随机循环图各测八个输入。2ab52c4 在 GCC、Clang ASan/UBSan 下分别通过 35 项，2,088 例双宿主对照及三档映像比对通过，Windows 经 Wine 和 Android 真机各通过 24 项原生检查和 39 次映像复核，四套安装包移动后均可使用。见 docs/advcc-prune.md 和 docs/advcc-inline.md。
 - 2026-12-28，可用 using 导入非静态基类字段，支持访问调整、引用与数组、常量求值和成员指针。限定名的 decltype、sizeof 复用相同的声明查找。35 项和 1,717 个三档程序通过，另有 246 个程序经 GCC、Clang UBSan 核对。232 个访问与声明样例中，宿主一致的 230 个均匹配，另两种写法保留拒绝。见 docs/advcc-templates.md。
 - 2026-12-28，安装包附带四组完整的多文件策略和一个独立宿主工程。安装测试移动目录后编译各清单、保存并重载映像，再用包内示例构建消费方。5bd3e44 的 Linux x86-64、MinGW-w64 经 Wine、Android arm64 平板均通过 24 项原生检查和 42 次映像比对。三个独立安装目录的四份 O2 映像字节相同，外部 CMake 宿主各输出 11、22、33。见 docs/advcc-host.md。
+- 2026-12-28，交接验证使用 5bd3e44 的编译器代码和 e07a15b 的安装布局。Linux 根工程 44 项、独立 GCC 13 Release 和 Clang 18 ASan/UBSan 各 35 项全部通过。1,965 个程序三档通过，两套 Release 编译器生成的 5,895 对映像逐字节相同。2f8d172 另以种子 480192 起分别生成 768 组策略与 768 组别名程序，每组 128 次决策通过双宿主 UBSan 对照。复现步骤见 docs/advcc-corpus.md 和 docs/advcc-targets.md。
