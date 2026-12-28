@@ -238,3 +238,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，运行时列表按完整对象跟踪局部清理与静态存储，修复嵌套列表指向已复用栈帧、非首字段提前析构和内置下标丢失临时对象寿命。新增五个回归程序，34 项 CTest、1182 个三档程序、126 个双宿主 UBSan 专项程序通过。见 docs/advcc-list-deduction.md。
 - 2026-12-28，普通外围类的嵌套类模板可在命名空间作用域完成定义、全特化和偏特化，保留私有访问规则与原声明的默认实参。新增八个正例和十一项负例，合并后独立 34 项 CTest、1190 个三档程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，std::visit 支持显式返回类型、多个 variant、成员指针与转发，invoke_r 检查可能产生悬垂引用的返回值。八个正例与八个负例覆盖多参数分派、不可复制访问器等。独立 34 项 CTest、1198 个三档程序、208 个双宿主 UBSan 专项程序通过。见 docs/advcc-variant.md 和 docs/advcc-functional.md。
+- 2026-12-28，多元素花括号实参按构造参数、基类、数组、引用与指定字段筛选重载，构造函数的列表优先规则不再吞掉不匹配的多元素实参。18 组分歧用例修复，六个负例与 GCC 13、Clang 18 和 Clang 21 一致。34 项独立 CTest、1201 个三档程序、172 个双宿主 UBSan 专项程序通过。见 docs/advcc-list-deduction.md。

@@ -58,6 +58,7 @@ struct ArgumentType {
     bool lvalue{};
     bool nullConstant{};
     BracedElements elements{};
+    std::string_view designator{}; // points into the braced argument's syntax
 };
 
 struct Type {

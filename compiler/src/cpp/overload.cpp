@@ -89,31 +89,11 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
 
 std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter);
 
-// A single initializer can initialize the first base or field. It need
-// not be implicitly convertible to the whole class. Check its shape
-// without evaluating it or executing default member initializers.
-bool startsAggregate(Unit& unit, const Record& record, const ArgumentType& item) {
-    if (record.bases.empty() && record.fields.empty()) return false;
-    for (std::size_t i = record.bases.empty() ? 1 : 0; i < record.fields.size(); ++i) {
-        const auto& var = record.fields[i].var;
-        if (var.type->reference() && !var.init) return false;
-    }
-    auto first = record.bases.empty() ? record.fields.front().var.type : record.bases.front().type;
-    if (first->tag == Tag::Array && !item.elements) {
-        // A character string initializes the array as a whole. Other
-        // braceless initializers start with element zero.
-        if (item.type->tag == Tag::Array && unit.types.plain(first->sub) == unit.types.character &&
-            unit.types.plain(item.type->sub) == unit.types.character)
-            return item.type->count <= first->count;
-        first = first->sub;
-    }
-    return rank(unit, item, first).has_value();
-}
-
 // A braced sequence targeting an array or initializer_list ranks by its
 // worst element conversion. Narrowing is checked during initialization,
 // after overload resolution (it must not silently pick another overload).
-std::optional<Rank> rankList(Unit& unit, std::span<const ArgumentType> items, Ty parameter) {
+std::optional<Rank> rankList(Unit& unit, const BracedElements& elements, Ty parameter) {
+    const auto& items = *elements;
     auto target = parameter->reference() ? parameter->sub : parameter;
     Rank result{Grade::exact, target, parameter->reference(), parameter->tag == Tag::RReference};
     auto element = listElement(unit, target);
@@ -122,23 +102,22 @@ std::optional<Rank> rankList(Unit& unit, std::span<const ArgumentType> items, Ty
         if (!target->count || items.size() > target->count) return {};
         element = target->sub;
     }
-    if (!element && items.size() == 1) {
+    if (!element && items.size() == 1 && items.front().designator.empty()) {
         const auto& item = items.front();
         // Existing objects of the same or derived type can bind directly.
         if (target->tag != Tag::Record || unit.base(item.type, target)) return rank(unit, item, parameter);
-        const auto& record = unit.record(target);
-        if (!record.aggregate()) return rank(unit, item, parameter);
-        if (!startsAggregate(unit, record, item)) return {};
     }
     if (parameter->tag == Tag::Reference && !readOnly(target)) return {};
     if (!element) {
-        if (target->tag == Tag::Record)
+        if (target->tag == Tag::Record) {
+            if (!acceptsList(unit, unit.record(target), elements)) return {};
             result.grade = Grade::user;
-        else if (!items.empty())
+        } else if (!items.empty())
             return {};
         return result;
     }
     for (const auto& item : items) {
+        if (!item.designator.empty()) return {};
         auto step = rank(unit, item, element);
         if (!step) return {};
         result.grade = std::max(result.grade, step->grade);
@@ -147,7 +126,7 @@ std::optional<Rank> rankList(Unit& unit, std::span<const ArgumentType> items, Ty
 }
 
 std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
-    if (arg.elements) return rankList(unit, *arg.elements, parameter);
+    if (arg.elements) return rankList(unit, arg.elements, parameter);
     if (auto step = standardRank(unit, arg, parameter)) return step;
     Ty target = parameter->reference() ? parameter->sub : parameter;
     if (!target->object() && arg.type->tag == Tag::Record) {

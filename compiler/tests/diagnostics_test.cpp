@@ -30,6 +30,13 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct A{int n;int& r;};int f(A);int f(int*);int main(){return f({2});}", "no matching call"},
+    {"struct A{int n;int* p;};int f(A);int f(int*);int main(){return f({1,2});}", "no matching call"},
+    {"struct A{A(int);};int f(A);int f(int*);int main(){return f({1,2});}", "no matching call"},
+    {"struct A{int n,k;};int f(A);int f(int*);int main(){return f({.k=2,.n=1});}", "no matching call"},
+    {"int f(int){return 1;}int main(){return f({.x=1});}", "designators require"},
+    {"struct A{int n,k;};struct B{int x,y;};int f(A);int f(B);int main(){return f({1,2});}",
+     "ambiguous call"},
     {"constexpr auto p=+[](auto n){return n;};int main(){}", "generic lambda requires a target signature"},
     {"constexpr int f(){int x=3;auto p=+[x](int n){return x+n;};return p(2);}static_assert(f());int main(){}",
      "capturing lambda"},

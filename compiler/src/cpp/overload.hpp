@@ -12,8 +12,11 @@ namespace advcc::cpp {
 template <class Inspect> BracedElements inspectList(E list, Inspect inspect) {
     auto children = std::make_shared<std::vector<ArgumentType>>();
     children->reserve(list->args.size());
-    for (auto arg : list->args)
-        children->push_back(inspect(arg));
+    for (auto arg : list->args) {
+        bool designated = arg->form == Form::list && !arg->member.empty();
+        auto& item = children->emplace_back(inspect(designated ? arg->args.front() : arg));
+        if (designated) item.designator = arg->member;
+    }
     return children;
 }
 
@@ -24,6 +27,7 @@ Function* listOverload(Unit& unit, const Token& name, const std::function<Braced
 Function* listConstructor(Unit& unit, const Record& record, E init,
                           const std::function<ArgumentType(E)>& inspect);
 Ty checkedListElement(Types& t, const Record& rec, const Token& at);
+bool acceptsList(Unit& unit, const Record& record, const BracedElements& items);
 
 // Negative if a is strictly more specialized, positive if b is. Zero
 // includes both equivalent and incomparable patterns.

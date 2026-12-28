@@ -45,8 +45,8 @@ Ty Generator::deduceList(E expr) {
 // The first phase of list initialization offers the entire sequence to
 // initializer_list constructors or deduction guides. Only if none is
 // viable do ordinary overloads receive separate arguments.
-Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
-                       const Record* record, bool empty) {
+static Function* listCandidate(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
+                               const Record* record, bool empty, bool probe) {
     std::vector<Function*> candidates;
     const std::size_t skip = record ? 1 : 0;
     auto collect = [&](Function* fn) {
@@ -73,10 +73,84 @@ Function* listOverload(Unit& unit, const Token& name, const std::function<Braced
     if (deduce)
         for (auto fn : Parser::specialize(unit, name, {}, shape))
             collect(fn);
-    if (std::ranges::none_of(
-            candidates, [&](auto fn) { return canPass(unit, shape.front(), fn->parameters[skip].type); }))
-        return nullptr;
+    auto viable = std::ranges::find_if(
+        candidates, [&](auto fn) { return canPass(unit, shape.front(), fn->parameters[skip].type); });
+    if (viable == candidates.end()) return nullptr;
+    if (probe) return *viable;
     return &chooseOverload(unit, name, candidates, shape, {record ? record->type : nullptr, true});
+}
+
+Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
+                       const Record* record, bool empty) {
+    return listCandidate(unit, name, inspect, record, empty, false);
+}
+
+namespace {
+// Follow the same base, field and array order as aggregate initialization.
+// In particular, missing references must have an in-class initializer.
+// A defaulted field is never evaluated during overload selection.
+bool aggregateList(Unit& unit, const Record& record, std::span<const ArgumentType> items) {
+    const bool designated = !items.empty() && !items.front().designator.empty();
+    auto omitted = [&](Ty type) {
+        while (type->tag == Tag::Array)
+            type = type->sub;
+        if (type->reference()) return false;
+        if (type->tag != Tag::Record || listElement(unit, type)) return true;
+        static const auto empty = std::make_shared<const std::vector<ArgumentType>>();
+        return acceptsList(unit, unit.record(type), empty);
+    };
+    auto consume = [&](Ty type) {
+        auto item = items.front();
+        items = items.subspan(1);
+        if (type->tag != Tag::Array || item.elements) return canPass(unit, item, type);
+        // A character string initializes the array as a whole. Other
+        // braceless initializers consume consecutive element positions.
+        if (item.type->tag == Tag::Array && unit.types.plain(type->sub) == unit.types.character &&
+            unit.types.plain(item.type->sub) == unit.types.character)
+            return item.type->count <= type->count;
+        if (!canPass(unit, item, type->sub)) return false;
+        for (Index i = 1; i < type->count; ++i) {
+            if (items.empty()) return omitted(type->sub);
+            if (!items.front().designator.empty() || !canPass(unit, items.front(), type->sub)) return false;
+            items = items.subspan(1);
+        }
+        return true;
+    };
+    for (auto base : record.bases)
+        if (!(designated || items.empty() ? omitted(base.type) : consume(base.type))) return false;
+    for (auto& field : record.fields) {
+        const auto& var = field.var;
+        if (items.empty() || (designated && items.front().designator != var.name.text)) {
+            if (!var.init && !omitted(var.type)) return false;
+        } else if (designated != !items.front().designator.empty() || !consume(var.type))
+            return false;
+    }
+    return items.empty();
+}
+} // namespace
+
+bool acceptsList(Unit& unit, const Record& record, const BracedElements& items) {
+    if (record.aggregate()) return aggregateList(unit, record, *items);
+    if (!record.constructors) return items->empty() && !record.abstract();
+    if (std::ranges::any_of(*items, [](const auto& arg) { return !arg.designator.empty(); })) return false;
+    auto name = record.name;
+    name.text = record.type->name + "::" + name.text;
+    // An initializer_list constructor consumes the complete sequence, even
+    // if its ordinary parameter count differs from the number of elements.
+    if (listCandidate(unit, name, [&] { return items; }, &record, items->empty(), true)) return true;
+    std::vector<Function*> candidates;
+    for (auto fn : record.methods)
+        if (fn->special == Special::constructor && fn->method() && !fn->origin) candidates.push_back(fn);
+    if (unit.functionTemplates.contains(name.text)) {
+        auto instances = Parser::specialize(unit, name, {}, *items);
+        candidates.insert(candidates.end(), instances.begin(), instances.end());
+    }
+    try {
+        chooseOverload(unit, name, candidates, *items, {record.type, true}, true);
+        return true;
+    } catch (const SubstitutionFailure&) {
+        return false;
+    }
 }
 
 Function* listConstructor(Unit& unit, const Record& record, E init,

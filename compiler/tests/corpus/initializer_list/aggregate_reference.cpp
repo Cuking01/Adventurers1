@@ -33,7 +33,7 @@ int main() {
             if (live != 3 || sum(second) != 3) return -2;
         }
         if (live != 2 || removed != 3) return -3;
-        Taken taken({4, 5});
+        Taken taken{{4, 5}};
         if (live != 2 || removed != 354 || taken.n != 4) return -4;
         Frame nested{sum({6, 7}), {8}};
         if (live != 3 || removed != 35476 || nested.a != 13) return -5;

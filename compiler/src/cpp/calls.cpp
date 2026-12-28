@@ -198,6 +198,9 @@ Value Generator::callShape(E e) {
 Value Generator::argument(E expr, Ty param) {
     if (expr->form == Form::list && param) {
         auto type = param->reference() ? param->sub : param;
+        if (!type->object() && !expr->args.empty() && expr->args.front()->form == Form::list &&
+            !expr->args.front()->member.empty())
+            fail(expr->token, "designators require an aggregate class");
         if (type->tag == Tag::Array) {
             if (!type->count) fail(expr->token, "braced array argument requires a known bound");
             auto value = materialize(type, expr, expr->token);

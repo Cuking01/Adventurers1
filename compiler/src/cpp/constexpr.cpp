@@ -1740,6 +1740,8 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
     if (!type->object()) {
         if (e->args.empty()) return {{type, 0}};
         if (e->args.size() != 1) fail(e->token, "too many scalar initializers");
+        if (e->args.front()->form == Form::list && !e->args.front()->member.empty())
+            fail(e->token, "designators require an aggregate class");
         return argument(e->args.front(), frame, true);
     }
     if (param->reference() && type->tag == Tag::Record && directObject(e, type, frame))
