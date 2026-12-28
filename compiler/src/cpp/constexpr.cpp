@@ -392,7 +392,10 @@ class Evaluator {
         return value.type();
     }
     TypeContext typeContext(Frame& frame) {
-        return {unit, [this, &frame](E e) { return expressionType(e, argument(e, frame, false)); }};
+        return {unit,
+                [this, &frame](E e) { return expressionType(e, argument(e, frame, false)); },
+                {},
+                substituting};
     }
     Expr resolved(E e, Frame& frame) {
         // Parser nodes may also be inspected by a different evaluation or

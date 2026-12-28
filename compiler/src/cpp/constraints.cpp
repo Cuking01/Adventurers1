@@ -1,5 +1,7 @@
 #include "parser.hpp"
 
+#include <algorithm>
+
 namespace advcc::cpp {
 
 Parser Parser::constraintContext(Tokens sequence, bool dependent) {
@@ -18,8 +20,8 @@ Parser Parser::constraintContext(Tokens sequence, bool dependent) {
 // Parsing a template-id can already instantiate its arguments. Separate
 // conjunctions and disjunctions before parsing any atom so a short circuit
 // suppresses substitution, not just evaluation of the final bool.
-bool Parser::constraint(Tokens sequence, bool dependent) {
-    Depth guard(*this);
+Parser::ConstraintSplit Parser::splitConstraint(Tokens sequence) const {
+    if (sequence.empty()) fail(peek(), "expected a constraint expression");
     std::vector<std::size_t> joins;
     unsigned groups = 0, angles = 0;
     bool wrapped = !sequence.empty() && sequence.front().text == "(";
@@ -49,8 +51,223 @@ bool Parser::constraint(Tokens sequence, bool dependent) {
         if (op == "||" || (!disjunction && op == "&&")) joins.push_back(i);
     }
     if (groups) fail(sequence.front(), "unbalanced constraint");
-    if (wrapped && sequence.size() >= 2)
-        return constraint(sequence.subspan(1, sequence.size() - 2), dependent);
+    return {std::move(joins), wrapped && sequence.size() >= 2, disjunction};
+}
+
+// A requires-clause is a sequence of primary expressions. Do not parse
+// dependent arguments yet: the body of a nested requires-expression can
+// contain braces and an arbitrary number of semicolons.
+std::vector<Token> Parser::constraintClause() {
+    expect("requires");
+    auto first = pos;
+    do {
+        if (at("(")) {
+            skipParentheses();
+        } else if (at("requires")) {
+            auto start = take();
+            if (at("(")) skipParentheses();
+            templateBody(start, false);
+        } else if (at("true") || at("false")) {
+            take();
+        } else {
+            eat("::");
+            do {
+                eat("template");
+                identifier();
+                if (eat("<")) {
+                    TemplateNesting nesting{1};
+                    while (!nesting.at(0)) {
+                        nesting.accept(take().text);
+                        if (!nesting.valid()) fail(peek(), "unbalanced constraint arguments");
+                    }
+                }
+            } while (eat("::"));
+        }
+    } while (eat("&&") || eat("||"));
+    return {tokens.begin() + first, tokens.begin() + pos};
+}
+
+bool Parser::trailingConstraint(const std::vector<Variable>& params) {
+    if (!at("requires")) return true;
+    Scope parameters(*this);
+    for (auto& param : params)
+        if (!param.name.text.empty()) declareLocal(param.name, param.type);
+    return constraint(constraintClause(), true);
+}
+
+namespace {
+// A short chain of disjunctions can expand exponentially. Bound both
+// distribution and argument substitution before allocating the result.
+constexpr std::size_t maxAlternatives = 128;
+using Spelling = std::vector<std::string>;
+using Mapping = std::map<std::string, Spelling>;
+
+std::string slotName(std::size_t i) {
+    return "@" + std::to_string(i);
+}
+
+std::size_t weight(const ConstraintTerm& term) {
+    std::size_t size = term.size();
+    for (const auto& atom : term)
+        for (const auto& arg : atom.mapping)
+            size += arg.size();
+    return size;
+}
+
+Constraints combine(Constraints a, Constraints b, bool either, const Token& where) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    auto count = either ? a.size() + b.size() : a.size() * b.size();
+    if (count > maxAlternatives) fail(where, "constraint normalization limit exceeded");
+    if (either) {
+        for (auto& term : b)
+            a.push_back(std::move(term));
+        return a;
+    }
+    Constraints result;
+    std::size_t size = 0;
+    for (const auto& left : a)
+        for (const auto& right : b) {
+            size += weight(left) + weight(right);
+            if (size > 65536) fail(where, "constraint normalization limit exceeded");
+            auto& term = result.emplace_back(left);
+            term.insert(right.begin(), right.end());
+        }
+    return result;
+}
+} // namespace
+
+void Parser::constrain(Pattern& decl, Tokens trailing) {
+    if (!decl.leadingConstraint.empty()) decl.constraints = normalize(decl, decl.leadingConstraint);
+    if (!trailing.empty())
+        decl.constraints = combine(std::move(decl.constraints), normalize(decl, trailing), false, decl.name);
+}
+
+// Normalize at the declaration, before deduction. Reusing a named concept
+// preserves its source atoms while composing their parameter mappings.
+Constraints Parser::normalize(const Pattern& decl, Tokens sequence) {
+    Depth guard(*this);
+    auto [joins, wrapped, either] = splitConstraint(sequence);
+    if (wrapped) return normalize(decl, sequence.subspan(1, sequence.size() - 2));
+    if (!joins.empty()) {
+        Constraints result;
+        std::size_t start = 0;
+        joins.push_back(sequence.size());
+        for (auto end : joins) {
+            auto part = normalize(decl, sequence.subspan(start, end - start));
+            result = combine(std::move(result), std::move(part), either, sequence.front());
+            start = end + 1;
+        }
+        return result;
+    }
+    // A bare qualified concept-id is transparent. In particular a negation
+    // or a fold around that id remains an independent atomic constraint.
+    std::string name;
+    std::size_t i = 0;
+    if (sequence.front().text == "::") {
+        name = "::";
+        ++i;
+    }
+    while (i < sequence.size() && sequence[i].kind == TokenKind::identifier) {
+        name += sequence[i++].text;
+        if (i == sequence.size() || sequence[i].text != "::") break;
+        name += sequence[i++].text;
+    }
+    if (!name.empty() && i < sequence.size() && sequence[i].text == "<") {
+        auto it = unit.variableTemplates.find(resolveName(name));
+        if (it != unit.variableTemplates.end() && it->second.concept_) {
+            auto mapped = mapConcept(decl, it->second, sequence.subspan(i));
+            if (!mapped.empty()) return mapped;
+        }
+    }
+    ConstraintAtom atom{unit.uniqueName++, {}};
+    for (std::size_t k = 0; k < decl.parameters.size(); ++k) {
+        const auto& parameter = decl.parameters[k];
+        if (std::ranges::any_of(sequence, [&](auto& t) { return t.text == parameter.name.text; }))
+            atom.mapping.push_back({slotName(k)});
+    }
+    return {{std::move(atom)}};
+}
+
+Constraints Parser::mapConcept(const Pattern& decl, const Pattern& target, Tokens sequence) {
+    auto& at = sequence.front();
+    std::map<std::string, std::string> parameters;
+    for (std::size_t k = 0; k < decl.parameters.size(); ++k)
+        parameters.emplace(decl.parameters[k].name.text, slotName(k));
+
+    // Split actual arguments without instantiating them. When >> closes
+    // two template-ids, only one > belongs to the inner argument.
+    std::vector<Spelling> args(1);
+    TemplateNesting nesting{1};
+    std::size_t i = 1;
+    for (; i < sequence.size(); ++i) {
+        auto& text = sequence[i].text;
+        if (text == "," && nesting.at(1)) {
+            args.emplace_back();
+            continue;
+        }
+        nesting.accept(text);
+        if (!nesting.valid()) return {};
+        bool split = !nesting.groups && text == ">>";
+        if (split) args.back().push_back(">");
+        if (nesting.at(0)) break;
+        if (auto it = parameters.find(text); it != parameters.end())
+            args.back().push_back(it->second);
+        else
+            args.back().push_back(split ? ">" : text);
+    }
+    if (!nesting.at(0) || i + 1 != sequence.size()) return {};
+    if (args.size() == 1 && args.front().empty()) args.clear();
+
+    auto append = [&](Spelling& into, const std::string& word, const Mapping& bindings) {
+        auto it = bindings.find(word);
+        if (it == bindings.end()) {
+            chargeExpansion(at, 1);
+            into.push_back(word);
+        } else {
+            chargeExpansion(at, it->second.size() + 1);
+            into.insert(into.end(), it->second.begin(), it->second.end());
+        }
+    };
+
+    // A missing default can depend on earlier parameters. Check arity only
+    // if substitution actually reaches this constraint.
+    Mapping actual, defaults;
+    for (std::size_t k = 0; k < target.parameters.size(); ++k) {
+        auto& param = target.parameters[k];
+        auto& arg = actual[slotName(k)];
+        if (param.pack) {
+            for (auto j = k; j < args.size(); ++j) {
+                if (j > k) arg.push_back(",");
+                arg.insert(arg.end(), args[j].begin(), args[j].end());
+            }
+        } else if (k < args.size())
+            arg = std::move(args[k]);
+        else
+            for (const auto& t : param.fallback)
+                if (t.kind != TokenKind::end) append(arg, t.text, defaults);
+        defaults.emplace(param.name.text, arg);
+    }
+    Constraints result;
+    for (const auto& term : target.constraints) {
+        auto& copy = result.emplace_back();
+        for (const auto& atom : term) {
+            ConstraintAtom mapped{atom.source, {}};
+            for (const auto& expression : atom.mapping) {
+                auto& part = mapped.mapping.emplace_back();
+                for (const auto& word : expression)
+                    append(part, word, actual);
+            }
+            copy.insert(std::move(mapped));
+        }
+    }
+    return result;
+}
+
+bool Parser::constraint(Tokens sequence, bool dependent) {
+    Depth guard(*this);
+    auto [joins, wrapped, disjunction] = splitConstraint(sequence);
+    if (wrapped) return constraint(sequence.subspan(1, sequence.size() - 2), dependent);
     std::size_t start = 0;
     for (auto end : joins) {
         if (constraint(sequence.subspan(start, end - start), dependent) == disjunction) return disjunction;

@@ -548,6 +548,11 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
                 declareLocal(p.name, p.type);
         result = trailingReturnType();
     }
+    if (at("requires")) {
+        if (!pattern || pattern->record) fail(peek(), "requires-clause needs a function template");
+        if (!trailingConstraint(d.parameters))
+            rejectOperand(substituting, d.name, "function constraints not satisfied");
+    }
     substituting = false;
     if (result->undeduced() && result->tag != Tag::Auto && !result->pointer() && !result->reference())
         fail(d.name, "unsupported auto return declarator");

@@ -17,6 +17,23 @@ template<class T> concept MutableRank = requires(T& x) {
 
 脚本头 concepts 提供 same_as、integral、signed_integral、unsigned_integral、floating_point、derived_from、convertible_to、invocable 和 regular_invocable。继承转换只检查脚本类型系统支持的 const 修饰。regular_invocable 和 convertible_to 的语义约定需要调用方保证，编译器只验证表达式与类型。
 
+## 候选筛选与偏序
+
+```cpp
+template<class T> int rate(T) { return 1; }
+template<class T> requires std::integral<T>
+int rate(T) { return 2; }
+template<class T>
+int rate(T) requires std::signed_integral<T> { return 3; }
+```
+
+普通的函数模板在绑定参数后检查模板头的前置 requires 子句。函数签名中的后置子句还可以引用形参。约束失败时剔除这个候选，其他候选仍可参与选择。函数体中的错误继续报告。类模板即使只用作指针目标也要满足约束，偏特化还要用自己的推导结果检查相应约束。别名模板和变量模板也接受前置子句。
+
+- 重载排序先考虑隐式转换和参数模式。两种模式相互匹配时，优先选择严格包含另一方要求的版本。上例对 double、unsigned 和 int 分别返回 1、2、3。
+- 具名概念展开后保留原始表达式的身份和模板参数映射。相同文字在两个独立声明中产生的原子约束互不等同。对两个表达式分别重复写 sizeof(T) > 0 无法建立偏序，建议把公共条件放进同一个具名概念。
+- 内部以析取范式记录约束。若左侧每个合取项都包含右侧某个合取项的全部原子，左侧蕴含右侧。只有单向成立时才用来打破平局。分配律可能造成指数增长，规范化最多保留 128 个候选项，合取展开还有单独的原子和映射大小限制。
+- 参数映射按词法替换，尚未对任意依赖表达式、别名和包进行完整的标准等价性检查。独立推导指引、类模板中非模板成员的约束、完整的约束重声明诊断仍有限制。别名形参由 decltype 得出时，先用其他形参进行推导，再将实际参数与具体签名匹配。
+
 ## requires 表达式
 
 区间迭代、选择评分器和访问可选的对象成员都需要检测表达式是否合法。原有类型替换和未求值检查可以复用，因而先在这些场景引入 C++20 的 requires 表达式。闭包、重载和库代码仍走同一前端和 VM 后端。
@@ -43,7 +60,7 @@ template<class T> constexpr int score(const T& x) {
 
 ## 验证
 
-compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。
+compiler/tests/corpus/constraints 覆盖名字查找、访问控制、无副作用查询、短路、构造、赋值和嵌套要求。compiler/tests/trait_differential.py 还将 65 种操作和 30 种类型组合。GCC 13 和 Clang 18 对数组类型的单实参函数式转换有分歧，双宿主对照排除这一组。另有 11 种条件两两组合，按 8 组字段构造 440 次重载，对照适用性、唯一选择和歧义。
 
 ```sh
 python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-headers

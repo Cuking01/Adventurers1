@@ -16,6 +16,7 @@ struct TypeContext {
     Unit& unit;
     std::function<Ty(E)> expressionType;
     std::function<void()> synchronize{};
+    bool substituting{};
     Ty resolve(Ty type, const Token& at) const;
     void resolve(Expr& expression) const;
 };
@@ -232,6 +233,16 @@ class Parser {
     E allocation();
     E primary();
     E typeTrait();
+    struct ConstraintSplit {
+        std::vector<std::size_t> joins;
+        bool wrapped{}, disjunction{};
+    };
+    ConstraintSplit splitConstraint(Tokens sequence) const;
+    std::vector<Token> constraintClause();
+    bool trailingConstraint(const std::vector<Variable>& params);
+    Constraints normalize(const Pattern& decl, Tokens sequence);
+    Constraints mapConcept(const Pattern& decl, const Pattern& target, Tokens sequence);
+    void constrain(Pattern& decl, Tokens trailing);
     Parser constraintContext(Tokens sequence, bool dependent);
     bool constraint(Tokens sequence, bool dependent);
     bool returnConstraint(Ty type);
@@ -255,7 +266,7 @@ class Parser {
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
     static bool completeBody(Unit& unit, const Function& fn);
-    static void resolveValueTemplate(Unit& unit, Expr& expression);
+    static void resolveValueTemplate(Unit& unit, Expr& expression, bool substituting);
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                                  bool substituting = false, bool deferRecord = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);

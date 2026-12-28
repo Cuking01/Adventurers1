@@ -438,7 +438,7 @@ E Parser::nameExpression(Token name, bool global, bool templateKeyword) {
         if (discarded) return value;
         value->pendingTemplate = &pattern;
         value->arguments = std::move(args);
-        if (!pendingTypes(value->arguments)) resolveValueTemplate(unit, *value);
+        if (!pendingTypes(value->arguments)) resolveValueTemplate(unit, *value, substituting);
     }
     return value;
 }

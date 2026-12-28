@@ -59,9 +59,10 @@ void Generator::resolveTemplate(E e) {
         typeContext().resolve(*e);
 }
 
-void Parser::resolveValueTemplate(Unit& unit, Expr& e) {
+void Parser::resolveValueTemplate(Unit& unit, Expr& e, bool substituting) {
     auto& pattern = *e.pendingTemplate;
-    auto& result = instantiate(unit, pattern, std::move(e.arguments));
+    auto& result = instantiate(unit, pattern, std::move(e.arguments),
+                               substituting && !pattern.leadingConstraint.empty());
     if (pattern.concept_) {
         if (!result.type) fail(e.token, "recursive concept definition");
         e.form = Form::literal;
@@ -79,7 +80,7 @@ void TypeContext::resolve(Expr& e) const {
     for (auto& arg : e.arguments)
         arg.type = resolve(arg.type, e.token);
     if (e.pendingTemplate) {
-        Parser::resolveValueTemplate(unit, e);
+        Parser::resolveValueTemplate(unit, e, substituting);
         if (synchronize) synchronize();
     }
     if (e.form == Form::name && e.type && e.type->needsLookup()) {
@@ -125,7 +126,10 @@ Ty TypeContext::resolve(Ty type, const Token& at) const {
             auto args = expression->arguments;
             for (auto& arg : args)
                 arg.type = resolve(arg.type, at);
-            target = Parser::instantiate(unit, *pattern, std::move(args)).type;
+            target =
+                Parser::instantiate(unit, *pattern, std::move(args),
+                                    substituting && (pattern->alias || !pattern->leadingConstraint.empty()))
+                    .type;
             if (!target) fail(at, "recursive incomplete specialization");
             if (synchronize) synchronize();
             if (target->needsLookup()) target = resolve(target, at);

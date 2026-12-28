@@ -523,7 +523,19 @@ struct MemberTemplateDefinition : TemplateEnvironment {
     bool record{};
     bool partial{};
 };
+// Disjunctive normal form. An atom's identity comes from the original
+// expression and its parameter mapping, never from its spelling alone.
+struct ConstraintAtom {
+    std::size_t source{};
+    std::vector<std::vector<std::string>> mapping;
+    auto operator<=>(const ConstraintAtom&) const = default;
+};
+using ConstraintTerm = std::set<ConstraintAtom>;
+using Constraints = std::vector<ConstraintTerm>;
+
 struct Pattern : TemplateEnvironment {
+    std::vector<Token> leadingConstraint;
+    Constraints constraints;
     std::vector<Token> tokens;
     std::vector<std::vector<Token>> formals;
     std::deque<Instance> instances;
@@ -533,6 +545,7 @@ struct Pattern : TemplateEnvironment {
     bool union_ = false;
     bool alias = false;
     bool concept_ = false;
+    bool variable = false;
     bool parameterPack = false; // final formal parameter or specialization argument expands
     // A member's default arguments can refer to the outer template's
     // original parameters even if the definition renames both heads.

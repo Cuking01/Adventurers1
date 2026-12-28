@@ -213,6 +213,41 @@ int fetch(const Entry&);
     return declarations, cases
 
 
+def ordering() -> tuple[str, list[str]]:
+    """Probe overload resolution and ambiguity through dependent calls."""
+    decl = [
+        "template<class T> concept A = requires(T x){ x.a; };",
+        "template<class T> concept B = requires(T x){ x.b; };",
+        "template<class T> concept C = requires(T x){ x.c; };",
+        "template<class T> concept AB = A<T> && B<T>;",
+        "template<class T> concept Either = B<T> || C<T>;",
+    ]
+    for mask in range(8):
+        fields = "".join(f"int {c};" for bit, c in enumerate("abc") if mask & (1 << bit))
+        decl.append(f"struct S{mask}{{{fields}}};")
+    tests = []
+    # Constrained overloads can be inapplicable, strictly ordered or
+    # ambiguous. requires distinguishes ambiguity from the fallback.
+    formulas = [
+        "A<T>", "B<T>", "C<T>", "A<T> || B<T>", "AB<T>", "Either<T>",
+        "AB<T> && C<T>", "A<T> && Either<T>", "AB<T> || C<T>",
+        "(A<T> || B<T>) && Either<T>", "A<T> || Either<T>",
+    ]
+    for i, left in enumerate(formulas):
+        for j, right in enumerate(formulas[:i]):
+            name = f"f{i}_{j}"
+            decl += [
+                f"template<class T> constexpr int {name}(T){{return 0;}}",
+                f"template<class T> requires ({left}) constexpr int {name}(T){{return 1;}}",
+                f"template<class T> requires ({right}) constexpr int {name}(T){{return 2;}}",
+                f"template<class T> constexpr int test{name}(T x){{"
+                f"if constexpr (requires{{{name}(x);}}) return {name}(x); else return 3;}}",
+            ]
+            for mask in range(8):
+                tests += [f"((test{name}(S{mask}{{}}) & {bit}) != 0)" for bit in (1, 2)]
+    return "\n".join(decl) + "\n", tests
+
+
 def run(argv: list[str]) -> str:
     proc = subprocess.run(argv, text=True, capture_output=True, timeout=60)
     if proc.returncode:
@@ -268,7 +303,8 @@ def main() -> None:
     args = parser.parse_args()
     traits = verify(args, DECLARATIONS, expressions())
     probes = verify(args, *requirements())
-    print(f"{traits} trait queries and {probes} requirements passed")
+    orders = verify(args, *ordering())
+    print(f"{traits} trait queries, {probes} requirements and {orders // 2} overloads passed")
 
 
 if __name__ == "__main__":

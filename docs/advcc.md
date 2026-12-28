@@ -314,3 +314,5 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，numeric 增加顺序归约和投影归约，独立 35 项测试、1620 个三档程序、156 个双宿主专项程序和 528 组归约组合通过。见 docs/advcc-algorithms.md。
 - 2026-12-28，内存对象 ABI 比较使用解析后的实际函数，覆盖同一实体的多种导出名和跨实例差异。独立 35 项测试、1620 个三档程序通过。见 docs/advcc-link.md。
 - 2026-12-28，修正宏内 __has_include 跨续行后的物理行号。独立 35 项测试、1620 个三档程序和 12 组行号探测通过。见 docs/advcc-preprocessor.md。
+- 2026-12-28，冻结 a6df38a 在 GCC 13、Clang 18 ASan/UBSan 和浮点转换检查构建均通过 35 项测试和 1598 个三档程序。额外生成用例后，2102 个程序在两版 advcc 的三档映像逐字节一致，574 个程序另测脚本头。Clang 宿主缺少 expected 时只测脚本版本。Linux、Windows x64（Wine）和 Android arm64 平板各 24 项目标端测试、33 份映像，四组迁移安装包的嵌入示例通过。
+- 2026-12-28，模板约束筛选、偏序、类偏特化和 decltype 别名的非推导上下文落地。独立 35 项测试、1626 个三档程序、440 组重载和 155 个双宿主专项程序通过。见 docs/advcc-constraints.md。

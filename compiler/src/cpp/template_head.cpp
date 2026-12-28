@@ -70,6 +70,7 @@ bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true, Encl
         if (!x.sameKind(y) || !equal(x.dependentType, y.dependentType)) return false;
     }
     if (!checkFormals) return true;
+    if (!equal(a.leadingConstraint, b.leadingConstraint)) return false;
     for (std::size_t i = 0; i < a.formals.size(); ++i)
         if (!equal(a.formals[i], b.formals[i])) return false;
     return true;
@@ -310,7 +311,8 @@ bool sameFunctionHead(const Unit& unit, const Pattern& a, const Pattern& b, bool
             part = part.subspan(1);
         return part;
     };
-    return (constructor || equal(result(a), result(b))) && equal(functionSuffix(a), functionSuffix(b));
+    return equal(a.leadingConstraint, b.leadingConstraint) && (constructor || equal(result(a), result(b))) &&
+           equal(functionSuffix(a), functionSuffix(b));
 }
 
 struct ParameterRange {
@@ -473,6 +475,7 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
             primary.defaults = std::make_shared<TemplateEnvironment>(
                 primary.name, primary.space, std::move(primary.context), std::move(primary.parameters));
         primary.head = decl.head;
+        primary.leadingConstraint = std::move(decl.leadingConstraint);
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);
         primary.formals = std::move(decl.formals);
@@ -749,6 +752,7 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         // Keep the original map node, cached type identities and specializations.
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);
+        primary.leadingConstraint = std::move(decl.leadingConstraint);
         primary.tokens = std::move(decl.tokens);
         return;
     }
@@ -776,7 +780,8 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
                              decl.formals[i].front().text == param.name.text &&
                              param.sameKind(primary.parameters[i]);
         }
-        if (primaryPattern) fail(start, "partial specialization matches the primary template");
+        if (primaryPattern && orderConstraints(decl, primary) >= 0)
+            fail(start, "partial specialization matches the primary template");
         for (auto& prior : primary.partials) {
             if (!sameHead(prior, decl)) continue;
             if (decl.tokens.empty()) return;

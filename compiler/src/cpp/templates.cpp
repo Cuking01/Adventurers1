@@ -137,7 +137,9 @@ void Parser::valueTemplate(Pattern decl, std::size_t first) {
     }
     decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     auto terminator = expect(";");
-    if (!decl.alias && !decl.concept_) decl.tokens.push_back(terminator);
+    if (decl.concept_) decl.constraints = normalize(decl, decl.tokens);
+    decl.variable = !decl.concept_ && !decl.alias;
+    if (decl.variable) decl.tokens.push_back(terminator);
     decl.tokens.push_back(eof(terminator));
     unit.names.insert(key);
     auto& table = decl.alias ? unit.classTemplates : unit.variableTemplates;
@@ -311,6 +313,11 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (!eat(">")) fail(peek(), "specializing only the enclosing class is not supported");
         explicitOwner = true;
     }
+    if (at("requires")) {
+        if (special || explicitOwner) fail(start, "a specialization cannot have a requires-clause");
+        decl.leadingConstraint = constraintClause();
+        if (at("concept")) fail(start, "a concept cannot have a requires-clause");
+    }
     if (eat("concept")) {
         if (owner || explicitOwner || outer) fail(start, "a concept requires namespace scope");
         if (special) fail(start, "a concept cannot be specialized");
@@ -319,7 +326,10 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         expect("=");
         return valueTemplate(std::move(decl), pos);
     }
-    if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
+    if (!special && !owner && guideStart()) {
+        if (!decl.leadingConstraint.empty()) fail(start, "constrained deduction guide is not supported");
+        return guideDeclaration(std::move(decl));
+    }
     auto first = pos;
     // Keep the attributes in the replayed declaration while looking past
     // any parenthesized messages when finding the function's parameter list.
@@ -338,6 +348,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     std::optional<Token> unqualified;
     const Pattern* primary = nullptr;
     bool forward = false;
+    std::vector<Token> trailing;
     decl.union_ = at("union");
     decl.record = at("struct") || at("class") || decl.union_;
     if (decl.record) {
@@ -465,6 +476,11 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (owner && decl.name.text == owner->name.text) constructorInit = constructorInitializers();
         TemplateNesting suffix;
         while (!suffix.at(0) || (!at("{") && !(at("=") && peek(1).text == "delete"))) {
+            if (suffix.at(0) && at("requires")) {
+                if (!trailing.empty()) fail(peek(), "duplicate requires-clause");
+                trailing = constraintClause();
+                continue;
+            }
             if (at(";")) {
                 if (!suffix.at(0)) fail(start, "unbalanced trailing return type");
                 forward = true;
@@ -504,9 +520,11 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     auto& key = decl.name.text;
     if (!owner || decl.record) unit.names.insert(key);
     if (decl.record) {
+        constrain(decl, {});
         classTemplate(std::move(decl), start, special, std::move(keyArguments));
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
+        constrain(decl, trailing);
         functionTemplate(std::move(decl), body != 0 || outer, outer);
     }
 }
@@ -660,10 +678,12 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
             Parser probe(unit, primary.tokens);
             probe.substituting = true;
             probe.bindParameters(primary, bound);
+            if (!primary.leadingConstraint.empty() && !probe.constraint(primary.leadingConstraint, true))
+                continue;
             auto originalFlags = probe.flags();
             auto original = probe.declarator(probe.specifier());
             if (original.type->tag != Tag::Function || original.type->parameters != decl.type->parameters ||
-                suffix(probe, original.type->sub) != result)
+                suffix(probe, original.type->sub) != result || !probe.trailingConstraint(original.parameters))
                 continue;
             matches.push_back({&primary, std::move(bound), originalFlags, std::move(original.parameters)});
         } catch (const SubstitutionFailure&) {
@@ -821,6 +841,16 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         if (!decl.record || !unit.declaration(cached->type).pending) return *cached;
     } else {
         if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
+        // A constrained class name must be valid even when used only as
+        // a pointer target or in a type requirement. Check before exposing
+        // a lazily completed shell. A rejected name must not become a type.
+        if (decl.record && !decl.leadingConstraint.empty()) {
+            Parser check(unit, {eof(decl.name)});
+            check.bindParameters(decl, item);
+            if (!check.constraint(decl.leadingConstraint, true))
+                rejectOperand(substituting, decl.name,
+                              "class template constraints not satisfied for '" + decl.name.text + "'");
+        }
         item.name = decl.name.text + "$" + std::to_string(unit.instanceCount++);
         decl.instances.emplace_back(std::move(item));
         cached = std::prev(decl.instances.end());
@@ -887,8 +917,14 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
         parser.names = it->context;
         parser.names.emplace_back();
     }
-    parser.substituting = substituting;
+    // The body of a class or variable template is outside its immediate
+    // substitution context, even when a constraint was tested by a probe.
+    parser.substituting = substituting && !decl.record && !decl.variable;
     try {
+        if (!decl.record && !decl.leadingConstraint.empty() &&
+            !parser.constraint(decl.leadingConstraint, true))
+            rejectOperand(substituting, decl.name,
+                          "template constraints not satisfied for '" + decl.name.text + "'");
         if (!decl.deductionTarget.empty())
             parser.instantiateGuide();
         else if (decl.concept_) {
@@ -996,7 +1032,8 @@ Ty Parser::specializeClass(const Token& name) {
     bool deferRecord = (!at("::") || peek(1).text == "*") && !at("{") && !at("(");
     // The declarator might still add a pointer or reference. Only a
     // qualified member lookup or a temporary needs the definition here.
-    auto& result = instantiate(unit, decl, std::move(args), substituting && decl.alias, deferRecord);
+    auto& result = instantiate(unit, decl, std::move(args),
+                               substituting && (decl.alias || !decl.leadingConstraint.empty()), deferRecord);
     if (!result.type) fail(name, "recursive incomplete specialization");
     if (!deferRecord) {
         if (substituting && result.type->tag == Tag::Record && unit.record(result.type).pending)

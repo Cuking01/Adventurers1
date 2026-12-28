@@ -34,6 +34,7 @@ bool acceptsList(Unit& unit, const Record& record, const BracedElements& items);
 
 // Negative if a is strictly more specialized, positive if b is. Zero
 // includes both equivalent and incomparable patterns.
+int orderConstraints(const Pattern& a, const Pattern& b);
 int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call);
 int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Function& other,
                           std::size_t count);

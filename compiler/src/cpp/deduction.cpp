@@ -101,7 +101,8 @@ struct Parser::Deduction {
         // A constant alias (void_t) or a dependent nested type is a
         // non-deduced context. Validate its argument list once the other
         // formals have supplied the bindings.
-        if (tokens.front().text == "typename" || (tokens.size() == 2 && tokens.front().text == "void"))
+        if (tokens.front().text == "typename" || tokens.front().text == "decltype" ||
+            (tokens.size() == 2 && tokens.front().text == "void"))
             return true;
         if (nested.size() < alias.fixed() || (!alias.variadic() && nested.size() != alias.fixed()))
             return false;
@@ -497,6 +498,11 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
             if (converted.bits != *concrete.value) return std::nullopt;
         } else if (probe != concrete)
             return std::nullopt;
+    }
+    if (!pattern.leadingConstraint.empty()) {
+        Parser check(unit, {{TokenKind::end, {}, pattern.name.location}});
+        check.bindParameters(pattern, bindings);
+        if (!check.constraint(pattern.leadingConstraint, true)) return std::nullopt;
     }
     return bindings;
 }

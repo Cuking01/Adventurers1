@@ -246,10 +246,28 @@ bool sameTemplateParameters(const Pattern& a, const Pattern& b) {
     return true;
 }
 
+// Every alternative of P must imply Q. For positive && / || formulas
+// an alternative implies Q iff it contains one entire alternative of Q.
+static bool subsumes(const Constraints& p, const Constraints& q) {
+    if (q.empty()) return true;
+    if (p.empty()) return false;
+    return std::ranges::all_of(p, [&](const auto& left) {
+        return std::ranges::any_of(q, [&](const auto& right) { return std::ranges::includes(left, right); });
+    });
+}
+int orderConstraints(const Pattern& a, const Pattern& b) {
+    return int(subsumes(b.constraints, a.constraints)) - int(subsumes(a.constraints, b.constraints));
+}
+
 int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call) {
     if (&a == &b) return 0;
     const bool ab = accepts(a, b, count, call);
     const bool ba = accepts(b, a, count, call);
+    // Deduction ignores references in some directions. That does not
+    // make f(T) and f(T&) equivalent for the constraint tie-breaker.
+    if (ab && ba && (!a.constraints.empty() || !b.constraints.empty()) &&
+        (!call || sameTemplateParameters(a, b)))
+        return orderConstraints(a, b);
     return int(ab) - int(ba);
 }
 
@@ -260,6 +278,7 @@ int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Fu
     auto self = concrete(unit, type);
     bool ab = accepts(*member.origin, *other.origin, count, true, &self);
     bool ba = accepts(*other.origin, *member.origin, count, true, nullptr, &self);
+    if (ab && ba) return orderConstraints(*member.origin, *other.origin);
     return int(ab) - int(ba);
 }
 

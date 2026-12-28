@@ -878,6 +878,34 @@ constexpr Invalid cases[] = {
     {"template<class>concept C=false;template<class>concept C=true;int main(){}", "template redefinition"},
     {"template<class T>concept C=requires(T v){ {v}->bogus; };static_assert(C<int>);int main(){}",
      "return-type requirement expects a concept"},
+    {"template<class T>int f(T){return 1;}template<class T>requires true int f(T&){return 2;}"
+     "int main(){int x=1;return f(x);}",
+     "ambiguous call"},
+    {"template<class T>requires(sizeof(T)>0) int f(T){return 1;}"
+     "template<class T>requires(sizeof(T)>0 && true) int f(T){return 2;}int main(){return f(1);}",
+     "ambiguous call"},
+    {"template<class T>concept A=true; template<class T>concept B=true;"
+     "template<class T>requires A<T> int f(T){return 1;}template<class T>requires B<T> int f(T){return 2;}"
+     "int main(){return f(1);}",
+     "ambiguous call"},
+    {"template<class T>requires false int f(T){return 1;}int main(){return f(2);}", "no matching function"},
+    {"template<class T>requires true int f(T)=delete;template<class T>int f(T){return 1;}int main(){return "
+     "f(2);}",
+     "use of deleted function"},
+    {"template<class T>requires false struct X {};X<int>* p;int main(){}",
+     "class template constraints not satisfied"},
+    {"template<class T>requires true struct X; template<class T>struct X{};int main(){}",
+     "conflicting class template declaration"},
+    {"template<class T>requires false constexpr bool v=true; int main(){return v<int>;}",
+     "template constraints not satisfied"},
+    {"template<class T>requires false using V = int;int main(){V<int> x;}",
+     "template constraints not satisfied"},
+    {"int f(int x) requires true {return x;}int main(){}", "requires-clause needs a function template"},
+    {"template<class T> requires (T()+1) int f(T){return 1;} int main(){return f(1);}",
+     "constraint must be a boolean"},
+    {"template<class T>concept A=true||false;template<class T>concept B=A<T>&&A<T>;"
+     "template<class T>concept C=B<T>&&B<T>;template<class T>concept D=C<T>&&C<T>;int main(){}",
+     "constraint normalization limit exceeded"},
     {"enum Key{A};int main(){Key k=A;k=1;return int(k);}", "cannot convert"},
     {"int f(int,double); int f(double,int); int main(){return f(1,true);}", "ambiguous call"},
     {"int f(int); int f(const int&); int main(){return f(3);}", "ambiguous call"},
