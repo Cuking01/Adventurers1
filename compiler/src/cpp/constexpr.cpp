@@ -75,6 +75,14 @@ struct Local {
     Place place;
 };
 
+// A static object can own backing arrays created during direct list
+// initialization of its subobjects. This permission follows initialization,
+// never the evaluation of an arbitrary expression or function argument.
+struct Initialization {
+    bool zero = true;
+    bool persistLists = false;
+};
+
 struct Frame {
     const Function* active{};
     std::vector<Local> locals;
@@ -204,9 +212,6 @@ class Evaluator {
                     value.type->dataPointer() && value.bits ? Borrow::pointer : Borrow::none};
         }
     };
-    // Only a directly initialized static list extends its backing array
-    // beyond this evaluation. A returned view of a temporary stays invalid.
-    Index staticList = none;
     std::vector<Cell> cells;
     std::unordered_map<E, ConstantObject> strings;
     std::unordered_map<std::string, Literal> integralGlobals;
@@ -292,10 +297,11 @@ class Evaluator {
     Place requireThis(Frame& frame, const Token& at, bool execute);
     Place closure(E expr, Frame& frame, bool execute);
     bool directObject(E init, Ty type, Frame& frame);
-    void construct(Place dest, E init, Frame& frame, const Token& at, bool zero);
+    void construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
     void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
                        const std::vector<Argument>& args, bool zero);
-    void members(Place dest, E init, Frame& frame, const Token& at, bool zero, const Function* ctor);
+    void members(Place dest, E init, Frame& frame, const Token& at, Initialization mode,
+                 const Function* ctor);
     Argument convertRecord(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
                            bool allowExplicit);
     Place address(E e, Frame& frame, bool execute);
@@ -309,7 +315,7 @@ class Evaluator {
     void relocate(Place dest, Place source, Index width, const Token& at);
     void transfer(Place dest, Argument source, const Token& at, bool assign = false);
     Place byValue(Ty type, Argument source, const Token& at);
-    void initialize(Place dest, E init, Frame& frame, const Token& at, bool zero = true);
+    void initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode = {});
     void declare(const Variable& var, Frame& frame);
     Argument capture(Place place, const Token& at, bool execute);
     Argument callShape(E e, Frame& frame);
@@ -1383,7 +1389,7 @@ bool Evaluator::directObject(E init, Ty type, Frame& frame) {
     return !function && unit.base(argument(item, frame, false).type(), type);
 }
 
-void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, bool zero) {
+void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
     const auto& record = unit.record(dest.type);
     if (record.lambda) {
         // A lambda expression constructs the matching closure base directly.
@@ -1411,15 +1417,11 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
             // Only the variable which initializes the backing array extends
             // its lifetime. A copied view or a call parameter never owns it.
             if (dest.lifetime != none && lives[dest.lifetime].bound) own(frame, array);
-            const bool persistent = staticList == dest.first;
-            const bool nested = persistent && listElement(unit, type);
             for (Index i = 0; i < size; ++i) {
                 auto item = element(array, i, at);
-                if (nested) staticList = item.first;
-                initialize(item, init->args[i], frame, at);
+                initialize(item, init->args[i], frame, at, {.persistLists = mode.persistLists});
             }
-            if (persistent) {
-                staticList = none;
+            if (mode.persistLists) {
                 // Use the same static storage and relocation machinery as a
                 // named constexpr array, including code and nested pointers.
                 auto name = at;
@@ -1432,14 +1434,20 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
         }
         return;
     }
-    if (!record.constructors) return members(dest, init, frame, at, zero || init, nullptr);
+    if (!record.constructors) {
+        mode.zero |= init != nullptr;
+        // Parenthesized aggregate initialization does not extend the
+        // lifetime of temporaries bound to its members.
+        mode.persistLists &= init && init->token.text == "{";
+        return members(dest, init, frame, at, mode, nullptr);
+    }
     if (auto fn =
             listConstructor(unit, record, init, [&](E arg) { return argumentType(callShape(arg, frame)); })) {
         if (fn->flags.explicit_ && init->copyList)
             fail(at, "explicit constructor in copy-list initialization");
         Expr sequence{Form::list, init->token, init->args};
         auto list = listArgument(&sequence, fn->parameters[1].type, frame);
-        return constructWith(dest, frame, at, *fn, {list}, zero);
+        return constructWith(dest, frame, at, *fn, {list}, mode.zero);
     }
     const Function* ctor = nullptr;
     auto selectCtor = [&](const std::vector<Argument>& args) -> const Function& {
@@ -1451,7 +1459,7 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, boo
     if (!ctor) ctor = &selectCtor(args);
     if (ctor->flags.explicit_ && init && init->copyList)
         fail(at, "explicit constructor in copy-list initialization");
-    constructWith(dest, frame, at, *ctor, args, zero || init);
+    constructWith(dest, frame, at, *ctor, args, mode.zero || init);
 }
 
 void Evaluator::constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
@@ -1474,14 +1482,15 @@ void Evaluator::constructWith(Place dest, const Frame& caller, const Token& at, 
         }
         delegating.pop_back();
     } else {
-        members(dest, nullptr, child, at, zero && ctor.flags.defaulted, &ctor);
+        members(dest, nullptr, child, at, {.zero = zero && ctor.flags.defaulted}, &ctor);
     }
     auto flow = statement(ctor.body, child);
     if (flow == Flow::stop || flow == Flow::next || child.result)
         fail(at, "invalid control flow in constexpr constructor");
 }
 
-void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool zero, const Function* ctor) {
+void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initialization mode,
+                        const Function* ctor) {
     const auto& record = unit.record(dest.type);
     auto count = init ? init->args.size() : 0;
     // In-class defaults see this but neither caller locals nor constructor parameters.
@@ -1509,7 +1518,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool 
             value = init->args[next++];
         }
         auto partObject = part(dest, base.type, base.offset, at);
-        initialize(partObject, value, frame, at, zero);
+        initialize(partObject, value, frame, at, mode);
     }
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
@@ -1532,7 +1541,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool 
             if (designated) {
                 if (value->member == var.name.text) {
                     ++next;
-                    initialize(place, value->args.front(), frame, var.name);
+                    initialize(place, value->args.front(), frame, var.name, mode);
                     continue;
                 }
             } else if (var.type->tag == Tag::Array && value->form != Form::list &&
@@ -1542,15 +1551,15 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool 
                 auto begin = init->args.begin() + next;
                 Expr list{Form::list, value->token, {begin, begin + n}};
                 next += n;
-                initialize(place, &list, frame, var.name);
+                initialize(place, &list, frame, var.name, mode);
                 continue;
             } else {
                 ++next;
-                initialize(place, value, frame, var.name);
+                initialize(place, value, frame, var.name, mode);
                 continue;
             }
         }
-        initialize(place, var.init, defaults, var.name, zero);
+        initialize(place, var.init, defaults, var.name, mode);
     }
     if (ctor) {
         if (!initializers.empty()) fail(at, "unsupported constructor initializer");
@@ -1559,7 +1568,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, bool 
     }
 }
 
-void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bool zero) {
+void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
     Step step(*this, at);
     auto type = dest.type;
     if (type->tag == Tag::Reference) {
@@ -1585,15 +1594,16 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, bo
             fail(at, "invalid array initializer");
         for (Index i = 0; i < type->count; ++i) {
             auto item = init && i < init->args.size() ? init->args[i] : nullptr;
-            initialize(element(dest, i, at), item, frame, at, zero || init);
+            initialize(element(dest, i, at), item, frame, at,
+                       {.zero = mode.zero || init, .persistLists = mode.persistLists});
         }
         return;
     }
     if (type->tag == Tag::Record) {
-        construct(dest, init, frame, at, zero);
+        construct(dest, init, frame, at, mode);
         return;
     }
-    if (!init && !zero) return; // default-initialized scalar, unreadable until assigned
+    if (!init && !mode.zero) return; // default-initialized scalar, unreadable until assigned
     if (!type->numeric() && !type->pointer() && !type->memberPointer() && type->tag != Tag::Enum)
         fail(at, "unsupported constexpr object type");
     auto value = init ? cast(at, operand(init, frame, true, type), type, &frame) : Literal{type, 0};
@@ -1605,7 +1615,11 @@ Ty Evaluator::listDeduction(Ty type, E init, Frame& frame) {
     if (init->form == Form::list && init->copyList)
         return t.qualified(deducedListType(unit, init, [&](E e) { return argument(e, frame, false).type(); }),
                            type->readOnly);
-    if (init->form == Form::construct && listElement(unit, init->type))
+    // Deduce the final object before evaluation. Evaluating a braced
+    // aggregate as a temporary would discard the lifetime of member lists.
+    if (init->form == Form::construct && init->type->tag == Tag::Record &&
+        (listElement(unit, init->type) ||
+         (!type->deducedClass() && init->token.text == "{" && unit.record(init->type).aggregate())))
         return t.qualified(init->type, type->readOnly);
     return type;
 }
@@ -1646,9 +1660,8 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
             dest = byValue(var.type, value, var.name);
     } else {
         dest = storage(var.type, var.name);
-        if ((!var.local || var.flags.internal) && !var.type->reference() && listElement(unit, var.type))
-            staticList = dest.first;
-        initialize(dest, var.init, frame, var.name, zero);
+        initialize(dest, var.init, frame, var.name,
+                   {.zero = zero, .persistLists = !var.local || var.flags.internal});
         if (var.flags.staticInit && var.type->tag == Tag::Reference)
             cells[dest.first].borrow = Borrow::pointer;
     }
@@ -1700,7 +1713,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
     own(frame, place);
     frame.locals.push_back({var.name.text, place});
     if (var.init || type->object())
-        initialize(place, var.init, frame, var.name, false);
+        initialize(place, var.init, frame, var.name, {.zero = false});
     else if (readOnly(type))
         fail(var.name, "missing initializer");
 }

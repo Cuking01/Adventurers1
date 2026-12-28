@@ -506,6 +506,41 @@ void staticLists() {
         Instance vm(buildImage(advcc::link(plan, {"team", "decide"}, level), level != 0));
         CHECK(vm.initialize() && vm.run({}) && vm.result() == 18);
     }
+    const auto aggregate = header + "struct Plan { int tag; Row row; };";
+    auto book = object(aggregate + R"(
+        struct Defaults { Row costs = {3,4}; };
+        constexpr auto plan=Plan{8,{1,5}};
+        constexpr Plan backup=plan;
+        constexpr Defaults defaults{};
+        static_assert(plan.row.begin()[1]==5 && defaults.costs.begin()[0]==3);
+        const int* data(){return backup.row.begin();}
+        int score(){
+            static constexpr Plan extra{3,{6,7}};
+            static constexpr auto end=extra.row.end();
+            if(data()!=plan.row.begin() || end!=extra.row.end()) return -10;
+            return data()[1]+end[-1]+defaults.costs.begin()[1];
+        }
+    )",
+                       {"data", "score"});
+    CHECK(book.initializer == ir::none);
+    auto books = plan;
+    books[1].object = books[2].object = &book;
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(books, {"team", "decide"}, level), level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 32);
+    }
+    for (auto spec : {"constexpr", "constinit"}) {
+        for (auto init : {" Plan p(1,Row{2,3});", " Plan p{1,pass({2,3})};", " Plan p=make();"})
+            rejects(
+                [&] {
+                    object(
+                        aggregate +
+                            "constexpr Row pass(Row r){return r;} constexpr Plan make(){return {1,{2,3}};}" +
+                            spec + init,
+                        {});
+                },
+                "non-null pointer cannot escape");
+    }
     auto unused = object(header + "constexpr Row row={2,3};static_assert(row.begin()[1]==3);", {});
     CHECK(unused.module.globals.empty() && unused.initializer == ir::none);
     // Copying a temporary list view must not promote its backing storage.

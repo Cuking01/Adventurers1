@@ -426,7 +426,10 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     auto target = address(start, true);
     if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
-    if (var.flags.staticInit || (var.flags.constant && listType(type) && !type->reference())) {
+    // A static constexpr aggregate can itself own backing arrays. Use the
+    // stored image so views and pointers retain the same object identity.
+    if (var.flags.staticInit ||
+        (var.flags.constant && !type->reference() && unit.constantObjects.contains(var.name.text))) {
         initializeStaticImage(start, var, type);
         if (type->reference())
             define(var.name, {type->sub, load(target, type), true, false, type, false, start});
