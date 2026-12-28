@@ -22,6 +22,8 @@ advcc::Compilation compose(const advcc::Object& team, const advcc::Object& polic
 
 这里团队模块用 left 和 right 两个本地名字导入不同实例的 choose。即便两个实例指向同一个 Object，它们也各自获得一份代码和全局数据。需要共享的变量可以由另一实例导出，两个策略都绑定到它。所有实例共享一块 VM 内存，私有符号只控制名字可见性。
 
+所有符号绑定和重定位都写入本次链接的副本。即使在后面的实例中遇到无效指针，调用方仍可以更正输入并复用之前的对象。对于 compileObject，调用方给出的导出顺序决定返回的导出符号排列。仅因导出才需要分配的 constexpr 对象按名称顺序分配，保证同一份清单和等价的内存组合不会因导出顺序不同产生不同的 ADVM 布局。实例顺序仍决定存储布局和同深度初始化次序。
+
 ## 对象约定
 
 - `Object::module` 保存优化前的 IR。可只含数据，单个模块的 `entry` 字段会被忽略。每个实例的 SYS 表必须完全相同，包括顺序、名称、参数、返回类型和 `stable` 标记。
@@ -56,7 +58,7 @@ advcc::Compilation compose(const advcc::Object& team, const advcc::Object& polic
 
 链接器先检查各对象并完成所有引用修补，再对整个程序验证、优化。优化级别 2 会进一步清除不可达函数并修补函数表。对象或绑定错误抛出 `std::invalid_argument`，下标空间耗尽抛出 `std::length_error`。VM 的内存和指令容量仍由映像装载、实例配置等后续步骤检查。
 
-实现位于 compiler/src/link.cpp，纯 IR 测试位于 compiler/tests/link_test.cpp。
+实现位于 compiler/src/link.cpp。compiler/tests/link_test.cpp 用小图的传递闭包独立核对各优化档的初始化顺序和动态环拒绝情况，并在一次重定位失败后重新链接原对象，比较前后映像及函数指针表。compiler/tests/object_test.cpp 另用不同的导出顺序检查常量数组、尾后地址和模板回调表的布局。
 
 ## C++ 的外部数据声明
 

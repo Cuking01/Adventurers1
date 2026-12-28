@@ -1,8 +1,11 @@
 #include "advcc/image.hpp"
 #include "advcc/link.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -16,6 +19,16 @@ namespace vm = adventure::vm;
     } while (false)
 
 namespace {
+template <class F> void rejects(std::string_view text, F operation) {
+    try {
+        operation();
+    } catch (const std::invalid_argument& error) {
+        if (std::string_view(error.what()).find(text) != std::string_view::npos) return;
+        throw;
+    }
+    throw std::runtime_error("expected diagnostic: " + std::string(text));
+}
+
 Function& placeholder(Object& obj, std::string name, Type result, std::string type) {
     const auto index = Id(obj.module.functions.size());
     obj.symbols.push_back({name, SymbolKind::function, index, 0, std::move(type), true});
@@ -87,6 +100,20 @@ void relocations() {
         vm::Machine machine(lower(m, level != 0));
         CHECK(machine.execute());
         CHECK(machine.entryFrame()[0] == 38);
+
+        // Fail in the last instance, after all of the driver's references
+        // have already been patched. Reusing the original objects must
+        // produce the same image, even after a failed link at another level.
+        auto invalidTable = table;
+        invalidTable.globalCells = {0}; // the integer 99 is not a pointer
+        auto bad = instances;
+        bad.back().object = &invalidTable;
+        rejects("invalid pointer", [&] { advcc::link(bad, {"team", "start"}, (level + 1) % 3); });
+        auto again = advcc::link(instances, {"team", "start"}, level);
+        std::ostringstream firstImage, nextImage;
+        writeImage(firstImage, buildImage(compiled, level != 0));
+        writeImage(nextImage, buildImage(again, level != 0));
+        CHECK(firstImage.str() == nextImage.str() && compiled.functionCells == again.functionCells);
     }
     CHECK(driver.module.globals[0] == 2 && driver.module.globals[3] == 3);
     CHECK(driver.module.entry == none && driver.module.functions[2].name == "run");
@@ -134,16 +161,6 @@ void copies() {
             CHECK(machine.memory()[3] == n * 3);
         }
     }
-}
-
-template <class F> void rejects(std::string_view text, F operation) {
-    try {
-        operation();
-    } catch (const std::invalid_argument& error) {
-        if (std::string_view(error.what()).find(text) != std::string_view::npos) return;
-        throw;
-    }
-    throw std::runtime_error("expected diagnostic: " + std::string(text));
 }
 
 Object anchor() {
@@ -206,6 +223,69 @@ void initialization() {
     auto single = advcc::link(one, {"a", "ready"});
     CHECK(single.initializer != none);
     CHECK(single.module.functions.at(single.initializer).name == "a::$initialize");
+}
+
+// Independently derive the expected order from the transitive closure.
+// Small graphs permit a cubic oracle with no DFS or explicit SCCs.
+void dependencyGraphs() {
+    constexpr unsigned n = 8; // at most eight single-digit writes to log
+    std::mt19937 rng(913739);
+    for (int trial = 0; trial < 64; ++trial) {
+        std::array<Object, n + 1> objects;
+        std::array<std::array<bool, n + 1>, n + 1> reach{};
+        std::vector<LinkInstance> plan;
+        std::vector<unsigned> writers;
+        for (unsigned i = 0; i < n; ++i) {
+            const bool dynamic = rng() % 2;
+            auto& obj = objects[i];
+            obj = dynamic ? writer(i + 1) : anchor();
+            auto& item = plan.emplace_back(LinkInstance{std::to_string(i), &obj});
+            if (dynamic) {
+                writers.push_back(i);
+                item.bindings["log"] = {"state", "value"};
+                reach[i][n] = true;
+            }
+            // Include forward DAGs as well as self-loops and larger cycles.
+            for (unsigned j = 0; j < n; ++j) {
+                if ((trial % 3 == 0 && i >= j) || rng() % 5) continue;
+                auto name = "before" + std::to_string(j);
+                placeholder(obj, name, Type::unit, "void()");
+                item.bindings[name] = {std::to_string(j), "ready"};
+                reach[i][j] = true;
+            }
+        }
+        objects[n].module.globals = {0};
+        objects[n].symbols = {{"value", SymbolKind::data, 1, 1, "int"}};
+        plan.push_back({"state", &objects[n]});
+
+        for (unsigned k = 0; k <= n; ++k)
+            for (auto& row : reach)
+                for (unsigned j = 0; j <= n; ++j)
+                    if (row[k] && reach[k][j]) row[j] = true;
+        const bool cycle = std::ranges::any_of(writers, [&](auto i) { return reach[i][i]; });
+        std::array<unsigned, n + 1> depth{};
+        for (unsigned pass = 0; pass < n; ++pass)
+            for (unsigned i = 0; i <= n; ++i)
+                for (unsigned j = 0; j <= n; ++j)
+                    if (reach[i][j] && !reach[j][i]) depth[i] = std::max(depth[i], depth[j] + 1);
+        Word expected = 0;
+        for (unsigned d = 0; d <= n; ++d)
+            for (auto i : writers)
+                if (depth[i] == d) expected = 10 * expected + i + 1;
+
+        for (unsigned level : {0u, 1u, 2u}) {
+            auto build = [&] { return advcc::link(plan, {"0", "ready"}, level); };
+            if (cycle) {
+                rejects("cycle", build);
+                continue;
+            }
+            auto image = buildImage(build(), level != 0);
+            vm::Machine machine(image.program);
+            CHECK((image.initializer == none) == writers.empty());
+            if (image.initializer != none) CHECK(machine.invoke(image.initializer, 100000));
+            CHECK(machine.execute() && machine.memory()[1] == expected);
+        }
+    }
 }
 
 // Validating or walking a long static cycle should not use the C++ call stack.
@@ -361,6 +441,7 @@ int main() {
     relocations();
     copies();
     initialization();
+    dependencyGraphs();
     cycle();
     systems();
     invalidBindings();
