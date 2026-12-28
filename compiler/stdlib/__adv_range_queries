@@ -133,6 +133,59 @@ struct __adv_extreme {
 inline constexpr __adv_extreme<false> min_element{};
 inline constexpr __adv_extreme<true> max_element{};
 
+template<class T>
+struct min_max_result {
+    T min;
+    T max;
+};
+template<class I> using minmax_element_result = min_max_result<I>;
+
+struct __adv_minmax {
+    template<class I, class C, class P>
+    static constexpr bool before(I& a, I& b, C& comp, P& proj) {
+        return std::invoke(comp, std::ranges::__adv_key(proj, *a), std::ranges::__adv_key(proj, *b));
+    }
+
+    template<class I, class S, class C = less, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr minmax_element_result<I> operator()(I first, S last, C comp = C{}, P proj = P{}) const {
+        I low = first;
+        I high = first;
+        if (first != last) ++first;
+        if (first != last) {
+            if (before(first, low, comp, proj)) low = first;
+            else high = first;
+            ++first;
+        }
+
+        // Compare pairs first, then compare only the smaller and larger
+        // candidates to the extrema. On ties prefer the last maximum.
+        while (first != last) {
+            I a = first;
+            ++first;
+            if (first == last) {
+                if (before(a, low, comp, proj)) low = a;
+                else if (!before(a, high, comp, proj)) high = a;
+                break;
+            }
+            I b = first;
+            ++first;
+            if (before(b, a, comp, proj)) std::swap(a, b);
+            if (before(a, low, comp, proj)) low = a;
+            if (!before(b, high, comp, proj)) high = b;
+        }
+        return {low, high};
+    }
+
+    template<class R, class C = less, class P = identity, class = __adv_whole<R, C>>
+    constexpr auto operator()(R&& range, C comp = C{}, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), comp, proj);
+        if constexpr (__adv_borrowed<R>) return result;
+        else return minmax_element_result<dangling>{};
+    }
+};
+
+inline constexpr __adv_minmax minmax_element{};
+
 template<bool Position>
 struct __adv_order_check {
     template<class I, class S, class C = less, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
@@ -201,4 +254,23 @@ struct __adv_bound {
 inline constexpr __adv_bound<false> lower_bound{};
 inline constexpr __adv_bound<true> upper_bound{};
 inline constexpr __adv_bound<false, true> binary_search{};
+
+struct __adv_equal_range {
+    template<class I, class S, class T, class C = less, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr subrange<I> operator()(I first, S last, const T& value, C comp = C{}, P proj = P{}) const {
+        I low = std::ranges::lower_bound(first, last, value, comp, proj);
+        I high = std::ranges::upper_bound(low, last, value, comp, proj);
+        return {low, high};
+    }
+
+    template<class R, class T, class C = less, class P = identity, class = __adv_whole<R, T>>
+    constexpr borrowed_subrange_t<R> operator()(R&& range, const T& value, C comp = C{}, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), value, comp, proj);
+        if constexpr (__adv_borrowed<R>) return result;
+        else return dangling{};
+    }
+};
+
+inline constexpr __adv_equal_range equal_range{};
 }

@@ -42,5 +42,10 @@ int main() {
     if (std::ranges::lower_bound(start, last, 4).p != keys + 2) return -3;
     if (std::ranges::upper_bound(start, last, 4).p != keys + 6) return -4;
     if (!std::ranges::binary_search(start, last, 4) || std::ranges::binary_search(start, last, 5)) return -5;
+    std::ranges::subrange selected(start, last);
+    auto group = std::ranges::equal_range(selected, 4);
+    if (std::ranges::distance(group) != 2 || group.end().p != keys + 6) return -6;
+    auto extrema = std::ranges::minmax_element(selected);
+    if (extrema.min.p != keys || extrema.max.p != keys + 6) return -7;
     return 100 * (first.p - data) + 10 * (extreme.p - data) + std::ranges::count(begin, end, 2);
 }

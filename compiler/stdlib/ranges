@@ -86,5 +86,31 @@ struct __adv_distance {
 };
 
 inline constexpr __adv_distance distance{};
+
+// Iterator pairs remain valid independently of this small view. Neither
+// a pair of iterators nor a query on a temporary view owns elements.
+template<class I, class S = I>
+struct subrange {
+    I first{};
+    S last{};
+
+    constexpr subrange() = default;
+    constexpr subrange(I start, S stop) : first(start), last(stop) {}
+
+    constexpr I begin() const { return first; }
+    constexpr S end() const { return last; }
+    constexpr bool empty() const { return first == last; }
+
+    template<class A = I, class B = S, class = enable_if_t<is_pointer_v<A> && is_pointer_v<B>>>
+    constexpr size_t size() const {
+        return static_cast<size_t>(std::ranges::distance(first, last));
+    }
+};
+template<class I, class S>
+subrange(I, S) -> subrange<I, S>;
+template<class I, class S>
+struct __adv_view<subrange<I, S>> : true_type {};
+template<class R>
+using borrowed_subrange_t = conditional_t<__adv_borrowed<R>, subrange<iterator_t<R>>, dangling>;
 }
 }
