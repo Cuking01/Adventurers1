@@ -66,6 +66,8 @@ CASES = {
     "lineup": ("lineup/lineup.advlink", "31\n32\n11\n"),
     "team": ("team/team.advlink", "10802\n10904\n21106\n"),
     "callbacks": ("callbacks/callbacks.advlink", "100812\n141016\n181220\n"),
+    "references": ("references/references.advlink", "3215\n5218\n7221\n"),
+    "rescue": ("rescue/rescue.advlink", "140\n0\n314\n"),
 }
 Invoke = Callable[..., str]
 
@@ -168,21 +170,23 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
     if options.skip_cli:
         return
 
-    def execute(runner, expected, *args):
-        output = runner("advcc", "--run", "--arg", "5", "--repeat", "3", *args)
+    def execute(runner, stem, *args):
+        expected = CASES[stem][1]
+        inputs = () if stem == "rescue" else ("--arg", "5")
+        output = runner("advcc", "--run", *inputs, "--repeat", "3", *args)
         if output != expected:
             raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
 
-    for stem, (source, output) in CASES.items():
+    for stem, (source, _) in CASES.items():
         for level in LEVELS:
             reference = f"linux-{stem}-{level}.advm"
             image = f"{label}-{stem}-{level}.advm"
-            execute(invoke, output, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, source)
+            execute(invoke, stem, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image, source)
             if pull:
                 pull(image)
-            execute(invoke, output, reference)
+            execute(invoke, stem, reference)
             if label != "linux":
-                execute(host, output, image)
+                execute(host, stem, image)
             expected, actual = (tmp / reference).read_bytes(), (tmp / image).read_bytes()
             if actual != expected:
                 first = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
@@ -224,11 +228,12 @@ def main() -> None:
             for name, _ in SCRIPT_CASES.values():
                 shutil.copyfile(ROOT / "compiler/tests/targets" / name, tmp / name)
                 fixtures.append(tmp / name)
-            for example in ("lineup", "team"):
+            for example in ("lineup", "team", "rescue"):
                 shutil.copytree(ROOT / "compiler/examples" / example, tmp / example)
                 fixtures.append(tmp / example)
-            shutil.copytree(ROOT / "compiler/tests/targets/callbacks", tmp / "callbacks")
-            fixtures.append(tmp / "callbacks")
+            for fixture in ("callbacks", "references"):
+                shutil.copytree(ROOT / "compiler/tests/targets" / fixture, tmp / fixture)
+                fixtures.append(tmp / fixture)
             fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
         check("linux", host, host, tmp, options)
         if options.peer_dir:

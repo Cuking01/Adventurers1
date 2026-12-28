@@ -1,0 +1,7 @@
+module team team.cpp decide
+module first policy.cpp update
+module second policy.cpp update
+
+bind team.left first.update
+bind team.right second.update
+entry team.decide

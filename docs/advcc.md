@@ -348,3 +348,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，变量、范围循环和返回类型支持受约束的 auto 与 decltype(auto)，覆盖转发引用、静态成员、模板及 Lambda。35 项回归、1688 个三档程序和 230 个双宿主对照均通过。见 docs/advcc-constraints.md。
 - 2026-12-28，多维数组、字段和 new[] 共用花括号省略规则，补齐后续 sizeof 和 decltype 查询的局部数组上界。35 项、1694 个三档程序、108 组随机嵌套与 92 个双宿主专项通过。new Row[1]{1,2,3} 的行宽为 2 时随 Clang 拒绝，GCC 13 会接受。
 - 2026-12-28，静态聚合的引用成员与闭包引用捕获可按目标符号和字段偏移重定位，支持直接绑定的临时子对象，拒绝悬空借用。35 项、1697 个三档程序通过。GCC 与两版 Clang 对照 25 组生命周期问题，另核对 123 个现代语法与引用用例。见 docs/advcc-constexpr.md。
+- 2026-12-28，跨平台映像对照增加零参数 rescue 和重复引用策略 references，Linux 上 13 组、39 份映像的编译与重载均通过。见 docs/advcc-targets.md。
