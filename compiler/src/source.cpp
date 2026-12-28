@@ -24,6 +24,20 @@ struct Lexeme : Token {
     bool spaced = false;
     bool angleHeader = false;
     HideSet hidden{};
+
+    // Keep the source spelling for stringification and concatenation. A
+    // digraph only needs its primary spelling for syntax and final output.
+    std::string_view symbol() const {
+        if (kind != TokenKind::symbol) return {};
+        if (text.size() == 2) {
+            if (text == "<:") return "[";
+            if (text == ":>") return "]";
+            if (text == "<%") return "{";
+            if (text == "%>") return "}";
+            if (text == "%:") return "#";
+        } else if (text == "%:%:") return "##";
+        return text;
+    }
 };
 using Tokens = std::vector<Lexeme>;
 using Range = std::span<const Lexeme>;
@@ -154,7 +168,7 @@ class Lexer {
     // spaces, punctuation and even unmatched parentheses. Only a computed
     // header (from a macro) is reconstructed from ordinary tokens later.
     static bool headerPosition(Range line) {
-        if (line.size() < 2 || line.front().text != "#") return false;
+        if (line.size() < 2 || line.front().symbol() != "#") return false;
         if (line.size() == 2) return line[1].text == "include";
         return (line[1].text == "if" || line[1].text == "elif") && line.back().text == "(" &&
                line[line.size() - 2].text == "__has_include";
@@ -237,12 +251,25 @@ class Lexer {
                 const std::string pair = t + cur.current();
                 constexpr std::string_view pairs[] = {
                     "##", "::", ".*", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=",
-                    "&&", "||", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|="};
+                    "&&", "||", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=",
+                    "<:", ":>", "<%", "%>", "%:"};
+                // In T<::Name>, '<' must remain separate from the scope
+                // operator. <::> and <::: instead start with a '[' digraph.
+                if (pair == "<:" && cur.next() == ':') {
+                    auto after = cur;
+                    after.take();
+                    after.take();
+                    if (after.current() != ':' && after.current() != '>') return token;
+                }
                 if (std::ranges::find(pairs, pair) != std::end(pairs)) {
                     t += cur.take();
-                    if (((t == "<<" || t == ">>") && cur.current() == '=') ||
-                        (t == "->" && cur.current() == '*') || (t == "<=" && cur.current() == '>'))
+                    if (t == "%:" && cur.current() == '%' && cur.next() == ':') {
                         t += cur.take();
+                        t += cur.take();
+                    } else if (((t == "<<" || t == ">>") && cur.current() == '=') ||
+                               (t == "->" && cur.current() == '*') || (t == "<=" && cur.current() == '>')) {
+                        t += cur.take();
+                    }
                 } else if (pair == ".." && cur.next() == '.') {
                     t += cur.take();
                     t += cur.take();
@@ -454,6 +481,19 @@ void escape(std::string& buffer, std::string_view value) {
     }
 }
 
+std::string_view alternativeOperator(std::string_view name) {
+    static const std::unordered_map<std::string_view, std::string_view> words{
+        {"and", "&&"},    {"or", "||"},    {"not", "!"},    {"not_eq", "!="},
+        {"bitand", "&"},  {"bitor", "|"},  {"xor", "^"},    {"compl", "~"},
+        {"and_eq", "&="}, {"or_eq", "|="}, {"xor_eq", "^="}};
+    auto it = words.find(name);
+    return it == words.end() ? std::string_view{} : it->second;
+}
+
+bool macroIdentifier(const Token& token) {
+    return token.kind == TokenKind::identifier && alternativeOperator(token.text).empty();
+}
+
 bool builtin(std::string_view name) {
     return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__" || name == "__has_include" ||
            name == "__cpp_range_based_for";
@@ -550,9 +590,9 @@ class Preprocessor {
     static void validateBody(Macro& m, Range body, bool optional = false) {
         for (std::size_t i = 0; i < body.size(); ++i) {
             const auto& t = body[i];
-            if (t.text == "##" && (!i || i + 1 == body.size() || body[i - 1].text == "##"))
+            if (t.symbol() == "##" && (!i || i + 1 == body.size() || body[i - 1].symbol() == "##"))
                 throw Error(t.location, "missing token for '##'");
-            if (m.function && t.text == "#" &&
+            if (m.function && t.symbol() == "#" &&
                 (i + 1 == body.size() || (!m.parameters.contains(body[i + 1].text) &&
                                           body[i + 1].text != "__VA_OPT__")))
                 throw Error(t.location, "expected macro parameter after '#'");
@@ -575,7 +615,7 @@ class Preprocessor {
     }
 
     void define(Range args, const Location& where) {
-        if (args.empty() || args.front().kind != TokenKind::identifier)
+        if (args.empty() || !macroIdentifier(args.front()))
             throw Error(where, "expected macro name");
         const std::string& name = args.front().text;
         if (builtin(name) || name == "defined" || variadicName(name)) throw Error(where, "reserved macro name");
@@ -590,7 +630,7 @@ class Preprocessor {
                     if (args.empty()) throw Error(where, "unterminated macro parameter list");
                     const auto& token = args.front();
                     m.variadic = token.text == "...";
-                    if (!m.variadic && (token.kind != TokenKind::identifier || variadicName(token.text)))
+                    if (!m.variadic && (!macroIdentifier(token) || variadicName(token.text)))
                         throw Error(token.location, "expected macro parameter");
                     if (!m.parameters.emplace(m.variadic ? "__VA_ARGS__" : token.text, m.parameters.size()).second)
                         throw Error(token.location, "duplicate macro parameter");
@@ -719,13 +759,13 @@ class Preprocessor {
         std::size_t optional = 0;
         bool join = false;
         for (std::size_t i = 0; i < body.size(); ++i) {
-            if (body[i].text == "##") {
+            if (body[i].symbol() == "##") {
                 join = true;
                 continue;
             }
             const auto first = replacement.size();
             const auto spaced = body[i].spaced;
-            const bool quote = macro.function && body[i].text == "#";
+            const bool quote = macro.function && body[i].symbol() == "#";
             if (quote) ++i;
             const auto& t = body[i];
             if (t.text == "__VA_OPT__") {
@@ -745,7 +785,7 @@ class Preprocessor {
                 if (quote) {
                     replacement.push_back(stringify(loc, arg.raw));
                 } else {
-                    bool pasted = join || (i + 1 < body.size() && body[i + 1].text == "##");
+                    bool pasted = join || (i + 1 < body.size() && body[i + 1].symbol() == "##");
                     for (const auto& value : pasted ? arg.raw : prescan(arg)) {
                         charge(loc, value.text.size());
                         replacement.push_back(value);
@@ -821,7 +861,7 @@ class Preprocessor {
                     // Argument and header prescans may contain a name such as <defined>.
                     bool paren = !queue.empty() && queue.front().text == "(";
                     if (paren) queue.pop_front();
-                    if (queue.empty() || queue.front().kind != TokenKind::identifier)
+                    if (queue.empty() || !macroIdentifier(queue.front()))
                         throw Error(t.location, "expected macro name after defined");
                     t.kind = TokenKind::number;
                     t.text = defined(queue.front().text) ? "1" : "0";
@@ -860,12 +900,9 @@ class Preprocessor {
         auto tokens = expand(Tokens(args.begin(), args.end()), {0, &from});
         for (auto& token : tokens) {
             if (token.kind != TokenKind::identifier) continue;
-            static const std::unordered_map<std::string, std::string> alternatives{
-                {"and", "&&"}, {"or", "||"}, {"not", "!"}, {"not_eq", "!="},
-                {"bitand", "&"}, {"bitor", "|"}, {"xor", "^"}, {"compl", "~"}};
-            if (auto it = alternatives.find(token.text); it != alternatives.end()) {
+            if (auto op = alternativeOperator(token.text); !op.empty()) {
                 token.kind = TokenKind::symbol;
-                token.text = it->second;
+                token.text = op;
             }
         }
         return Condition(tokens, where, limits.maxExpansionDepth).value();
@@ -949,7 +986,7 @@ class Preprocessor {
     };
 
     static std::string macroName(Range args, const Location& where) {
-        if (args.size() != 1 || args.front().kind != TokenKind::identifier)
+        if (args.size() != 1 || !macroIdentifier(args.front()))
             throw Error(where, "expected a single macro name");
         return args.front().text;
     }
@@ -1019,8 +1056,11 @@ class Preprocessor {
     void append(Tokens pending) {
         if (pending.empty()) return;
         for (auto& token : expand(std::move(pending))) {
-            if (token.kind == TokenKind::symbol && token.text.size() == 1 && preprocessingOnly(token.text[0]))
-                throw Error(token.location, "invalid source character");
+            if (token.kind == TokenKind::symbol) {
+                if (token.text.size() == 1 && preprocessingOnly(token.text[0]))
+                    throw Error(token.location, "invalid source character");
+                if (auto symbol = token.symbol(); symbol != token.text) token.text = symbol;
+            }
             result.push_back(std::move(token));
         }
     }
@@ -1032,7 +1072,7 @@ class Preprocessor {
         Tokens pending, line;
         while (lexer.line(line)) {
             if (line.empty()) continue;
-            if (line.front().text == "#") {
+            if (line.front().symbol() == "#") {
                 append(std::move(pending));
                 pending.clear();
                 directive(line, depth, branches, lexer);

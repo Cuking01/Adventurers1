@@ -224,6 +224,34 @@ TEXT(name@example.org) SHOW(ADDRESS) TEXT(\t) UNUSED(@action)
     }) == "included");
 }
 
+void alternativeTokens() {
+    CHECK(run("int a<:1:> = <%2%>;") == "int a [ 1 ] = { 2 } ;");
+    CHECK(run("Cell<::Slot> a<::> b<:::n:> c<::") == "Cell < :: Slot > a [ ] b [ :: n ] c < ::");
+    CHECK(run("Cell<:\\\n:Slot> a<:\\\n:>") == "Cell < :: Slot > a [ ]");
+    CHECK(run(R"cpp(
+%:define STR(x) %:x
+#define SHOW(x) STR(x)
+#define JOIN(a,b) a %:%: b
+%:define DECL(name, ...) int name %:%: __VA_OPT__(__VA_ARGS__)<:2:>
+%:if defined(JOIN) and not false
+STR(<: :> <% %> %: %:%:) SHOW(JOIN(<,:)) SHOW(JOIN(%:,%:))
+JOIN(<,%) JOIN(%,>) JOIN(%,:) DECL(team) DECL(team,Id)
+%:endif
+)cpp") == R"out("<: :> <% %> %: %:%:" "<:" "%:%:" { } # int team [ 2 ] int teamId [ 2 ])out");
+    CHECK(run("%:define KEY expanded\n%:include <KEY>", [](auto name, auto, bool angle) {
+        CHECK(name == "KEY" && angle);
+        return Source{"KEY", "literal"};
+    }) == "literal");
+
+    fails("%:define BAD(x) x %:%:", "missing token");
+    fails("%:define BAD(x) %: bad", "expected macro parameter");
+    fails("#define and 1", "macro name");
+    fails("#define F(or_eq) 5", "macro parameter");
+    fails("#if defined(bitand)\n#endif", "macro name after defined");
+    fails("#ifdef not_eq\n#endif", "single macro name");
+    fails("#undef xor", "single macro name");
+}
+
 void macros() {
     CHECK(run(R"cpp(
 #define M 3
@@ -630,6 +658,7 @@ int main() {
     adjacentStrings();
     literalSuffixes();
     preprocessingTokens();
+    alternativeTokens();
     macros();
     rescanning();
     conditionalBranches();
