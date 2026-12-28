@@ -27,7 +27,8 @@ int main() {
 ## 创建和切片
 
 - 包含 span 后，内建数组和 std::array 都可以直接初始化视图。可以显式写出元素类型，也可以用 `std::span team(hp)` 推导元素类型和固定长度。也可以使用 `std::span<T>(first, count)` 或 `std::span<T>(first, last)`。指针对描述同一数组中的左闭右开区间，允许相等。
-- `std::span<T, N>` 的 extent 为 N，`std::span<T>` 的 extent 为 std::dynamic_extent。动态长度及固定零长度的视图允许默认构造，初始为空。固定长度可以转换为动态长度。动态长度转为固定长度时，调用方必须保证实际长度相符。脚本库暂未强制该转换显式书写。为兼容原生 C++20，请用 `std::span<int, 3> fixed(view)` 这样的直接初始化。
+- `std::span<T, N>` 的 extent 为 N，`std::span<T>` 的 extent 为 std::dynamic_extent。动态长度及固定零长度的视图允许默认构造，初始为空。固定长度可以转换为动态长度。动态长度转为固定长度时，调用方必须保证实际长度相符，并使用 `std::span<int, 3> fixed(view)` 这样的直接初始化。固定长度的指针加数量或指针对构造也要求显式写出。此前允许的隐式转换现按 C++20 规则拒绝。
+- 已知长度的数组、array 和 span 必须与固定目标长度相符。构造允许为元素添加 const，不能去掉 const，也不能把派生类的连续存储当作基类数组。约束参与重载选择和 `std::is_constructible` 等查询，示例见 compiler/tests/corpus/views/span_constraints.cpp。
 - `const std::span<T>` 固定视图自身，指向的 T 仍可写。`std::span<const T>` 提供只读访问。内建数组、std::array 和可写视图都可以直接传给形参类型为 `std::span<const T>` 的函数。
 - first(n)、last(n)、subspan(offset) 和 subspan(offset, n) 返回动态长度的视图。`first<N>()`、`last<N>()` 和 `subspan<I, N>()` 返回长度为 N 的视图。`subspan<I>()` 在原长度固定时返回长度为原长度减 I 的视图，在原长度动态时仍为动态长度。
 - 所有切片保留元素的 const 限定。偏移和长度必须落在原区间内，允许从末尾取空切片。编译器会拒绝已知长度不匹配的数组构造、固定长度之间的错误转换和固定长度视图上越界的模板切片。

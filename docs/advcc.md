@@ -289,3 +289,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，依赖签名按批次登记，按需发布当前签名引用的实例。修复嵌套反向迭代器的前端内部错误。独立 35 项测试、1490 个三档程序通过，前版 1488 个程序的 4464 份 VM 映像无变化。见 docs/advcc-templates.md。
 - 2026-12-28，支持普通转换函数取地址，覆盖次级基类调整、虚派发和访问限制。独立 35 项测试、1505 个三档程序及 118 个 GCC/Clang 专项程序通过。见 docs/advcc-conversion-definitions.md。
 - 2026-12-28，范围接口增加只读端点、反向端点、data、ssize 和借用限制，反向随机访问迭代器支持常量步数的距离与位移。独立 35 项测试、1509 个三档程序及 180 个双宿主专项程序通过。见 docs/advcc-range-queries.md。
+- 2026-12-28，span 构造在重载匹配阶段检查静态长度、元素限定和数组步长。独立 35 项测试、1510 个三档程序、189 个专项程序及 2560 组构造与转换检查通过。982e98b 的 Windows x64（Wine）和 Android ARM64 平板各 33 份映像与 Linux 一致。见 docs/advcc-views.md 和 docs/advcc-targets.md。

@@ -145,6 +145,10 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
+    span = Path(__file__).resolve().parent / "corpus" / "views" / "span_constraints.cpp"
+    for case in range(1, 8):
+        message = "explicit constructor" if case <= 2 else "no matching"
+        run("--check", f"-DREJECT_CASE={case}", span, fails=True, contains=message)
     narrow = Path(__file__).resolve().parent / "corpus" / "narrowing" / "reject.cpp"
     for case in range(1, 31):
         run("--check", f"-DREJECT_CASE={case}", narrow, fails=True, contains="narrowing conversion")

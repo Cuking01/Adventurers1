@@ -4,7 +4,20 @@
 #include <cstddef>
 #include <type_traits>
 
+// The same headers are also checked by a native C++17 compiler.
+#if defined(__ADVCC__) || __cplusplus >= 202002L
+#define __ADV_SPAN_EXPLICIT(condition) explicit(condition)
+#else
+#define __ADV_SPAN_EXPLICIT(condition)
+#endif
+
 namespace std {
+// Arrays of a derived class do not have the stride of their base class.
+// Allow cv qualification changes that preserve the same element type.
+template<class U, class T>
+inline constexpr bool __adv_span_element =
+    is_same_v<remove_cv_t<U>, remove_cv_t<T>> && is_convertible_v<U*, T*>;
+
 inline constexpr size_t dynamic_extent = static_cast<size_t>(-1);
 
 template<class T, size_t Extent = dynamic_extent>
@@ -27,46 +40,36 @@ public:
     using reverse_iterator = std::reverse_iterator<iterator>;
     static constexpr size_t extent = Extent;
 
-    template<size_t N = Extent>
-    constexpr span() {
-        static_assert(N == 0 || N == dynamic_extent);
-    }
+    template<size_t N = Extent, class = enable_if_t<N == 0 || N == dynamic_extent>>
+    constexpr span() {}
 
-    template<class U>
-    constexpr span(U* first, size_t count) : address(first), length(count) {
-        static_assert(is_same_v<remove_cv_t<U>, value_type>);
-    }
+    template<class U, class = enable_if_t<__adv_span_element<U, T>>>
+    __ADV_SPAN_EXPLICIT(Extent != dynamic_extent)
+    constexpr span(U* first, size_t count) : address(first), length(count) {}
 
-    template<class U, class V>
+    template<class U, class V, class = enable_if_t<__adv_span_element<U, T> &&
+                                                   is_same_v<remove_cv_t<V>, value_type>>>
+    __ADV_SPAN_EXPLICIT(Extent != dynamic_extent)
     constexpr span(U* first, V* last)
-        : address(first), length(first == last ? 0 : last - first) {
-        static_assert(is_same_v<remove_cv_t<U>, value_type>);
-        static_assert(is_same_v<remove_cv_t<V>, value_type>);
-    }
+        : address(first), length(first == last ? 0 : last - first) {}
 
-    template<size_t N>
-    constexpr span(T (&items)[N]) : address(items), length(N) {
-        static_assert(Extent == dynamic_extent || N == Extent);
-    }
+    template<size_t N, class = enable_if_t<Extent == dynamic_extent || N == Extent>>
+    constexpr span(T (&items)[N]) : address(items), length(N) {}
 
-    template<class U, size_t N>
-    constexpr span(std::array<U, N>& items) : address(items.data()), length(N) {
-        static_assert(is_same_v<remove_cv_t<U>, value_type>);
-        static_assert(Extent == dynamic_extent || N == Extent);
-    }
+    template<class U, size_t N, class = enable_if_t<__adv_span_element<U, T> &&
+                                                   (Extent == dynamic_extent || N == Extent)>>
+    constexpr span(std::array<U, N>& items) : address(items.data()), length(N) {}
 
-    template<class U, size_t N>
-    constexpr span(const std::array<U, N>& items) : address(items.data()), length(N) {
-        static_assert(is_same_v<remove_cv_t<U>, value_type>);
-        static_assert(Extent == dynamic_extent || N == Extent);
-    }
+    template<class U, size_t N, class = enable_if_t<__adv_span_element<const U, T> &&
+                                                   (Extent == dynamic_extent || N == Extent)>>
+    constexpr span(const std::array<U, N>& items) : address(items.data()), length(N) {}
 
-    template<class U, size_t N>
+    template<class U, size_t N,
+             class = enable_if_t<__adv_span_element<U, T> &&
+                                 (Extent == dynamic_extent || N == dynamic_extent || N == Extent)>>
+    __ADV_SPAN_EXPLICIT(Extent != dynamic_extent && N == dynamic_extent)
     constexpr span(const std::span<U, N>& source)
-        : address(source.data()), length(source.size()) {
-        static_assert(is_same_v<remove_cv_t<U>, value_type>);
-        static_assert(Extent == dynamic_extent || N == dynamic_extent || N == Extent);
-    }
+        : address(source.data()), length(source.size()) {}
 
     constexpr size_t size() const { return length; }
     constexpr bool empty() const { return length == 0; }
@@ -123,3 +126,5 @@ span(T*, size_t) -> span<T>;
 template<class T>
 span(T*, T*) -> span<T>;
 }
+
+#undef __ADV_SPAN_EXPLICIT
