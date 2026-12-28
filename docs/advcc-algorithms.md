@@ -162,6 +162,25 @@ int main() {
 
 堆内部的具体排列以及同优先级项目的先后顺序可能因实现而异。完整的事件队列示例见 compiler/tests/corpus/algorithms/heap_orders.cpp，按外部表查询优先级的例子见 compiler/tests/corpus/algorithms/heap_reference.cpp。
 
+这六个接口也支持 `std::ranges` 写法。可以传整个区间或首迭代器和哨兵，也可以追加比较器和投影。例如从任务表取出最早到期的一项。
+
+~~~cpp
+#include <algorithm>
+
+struct Task { int id, tick; };
+
+int main() {
+    Task queue[] = {{1, 8}, {2, 3}, {3, 6}};
+    auto later = std::ranges::greater{};
+    std::ranges::make_heap(queue, later, &Task::tick);
+    auto last = std::ranges::pop_heap(queue, later, &Task::tick);
+    --last;
+    return last->id;
+}
+~~~
+
+结果是 2。make_heap、push_heap、pop_heap 和 sort_heap 都返回传入区间的原终点。带独立哨兵时可能需要额外遍历以获取终点。频繁插入或弹出时，适合直接传入同类型的首尾迭代器。只读区间也能使用 is_heap 和 is_heap_until。用例见 compiler/tests/corpus/modern/ranges_heap*.cpp。
+
 ## 枚举行动顺序
 
 从最小的排列开始，在每次循环中评估当前顺序，再用 `next_permutation` 生成下一种。若起始顺序未排序，会从当前顺序继续，遇到最后一种后恢复到最小排列并返回 false。`prev_permutation` 反向遍历。比较器判为等价的元素互换时不会形成一种新的排列。
@@ -208,6 +227,31 @@ remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不�
 
 例如消耗依次为 2、3、4，已有消耗为 5。以 5 为初值、加法为运算，exclusive_scan 生成每次行动之前的值 5、7、10，inclusive_scan 则生成行动之后的值 7、10、14。脚本库按从左到右的顺序累积，原生标准库允许其他分组方式。需要在两者间逐值比较时，选择能结合且不会溢出的运算，浮点加法的舍入可能随分组方式不同。
 
+## 先过滤再选取
+
+`std::ranges::partition` 和 `std::ranges::stable_partition` 把满足谓词的元素放到前面，返回后半段的 subrange。结果的 begin 就是分界位置。下例先排除生命值为零的槽位，随后只在存活部分中选择生命值最低的两个单位。返回 45。
+
+~~~cpp
+#include <algorithm>
+#include <ranges>
+
+struct Actor { int id, hp; };
+
+int main() {
+    Actor team[] = {{1, 0}, {2, 9}, {3, 0}, {4, 3}, {5, 8}};
+    auto alive = [](int hp) { return hp > 0; };
+    auto removed = std::ranges::partition(team, alive, &Actor::hp);
+    auto active = std::ranges::subrange(team + 0, removed.begin());
+    if (active.size() < 2) return 0;
+    std::ranges::partial_sort(active, active.begin() + 2, {}, &Actor::hp);
+    return team[0].id * 10 + team[1].id;
+}
+~~~
+
+- 普通分组支持前向迭代器。稳定分组要求随机访问，保留两组内部的相对顺序。两个入口都修改原区间，传入临时所有者时返回 dangling。
+- `std::ranges::is_partitioned` 检查是否已经按谓词分组。`std::ranges::partition_point` 对已分组的区间二分查找分界。全部符合时返回终点，全部不符合时返回起点。查找只需对数次谓词调用，非随机访问的迭代器可能需要线性次递增。
+- 接口可以接受整个区间，或分别给出首迭代器和哨兵。谓词后可传投影。用例见 compiler/tests/corpus/modern/ranges_partition*.cpp。
+
 ## 汇总队伍状态
 
 只需要一个总分时，`std::transform_reduce` 可以边读边算，省去存放中间结果的数组。例如对五个目标分别计算穿过护甲的伤害。
@@ -233,7 +277,7 @@ int main() {
 - 排序、旋转、原地合并、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
 - 调用者保证输出缓冲区足够长，二元 transform、二元 transform_reduce 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
-- 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
+- 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排、分组和堆接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
 ## 验证
 
