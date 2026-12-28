@@ -1,0 +1,7 @@
+module team team.cpp decide
+module targets triage.cpp prioritize
+module duty rotation.cpp nextMedic
+
+bind team.prioritize targets.prioritize
+bind team.nextMedic duty.nextMedic
+entry team.decide

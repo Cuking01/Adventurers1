@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare trusted team fixtures across native C++17, advcc and ADVM reload."""
+"""Compare trusted team fixtures across native C++, advcc and ADVM reload."""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ from differential import execute, invoke
 
 
 TEAM = Path(__file__).resolve().parent / "link" / "team"
-LINEUP = Path(__file__).resolve().parents[1] / "examples" / "lineup"
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 DRIVER = r"""
 #include <cstdio>
 extern unsigned long long decide();
@@ -39,8 +39,13 @@ def team_sources(root: Path) -> list[str]:
     return ["team.cpp", "first.cpp", "second.cpp", "board.cpp"]
 
 
+def combine_sources(root: Path, files: list[str]) -> list[str]:
+    (root / "complete.cpp").write_text("".join(f'#include "{name}"\n' for name in files))
+    return files
+
+
 def lineup_sources(root: Path) -> list[str]:
-    shutil.copytree(LINEUP, root)
+    shutil.copytree(EXAMPLES / "lineup", root)
     # Rotate through all 32 masks in Gray code order. Each transition changes
     # exactly one slot, without reinitializing the inactive policy instances.
     (root / "arbiter.cpp").rename(root / "choose.cpp")
@@ -60,8 +65,12 @@ unsigned long long decide() {
         (root / name).write_text(f'#define propose {slot}\n#include "policy.cpp"\n#undef propose\n')
         files.append(name)
     files.append("arbiter.cpp")
-    (root / "complete.cpp").write_text("".join(f'#include "{name}"\n' for name in files))
-    return files
+    return combine_sources(root, files)
+
+
+def rescue_sources(root: Path) -> list[str]:
+    shutil.copytree(EXAMPLES / "rescue", root)
+    return combine_sources(root, ["team.cpp", "triage.cpp", "rotation.cpp"])
 
 
 def ring_sources(root: Path) -> list[str]:
@@ -102,8 +111,7 @@ unsigned long long decide() {return seed+first(++turn%37);}
             "".join(f"#define {name} {target}\n" for name, target in names.items())
             + '#include "peer.cpp"\n' + "".join(f"#undef {name}\n" for name in names))
     (root / "ring.advlink").write_text("\n".join(plan) + "\n")
-    (root / "complete.cpp").write_text("".join(f'#include "{name}"\n' for name in files))
-    return files
+    return combine_sources(root, files)
 
 
 def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
@@ -115,7 +123,8 @@ def native(cxx: str, root: Path, files: list[str], single: bool) -> str:
         driver.write_text(DRIVER)
         sources.extend(str(root / name) for name in files)
     program = str(root / "reference")
-    execute([cxx, "-std=c++17", "-pedantic-errors", "-O2", "-fsanitize=undefined",
+    standard = "-std=c++20" if root.name == "rescue" else "-std=c++17"
+    execute([cxx, standard, "-pedantic-errors", "-O2", "-fsanitize=undefined",
              "-fno-sanitize-recover=all", "-I", str(root), *sources, "-o", program], 30)
     return execute([program], 10)
 
@@ -133,6 +142,8 @@ def check_limits(command: list[str], label: str, reference: str, size: int, init
         ("--init-budget", init, "initialization failed", 0),
         ("--budget", peak, "decision failed", costs.index(peak)),
     ):
+        if option == "--init-budget" and value == 0:
+            continue  # A static-only image already ran with the smallest valid budget.
         result = invoke([*command, option, str(value - 1)], 10)
         if not result.returncode or error not in result.stderr or (
                 result.stdout.splitlines() != reference.splitlines()[:prefix]):
@@ -166,14 +177,20 @@ def compare(advcc: str, compilers: list[str], root: Path, files: list[str]) -> N
             check(f"{root.name} {cxx} {'single' if single else 'multi'}", output, reference)
     if root.name == "team" and "0" in reference.splitlines():
         raise RuntimeError("native instance identity check failed")
+    if root.name == "rescue":
+        # Six observations repeat, but the next medic changes on the second pass.
+        cycle = (140, 0, 314, 0, 132, 242, 340, 0, 114, 0, 232, 342)
+        expected = "\n".join(str(cycle[i % len(cycle)]) for i in range(128))
+        check("rescue trace", reference, expected)
     run = ["--run", "--repeat", "128"]
     for level in ("-O0", "-O1", "-O2"):
         for name in ("complete.cpp", f"{root.name}.advlink"):
-            binary = str(root / "team.advm")
+            binary = str(root / f"{name}{level}.advm")
             cmd = [advcc, level, "-o", binary, *run, str(root / name)]
             label = f"{root.name} {level} {name}"
             check(label, execute(cmd, 10), reference)
-            reload_image([advcc, *run, binary], label, reference, limits=name == "ring.advlink")
+            reload_image([advcc, *run, binary], label, reference,
+                         limits=name in ("ring.advlink", "rescue.advlink"))
     print(f"{root.name}: 128 decisions matched for single and linked sources, O0/O1/O2 and ADVM, "
           f"native UBSan {', '.join(compilers)}")
 
@@ -185,7 +202,8 @@ def main() -> None:
     args = parser.parse_args()
     compilers = args.cxx or ["g++"]
     with tempfile.TemporaryDirectory() as temp:
-        for name, prepare in (("team", team_sources), ("lineup", lineup_sources), ("ring", ring_sources)):
+        for name, prepare in (("team", team_sources), ("lineup", lineup_sources),
+                              ("ring", ring_sources), ("rescue", rescue_sources)):
             root = Path(temp) / name
             compare(args.advcc, compilers, root, prepare(root))
 

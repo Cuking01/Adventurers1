@@ -88,3 +88,18 @@ build/advcc/advcc --arg 17 --repeat 4 --run build/advcc/lineup.advm
 策略中的四步循环仅用于模拟提案和校验状态隔离。仲裁和表现编码都由脚本决定，VM 没有内置英雄或编队概念。compiler/tests/cli.py 用三档优化验证所有 32 种占位组合和映像重载。
 
 compiler/tests/link_differential.py 还会在同一个实例中按格雷码顺序切换占位，每次只改变一个槽位。128 次连续决策覆盖全部组合四遍，离场期间该位置不接收调用，重新出现时沿用原状态。对照程序分别按一个翻译单元和独立翻译单元构建，再比较三档 advcc 输出与保存并重载后的结果。
+
+## 选出两个救助目标
+
+compiler/examples/rescue/rescue.advlink 把观测回放、目标评分和治疗者轮换分成三个模块。team.cpp 循环读取六组固定观测，不依赖游戏接口。想替换评分规则时，只需让新模块用同一份 party.hpp 提供 `Targets prioritize(const Party&)`，再更换清单里 targets 的文件路径。
+
+```sh
+build/advcc/advcc -O2 -o build/advcc/rescue.advm compiler/examples/rescue/rescue.advlink
+build/advcc/advcc --run --repeat 12 --stats build/advcc/rescue.advm
+```
+
+triage.cpp 跳过倒地和满血的槽位。它用 `std::transform_reduce` 计算缺失生命值加十倍危险等级，再用 `std::ranges::partial_sort` 排出最多两个目标。同分时选较小的槽号，不依赖排序的稳定性，也不读取未排序的部分。rotation.cpp 从上次成功出手的下一位开始轮询三名治疗者。无人可救或无人就绪时，观测继续前进，轮班位置保持不变。
+
+输出的百位是治疗者，十位和个位分别是主次目标，编号都从 1 开始。个位为 0 表示只有一个目标，整个结果为 0 表示等待。前十二次依次输出 `140 0 314 0 132 242 340 0 114 0 232 342`。第七次与第一次看到的情况相同，但轮到第三名治疗者出手。重新启动进程加载同一映像会从 140 开始。
+
+compiler/tests/link_differential.py 用 C++20 原生程序和固定的十二步周期交叉检查 128 次决策，并分别验证三档优化的单文件、链接和映像重载路径。每档链接映像按实测静态指令数、初始化费用和单步峰值重新运行。初始化费用为零。静态上限或单步预算减少一条时，测试还会检查失败发生的位置及先前已输出的结果。
