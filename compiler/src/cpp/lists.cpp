@@ -95,7 +95,7 @@ Ty checkedListElement(Types& t, const Record& rec, const Token& at) {
     return rec.arguments[0].type;
 }
 
-void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
+void Generator::list(Id dest, const Record& rec, E init, const Token& at, Id owner) {
     auto element = checkedListElement(t, rec, at);
     auto size = init ? init->args.size() : 0;
     if (!size) {
@@ -106,7 +106,8 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
     }
     Ty array = t.array(t.qualified(element), Index(size));
     auto data = Value{array, none};
-    if (f.nodes.at(dest).kind == ir::Kind::global) {
+    const bool persistent = owner != none && f.nodes.at(owner).kind == ir::Kind::global;
+    if (persistent) {
         auto& globals = module().globals;
         auto first = globals.size() + 1;
         auto n = unit.cells(array, at.location);
@@ -117,12 +118,12 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at) {
         data.id = temporary(array, at);
     auto stride = unit.cells(array->sub, at.location);
     for (Index i = 0; i < size; ++i)
-        initialize(offset(data.id, stride * i), array->sub, init->args[i], at);
-    if (f.nodes.at(dest).kind != ir::Kind::global) {
+        initialize(offset(data.id, stride * i), array->sub, init->args[i], at, owner);
+    if (!persistent) {
         // A named list extends the backing array's lifetime, but copying
         // the view or passing it by value must never duplicate the array.
         schedule(data, at);
-        listStorage[dest] = data;
+        if (owner != none) listStorage[owner].push_back(data);
     }
     store(dest, data.id);
     auto count = constant(size, t.natural);

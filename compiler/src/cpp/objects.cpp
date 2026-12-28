@@ -147,10 +147,10 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
         part(var.type, position);
 }
 
-void Generator::defaultMember(Id dest, const Variable& var, Value parent) {
+void Generator::defaultMember(Id dest, const Variable& var, Value parent, Id listOwner) {
     auto saved = std::exchange(self, parent);
     bool wasDefault = std::exchange(inDefaultMember, true);
-    initialize(dest, var.type, var.init, var.name);
+    initialize(dest, var.type, var.init, var.name, listOwner);
     self = saved;
     inDefaultMember = wasDefault;
 }
@@ -172,7 +172,8 @@ void Generator::members(const Function& fn) {
     }
     for (auto b : rec.bases) {
         auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == b.type->name; });
-        baseInit(offset(self.id, b.offset), b.type, it == fn.members.end() ? nullptr : it->second, fn.name);
+        construct(offset(self.id, b.offset), b.type, it == fn.members.end() ? nullptr : it->second, fn.name,
+                  true);
         endExpression();
     }
     installTables(self);
@@ -218,7 +219,7 @@ Value Generator::convertObject(Value from, Ty target, const Token& at, Id destin
     return result;
 }
 
-void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject) {
+void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id listOwner) {
     auto& rec = unit.record(type);
     tx.synchronize();
     // A dependent class-id may become the destination type. Resolve it
@@ -228,7 +229,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         Expr substitution = *init;
         substitution.type =
             init->type->deducedClass() ? deducedClass(init) : resolveType(init->type, init->token);
-        return construct(dest, type, &substitution, at, subobject);
+        return construct(dest, type, &substitution, at, subobject, listOwner);
     }
     if (!subobject && rec.abstract()) fail(at, "cannot instantiate abstract class '" + describe(type) + "'");
     bool list = init && (init->form == Form::list ||
@@ -236,7 +237,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (init && !list) {
         if (init->form == Form::binary && init->token.text == "," && !tx.functions.contains("operator,")) {
             eval(init->args[0]);
-            return construct(dest, type, init->args[1], at, subobject);
+            return construct(dest, type, init->args[1], at, subobject, listOwner);
         }
         auto v = init->form == Form::call          ? call(init, {type, dest})
                  : init->form == Form::lambda      ? lambda(init, {type, dest})
@@ -255,10 +256,10 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
         auto source = t.plain(typeOf(values.front()));
         if (source == rec.type ||
             ((init->token.text == "static_cast" || rec.aggregate()) && unit.base(source, rec.type)))
-            return construct(dest, type, values[0], at);
+            return construct(dest, type, values[0], at, subobject, listOwner);
     }
 
-    if (listType(type)) return this->list(dest, rec, init, at);
+    if (listType(type)) return this->list(dest, rec, init, at, listOwner);
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
@@ -278,12 +279,15 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
                   init && init->copyList ? CallMode::copyList : CallMode::ordinary);
         return;
     }
+    // Parenthesized aggregate initialization only retains temporaries
+    // until the end of the full expression.
+    if (!init || init->token.text != "{") listOwner = none;
     std::size_t i = 0;
     bool designated =
         !values.empty() && !values.front()->member.empty() && values.front()->form == Form::list;
     for (auto b : rec.bases) {
         auto value = !designated && i < values.size() ? values[i++] : nullptr;
-        baseInit(offset(dest, b.offset), b.type, value, at);
+        construct(offset(dest, b.offset), b.type, value, at, true, listOwner);
     }
     installTables({rec.type, dest});
     for (auto& [var, position] : rec.fields) {
@@ -298,7 +302,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             fail(value->token, "cannot mix designated and positional initializers");
         }
         if (!value) {
-            defaultMember(target, var, {rec.type, dest, true});
+            defaultMember(target, var, {rec.type, dest, true}, listOwner);
             continue;
         }
         if (!accessible(type, var.flags.access)) fail(at, "inaccessible member '" + var.name.text + "'");
@@ -310,7 +314,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             i += count;
         } else
             ++i;
-        initialize(target, var.type, value, var.name);
+        initialize(target, var.type, value, var.name, listOwner);
     }
     if (i != values.size())
         fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");

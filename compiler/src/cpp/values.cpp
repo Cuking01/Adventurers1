@@ -356,9 +356,9 @@ Ty arrayBound(Types& t, const Variable& var) {
 }
 } // namespace
 
-void Generator::initialize(Id dest, Ty type, E init, const Token& at) {
-    if (type->tag == Tag::Record) return construct(dest, type, init, at);
-    if (type->tag == Tag::Array) return initializeArray(dest, type, init, at);
+void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id listOwner) {
+    if (type->tag == Tag::Record) return construct(dest, type, init, at, false, listOwner);
+    if (type->tag == Tag::Array) return initializeArray(dest, type, init, at, listOwner);
     bool direct = init && init->form == Form::list && !init->copyList;
     bool directEnum = direct && init->token.text == "{" && type->tag == Tag::Enum &&
                       unit.fixedEnums.contains(t.plain(type));
@@ -519,7 +519,7 @@ void Generator::local(const Variable& var) {
         initialize(slot, type, var.init, var.name);
     else if (type->readOnly)
         fail(var.name, "const object requires an initializer");
-    if (listType(type)) extend({type, slot}, var.name);
+    if (listStorage.contains(slot)) extend({type, slot}, var.name);
     remember({type, slot}, var.name);
 }
 

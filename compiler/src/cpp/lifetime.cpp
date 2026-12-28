@@ -65,7 +65,11 @@ Id Generator::staticReference(E initializer, Ty ref, const Token& at) {
         std::erase_if(temporaries, [&](auto& item) { return item.object.id == object.id; });
     };
     save(storage);
-    if (auto it = listStorage.find(storage.id); it != listStorage.end()) save(it->second);
+    if (auto it = listStorage.find(storage.id); it != listStorage.end()) {
+        for (auto array : it->second)
+            save(array);
+        listStorage.erase(it);
+    }
     return bound;
 }
 
@@ -73,9 +77,10 @@ void Generator::extend(Value object, const Token& at) {
     if (auto parent = enclosingTemporary.find(object.id); parent != enclosingTemporary.end())
         object = parent->second;
     if (auto storage = listStorage.find(object.id); storage != listStorage.end()) {
-        auto underlying = storage->second;
+        auto arrays = std::move(storage->second);
         listStorage.erase(storage);
-        extend(underlying, at);
+        for (auto array : arrays)
+            extend(array, at);
     }
     auto it = std::ranges::find_if(temporaries, [&](auto& item) { return item.object.id == object.id; });
     if (it == temporaries.end()) return;

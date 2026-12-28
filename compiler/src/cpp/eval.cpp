@@ -372,9 +372,12 @@ Value Generator::evaluate(E e) {
         add.text = "+";
         auto p = binary(add, a, b);
         if (!p.type->pointer()) fail(at, "subscript requires a pointer or array");
-        // Decay to a pointer must not erase the category of an array subobject.
-        auto expiring = [](Value v) { return v.type->tag == Tag::Array && !v.lvalue(); };
-        return {p.type->sub, p.id, true, expiring(baseValue) || expiring(indexValue)};
+        // Built-in indexing of an array subobject retains both its value
+        // category and its enclosing temporary. Indexing a pointer does not.
+        auto array = baseValue.type->tag == Tag::Array ? baseValue : indexValue;
+        bool isArray = array.type->tag == Tag::Array;
+        if (isArray) subobject(array, p.id);
+        return {p.type->sub, p.id, true, isArray && !array.lvalue()};
     }
     case Form::call:
         return call(e);

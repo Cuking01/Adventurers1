@@ -224,12 +224,15 @@ class Generator {
     std::optional<Value> lookupGlobal(const Token& token);
     void define(const Token& name, Value value);
     void assign(Value lhs, Value rhs, const Token& token);
-    void initialize(Id dest, Ty type, E init, const Token& at);
+    // Direct brace initialization passes the complete object's address
+    // through its subobjects. A call or copy starts a new lifetime instead.
+    void initialize(Id dest, Ty type, E init, const Token& at) { initialize(dest, type, init, at, dest); }
+    void initialize(Id dest, Ty type, E init, const Token& at, Id listOwner);
     bool staticArray(Index index, Ty type, E init, const Token& at);
     Id element(Id base, Id index, Index stride);
     void arrayLoop(Id count, bool reverse, const std::function<void(Id)>& emit);
     static bool largeArray(Index count, Index stride);
-    void initializeArray(Id dest, Ty type, E init, const Token& at);
+    void initializeArray(Id dest, Ty type, E init, const Token& at, Id listOwner);
     void local(const Variable& var);
     void staticLocal(const Variable& var, Ty type);
     Ty storageType(const Variable& var, Ty pattern);
@@ -240,22 +243,22 @@ class Generator {
     void installTables(Value object);
     std::optional<Base> memberOwner(Ty type, const std::string& name, bool method) const;
     Value resolve(Value base, Token& name, bool method);
-    void baseInit(Id dest, Ty type, E init, const Token& at);
     Value object(E member, bool destructor = false);
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
     void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);
     Value convertObject(Value from, Ty target, const Token& at, Id destination = none,
                         bool explicitCast = false);
-    void construct(Id dest, Ty type, E init, const Token& at, bool subobject = false);
+    void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id listOwner = none);
     void members(const Function& fn);
     void defaultOperation(const Function& fn, const std::vector<Id>& params);
-    void defaultMember(Id dest, const Variable& var, Value parent);
+    void defaultMember(Id dest, const Variable& var, Value parent, Id listOwner = none);
     Value materialize(Ty type, E init, const Token& at);
-    std::map<Id, Value> listStorage;
+    // Backing arrays, in construction order, keyed by complete object.
+    std::map<Id, std::vector<Value>> listStorage;
     bool listType(Ty type) const;
     Ty deduceList(E expr);
-    void list(Id dest, const Record& rec, E init, const Token& at);
+    void list(Id dest, const Record& rec, E init, const Token& at, Id owner);
     E functionName(E expr) const;
     Value contextual(E expr, Ty expected);
     Value memberValue(E member, Ty expected = nullptr);

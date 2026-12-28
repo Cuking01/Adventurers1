@@ -354,8 +354,4 @@ Value Generator::resolve(Value object, Token& name, bool method) {
     return adjust(object, *owner, name);
 }
 
-void Generator::baseInit(Id dest, Ty type, E init, const Token& at) {
-    construct(dest, type, init, at, true);
-}
-
 } // namespace advcc::cpp
