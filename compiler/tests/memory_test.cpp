@@ -450,8 +450,12 @@ void differential() {
     for (int i = 0; i < 256; ++i) {
         Module m = generate(rng);
         if (i % 2) addBranches(m.functions[0], rng);
-        Observer a, b;
+        // Lower the same IR without VM operand folding too. Comparing
+        // only the two optimized backends could hide a shared mistake.
+        Observer reference, a, b;
+        vm::Machine raw(lower(m, false), {}, {reference.binding()});
         vm::Machine before(lower(m), {}, {a.binding()}), after(optimized(m), {}, {b.binding()});
+        reference.machine = &raw;
         a.machine = &before;
         b.machine = &after;
         // The entry frame starts at absolute address 4. Addresses 8/9 alias
@@ -459,13 +463,17 @@ void differential() {
         // Reject the last run's first SYS, observing the state before failure.
         constexpr std::array<Word, 8> addresses{1, 2, 3, 8, 9, 0, vm::Options{}.words, 1};
         for (std::size_t j = 0; j < addresses.size(); ++j) {
-            before.entryFrame()[1] = after.entryFrame()[1] = rng();
-            before.entryFrame()[2] = after.entryFrame()[2] = rng();
-            before.entryFrame()[3] = after.entryFrame()[3] = addresses[j];
-            a.reject = b.reject = (j + 1 == addresses.size());
+            raw.entryFrame()[1] = before.entryFrame()[1] = after.entryFrame()[1] = rng();
+            raw.entryFrame()[2] = before.entryFrame()[2] = after.entryFrame()[2] = rng();
+            raw.entryFrame()[3] = before.entryFrame()[3] = after.entryFrame()[3] = addresses[j];
+            reference.reject = a.reject = b.reject = (j + 1 == addresses.size());
+            reference.calls.clear();
             a.calls.clear();
             b.calls.clear();
-            auto left = before.execute(), right = after.execute();
+            auto original = raw.execute(), left = before.execute(), right = after.execute();
+            CHECK(original.fault == left.fault && original.trapCode == left.trapCode);
+            if (original) CHECK(raw.entryFrame()[0] == before.entryFrame()[0]);
+            CHECK(reference.calls == a.calls && reference.snapshot() == a.snapshot());
             CHECK(left.fault == right.fault && left.trapCode == right.trapCode);
             if (left) CHECK(before.entryFrame()[0] == after.entryFrame()[0]);
             CHECK(a.calls == b.calls && a.snapshot() == b.snapshot());

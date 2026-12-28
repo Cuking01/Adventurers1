@@ -230,9 +230,11 @@ void largeRecursive(bool reverse) {
             ++opts.maxInstructions;
         } else {
             if (level == 1) {
-                // Direct argument placement saves the MOV before the
-                // recursive call. A final unreachable RET fills the limit.
+                // Direct argument placement and reading the result in
+                // place save the MOVs around the recursive call. Pad with
+                // unreachable RETs to exercise exactly the VM limit.
                 auto full = p;
+                full.code.emplace_back(Op::RET);
                 full.code.emplace_back(Op::RET);
                 CHECK(full.code.size() == opts.maxInstructions);
                 vm::validate(full, opts, {});
@@ -517,7 +519,8 @@ void frameOffsets() {
 }
 
 void fusedAccesses() {
-    for (bool direct : {false, true}) {
+    enum class Target { direct, other, same };
+    for (auto target : {Target::direct, Target::other, Target::same}) {
         Module m;
         m.globals = {77};
         auto& f = m.functions.emplace_back("fault order");
@@ -526,14 +529,15 @@ void fusedAccesses() {
         Id address = f.emit(0, {Kind::global, Type::pointer, 1});
         Id value = f.emit(0, {Kind::load, Type::u64, 0, {read}});
         Id quotient = f.compute(0, Op::UDIV, Type::u64, {value, divisor});
-        f.emit(0, {Kind::store, Type::unit, 0, {direct ? address : write, quotient}});
+        Id dest = target == Target::direct ? address : target == Target::same ? read : write;
+        f.emit(0, {Kind::store, Type::unit, 0, {dest, quotient}});
         f.ret(0);
         for (bool optimize : {false, true}) {
             auto program = lower(m, optimize);
             if (optimize) {
                 CHECK(program.code.front().op == Op::UDIV);
                 CHECK(program.code.front().mode(1) == vm::Mode::indirect);
-                CHECK(program.code.size() == (direct ? 2u : 3u));
+                CHECK(program.code.size() == (target == Target::other ? 3u : 2u));
             }
             vm::Machine machine(program);
             auto frame = machine.entryFrame();
@@ -541,7 +545,8 @@ void fusedAccesses() {
             frame[0] = 1;
             CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 77);
             frame[1] = 7;
-            if (!direct) CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 77);
+            if (target == Target::other)
+                CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 77);
             frame[2] = 1;
             CHECK(machine.execute() && machine.memory()[1] == 11);
         }
@@ -555,6 +560,50 @@ void fusedAccesses() {
     Id value = f.emit(0, {Kind::load, Type::u64, 0, {bad}});
     f.ret(0, f.compute(0, Op::SEL, Type::u64, {yes, yes, value}));
     CHECK(vm::Machine(lower(m)).execute().fault == vm::Fault::address);
+}
+
+void operandReads() {
+    using enum Type;
+    for (bool copy : {false, true}) {
+        Module m;
+        m.globals = {3, 5, 7};
+        auto& f = m.functions.emplace_back("checked update");
+        const Id x = f.parameter(0, pointer), y = f.parameter(0, pointer), z = f.parameter(0, pointer);
+        auto load = [&](Id p) { return f.emit(0, {Kind::load, u64, 0, {p}}); };
+        // A self-copy still checks the pointer. The IMAD reads every
+        // source before updating x, even if y or z aliases it.
+        const Id result = copy ? f.compute(0, Op::MOV, u64, {load(x)})
+                               : f.compute(0, Op::IMAD, u64, {load(x), load(y), load(z)});
+        f.emit(0, {Kind::store, unit, 0, {x, result}});
+        f.ret(0);
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && !copy) {
+                CHECK(p.code.size() == 2 && p.code.front().op == Op::IMAD);
+                for (unsigned i = 0; i < 4; ++i)
+                    CHECK(p.code.front().mode(i) == vm::Mode::indirect);
+            }
+            const std::array<Word, 5> addresses{0, 1, 2, 3, ~Word{}};
+            for (Word a : addresses)
+                for (Word b : addresses)
+                    for (Word c : addresses) {
+                        vm::Machine machine(p);
+                        auto frame = machine.entryFrame();
+                        frame[0] = a;
+                        frame[1] = b;
+                        frame[2] = c;
+                        auto expected = m.globals;
+                        auto valid = [](Word w) { return w && w <= 3; };
+                        if (!valid(a) || (!copy && (!valid(b) || !valid(c)))) {
+                            CHECK(machine.execute().fault == vm::Fault::address);
+                        } else {
+                            CHECK(machine.execute());
+                            if (!copy) expected[a - 1] = expected[a - 1] * expected[b - 1] + expected[c - 1];
+                        }
+                        CHECK(std::ranges::equal(expected, machine.memory().subspan(1, 3)));
+                    }
+        }
+    }
 }
 
 void fixedInputs() {
@@ -620,10 +669,10 @@ void pointerCells() {
             for (bool optimize : {false, true}) {
                 const auto p = lower(m, optimize);
                 if (optimize && !overwrite) {
-                    CHECK(p.code.size() == 4);
+                    CHECK(p.code.size() == 3);
                     const auto mode = global ? vm::Mode::indirectAbsolute : vm::Mode::indirect;
                     CHECK(p.code[1].op == Op::ADD && p.code[1].mode(1) == mode);
-                    CHECK(p.code[2].op == Op::MOV && p.code[2].mode(0) == mode);
+                    CHECK(p.code[1].mode(0) == mode);
                 }
                 const Word home = global ? 1 : 6;
                 for (Word target : std::array<Word, 4>{0, ~Word{}, 2, home}) {
@@ -749,6 +798,62 @@ void argumentArea() {
     }
 }
 
+void stagedArguments() {
+    using enum Type;
+    for (bool alias : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("prepare arguments", u64);
+        const Id x = f.parameter(0, u64), ptr = f.parameter(0, pointer);
+        const Id first = f.compute(0, Op::ADD, u64, {x, x});
+        const Id second = alias ? f.emit(0, {Kind::load, u64, 0, {ptr}}) : f.compute(0, Op::MUL, u64, {x, x});
+        f.ret(0, f.emit(0, {Kind::call, u64, 1, {first, second}}));
+        auto& sum = m.functions.emplace_back("sum", u64);
+        const Id a = sum.parameter(0, u64), b = sum.parameter(0, u64);
+        sum.ret(0, sum.compute(0, Op::ADD, u64, {a, b}));
+
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            const auto call = std::ranges::find(p.code, Op::CALL, &vm::Instruction::op);
+            CHECK(call != p.code.end());
+            const auto slot = call->value[0] + 1;
+            if (optimize && !alias) {
+                CHECK(call - p.code.begin() == 2);
+                CHECK(call[-2].value[0] == slot && call[-1].value[0] == slot + 1);
+            }
+            // An unknown load can name the outgoing area itself. It must
+            // see the original contents, before staging the first argument.
+            vm::Machine machine(p);
+            machine.entryFrame()[1] = 5;
+            machine.entryFrame()[2] = slot + 1;
+            machine.entryFrame()[slot] = 31;
+            CHECK(machine.execute() && machine.entryFrame()[0] == (alias ? 41u : 35u));
+        }
+    }
+
+    // A void call's first argument would overwrite the result of the
+    // previous call before the second argument has consumed it.
+    Module m;
+    m.globals = {0};
+    auto& f = m.functions.emplace_back("overlapping call areas");
+    const Id x = f.parameter(0, u64), previous = f.emit(0, {Kind::call, u64, 1});
+    const Id first = f.compute(0, Op::ADD, u64, {x, x});
+    const Id second = f.compute(0, Op::MUL, u64, {previous, x});
+    f.emit(0, {Kind::call, unit, 2, {first, second}});
+    f.ret(0);
+    auto& get = m.functions.emplace_back("get", u64);
+    get.ret(0, get.constant(0, 9, u64));
+    auto& save = m.functions.emplace_back("save");
+    const Id a = save.parameter(0, u64), b = save.parameter(0, u64);
+    const Id out = save.emit(0, {Kind::global, pointer, 1});
+    save.emit(0, {Kind::store, unit, 0, {out, save.compute(0, Op::ADD, u64, {a, b})}});
+    save.ret(0);
+    for (bool optimize : {false, true}) {
+        vm::Machine machine(lower(m, optimize));
+        machine.entryFrame()[0] = 3;
+        CHECK(machine.execute() && machine.memory()[1] == 33);
+    }
+}
+
 void callResults() {
     Module m;
     m.globals = {5, 7};
@@ -781,6 +886,50 @@ void callResults() {
         frame[1] = 8;
         CHECK(machine.execute() && calls == 2);
         CHECK(machine.memory()[1] == 16 && machine.memory()[2] == 11);
+    }
+}
+
+void callScratch() {
+    using enum Type;
+    enum class Use { twice, pointer, literal, call, alias };
+    for (auto use : {Use::twice, Use::pointer, Use::literal, Use::call, Use::alias}) {
+        Module m;
+        m.globals = {17, 31};
+        auto& f = m.functions.emplace_back("call result", u64);
+        const Id address = f.parameter(0, pointer);
+        const Id value = f.emit(0, {Kind::call, u64, 1});
+        Id extra = value;
+        Word expected = 22;
+        if (use == Use::pointer || use == Use::literal) {
+            // A pointer argument remains available. A literal pointer
+            // requires the same scratch slot as the preceding return.
+            const auto ptr = use == Use::pointer ? address : f.constant(0, 2, pointer);
+            extra = f.emit(0, {Kind::load, u64, 0, {ptr}});
+            expected = 42;
+        } else if (use == Use::call) {
+            extra = f.emit(0, {Kind::call, u64, 2});
+            expected = 28;
+        } else if (use == Use::alias) {
+            extra = f.constant(0, 17, u64);
+            f.emit(0, {Kind::store, unit, 0, {address, extra}});
+            expected = 28;
+        }
+        f.ret(0, f.compute(0, Op::ADD, u64, {value, extra}));
+        for (Word v : {11, 17}) {
+            auto& callee = m.functions.emplace_back("constant", u64);
+            callee.ret(0, callee.constant(0, v, u64));
+        }
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            CHECK(p.code[0].op == Op::CALL);
+            if (optimize && (use == Use::twice || use == Use::pointer))
+                CHECK(p.code[1].op == Op::ADD && p.code[1].value[1] == p.code[0].value[0]);
+            vm::Machine machine(p);
+            const Word scratch = m.globals.size() + 1 + p.code[0].value[0];
+            machine.entryFrame()[1] = use == Use::alias ? scratch : 2;
+            CHECK(machine.execute() && machine.entryFrame()[0] == expected);
+            if (use == Use::alias) CHECK(machine.memory()[scratch] == 17);
+        }
     }
 }
 
@@ -855,11 +1004,14 @@ int main() {
     initialTest();
     frameOffsets();
     fusedAccesses();
+    operandReads();
     fixedInputs();
     pointerCells();
     callbackTable();
     argumentArea();
+    stagedArguments();
     callResults();
+    callScratch();
     randomLoops();
     for (bool optimize : {false, true}) {
         carried(optimize);

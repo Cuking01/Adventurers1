@@ -35,6 +35,7 @@ struct Frame {
     Index objects;
     Index scratch;
     Index slots;
+    bool hasCalls = false; // Skip argument lookahead in leaf functions.
 
     Frame(const Function& fn, const CFG& cfg, bool optimize)
         : value(fn.nodes.size()), uses(optimize ? fn.nodes.size() : 0),
@@ -125,6 +126,7 @@ struct Frame {
             ++position; // simultaneous parameter definitions
             for (Id id : block.code) {
                 const auto& n = fn.nodes[id];
+                hasCalls |= isCall(n.kind);
                 ++position; // read inputs before assigning the result
                 if (!offsets.empty()) offsets[id] = offset(fn, n, optimize);
                 if (local(id) != none) {
@@ -340,25 +342,65 @@ class Emitter {
         }
     }
 
-    // A direct object cell cannot alias a recycled temporary. Its read is
-    // total and can be delayed across a few other reads and computations,
-    // including another field used by the same comparison. Both reads
-    // of a pointer in *p += x can use the same fixed cell. A write or
-    // call can consume this value but cannot be crossed.
-    bool fixedSource(const Block& block, std::size_t pos, Id id) const {
+    bool fixedCell(Id address) const {
+        return frame.local(address) != none || fn.nodes[address].kind == Kind::global;
+    }
+
+    bool indirectCell(Id address) const {
+        const auto mode = frame.value[address].mode;
+        return !fixedCell(address) && (mode == vm::Mode::local || mode == vm::Mode::absolute);
+    }
+
+    // Read a fixed object cell or a call result in place until its last
+    // use. Neither can alias a recycled temporary. Both are invalidated
+    // by writes and calls. The call result occupies the scratch slot,
+    // also reused by pointer literals and outgoing arguments.
+    bool shortUse(const Block& block, std::size_t pos, Id id) const {
         auto remaining = frame.uses[id];
         if (!remaining || remaining > 2) return false;
-        Id address = fn.nodes[id].inputs[0];
-        if (frame.local(address) == none && fn.nodes[address].kind != Kind::global) return false;
+        const auto& source = fn.nodes[id];
+        const bool call = isCall(source.kind);
+        if (!call && !fixedCell(source.inputs[0])) return false;
         for (unsigned steps = 0; steps < 8; ++steps, ++pos) {
             if (pos == block.code.size()) {
                 const auto& t = block.end;
                 return remaining == 1 && t.value == id && (t.kind == End::branch || t.kind == End::ret);
             }
             const auto& n = fn.nodes[block.code[pos]];
+            if (call && isCall(n.kind)) return false;
+            if (call && (n.kind == Kind::load || n.kind == Kind::store)) {
+                const auto ptr = n.inputs[0];
+                if (!fixedCell(ptr) && !indirectCell(ptr)) return false;
+            }
             for (Id input : n.inputs)
                 if (input == id && --remaining == 0) return true;
             if (n.kind == Kind::store || isCall(n.kind)) return false;
+        }
+        return false;
+    }
+
+    // A single VM computation can consume up to three consecutive indirect loads.
+    // Each must be used exactly once, by this computation, in read order.
+    // Then every suffix also folds, so no temporary write can invalidate
+    // an earlier address. A pointer literal would require such a write.
+    // Let shortUse handle fixed cells separately.
+    bool groupedLoads(const Block& block, std::size_t pos, Id id) const {
+        if (!indirectCell(fn.nodes[id].inputs[0])) return false;
+        Id pending[3]{id};
+        std::size_t count = 1;
+        for (unsigned step = 0; step < 8 && pos < block.code.size(); ++step, ++pos) {
+            const Id next = block.code[pos];
+            const auto& n = fn.nodes[next];
+            if (frame.value[next].mode == vm::Mode::immediate) continue;
+            if (n.kind == Kind::load && count < 3 && frame.uses[next] == 1 && indirectCell(n.inputs[0])) {
+                pending[count++] = next;
+                continue;
+            }
+            if (n.kind != Kind::compute) return false;
+            std::size_t i = 0;
+            for (Id input : n.inputs)
+                if (input == pending[i] && ++i == count) return true;
+            return false;
         }
         return false;
     }
@@ -399,12 +441,57 @@ class Emitter {
 
     bool consumeLoad(Id b, std::size_t pos, Id id, const Node* next) const {
         const auto& block = fn.blocks[b];
-        if (fixedSource(block, pos, id)) return true;
+        if (shortUse(block, pos, id)) return true;
         if (frame.uses[id] != 1) return false;
         if (!next) return block.end.kind == End::branch && block.end.value == id;
+        if (next->kind == Kind::load) return groupedLoads(block, pos, id);
         if (next->kind == Kind::callIndirect && next->inputs[0] == id)
             return tableCell(b, fn.nodes[id].inputs[0]);
         return next->kind == Kind::compute && std::ranges::find(next->inputs, id) != next->inputs.end();
+    }
+
+    // The VM checks destinations before reading sources. A read-modify-write
+    // can target a dynamic address if that very address has already been
+    // read or is the first dynamic read in this instruction. A self MOV
+    // would vanish and lose its address check.
+    bool checkedStore(const Node& n, Id address) const {
+        if (fixedCell(address)) return true;
+        if (n.kind != Kind::compute || n.op == Op::MOV || !indirectCell(address)) return false;
+        for (Id input : n.inputs) {
+            const auto& source = fn.nodes[input];
+            if (source.kind == Kind::load && source.inputs[0] == address) return true;
+            const auto mode = frame.value[input].mode;
+            if (mode == vm::Mode::indirect || mode == vm::Mode::indirectAbsolute) return false;
+        }
+        return false;
+    }
+
+    // The next call owns the outgoing argument area. A value with a
+    // single use can be produced there while evaluating the remaining
+    // arguments. Cross only total computations and loads disjoint from
+    // that area. The first outgoing slot may still hold a previous result.
+    Index argumentSlot(Id b, std::size_t pos, Id id) const {
+        const auto& code = fn.blocks[b].code;
+        for (unsigned step = 0; step < 6 && pos < code.size(); ++step, ++pos) {
+            const auto& n = fn.nodes[code[pos]];
+            if (isCall(n.kind)) {
+                // CALLR's target is not an argument.
+                const auto args = std::span(n.inputs).subspan(n.kind == Kind::callIndirect);
+                const auto arg = std::ranges::find(args, id);
+                if (arg == args.end()) break;
+                const auto offset = (n.type != Type::unit) + std::size_t(arg - args.begin());
+                if (step && !offset) break;
+                return checked(Word(frame.scratch) + offset);
+            }
+            if (frame.value[code[pos]].mode == vm::Mode::immediate) continue;
+            if (n.kind == Kind::compute && !mayFault(n.op)) {
+                if (std::ranges::find(n.inputs, id) != n.inputs.end()) break;
+                continue;
+            }
+            if (n.kind == Kind::load && (fixedCell(n.inputs[0]) || tableCell(b, n.inputs[0]))) continue;
+            break;
+        }
+        return none;
     }
 
     void instructions(Id b) {
@@ -414,38 +501,33 @@ class Emitter {
             auto dest = frame.value[id];
             const auto& n = fn.nodes[id];
             const auto uses = optimize ? frame.uses[id] : 0;
-            if (dest.mode == vm::Mode::local && (uses == 1 || (uses == 2 && n.kind == Kind::load))) {
+            if (dest.mode == vm::Mode::local &&
+                (uses == 1 || (uses == 2 && (n.kind == Kind::load || isCall(n.kind))))) {
                 // Immediates have no emitted instruction and occupy no slot.
                 std::size_t j = i + 1;
                 while (j < block.code.size() && frame.value[block.code[j]].mode == vm::Mode::immediate)
                     ++j;
                 const Node* next = j < block.code.size() ? &fn.nodes[block.code[j]] : nullptr;
+                if (isCall(n.kind) && shortUse(block, j, id))
+                    dest = frame.value[id] = vm::local(frame.scratch);
                 // The VM reads every source before writing the result. No
                 // intervening operation may change the address or its contents.
                 if (n.kind == Kind::load && consumeLoad(b, j, id, next)) {
                     frame.value[id] = dereference(n.inputs[0]);
                     continue;
                 }
-                // Destination addresses are checked *before* source addresses
-                // and arithmetic, so only fuse a statically valid destination.
                 if (uses == 1 && next && next->kind == Kind::store && next->inputs[1] == id) {
                     const Id address = next->inputs[0];
-                    if (frame.local(address) != none || fn.nodes[address].kind == Kind::global) {
+                    if (checkedStore(n, address)) {
                         dest = dereference(address);
                         i = j;
                     }
                 }
-                // The outgoing argument area is disjoint from every
-                // ordinary slot. The next call has exclusive use of it
-                // until it returns. Never place CALLR's target there. The
-                // local addresses rematerialized by call() are not counted
-                // as uses, so their sole ordinary use might be much later.
-                if (uses == 1 && frame.local(id) == none && next && isCall(next->kind)) {
-                    const auto args = std::span(next->inputs).subspan(next->kind == Kind::callIndirect);
-                    if (auto arg = std::ranges::find(args, id); arg != args.end()) {
-                        const auto offset = (next->type != Type::unit) + std::size_t(arg - args.begin());
-                        dest = frame.value[id] = vm::local(frame.scratch + offset);
-                    }
+                // Local addresses rematerialized by call() do not count
+                // as uses. Their sole ordinary use might be much later.
+                if (frame.hasCalls && uses == 1 && frame.local(id) == none && next) {
+                    if (auto slot = argumentSlot(b, j, id); slot != none)
+                        dest = frame.value[id] = vm::local(slot);
                 }
             }
             instruction(id, dest);
