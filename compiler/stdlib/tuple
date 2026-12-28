@@ -27,6 +27,48 @@ template<class T> struct __adv_tuple_source : integral_constant<size_t, 0> {};
 template<class... T> struct __adv_tuple_source<tuple<T...>> : integral_constant<size_t, sizeof...(T)> {};
 template<class A, class B> struct __adv_tuple_source<pair<A, B>> : integral_constant<size_t, 2> {};
 
+// Reference members keep their own qualifiers under reference collapsing.
+template<size_t I, class From>
+using __adv_field_arg = conditional_t<is_lvalue_reference_v<From>,
+    tuple_element_t<I, remove_reference_t<From>>&, tuple_element_t<I, remove_reference_t<From>>&&>;
+
+// Test arity before forming any element types, even in a discarded candidate.
+template<class To, class From, class Indices> struct __adv_zip;
+template<class To, class From, size_t... I>
+struct __adv_zip<To, From, index_sequence<I...>> {
+    static constexpr bool assign = (is_assignable_v<tuple_element_t<I, To>&, __adv_field_arg<I, From>> && ...);
+    static constexpr bool construct = (is_constructible_v<tuple_element_t<I, To>, __adv_field_arg<I, From>> && ...);
+    static constexpr bool implicit = (is_convertible_v<__adv_field_arg<I, From>, tuple_element_t<I, To>> && ...);
+};
+template<class To, class From, bool Match = (__adv_tuple_source<remove_cvref_t<From>>::value ==
+                                            __adv_tuple_source<To>::value)>
+struct __adv_parts {
+    static constexpr bool assign = false;
+    static constexpr bool construct = false;
+    static constexpr bool implicit = false;
+};
+template<class To, class From>
+struct __adv_parts<To, From, true> : __adv_zip<To, From, make_index_sequence<__adv_tuple_source<To>::value>> {};
+
+// An owning lvalue unpacks through const&. A mutable rvalue uses the
+// element-wise move only when all of its elements can be constructed.
+template<class To, class From>
+using __adv_unpack_t = conditional_t<is_rvalue_reference_v<From> && !is_const_v<remove_reference_t<From>> &&
+                                     __adv_parts<To, From>::construct, From, const remove_reference_t<From>&>;
+
+// A single element may accept the entire argument, including another tuple.
+template<class To, class From, bool Wrap = (__adv_tuple_source<To>::value == 1 &&
+                                            is_constructible_v<tuple_element_t<0, To>, From>)>
+struct __adv_tuple_init : __adv_parts<To, __adv_unpack_t<To, From>> {
+    static constexpr bool wrap = false;
+};
+template<class To, class From>
+struct __adv_tuple_init<To, From, true> {
+    static constexpr bool wrap = true;
+    static constexpr bool construct = true;
+    static constexpr bool implicit = is_convertible_v<From, tuple_element_t<0, To>>;
+};
+
 template<class Head, class... Tail>
 struct tuple<Head, Tail...> {
     Head head;
@@ -40,9 +82,6 @@ struct tuple<Head, Tail...> {
     constexpr tuple() : head(), tail() {}
     constexpr tuple(const tuple&) = default;
     constexpr tuple(tuple&&) = default;
-    // Keep forwarding construction from intercepting copies.
-    constexpr tuple(tuple& other) : tuple(static_cast<const tuple&>(other)) {}
-    constexpr tuple(const tuple&& other) : tuple(static_cast<const tuple&>(other)) {}
 
     // Assign through reference members for tie. Moving a reference element
     // must preserve its declared reference category.
@@ -57,31 +96,29 @@ struct tuple<Head, Tail...> {
         return *this;
     }
     template<class U, class... Other>
-    constexpr enable_if_t<!is_same_v<tuple<U, Other...>, tuple>, tuple&>
+    constexpr enable_if_t<__adv_parts<tuple, const tuple<U, Other...>&>::assign, tuple&>
     operator=(const tuple<U, Other...>& source) {
-        static_assert(sizeof...(Other) == sizeof...(Tail));
         head = source.head;
         tail = source.tail;
         return *this;
     }
     template<class U, class... Other>
-    constexpr enable_if_t<!is_same_v<tuple<U, Other...>, tuple>, tuple&>
+    constexpr enable_if_t<__adv_parts<tuple, tuple<U, Other...>&&>::assign, tuple&>
     operator=(tuple<U, Other...>&& source) {
-        static_assert(sizeof...(Other) == sizeof...(Tail));
         head = std::forward<U>(source.head);
         tail = std::move(source.tail);
         return *this;
     }
     template<class A, class B>
-    constexpr tuple& operator=(const pair<A, B>& source) {
-        static_assert(sizeof...(Tail) == 1);
+    constexpr enable_if_t<__adv_parts<tuple, const pair<A, B>&>::assign, tuple&>
+    operator=(const pair<A, B>& source) {
         head = source.first;
         tail.head = source.second;
         return *this;
     }
     template<class A, class B>
-    constexpr tuple& operator=(pair<A, B>&& source) {
-        static_assert(sizeof...(Tail) == 1);
+    constexpr enable_if_t<__adv_parts<tuple, pair<A, B>&&>::assign, tuple&>
+    operator=(pair<A, B>&& source) {
         head = std::forward<A>(source.first);
         tail.head = std::forward<B>(source.second);
         return *this;
@@ -111,23 +148,25 @@ struct tuple<Head, Tail...> {
   private:
     template<class U>
     static constexpr decltype(auto) first_part(U&& value) {
-        using Source = remove_cvref_t<U>;
-        if constexpr (sizeof...(Tail) == 0 &&
-                      (__adv_tuple_source<Source>::value != 1 || is_same_v<Source, remove_cvref_t<Head>>)) {
+        if constexpr (__adv_tuple_init<tuple, U&&>::wrap)
             return std::forward<U>(value);
-        } else {
-            static_assert(__adv_tuple_source<Source>::value == 1 + sizeof...(Tail));
-            return std::get<0>(std::forward<U>(value));
-        }
+        else
+            return std::get<0>(static_cast<__adv_unpack_t<tuple, U&&>>(value));
     }
     template<class U, size_t... I>
     static constexpr tuple<Tail...> other_part([[maybe_unused]] U&& value, index_sequence<I...>) {
-        return tuple<Tail...>(std::get<I + 1>(std::forward<U>(value))...);
+        return tuple<Tail...>(std::get<I + 1>(static_cast<__adv_unpack_t<tuple, U&&>>(value))...);
     }
 
   public:
-    template<class U>
+    template<class U, class Init = __adv_tuple_init<tuple, U&&>,
+             enable_if_t<!is_same_v<remove_cvref_t<U>, tuple> && Init::construct && Init::implicit, int> = 0>
     constexpr tuple(U&& value)
+        : head(first_part(std::forward<U>(value))),
+          tail(other_part(std::forward<U>(value), index_sequence_for<Tail...>{})) {}
+    template<class U, class Init = __adv_tuple_init<tuple, U&&>,
+             enable_if_t<!is_same_v<remove_cvref_t<U>, tuple> && Init::construct && !Init::implicit, int> = 0>
+    explicit constexpr tuple(U&& value)
         : head(first_part(std::forward<U>(value))),
           tail(other_part(std::forward<U>(value), index_sequence_for<Tail...>{})) {}
 

@@ -62,13 +62,34 @@ int main() {
 
 `std::to_array` 从一维内建数组推导长度并移除元素的顶层 const，传入左值时逐个复制，传入右值时逐个移动。传入字符串字面量会保留最后的零。也可以直接从花括号列表推导长度，如 `std::to_array<int>({3, 6, 7})`。元素与长度的推导规则见 docs/advcc-list-deduction.md。
 
+## 不同元素类型之间的转换
+
+脚本按 C++17 检查 pair 到 pair、tuple 到 tuple 以及 pair 到双元素 tuple 的转换。先检查数量，再逐项检查能否构造或赋值。某个元素必须显式构造时，整个转换构造也要求显式调用。单元素 tuple 若可以直接用输入对象构造自己的元素，会把它整体保存。否则才尝试拆开输入元组。
+
+```cpp
+struct Price {
+    int value;
+    explicit Price(int n) : value(n) {}
+};
+using Offer = std::pair<int, int>;
+using Cost = std::tuple<int, Price>;
+static_assert(std::is_constructible_v<Cost, Offer>);
+static_assert(!std::is_convertible_v<Offer, Cost>);
+```
+
+按元素解包时，左值和 const 右值通过 const 引用读取。可变右值优先尝试移动。如果某个元素不能这样构造，整个输入回退到 const 引用。被引用的对象保留原本的可写性。例如 `const std::pair<int&, int&>` 可以初始化 `std::tuple<int&, int&>`，后者写入时仍会修改原来的两个整数。
+
+类型查询无法保证引用的有效期。引用元素应绑定到寿命足够长的对象。即使 C++17 下的 is_constructible 为真，把整数转换成 double 引用也可能留下指向转换临时量的引用。需要类型转换时优先按值存储。
+
 ## 使用边界
 
 - `apply` 调用 `std::invoke`，支持函数、函数指针、Lambda、可调用对象、数据成员指针和成员函数指针。常量求值已覆盖普通值元组的组合、简单 Lambda 调用和引用元素赋值。复杂对象中的自定义复制和赋值仍可能被拒绝。
-- 暂无分配器构造和 `piecewise_construct`。构造及赋值只提供常用重载，未复现全部条件显式、约束和异常规范。脚本类型没有 volatile 限定。
+- 暂无分配器构造和 `piecewise_construct`。默认构造、多个独立实参的直接构造仍未实现全部条件显式和约束。脚本类型没有 volatile 限定，也不检查异常规范。
 - 存储采用递归的 `head` 与 `tail`，编译器的结构化绑定依赖此布局。元素访问使用公开的 `get`。布局、大小和构造顺序不与宿主标准库绑定。较长的同类数据建议用 `array`，以节省模板实例和下标访问开销。
 
 ## 验证
+
+compiler/tests/corpus/tuple/convert_types.cpp 覆盖数量、const 与引用成员。convert_move.cpp 检查仅移动的元素和整组回退。convert_explicit.cpp 检查显式转换和单元素封装。
 
 `compiler/tests/corpus/tuple` 用 C++17 比较 GCC 与 Clang 的宿主库、脚本头和 advcc 的三个优化档。`compiler/tests/corpus/modern` 中另有 C++20 的数组转换、元组常量赋值和交换组合。命令行测试额外检查越界、重复或缺失的类型和只读写入的编译期诊断。
 

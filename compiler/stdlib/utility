@@ -93,6 +93,14 @@ template<class T, class... Elements>
 using __adv_move_arg = conditional_t<(is_move_assignable_v<Elements> && ...),
                                      T&&, __adv_no_assignment&&>;
 
+// The two constrained overloads keep conditional explicitness available
+// when the script headers are checked by a C++17 compiler.
+template<class T, class U, class A, class B>
+struct __adv_pair_init {
+    static constexpr bool construct = is_constructible_v<T, A> && is_constructible_v<U, B>;
+    static constexpr bool implicit = is_convertible_v<A, T> && is_convertible_v<B, U>;
+};
+
 template<class T, class U>
 struct pair {
     using first_type = T;
@@ -107,10 +115,19 @@ struct pair {
     template<class A, class B>
     constexpr pair(A&& a, B&& b)
         : first(std::forward<A>(a)), second(std::forward<B>(b)) {}
-    template<class A, class B>
+    template<class A, class B, class Init = __adv_pair_init<T, U, const A&, const B&>,
+             enable_if_t<Init::construct && Init::implicit, int> = 0>
     constexpr pair(const pair<A, B>& source) : first(source.first), second(source.second) {}
-    template<class A, class B>
+    template<class A, class B, class Init = __adv_pair_init<T, U, const A&, const B&>,
+             enable_if_t<Init::construct && !Init::implicit, int> = 0>
+    explicit constexpr pair(const pair<A, B>& source) : first(source.first), second(source.second) {}
+    template<class A, class B, class Init = __adv_pair_init<T, U, A&&, B&&>,
+             enable_if_t<Init::construct && Init::implicit, int> = 0>
     constexpr pair(pair<A, B>&& source)
+        : first(std::forward<A>(source.first)), second(std::forward<B>(source.second)) {}
+    template<class A, class B, class Init = __adv_pair_init<T, U, A&&, B&&>,
+             enable_if_t<Init::construct && !Init::implicit, int> = 0>
+    explicit constexpr pair(pair<A, B>&& source)
         : first(std::forward<A>(source.first)), second(std::forward<B>(source.second)) {}
 
     // Reference elements assign through the reference and never rebind it.
@@ -125,14 +142,14 @@ struct pair {
         return *this;
     }
     template<class A, class B>
-    constexpr enable_if_t<!is_same_v<pair<A, B>, pair>, pair&>
+    constexpr enable_if_t<is_assignable_v<T&, const A&> && is_assignable_v<U&, const B&>, pair&>
     operator=(const pair<A, B>& source) {
         first = source.first;
         second = source.second;
         return *this;
     }
     template<class A, class B>
-    constexpr enable_if_t<!is_same_v<pair<A, B>, pair>, pair&>
+    constexpr enable_if_t<is_assignable_v<T&, A&&> && is_assignable_v<U&, B&&>, pair&>
     operator=(pair<A, B>&& source) {
         first = std::forward<A>(source.first);
         second = std::forward<B>(source.second);

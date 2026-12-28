@@ -350,3 +350,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，静态聚合的引用成员与闭包引用捕获可按目标符号和字段偏移重定位，支持直接绑定的临时子对象，拒绝悬空借用。35 项、1697 个三档程序通过。GCC 与两版 Clang 对照 25 组生命周期问题，另核对 123 个现代语法与引用用例。见 docs/advcc-constexpr.md。
 - 2026-12-28，跨平台映像对照增加零参数 rescue 和重复引用策略 references，Linux 上 13 组、39 份映像的编译与重载均通过。见 docs/advcc-targets.md。
 - 2026-12-28，修复 MinGW 下范围循环递归在深度诊断前耗尽栈的问题。常见实参分派栈帧从 2256 降到 96 字节，范围循环计入活跃预算。Windows 1 MiB 诊断、768 KiB 单独探针和 Linux 35 项、1697 个三档程序通过。见 docs/advcc-constexpr.md。
+- 2026-12-28，限制不同元素类型的 pair、tuple 转换构造与赋值，保留引用类别和显式转换。35 项、1700 个三档程序、336 个双宿主专项和 6396 项 C++17 特征对照通过。Windows 版 0001c96 在 Wine 复测 24 项与 39 份映像通过，参考 Linux 20d3802。见 docs/advcc-tuple.md。
