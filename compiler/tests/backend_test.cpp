@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 
@@ -1165,6 +1166,52 @@ void callResults() {
     }
 }
 
+// Discarding a result still requires the ABI return slot, all side
+// effects in order and the same fault checks as a consumed result.
+void discardedResults() {
+    using enum Type;
+    Module m;
+    m.globals = {0};
+    m.systems = {{"submit", {u64}, u64}};
+    auto& f = m.functions.emplace_back("discard");
+    const Id x = f.parameter(0, u64), cb = f.parameter(0, pointer);
+    f.emit(0, {Kind::call, u64, 1, {x}});
+    f.emit(0, {Kind::callIndirect, u64, 0, {cb, x}});
+    f.emit(0, {Kind::system, u64, 0, {x}});
+    f.ret(0);
+    auto& g = m.functions.emplace_back("add", u64);
+    const Id arg = g.parameter(0, u64), dest = g.emit(0, {Kind::global, pointer, 1});
+    const Id old = g.emit(0, {Kind::load, u64, 0, {dest}});
+    const Id total = g.compute(0, Op::ADD, u64, {old, arg});
+    g.emit(0, {Kind::store, unit, 0, {dest, total}});
+    g.ret(0, total);
+    for (bool optimize : {false, true}) {
+        const auto p = lower(m, optimize);
+        if (optimize) {
+            // Two parameters plus the outgoing result and argument.
+            CHECK(p.functions.front().slots == 4);
+            const auto code = std::span(p.code).first(p.functions.at(1).entry);
+            CHECK(std::ranges::count(code, Op::MOV, &vm::Instruction::op) == 3);
+        }
+        Word log = 0;
+        vm::Machine machine(p, {}, {{1, 1, 5, [&](auto in, auto out) {
+                                         log = log * 10 + in[0];
+                                         out[0] = 99;
+                                         return in[0] != 7;
+                                     }}});
+        auto frame = machine.entryFrame();
+        frame[0] = 3;
+        CHECK(machine.execute().fault == vm::Fault::functionPointer);
+        CHECK(machine.memory()[1] == 3 && log == 0);
+        frame[1] = 2;
+        frame[0] = 7;
+        CHECK(machine.execute().fault == vm::Fault::system);
+        CHECK(machine.memory()[1] == 17 && log == 7);
+        frame[0] = 5;
+        CHECK(machine.execute() && machine.memory()[1] == 27 && log == 75);
+    }
+}
+
 void callScratch() {
     using enum Type;
     enum class Use { twice, pointer, literal, call, alias };
@@ -1302,6 +1349,7 @@ int main() {
     argumentArea();
     stagedArguments();
     callResults();
+    discardedResults();
     callScratch();
     randomLoops();
     for (bool optimize : {false, true}) {

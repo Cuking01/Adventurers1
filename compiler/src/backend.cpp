@@ -264,6 +264,8 @@ struct Frame {
         auto allocateValue = [&](Id id) {
             const auto& n = fn.nodes[id];
             if (n.type == Type::unit) return;
+            // A discarded return value never leaves the call area.
+            if (optimize && isCall(n.kind) && !last[id]) return;
             if (n.kind == Kind::constant || n.kind == Kind::global) {
                 value[id] = vm::imm(n.data);
             } else if (n.kind == Kind::function) {
@@ -379,7 +381,7 @@ class Emitter {
             emit(I::sys(checked(node.data), base));
         else
             emit(I::call(checked(node.data), base));
-        if (returns) move(dest, vm::local(base));
+        if (returns && dest.mode != vm::Mode::unused) move(dest, vm::local(base));
     }
 
     void instruction(Id id, Operand dest) {
