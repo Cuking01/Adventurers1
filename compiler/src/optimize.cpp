@@ -7,11 +7,14 @@
 
 namespace advcc::ir {
 
-static std::vector<PassReport> optimizePipeline(Module& m, unsigned level, std::span<const Index> cells) {
+static void checkInput(const Module& m, unsigned level) {
     if (level > 2) throw std::invalid_argument("expected optimization level 0, 1 or 2");
     verify(m);
-    std::vector<PassReport> reports;
-    if (!level) return reports;
+}
+
+static void optimizePipeline(Module& m, unsigned level, std::span<const Index> cells,
+                             std::vector<PassReport>& reports) {
+    if (!level) return;
     auto local = [&](const char* name, auto pass) {
         auto count = reports.size();
         for (auto& f : m.functions) {
@@ -65,13 +68,23 @@ static std::vector<PassReport> optimizePipeline(Module& m, unsigned level, std::
         verify(m);
         local("licm", hoistInvariants);
     }
+}
+
+std::vector<PassReport> optimize(Module& m, unsigned level) {
+    checkInput(m, level);
+    std::vector<PassReport> reports;
+    optimizePipeline(m, level, {}, reports);
     return reports;
 }
-std::vector<PassReport> optimize(Module& m, unsigned level) {
-    return optimizePipeline(m, level, {});
-}
+
 void detail::optimizeProgram(Compilation& result, unsigned level) {
-    result.passes = optimizePipeline(result.module, level, result.functionCells);
+    checkInput(result.module, level);
+    result.passes.clear();
+    // Only closed programs have a complete root set. Drop unused header
+    // definitions and copies in linked instances before optimizing bodies.
+    // Inlining and constant folding can expose more dead functions later.
+    if (level > 1) pruneFunctions(result);
+    optimizePipeline(result.module, level, result.functionCells, result.passes);
     if (level > 1) finishProgram(result);
 }
 } // namespace advcc::ir

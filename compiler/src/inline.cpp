@@ -514,8 +514,10 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
         std::size_t total = 0;
         for (const Body& body : bodies)
             total += body.instructions;
-        module = {std::clamp<std::size_t>(total / 2, 128, 3072),
-                  std::clamp<std::size_t>(total * 2, 256, 32768)};
+        // A single-use wrapper often disappears once its caller is
+        // simplified. Allow up to one copy of the live IR across the whole
+        // module, still bounded by both absolute and per-caller limits.
+        module = {std::clamp<std::size_t>(total, 128, 3072), std::clamp<std::size_t>(total * 4, 256, 32768)};
         budgets.resize(bodies.size());
     } else if (closed) {
         // Ordinary budgets expired before pruning and renumbering. Give

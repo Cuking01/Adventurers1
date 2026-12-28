@@ -124,6 +124,13 @@ void callbacks() {
         auto image = buildImage(compiled, level != 0);
         run(image, expected);
         CHECK((std::ranges::find(image.names, "unused") != image.names.end()) == (level != 2));
+        if (level == 2) {
+            // The dead body must be gone before promotion, not only from
+            // the final image. The global callback table stays live.
+            CHECK(!compiled.passes.empty() && compiled.passes.front().pass == "prune");
+            CHECK(
+                std::ranges::none_of(compiled.passes, [](auto& pass) { return pass.function == "unused"; }));
+        }
         if (!level) {
             // The static callback table must outlive public IR optimization
             // and be renumbered together with the copied lambda.
