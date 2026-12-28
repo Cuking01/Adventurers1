@@ -66,6 +66,115 @@ constexpr It find_if_not(It first, It last, Predicate matches) {
     return last;
 }
 
+struct __adv_equal {
+    template<class A, class B>
+    constexpr bool operator()(const A& a, const B& b) const { return a == b; }
+};
+
+template<class It, class Matches>
+constexpr It adjacent_find(It first, It last, Matches matches) {
+    if (first == last) return last;
+    It next = first;
+    while (++next != last) {
+        if (matches(*first, *next)) return first;
+        first = next;
+    }
+    return last;
+}
+
+template<class It>
+constexpr It adjacent_find(It first, It last) {
+    return std::adjacent_find(first, last, __adv_equal{});
+}
+
+template<class It, class Other, class Matches>
+constexpr It find_first_of(It first, It last, Other choices, Other end, Matches matches) {
+    if (choices == end) return last;
+    for (; first != last; ++first)
+        for (Other candidate = choices; candidate != end; ++candidate)
+            if (matches(*first, *candidate)) return first;
+    return last;
+}
+
+template<class It, class Other>
+constexpr It find_first_of(It first, It last, Other choices, Other end) {
+    return std::find_first_of(first, last, choices, end, __adv_equal{});
+}
+
+// Inspect only complete windows. Advancing both ends one step preserves
+// overlapping matches for find_end, without needing random access.
+template<bool Last, class It, class Other, class Matches>
+constexpr It __adv_search(It first, It last, Other pattern, Other end, Matches& matches) {
+    if (pattern == end) return Last ? last : first;
+    It stop = first;
+    for (Other item = pattern; item != end; ++item) {
+        if (stop == last) return last;
+        ++stop;
+    }
+    It result = last;
+    for (;;) {
+        It current = first;
+        Other item = pattern;
+        while (matches(*current, *item)) {
+            if (++item == end) {
+                if constexpr (!Last) return first;
+                result = first;
+                break;
+            }
+            ++current;
+        }
+        if (stop == last) return result;
+        ++first;
+        ++stop;
+    }
+}
+
+template<class It, class Searcher>
+constexpr It search(It first, It last, const Searcher& searcher) {
+    return searcher(first, last).first;
+}
+
+template<class It, class Other, class Matches>
+constexpr It search(It first, It last, Other pattern, Other end, Matches matches) {
+    return std::__adv_search<false>(first, last, pattern, end, matches);
+}
+
+template<class It, class Other>
+constexpr It search(It first, It last, Other pattern, Other end) {
+    return std::search(first, last, pattern, end, __adv_equal{});
+}
+
+template<class It, class Other, class Matches>
+constexpr It find_end(It first, It last, Other pattern, Other end, Matches matches) {
+    return std::__adv_search<true>(first, last, pattern, end, matches);
+}
+
+template<class It, class Other>
+constexpr It find_end(It first, It last, Other pattern, Other end) {
+    return std::find_end(first, last, pattern, end, __adv_equal{});
+}
+
+template<class It, class Size, class T, class Matches>
+constexpr It search_n(It first, It last, Size count, const T& value, Matches matches) {
+    if (count <= 0) return first;
+    Size remaining = count;
+    It start = first;
+    for (; first != last; ++first) {
+        if (!matches(*first, value)) {
+            remaining = count;
+            continue;
+        }
+        if (remaining == count) start = first;
+        if (--remaining == 0) return start;
+    }
+    return last;
+}
+
+template<class It, class Size, class T>
+constexpr It search_n(It first, It last, Size count, const T& value) {
+    return std::search_n(first, last, count, value, __adv_equal{});
+}
+
 template<class It, class T>
 constexpr ptrdiff_t count(It first, It last, const T& value) {
     ptrdiff_t n = 0;
@@ -246,6 +355,34 @@ constexpr Other swap_ranges(It first, It last, Other second) {
     return second;
 }
 
+template<class It, class Other, class Matches>
+constexpr pair<It, Other> mismatch(It first, It last, Other second, Other end, Matches matches) {
+    while (first != last && second != end && matches(*first, *second)) {
+        ++first;
+        ++second;
+    }
+    return {first, second};
+}
+
+template<class It, class Other>
+constexpr pair<It, Other> mismatch(It first, It last, Other second, Other end) {
+    return std::mismatch(first, last, second, end, __adv_equal{});
+}
+
+template<class It, class Other, class Matches>
+constexpr pair<It, Other> mismatch(It first, It last, Other second, Matches matches) {
+    while (first != last && matches(*first, *second)) {
+        ++first;
+        ++second;
+    }
+    return {first, second};
+}
+
+template<class It, class Other>
+constexpr pair<It, Other> mismatch(It first, It last, Other second) {
+    return std::mismatch(first, last, second, __adv_equal{});
+}
+
 template<class It, class Other>
 constexpr bool equal(It first, It last, Other second) {
     for (; first != last; ++first, ++second)
@@ -272,6 +409,21 @@ constexpr bool equal(It first, It last, Other second, EndOrPredicate arg) {
             if (!arg(*first, *second)) return false;
         return true;
     }
+}
+
+template<class It, class Other, class Less>
+constexpr bool lexicographical_compare(It first, It last, Other second, Other end, Less less) {
+    for (; first != last && second != end; ++first, ++second) {
+        if (less(*first, *second)) return true;
+        if (less(*second, *first)) return false;
+    }
+    return first == last && second != end;
+}
+
+template<class It, class Other>
+constexpr bool lexicographical_compare(It first, It last, Other second, Other end) {
+    return std::lexicographical_compare(first, last, second, end,
+                                        [](const auto& a, const auto& b) { return a < b; });
 }
 
 template<class It, class Output, class Predicate>
@@ -626,6 +778,17 @@ constexpr It upper_bound(It first, It last, const T& value, Less less) {
 template<class It, class T>
 constexpr It upper_bound(It first, It last, const T& value) {
     return std::upper_bound(first, last, value, [](const auto& a, const auto& b) { return a < b; });
+}
+
+template<class It, class T, class Less>
+constexpr pair<It, It> equal_range(It first, It last, const T& value, Less less) {
+    It lower = std::lower_bound(first, last, value, less);
+    return {lower, std::upper_bound(lower, last, value, less)};
+}
+
+template<class It, class T>
+constexpr pair<It, It> equal_range(It first, It last, const T& value) {
+    return std::equal_range(first, last, value, [](const auto& a, const auto& b) { return a < b; });
 }
 
 template<class It, class T, class Less>

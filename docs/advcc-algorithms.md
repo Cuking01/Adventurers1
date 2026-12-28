@@ -23,7 +23,7 @@ int main() {
 
 ## 接口与开销
 
-下表假定一次比较、回调和元素移动的成本固定。脚本中的循环、对象操作和回调均消耗 VM 指令预算。
+下表假定一次比较、回调和元素移动的成本固定。第二段区间或模式的长度记为 m。脚本中的循环、对象操作和回调均消耗 VM 指令预算。
 
 | 接口 | 行为 | 时间 |
 |---|---|---|
@@ -34,7 +34,14 @@ int main() {
 | partial_sort | 选出前 k 项并按顺序放在开头，尾部顺序未指定 | k > 0 时 O(n log(k+1))，k = 0 时 O(1) |
 | nth_element | 将指定位置放上完整排序时的等价项，两侧组内顺序未指定 | 平均 O(n)，最坏 O(n log n) |
 | lower_bound、upper_bound | 分别返回第一个不排在键之前的位置、第一个排在键之后的位置 | O(log n) |
+| equal_range | 在有序区间中返回与键等价的整个子区间。找不到时两个迭代器指向同一个插入位置 | O(log n) |
 | binary_search | 检查是否存在与键等价的元素 | O(log n) |
+| adjacent_find | 找出第一对匹配的相邻元素，返回前一个元素的位置 | 最多 n−1 次比较，空区间零次 |
+| find_first_of | 从输入起点找出第一个匹配任一候选的元素 | 最多 n×m 次比较 |
+| search、find_end | 在输入中找出第一段、最后一段匹配模式的连续序列 | 0 < m ≤ n 时最多 m×(n−m+1) 次比较 |
+| search_n | 找到连续满足条件的指定数量的元素。数量非正时返回起点 | 最多 n 次比较 |
+| mismatch | 返回两段区间首次不匹配的位置，全部匹配到较短区间的末尾时返回相应终点 | 两个终点都给定时最多 min(n, m) 次比较 |
+| lexicographical_compare | 按字典序比较两个区间。共同前缀相等时较短者在前 | 最多 2×min(n, m) 次比较 |
 | any_of、all_of、none_of | 依次测试谓词，得到答案即停止。空区间依次返回 false、true、true | 最多 n 次调用 |
 | copy、copy_if | 依原顺序输出全部或满足条件的元素，返回输出尾迭代器 | O(n) |
 | remove、remove_if | 保序移除等于给定值或符合谓词的项，返回新的逻辑终点 | n 次比较或谓词调用 |
@@ -59,7 +66,29 @@ int main() {
 
 平分时要保留站位顺序，请显式调用 stable_sort。脚本库的 sort 当前也保留平分顺序，换用原生库时不能依赖这一点。compiler/tests/corpus/algorithms/ranking.cpp 展示了捕获目标距离的泛型比较器。
 
-比较器 `less(a, b)` 表示 a 严格排在 b 之前。两个方向都为假时视为等价。比较器要满足严格弱序，同一轮计算中排序依据应保持不变。分数可能为 NaN 时先规定这类分数排在何处。二分查找须使用与排序一致的顺序。异构键查找时，lower_bound 调用 `less(元素, 键)`，upper_bound 调用 `less(键, 元素)`，binary_search 需要两种调用均可用。
+比较器 `less(a, b)` 表示 a 严格排在 b 之前。两个方向都为假时视为等价。比较器要满足严格弱序，同一轮计算中排序依据应保持不变。分数可能为 NaN 时先规定这类分数排在何处。二分查找须使用与排序一致的顺序。异构键查找时，lower_bound 调用 `less(元素, 键)`，upper_bound 调用 `less(键, 元素)`，binary_search 和 equal_range 需要两种调用均可用。
+
+## 在行动记录中查找
+
+给定一段技能编号记录，可以用 `find_end` 查最近一次出现特定组合的位置。查找会考虑相互重叠的匹配。
+
+```cpp
+#include <algorithm>
+
+int main() {
+    int history[] = {2, 1, 3, 1, 3, 1};
+    int pattern[] = {1, 3, 1};
+    auto end = history + 6;
+    auto found = std::find_end(history, end, pattern, pattern + 3);
+    return found == end ? -1 : int(found - history);
+}
+```
+
+组合的起点分别为 1 和 3，`find_end` 返回后一处，换成 `search` 则返回前一处。非空模式找不到时，两者都返回输入终点。空模式用 `search` 得到输入起点，用 `find_end` 得到输入终点。以上完整入口用 2f9ba04 的编译器和当前脚本头运行，-O0、-O1、-O2 分别消耗 388、226、141 条指令。
+
+默认匹配使用 `==`。也可以传入谓词 `matches(记录, 模式元素)`，例如按技能编号查找含有多个字段的行动。待查元素类型可以和记录不同，见 compiler/tests/corpus/algorithms/search_events.cpp。`search(first, last, searcher)` 支持自定义查找器，它以两个迭代器为参数，返回匹配区间。这个重载的复杂度取决于查找器本身。
+
+`mismatch` 支持为两个区间分别传入起点和终点，或只为第二段传入起点。后一种写法要求第二段至少有 n 个元素。两者都可在末尾追加二元谓词。见 compiler/tests/corpus/algorithms/mismatch.cpp。
 
 ## 从候选集合中选前几项
 
@@ -106,5 +135,5 @@ remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不�
 在仓库根目录运行。命令用系统标准库建立 GCC 和 Clang 基线，再以脚本头文件重新编译，和 advcc 的三档优化对照。对于未指定组内顺序的接口，测试核对分界、选中值和元素集合。
 
 ```sh
-python3 compiler/tests/differential.py --suite algorithms --advcc build/advcc/advcc --cxx g++ --cxx clang++ --ubsan --check-headers
+python3 compiler/tests/differential.py --suite algorithms --suite modern --advcc build/advcc/advcc --cxx g++ --cxx clang++ --ubsan --check-headers
 ```
