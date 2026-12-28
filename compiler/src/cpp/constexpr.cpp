@@ -1862,7 +1862,7 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, In
 
 Ty Evaluator::listDeduction(Ty type, E init, Frame& frame) {
     if (type->tag != Tag::Auto || !init) return type;
-    if (init->form == Form::list && init->copyList)
+    if (init->form == Form::list && (init->copyList || type->name.empty()))
         return t.qualified(deducedListType(unit, init, [&](E e) { return argument(e, frame, false).type(); }),
                            type->readOnly);
     // Deduce the final object before evaluation. Evaluating a braced
@@ -1954,7 +1954,11 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
             bind(frame, var, listArgument(var.init, type, frame, true), frame);
             return;
         }
-        auto value = argument(var.init, frame, true);
+        auto init = var.init;
+        if (type->reference() && init->form == Form::list && init->args.size() == 1 &&
+            init->args.front()->form != Form::list)
+            init = init->args.front(); // preserve the argument's value category
+        auto value = argument(init, frame, true);
         if (type->reference() && type->sub->tag == Tag::Record && value.type()->tag == Tag::Record &&
             var.init->form == Form::list && var.init->token.text == "(")
             value = converted(value, frame, var.name, true, type, true);

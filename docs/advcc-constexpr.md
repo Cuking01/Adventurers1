@@ -333,6 +333,8 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 构造模板或赋值模板因实参推导、替换失败而全部退出候选时，仍按正常规则检查复制、移动或赋值操作。这允许视图通过 `enable_if_t` 排除同类型的范围构造，同时保留被删除的复制构造函数的诊断。示例见 compiler/tests/corpus/constant_copies。
 
+`auto x(y)` 和 `auto x{y}` 要求恰好一个表达式。编译器先推导 x 的类型，再按原有括号或花括号直接初始化，允许选用 explicit 复制或移动构造函数。`auto x = y` 仍按复制初始化处理，`auto x = {y}` 推导 std::initializer_list。通过 `auto& x{y}` 引用局部对象时会保留原对象身份。
+
 编译期排序可以显式提供带 constexpr 调用运算符的比较器，写成 `std::sort(items.begin(), items.end(), Better{})`。只支持移动的记录示例见 compiler/tests/corpus/modern/constexpr_move_noncopyable_sort.cpp。
 
 ## 边界与诊断

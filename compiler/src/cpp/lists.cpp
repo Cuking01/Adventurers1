@@ -20,6 +20,10 @@ bool Generator::listType(Ty type) const {
 
 Ty deducedListType(Unit& unit, E expr, const std::function<Ty(E)>& inspect) {
     auto& t = unit.types;
+    // Direct auto x(y) / auto x{y} deduces from exactly one expression.
+    // Only auto x = {...} introduces an initializer_list wrapper.
+    if (!expr->copyList && (expr->args.size() != 1 || expr->args.front()->form == Form::list))
+        fail(expr->token, "direct auto initialization requires one expression");
     if (expr->args.empty()) fail(expr->token, "cannot deduce an empty initializer list");
     Ty element = nullptr;
     for (auto arg : expr->args) {
@@ -33,7 +37,7 @@ Ty deducedListType(Unit& unit, E expr, const std::function<Ty(E)>& inspect) {
         if (element && element != type) fail(arg->token, "inconsistent initializer list element types");
         element = type;
     }
-    return Parser::listType(unit, element, expr->token);
+    return expr->copyList ? Parser::listType(unit, element, expr->token) : element;
 }
 
 Ty Generator::deduceList(E expr) {

@@ -52,6 +52,13 @@ constexpr Invalid cases[] = {
      "struct Box{Key key;};int Key::run(){Box a{{3}},b{{4}};b=a;return b.key.n;}int main(){return "
      "Key::run();}",
      "inaccessible function"},
+    {"constexpr auto z{};int main(){return z;}", "direct auto initialization requires one expression"},
+    {"constexpr auto z{{2}};int main(){return z;}", "direct auto initialization requires one expression"},
+    {"int main(){auto z{1,2};return z;}", "direct auto initialization requires one expression"},
+    {"struct X{X(int){} explicit X(const X&){} };int main(){X a(4);auto b=a;}", "no matching call"},
+    {"struct X{int n;constexpr X(int i):n(i){}explicit constexpr X(const X& x):n(x.n){}};"
+     "constexpr X a(4);constexpr auto b=a;int main(){return b.n;}",
+     "no matching call"},
     {"struct A{int operator-(int)const;};int operator-(const A&,int);int main(){return A{}-1;}",
      "ambiguous call to 'operator-'"},
     {"struct A{int operator-(double);};int operator-(const A&,int);int main(){A a;return a-1;}",
