@@ -90,7 +90,8 @@ class Parser {
     bool abbreviatedTemplate() const;
     void templateHead(Pattern& decl);
     std::vector<Token> dependentValueType(const Pattern& decl);
-    void explicitFunction(const Token& start);
+    Token specializationName();
+    void explicitFunction(const Token& start, bool explicitOwner);
     struct Deduction;
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
@@ -169,7 +170,7 @@ class Parser {
     bool qualifiedSpecial(Flags spec);
     void specialMember(Record& owner, Flags spec);
     void friendDeclaration(Record& owner);
-    Ty qualifier(const Token& name) const;
+    Ty memberScope(const Token& name, std::optional<Scope>& scope);
     void member(Record& owner, Access visibility, std::vector<Variable*>* delayed = nullptr);
     void memberUsing(Record& owner, Access visibility);
 

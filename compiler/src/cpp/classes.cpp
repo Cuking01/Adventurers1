@@ -282,11 +282,18 @@ void Parser::friendDeclaration(Record& owner) {
     owner.friendFunctions.push_back(&unit.functions.at(index));
 }
 
-Ty Parser::qualifier(const Token& name) const {
+// A qualified declarator enters the class after its name. Template
+// arguments, parameter types, trailing return types and the definition
+// can all refer to the injected class name of a concrete specialization.
+Ty Parser::memberScope(const Token& name, std::optional<Scope>& scope) {
     auto split = name.text.rfind("::");
     if (split == std::string::npos) return nullptr;
     Ty type = findType(name.text.substr(0, split));
-    return type && type->tag == Tag::Record ? type : nullptr;
+    if (!type || type->tag != Tag::Record) return nullptr;
+    scope.emplace(*this, type);
+    const auto& owner = unit.declaration(type);
+    if (!owner.primary.empty()) names.back().aliases[owner.name.text] = type;
+    return type;
 }
 
 // Constructors, destructors and conversions have no leading return type.

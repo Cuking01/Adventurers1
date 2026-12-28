@@ -368,6 +368,26 @@ constexpr Invalid cases[] = {
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"template<class T>struct Policy{template<class U>int score(U n) const{return n;}};"
+     "template<>int Policy<int>::score<double>(double n) const{return 1;}int main(){}",
+     "requires a separate template head"},
+    {"template<class T>struct Policy{template<class U>int score(U n) const{return n;}};"
+     "template<>template<>int Policy<int>::score<double>(double n){return 1;}int main(){}",
+     "no matching primary function template"},
+    {"template<class T>struct Policy{template<class U>int score(U n) const{return n;}};"
+     "template<>template<>double Policy<int>::score<double>(double n) const{return 1;}int main(){}",
+     "no matching primary function template"},
+    {"template<class T>struct Policy{template<class U>int score(U n){return n;}};"
+     "template<>template<>int Policy<int>::score<double>(double n){return 1;}"
+     "template<>template<>int Policy<int>::score<>(double n){return 2;}int main(){}",
+     "duplicate function specialization"},
+    {"template<class T>struct Policy{template<class U>int score(U n){return n;}};"
+     "namespace wrong{template<>template<>int Policy<int>::score<double>(double n){return 1;}}int main(){}",
+     "definition outside the enclosing namespace"},
+    {"template<class T>struct Policy{template<class U>int score(U n){return n;}};"
+     "template<>template<>int Policy<int>::score<double>(double n)=delete;"
+     "int main(){return Policy<int>{}.score(3.0);}",
+     "use of deleted function"},
     {"template<class T>T f(T x){return x;} template<>double f<int>(int x){return x;} int main(){}",
      "no matching primary function template"},
     {"template<class T>T f(T x){return x;} template<>int f(int x){return x;} template<>int f<int>(int "

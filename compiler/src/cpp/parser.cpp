@@ -473,13 +473,13 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
         expect(")");
     } else if (!abstract && peek().kind == TokenKind::identifier &&
                (!keyword(peek().text) || at("operator"))) {
-        name = qualifiedName();
-        if (explicitArgs && at("<")) *explicitArgs = templateArguments();
+        name = explicitArgs ? specializationName() : qualifiedName();
     } else if (!allowUnnamed)
         fail(peek(), "expected declarator name");
 
     std::optional<Scope> classScope;
-    if (auto owner = qualifier(name)) classScope.emplace(*this, owner);
+    memberScope(name, classScope);
+    if (explicitArgs && at("<")) *explicitArgs = templateArguments();
     while (true) {
         if (at("[")) {
             auto op = take();
@@ -633,7 +633,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
         LocalBinding* binding = nullptr;
         std::optional<Scope> classScope;
         if (globalScope) {
-            if (auto owner = qualifier(d.name)) classScope.emplace(*this, owner);
+            memberScope(d.name, classScope);
             d.name.text = instance ? instance->name : space + d.name.text;
             if (!classScope) unit.names.insert(d.name.text);
         } else

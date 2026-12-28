@@ -279,30 +279,12 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     const Pattern* primary = nullptr;
     bool forward = false;
     decl.record = at("struct") || at("class");
-    if (explicitOwner && !decl.record) fail(start, "expected a member class specialization");
     if (decl.record) {
         if (owner && special) fail(start, "define member specializations outside the class");
         take();
         attributes();
         headEnd = pos;
-        decl.name = qualifiedName();
-        // In A<B<int>>::Cell<char>, the first template-id is a concrete
-        // class qualifier. Only the last argument list selects the member.
-        if (at("<")) {
-            TemplateNesting nesting{1};
-            std::size_t i = 1;
-            while (nesting.angles > 0 && peek(i).kind != TokenKind::end)
-                nesting.accept(peek(i++).text);
-            if (nesting.at(0) && peek(i).text == "::") {
-                if (!unit.classTemplates.contains(templateName(decl.name.text)))
-                    fail(decl.name, "missing enclosing class template");
-                auto enclosing = specializeClass(decl.name);
-                if (enclosing->tag != Tag::Record) fail(decl.name, "expected an enclosing class");
-                expect("::");
-                decl.name = identifier();
-                decl.name.text = enclosing->name + "::" + decl.name.text;
-            }
-        }
+        decl.name = specializationName();
         if (pos != headEnd + 1) {
             if (owner) fail(decl.name, "qualified class template definition requires namespace scope");
             // Keep only the unqualified class name in the replayed body.
@@ -336,7 +318,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     } else {
         if (special) {
             if (owner) fail(start, "define member specializations outside the class");
-            return explicitFunction(start);
+            return explicitFunction(start, explicitOwner);
         }
         TemplateNesting prefix;
         while (!prefix.at(0) || (!at("(") && !at("operator"))) {
@@ -441,20 +423,49 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     }
 }
 
+// In A<B<int>>::Cell<char> or A<int>::read<double>, only the last
+// argument list selects the member. Resolve the concrete qualifier once
+// and leave the member arguments to the class or function parser.
+Token Parser::specializationName() {
+    auto name = qualifiedName();
+    if (!at("<")) return name;
+    TemplateNesting nesting{1};
+    std::size_t i = 1;
+    while (nesting.angles > 0 && peek(i).kind != TokenKind::end)
+        nesting.accept(peek(i++).text);
+    if (!nesting.at(0) || peek(i).text != "::") return name;
+    if (!unit.classTemplates.contains(templateName(name.text)))
+        fail(name, "missing enclosing class template");
+    auto enclosing = specializeClass(name);
+    if (enclosing->tag != Tag::Record) fail(name, "expected an enclosing class");
+    expect("::");
+    auto member = at("operator") ? operatorName() : identifier();
+    member.text = enclosing->name + "::" + member.text;
+    return member;
+}
+
 // Match a definition to the signature of its primary. Do not instantiate
 // the primary body here: it need not make sense for the specialized type.
-void Parser::explicitFunction(const Token& start) {
+void Parser::explicitFunction(const Token& start, bool explicitOwner) {
     auto spec = flags();
     if (spec.internal || spec.external) fail(start, "storage class on an explicit function specialization");
     std::vector<TemplateArgument> explicitArgs;
     auto decl = declarator(specifier(), false, false, &explicitArgs);
     if (decl.type->tag != Tag::Function) fail(start, "expected function specialization");
     auto key = space + decl.name.text;
-    auto owner = qualifier(decl.name);
+    std::optional<Scope> classScope;
+    auto owner = memberScope(decl.name, classScope);
     if (owner) {
+        unit.requireDefinition(owner, decl.name);
+        if (!owner->name.starts_with(space)) fail(decl.name, "definition outside the enclosing namespace");
+        if (unit.declaration(owner).templatedBody() && !explicitOwner)
+            fail(decl.name, "member of a class template requires a separate template head");
+        if (!unit.declaration(owner).templatedBody() && explicitOwner)
+            fail(decl.name, "extra template head for a member of a non-template class");
         decl.name.text.erase(0, decl.name.text.rfind("::") + 2);
         key = owner->name + "::" + decl.name.text;
-    }
+    } else if (explicitOwner)
+        fail(start, "expected a member function template specialization");
     auto group = unit.functionTemplates.find(key);
     if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
     std::vector<ArgumentType> actual;
@@ -519,11 +530,7 @@ void Parser::explicitFunction(const Token& start) {
         decl.parameters[i].init = match->parameters[i].init;
     spec.internal = match->spec.internal;
     spec.access = primary.access;
-    std::optional<Scope> classScope;
-    if (owner)
-        classScope.emplace(*this, owner);
-    else
-        decl.name.text = item.name;
+    if (!owner) decl.name.text = item.name;
 
     // Use the ordinary definition path, including parameter scope, deleted
     // overloads and deferred generation, then cache it under the primary.
