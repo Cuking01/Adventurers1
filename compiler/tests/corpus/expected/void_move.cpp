@@ -1,17 +1,18 @@
+#include "native_noexcept.hpp"
 #include <expected>
 #include <utility>
 
 int live;
 struct Reason {
     int id;
-    explicit Reason(int number) noexcept : id(number) { ++live; }
+    explicit Reason(int number) NATIVE_NOEXCEPT : id(number) { ++live; }
     Reason(const Reason&) = delete;
     Reason& operator=(const Reason&) = delete;
-    Reason(Reason&& source) noexcept : id(source.id) {
+    Reason(Reason&& source) NATIVE_NOEXCEPT : id(source.id) {
         ++live;
         source.id = 0;
     }
-    Reason& operator=(Reason&& source) noexcept {
+    Reason& operator=(Reason&& source) NATIVE_NOEXCEPT {
         id = source.id;
         source.id = 0;
         return *this;

@@ -103,7 +103,6 @@ void Parser::lambdaQualifiers(Lambda& lambda) {
         }
         if (isStatic && lambda.mutable_) fail(spec, "static lambda cannot be mutable");
     }
-    eat("noexcept");
 }
 
 // All generic lambdas share the function-template deduction engine.
@@ -185,7 +184,6 @@ void Parser::instantiateLambda(Record& closure) {
     while (at("static") || at("mutable") || at("constexpr"))
         if (take().text == "constexpr") flags.constant = true;
     bool mutable_ = closure.lambda->mutable_;
-    eat("noexcept");
     auto result = eat("->") ? trailingReturnType(&flags) : types.deduced;
     if (at("requires") && !constraint(constraintClause(), true))
         rejectOperand(substituting, pattern->name, "lambda constraints not satisfied");

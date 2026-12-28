@@ -101,6 +101,13 @@ int decide(int n) {
 """)
     placement = root / "placement.cpp"
     placement.write_text("int main(){ int x=0; return *new (&x) int(7); }\n")
+    exhausted = root / "exhausted.cpp"
+    exhausted.write_text("""#include <new>
+void* operator new(unsigned) { return nullptr; }
+struct T { T() { __adv_trap(99); } };
+int raw() { return ::operator new(sizeof(T)) == nullptr; }
+int main() { return new T == nullptr; }
+""")
     pool = root / "pool.cpp"
     pool.write_text("#include <new>\nint main(){ return *new int(8); }\n")
     tables = root / "tables.cpp"
@@ -272,6 +279,8 @@ int decide(int n) {
         # Placement construction is independent of the optional script heap.
         run(opt, "--run", "--stats", placement, contains=", globals 0\n")
         run(opt, "--run", "--stats", tables, contains=", globals 0\n")
+        output("1\n", opt, "--run", "--entry", "raw", exhausted)
+        run(opt, "--run", exhausted, fails=True, contains="(trap) code 2")
         run(opt, "--check", pool, fails=True, contains="undefined reference")
         output("8\n", opt, "--run", "--words", 512, "--stack-words", 256, "-o", file, pool, "-lnew")
         output("8\n", "--run", "--words", 325, file)

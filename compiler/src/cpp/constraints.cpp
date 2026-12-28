@@ -475,7 +475,6 @@ bool Parser::requirements() {
             // expression category. The evaluator inspects types only.
             operand->parenthesized = true;
             auto type = resolveDeclaredType(unit.query(operand), operand->token);
-            if (compound && at("noexcept")) fail(peek(), "noexcept requirements are not supported");
             if (compound && eat("->") && !returnConstraint(type)) return false;
         }
         expect(";");

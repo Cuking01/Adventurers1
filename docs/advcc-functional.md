@@ -158,7 +158,7 @@ constexpr int estimate(const Unit& u) { return (u.*Op)(10); }
 static_assert(estimate<&Unit::after>(Unit{55}) == 45);
 ```
 
-编译期按声明身份区分各个方法。生成代码或静态数据时，再把声明映射到本模块的函数编号。链接器只重定位声明类型为函数指针或成员函数指针的单元，普通整数和空指针不受影响。和普通函数类型一致，`noexcept` 不参与签名区分。静态成员函数沿用普通函数指针。
+编译期按声明身份区分各个方法。生成代码或静态数据时，再把声明映射到本模块的函数编号。链接器只重定位声明类型为函数指针或成员函数指针的单元，普通整数和空指针不受影响。脚本禁止使用 `noexcept`。静态成员函数沿用普通函数指针。
 
 回归见 compiler/tests/corpus/method_pointers 与 compiler/tests/object_test.cpp。
 

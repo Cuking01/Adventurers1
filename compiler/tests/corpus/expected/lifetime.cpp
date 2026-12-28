@@ -1,18 +1,19 @@
+#include "native_noexcept.hpp"
 #include <expected>
 
 int values, errors, constructions, destructions;
 
 struct Value {
     int id;
-    explicit Value(int code) noexcept : id(code) {
+    explicit Value(int code) NATIVE_NOEXCEPT : id(code) {
         ++values;
         ++constructions;
     }
-    Value(const Value& other) noexcept : id(other.id) {
+    Value(const Value& other) NATIVE_NOEXCEPT : id(other.id) {
         ++values;
         ++constructions;
     }
-    Value& operator=(const Value& other) noexcept {
+    Value& operator=(const Value& other) NATIVE_NOEXCEPT {
         id = other.id;
         return *this;
     }
@@ -24,15 +25,15 @@ struct Value {
 
 struct Error {
     int id;
-    explicit Error(int code) noexcept : id(code) {
+    explicit Error(int code) NATIVE_NOEXCEPT : id(code) {
         ++errors;
         ++constructions;
     }
-    Error(const Error& other) noexcept : id(other.id) {
+    Error(const Error& other) NATIVE_NOEXCEPT : id(other.id) {
         ++errors;
         ++constructions;
     }
-    Error& operator=(const Error& other) noexcept {
+    Error& operator=(const Error& other) NATIVE_NOEXCEPT {
         id = other.id;
         return *this;
     }

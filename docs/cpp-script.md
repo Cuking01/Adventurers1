@@ -105,7 +105,7 @@ Action decide() {
 | 函数模板、类模板、别名模板、非类型参数、if constexpr | 优先保留。覆盖定长数组、按谓词筛选、不同英雄共用策略。未选分支不实例化，仍要通过语法检查 |
 | 参数包、折叠表达式、类模板实参推导 CTAD | 保留。用于组合多个评分器和构造库对象。先支持简单构造函数推导，用户推导指引后置 |
 | 特化、偏特化、依赖名、ADL、SFINAE | 支持常见特化排序、依赖名查找、关联命名空间和声明位置的替换失败。完整两阶段查找和任意表达式代换仍有限制，见 docs/advcc-templates.md、docs/advcc-namespaces.md 和 docs/advcc-sfinae.md |
-| 异常、栈展开、noexcept | 省略 throw、try、catch，VM 故障会中止本次执行。noexcept 作为函数类型、查询和重载的一部分待验证，不能假装它保证调用不会触发 VM 故障 |
+| 异常、栈展开、noexcept | 禁用 throw、try、catch 和 noexcept，保留这些关键字。VM 故障使实例永久失效，不展开脚本栈。正常离开作用域仍执行析构 |
 
 ### 容易遗漏的 C++17 细节
 

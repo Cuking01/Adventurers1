@@ -1,8 +1,9 @@
+#include "native_noexcept.hpp"
 #include <expected>
 
 struct Detail {
     int cost;
-    Detail(int& counter, int base, int scale, int bonus) noexcept : cost(base * scale + bonus) {
+    Detail(int& counter, int base, int scale, int bonus) NATIVE_NOEXCEPT : cost(base * scale + bonus) {
         ++counter;
     }
     Detail(const Detail&) = delete;

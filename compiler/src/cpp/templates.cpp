@@ -274,7 +274,6 @@ void Parser::templateBody(const Token& start, bool record) {
 }
 
 std::optional<std::size_t> Parser::constructorInitializers() {
-    eat("noexcept");
     auto first = pos;
     if (!eat(":")) return {};
     do {
@@ -651,7 +650,6 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     auto suffix = [](Parser& p, Ty type) {
         bool constant = p.eat("const");
         auto ref = p.refQualifier();
-        p.eat("noexcept");
         if (p.eat("->")) type = p.trailingReturnType();
         return std::tuple{type, constant, ref};
     };

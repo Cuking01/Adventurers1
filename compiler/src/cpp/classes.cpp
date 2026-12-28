@@ -654,7 +654,6 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (ref != RefQualifier::none) fail(d.name, "ref-qualifier requires a non-static member function");
     }
     if (special != Special::ordinary && spec.internal) fail(d.name, "invalid static special member");
-    eat("noexcept");
     Ty result = d.type->sub;
     if (eat("->")) {
         if (result != types.deduced || spec.placeholder) fail(d.name, "trailing return type requires auto");

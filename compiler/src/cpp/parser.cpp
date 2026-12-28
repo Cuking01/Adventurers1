@@ -557,7 +557,6 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             if (!result.empty() && result.back().tag == Tag::MemberPointer) {
                 fn.constant = eat("const");
                 fn.ref = refQualifier();
-                if (eat("noexcept") && at("(")) fail(peek(), "conditional noexcept is not supported");
             }
             result.push_back(std::move(fn));
         } else
@@ -808,6 +807,9 @@ void Parser::global() {
 void Parser::run() {
     for (auto& token : tokens) {
         if (token.kind != TokenKind::identifier) continue;
+        // Reject exception syntax even in deferred template bodies.
+        if (oneOf(token.text, {"throw", "try", "catch", "noexcept"}))
+            fail(token, "exceptions are disabled in advcc: '" + token.text + "' is not supported");
         static const std::unordered_map<std::string, std::string> words = {
             {"and", "&&"},    {"or", "||"},    {"not", "!"},    {"not_eq", "!="},
             {"bitand", "&"},  {"bitor", "|"},  {"xor", "^"},    {"compl", "~"},

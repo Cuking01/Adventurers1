@@ -206,7 +206,7 @@ template<class T> inline constexpr bool is_move_constructible_v = is_move_constr
 // a fabricated reference, including for a type with no constructor.
 #ifdef __ADVCC__
 template<class T>
-add_rvalue_reference_t<T> declval() noexcept {
+add_rvalue_reference_t<T> declval() {
     static_assert(!is_same_v<T, T>, "std::declval is only valid in unevaluated operands");
 }
 #else

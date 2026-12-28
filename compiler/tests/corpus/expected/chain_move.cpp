@@ -1,12 +1,13 @@
+#include "native_noexcept.hpp"
 #include <expected>
 #include <utility>
 
 int calls, released, live;
 struct Token {
     int id;
-    explicit Token(int n) noexcept : id(n) { ++live; }
+    explicit Token(int n) NATIVE_NOEXCEPT : id(n) { ++live; }
     Token(const Token&) = delete;
-    Token(Token&& t) noexcept : id(t.id) {
+    Token(Token&& t) NATIVE_NOEXCEPT : id(t.id) {
         t.id = 0;
         ++live;
     }

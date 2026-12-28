@@ -1,12 +1,13 @@
+#include "native_noexcept.hpp"
 #include <expected>
 #include <utility>
 
 int live, released;
 struct Payload {
     int key;
-    explicit Payload(int n) noexcept : key(n) { ++live; }
+    explicit Payload(int n) NATIVE_NOEXCEPT : key(n) { ++live; }
     Payload(const Payload&) = delete;
-    Payload(Payload&& other) noexcept : key(other.key) {
+    Payload(Payload&& other) NATIVE_NOEXCEPT : key(other.key) {
         ++live;
         other.key = 0;
     }

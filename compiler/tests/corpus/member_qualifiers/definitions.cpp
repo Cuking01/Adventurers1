@@ -1,6 +1,6 @@
 struct Event {
-    constexpr int cost(int n = 2) & noexcept;
-    constexpr auto cost(int n = 7) && noexcept -> int;
+    constexpr int cost(int n = 2) &;
+    constexpr auto cost(int n = 7) && -> int;
     constexpr int cost(int n = 9) const&;
     constexpr int label() const;
     static constexpr int cost(int n, int scale) { return n * scale; }
@@ -9,10 +9,10 @@ struct Event {
 constexpr int Event::cost(int n) const& {
     return n + 30;
 }
-constexpr auto Event::cost(int n) && noexcept -> int {
+constexpr auto Event::cost(int n) && -> int {
     return n + 20;
 }
-constexpr int Event::cost(int n) & noexcept {
+constexpr int Event::cost(int n) & {
     return n + 10;
 }
 constexpr int Event::label() const {
