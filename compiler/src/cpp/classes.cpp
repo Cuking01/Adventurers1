@@ -325,26 +325,60 @@ Ty Parser::memberScope(const Token& name, std::optional<Scope>& scope) {
 // Constructors, destructors and conversions have no leading return type.
 // Look ahead without consuming a qualified type in a regular declaration.
 bool Parser::qualifiedSpecial(Flags spec) {
-    if (peek().kind != TokenKind::identifier || peek(1).text != "::") return false;
-    auto name = peek();
-    for (std::size_t i = 2;; i += 2) {
-        auto& word = peek(i).text;
-        bool destructor = word == "~";
-        bool conversion = word == "operator" && startsType(i + 1);
-        if (destructor || conversion || peek(i + 1).text == "(") {
-            auto type = findType(name.text);
-            if (!type || type->tag != Tag::Record) return false;
-            auto& owner = unit.record(type);
-            if (!conversion && peek(i + destructor).text != owner.name.text) return false;
-            if (!owner.size) fail(name, "incomplete class in member definition");
-            pos += i;
-            Scope memberScope(*this, type);
-            specialMember(owner, spec);
-            return true;
+    std::size_t member = at("::");
+    auto name = peek(member);
+    bool specialized = false;
+    for (;;) {
+        if (peek(member).kind != TokenKind::identifier) return false;
+        ++member;
+        if (peek(member).text == "<") {
+            specialized = true;
+            ++member;
+            TemplateNesting nesting{1};
+            while (!nesting.at(0)) {
+                if (!nesting.valid() || peek(member).kind == TokenKind::end) return false;
+                nesting.accept(peek(member++).text);
+            }
         }
-        if (peek(i).kind != TokenKind::identifier || peek(i + 1).text != "::") return false;
-        name.text += "::" + word;
+        if (peek(member).text != "::") return false;
+        ++member;
+        if (peek(member).text == "operator" || peek(member).text == "~" || peek(member + 1).text == "(")
+            break;
+        if (specialized && peek(member).text == "template") ++member;
     }
+    Ty type{};
+    if (specialized) {
+        std::vector<Token> path(tokens.begin() + pos, tokens.begin() + pos + member - 1);
+        path.push_back({TokenKind::end, {}, name.location});
+        Parser prefix(unit, std::move(path));
+        prefix.space = space;
+        prefix.names = names;
+        prefix.depth = depth;
+        type = prefix.specifier();
+        if (!prefix.end()) return false;
+    } else {
+        std::string path;
+        for (std::size_t i = 0; i < member - 1; ++i)
+            path += peek(i).text;
+        type = findType(path);
+    }
+    if (!type || type->tag != Tag::Record) return false;
+    auto& owner = unit.record(type);
+    bool conversion = peek(member).text == "operator";
+    if (!conversion && peek(member + (peek(member).text == "~")).text != owner.name.text) return false;
+    if (!owner.size) fail(name, "incomplete class in member definition");
+    if (!type->name.starts_with(space)) fail(name, "definition outside the enclosing namespace");
+    for (auto outer = type; outer; outer = unit.record(outer).enclosing)
+        if (unit.record(outer).templatedBody())
+            fail(name, "member of a class template requires a separate template head");
+    pos += member;
+    // The conversion target is looked up inside the declaring class,
+    // including private aliases and the injected specialization name.
+    Scope memberScope(*this, type);
+    if (!owner.primary.empty()) names.back().aliases[owner.name.text] = type;
+    if (conversion && !startsType(1)) fail(peek(1), "expected a conversion target type");
+    specialMember(owner, spec);
+    return true;
 }
 
 Ty Parser::conversionType() {

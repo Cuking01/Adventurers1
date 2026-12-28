@@ -352,6 +352,17 @@ constexpr Invalid cases[] = {
     {"struct Outline{template<class T>static constexpr int score(T x){return x+1;}"
      "static constexpr int cap=score(4);};int main(){return Outline::cap;}",
      "constant call before the class definition is complete"},
+    {"namespace rules{struct Outline{operator int()const;};}"
+     "namespace other{rules::Outline::operator int()const{return 3;}}int main(){}",
+     "definition outside the enclosing namespace"},
+    {"template<class T>struct Outline{operator int()const;};"
+     "Outline<int>::operator int()const{return 4;}int main(){}",
+     "member of a class template requires a separate template head"},
+    {"struct Outline{using Result=int;operator Result() const;};"
+     "Outline::operator Result(){return 4;}int main(){}",
+     "no matching member declaration"},
+    {"struct Outline{operator int() const;};Outline::operator Missing() const{return 4;}int main(){}",
+     "expected a conversion target type"},
 
     {"struct A{int x;};int main(){int A::*p=1;}", "invalid data member pointer conversion"},
     {"struct A{int x;};struct B{};int main(){int B::*p=&A::x;}", "unrelated or invalid"},
