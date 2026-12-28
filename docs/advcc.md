@@ -273,3 +273,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值跟踪嵌套联合体及别名的活动字段，常量表仅重定位选中的数据和函数指针。加入双实例链接与 choices 跨平台样例。独立 34 项测试、1392 个三档程序、339 个双宿主 UBSan 程序通过。见 docs/advcc-unions.md。
 - 2026-12-28，修复 Windows 版常量求值在报告递归过深前耗尽栈的问题。MinGW 发布版诊断测试改用 1 MiB 栈，另用 768 KiB 验证 24 组递归与长表达式。独立 34 项测试、1392 个三档程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，双模板头支持类模板成员的类外定义。独立 34 项测试、1421 个三档程序通过。1352d28 的 11 组目标样例在 Windows x64（Wine）和 Android ARM64 真机上各 33 份映像与 Linux 一致。见 docs/advcc-templates.md 和 docs/advcc-targets.md。
+- 2026-12-28，范围查询支持迭代器与哨兵、成员投影、借用视图及临时所有者的 dangling 结果。独立 34 项测试、1428 个三档程序、228 个专项程序及 1093 组穷举通过。见 docs/advcc-range-queries.md。

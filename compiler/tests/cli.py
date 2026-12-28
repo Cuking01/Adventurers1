@@ -124,6 +124,11 @@ int decide(int n) {
     return x.value();
 }
 """)
+    ranges = Path(__file__).resolve().parent / "corpus" / "modern" / "ranges_lifetime.cpp"
+    for case, message in enumerate((
+        "std::ranges::dangling", "no matching function", "std::ranges::dangling", "modifiable lvalue",
+    ), 1):
+        run("--check", f"-DREJECT_CASE={case}", ranges, fails=True, contains=message)
     bounds = Path(__file__).resolve().parent / "corpus" / "tuple" / "bounds.cpp"
     for cases, message in (
         ((1, 2, 3, 4, 8), "index out of range"),

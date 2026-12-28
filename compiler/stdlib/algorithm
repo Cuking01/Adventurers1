@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_range_queries>
 #include <__adv_ordered>
 #include <cstddef>
 #include <initializer_list>

@@ -1,0 +1,135 @@
+#pragma once
+#include <ranges>
+
+namespace std::ranges {
+// An array can be the whole input or decay to the first pointer. Test
+// endpoint types before accepting a projection as an iterator argument.
+template<class I, class S, bool Pointer = is_pointer_v<I> && !is_class_v<S>, class = void>
+struct __adv_pair : false_type {};
+template<class I, class S>
+struct __adv_pair<I, S, true, void> : bool_constant<
+    is_pointer_v<S> && is_same_v<remove_cv_t<remove_pointer_t<I>>, remove_cv_t<remove_pointer_t<S>>>> {};
+template<class I, class S>
+struct __adv_pair<I, S, false, void_t<decltype(*std::declval<I&>()),
+                                     decltype(std::declval<I&>() == std::declval<S&>())>>
+    : true_type {};
+
+template<class R, class Second>
+using __adv_whole = enable_if_t<__adv_range<R>::value && !__adv_pair<decay_t<R>, Second>::value>;
+
+// Keep the common object.member projection direct even when the script
+// compiler does not inline std::invoke. Indirect receivers, reference
+// wrappers, methods and other callables use the full invocation rules.
+template<class P, class T>
+constexpr decltype(auto) __adv_key(P& proj, T&& value) {
+    if constexpr (is_same_v<P, identity>) return static_cast<T&&>(value);
+    else if constexpr (is_member_object_pointer_v<P>) {
+        if constexpr (__adv_direct_v<P, T>) return (static_cast<T&&>(value).*proj);
+        else return std::invoke(proj, static_cast<T&&>(value));
+    } else return std::invoke(proj, static_cast<T&&>(value));
+}
+
+template<bool Count, bool Invert = false>
+struct __adv_predicate {
+    template<class I, class S, class F, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr auto operator()(I first, S last, F pred, P proj = P{}) const {
+        ptrdiff_t matches = 0;
+        for (; first != last; ++first) {
+            bool match = false;
+            if constexpr (is_member_pointer_v<F>)
+                match = static_cast<bool>(std::invoke(pred, std::ranges::__adv_key(proj, *first)));
+            else match = static_cast<bool>(pred(std::ranges::__adv_key(proj, *first)));
+            if (match != Invert) {
+                if constexpr (Count) ++matches;
+                else break;
+            }
+        }
+        if constexpr (Count) return matches;
+        else return first;
+    }
+
+    template<class R, class F, class P = identity, class = __adv_whole<R, F>>
+    constexpr auto operator()(R&& range, F pred, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), pred, proj);
+        if constexpr (Count || __adv_borrowed<R>) return result;
+        else return dangling{};
+    }
+};
+
+inline constexpr __adv_predicate<false> find_if{};
+inline constexpr __adv_predicate<false, true> find_if_not{};
+inline constexpr __adv_predicate<true> count_if{};
+
+template<bool Invert, bool MustReachEnd>
+struct __adv_truth {
+    template<class I, class S, class F, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr bool operator()(I first, S last, F pred, P proj = P{}) const {
+        auto stop = __adv_predicate<false, Invert>{}(first, last, pred, proj);
+        return (stop == last) == MustReachEnd;
+    }
+
+    template<class R, class F, class P = identity, class = __adv_whole<R, F>>
+    constexpr bool operator()(R&& range, F pred, P proj = P{}) const {
+        return (*this)(std::ranges::begin(range), std::ranges::end(range), pred, proj);
+    }
+};
+
+inline constexpr __adv_truth<true, true> all_of{};
+inline constexpr __adv_truth<false, false> any_of{};
+inline constexpr __adv_truth<false, true> none_of{};
+
+template<bool Count>
+struct __adv_value {
+    template<class I, class S, class T, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr auto operator()(I first, S last, const T& value, P proj = P{}) const {
+        ptrdiff_t matches = 0;
+        for (; first != last; ++first) {
+            if (std::ranges::__adv_key(proj, *first) == value) {
+                if constexpr (Count) ++matches;
+                else break;
+            }
+        }
+        if constexpr (Count) return matches;
+        else return first;
+    }
+
+    template<class R, class T, class P = identity, class = __adv_whole<R, T>>
+    constexpr auto operator()(R&& range, const T& value, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), value, proj);
+        if constexpr (Count || __adv_borrowed<R>) return result;
+        else return dangling{};
+    }
+};
+
+inline constexpr __adv_value<false> find{};
+inline constexpr __adv_value<true> count{};
+
+template<bool Maximum>
+struct __adv_extreme {
+    template<class I, class S, class C = less, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr I operator()(I first, S last, C comp = C{}, P proj = P{}) const {
+        if (first == last) return first;
+        I best = first;
+        for (++first; first != last; ++first) {
+            I& a = Maximum ? best : first;
+            I& b = Maximum ? first : best;
+            if constexpr (is_member_pointer_v<C>) {
+                if (std::invoke(comp, std::ranges::__adv_key(proj, *a), std::ranges::__adv_key(proj, *b)))
+                    best = first;
+            } else if (comp(std::ranges::__adv_key(proj, *a), std::ranges::__adv_key(proj, *b)))
+                best = first;
+        }
+        return best;
+    }
+
+    template<class R, class C = less, class P = identity, class = __adv_whole<R, C>>
+    constexpr auto operator()(R&& range, C comp = C{}, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), comp, proj);
+        if constexpr (__adv_borrowed<R>) return result;
+        else return dangling{};
+    }
+};
+
+inline constexpr __adv_extreme<false> min_element{};
+inline constexpr __adv_extreme<true> max_element{};
+}

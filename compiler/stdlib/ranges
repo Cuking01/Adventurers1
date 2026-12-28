@@ -1,0 +1,70 @@
+#pragma once
+#include <functional>
+#include <iterator>
+#include <type_traits>
+
+namespace std {
+class string_view;
+
+namespace ranges {
+using equal_to = std::equal_to<>;
+using not_equal_to = std::not_equal_to<>;
+using less = std::less<>;
+using greater = std::greater<>;
+using less_equal = std::less_equal<>;
+using greater_equal = std::greater_equal<>;
+
+struct dangling {};
+
+template<class T> struct __adv_view : false_type {};
+template<class T, size_t N> struct __adv_view<span<T, N>> : true_type {};
+template<> struct __adv_view<string_view> : true_type {};
+template<class T> inline constexpr bool enable_borrowed_range = __adv_view<T>::value;
+
+// Only lvalues and explicitly borrowed views may yield iterators that escape.
+template<class R> inline constexpr bool __adv_borrowed =
+    is_lvalue_reference_v<R> || enable_borrowed_range<remove_cvref_t<R>>;
+
+template<class R, class = void> struct __adv_range : is_bounded_array<remove_reference_t<R>> {};
+template<class R>
+struct __adv_range<R, void_t<decltype(std::declval<R&>().begin()), decltype(std::declval<R&>().end())>>
+    : true_type {};
+
+template<bool End>
+struct __adv_boundary {
+    template<class R, class = enable_if_t<__adv_borrowed<R> && __adv_range<R>::value>>
+    constexpr auto operator()(R&& range) const {
+        if constexpr (is_array_v<remove_reference_t<R>>) {
+            if constexpr (End) return range + extent_v<remove_reference_t<R>>;
+            else return range + 0;
+        } else if constexpr (End) return range.end();
+        else return range.begin();
+    }
+};
+
+inline constexpr __adv_boundary<false> begin{};
+inline constexpr __adv_boundary<true> end{};
+
+template<class R> using iterator_t = decltype(std::ranges::begin(std::declval<R&>()));
+template<class R> using sentinel_t = decltype(std::ranges::end(std::declval<R&>()));
+template<class R> using borrowed_iterator_t = conditional_t<__adv_borrowed<R>, iterator_t<R>, dangling>;
+
+struct __adv_size {
+    template<class R>
+    constexpr auto operator()(R&& range) const {
+        if constexpr (is_array_v<remove_reference_t<R>>) return extent_v<remove_reference_t<R>>;
+        else return range.size();
+    }
+};
+
+struct __adv_empty {
+    template<class R>
+    constexpr bool operator()(R&& range) const {
+        return std::ranges::begin(range) == std::ranges::end(range);
+    }
+};
+
+inline constexpr __adv_size size{};
+inline constexpr __adv_empty empty{};
+}
+}

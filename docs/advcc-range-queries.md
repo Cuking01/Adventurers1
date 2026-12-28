@@ -1,0 +1,53 @@
+# 按成员查询队伍
+
+`<algorithm>` 提供 C++20 风格的 `std::ranges` 查询。可以直接传队伍和成员指针，省去手写循环和提取字段的 lambda。下面在相同血量时选站位靠前的目标，返回 2。
+
+```cpp
+#include <algorithm>
+
+struct Target {
+    int slot;
+    int hp;
+};
+
+int main() {
+    Target team[] = {{1, 42}, {2, 17}, {3, 17}};
+    auto weak = std::ranges::min_element(team, {}, &Target::hp);
+    return weak->slot;
+}
+```
+
+`{}` 选用默认的小于比较。需要先查找有效目标时，可以写 `std::ranges::find_if(team, [](int hp) { return hp > 0; }, &Target::hp)`。结果可能指向末尾，解引用前要检查。投影只提取比较或判断用的值，返回的迭代器仍然指向整个目标。
+
+## 查询接口
+
+以下名字省略 `std::ranges::`。每个调用的首个参数 `r` 都可换成 `first, last`，处理左闭右开区间。末端哨兵可以与迭代器不同类型。投影 `proj` 可以省略，默认直接使用元素。
+
+| 调用 | 结果 |
+|---|---|
+| find(r, value, proj) | 第一个投影值等于 value 的元素位置 |
+| find_if(r, pred, proj)、find_if_not(r, pred, proj) | 第一个满足或不满足谓词的位置 |
+| count(r, value, proj)、count_if(r, pred, proj) | 匹配个数，脚本返回 ptrdiff_t |
+| any_of(r, pred, proj)、all_of(r, pred, proj)、none_of(r, pred, proj) | 任一、全部、全部不满足。空区间依次返回假、真、真 |
+| min_element(r, comp, proj)、max_element(r, comp, proj) | 按 comp 选第一个最小或最大元素的位置，comp 默认使用 less |
+
+找不到匹配项或在空区间选择最值时，返回与末端相等的迭代器。所有查询至多线性扫描，不分配堆内存。选择最值时比较器须满足严格弱序，输入 n 个元素最多比较 n−1 次，每次比较投影两侧。投影可能反复访问同一元素，宜保持无副作用。
+
+谓词、比较器和投影遵循 `std::invoke` 的调用方式。普通对象的数据成员直接读取，成员函数、间接对象和 `std::reference_wrapper` 也可用。需要在调用结束后观察谓词自身的状态时，传入 `std::ref(pred)`。成员访问和接收对象的组合见 compiler/tests/corpus/modern/ranges_receivers.cpp。
+
+## 临时对象和返回值
+
+| 输入 | 返回位置的查询 |
+|---|---|
+| 命名数组、容器或视图 | 返回对应的迭代器，保留元素的只读属性 |
+| 临时 span 或 string_view | 可以返回迭代器，调用者负责底层存储的寿命 |
+| 临时 array、initializer_list 或普通临时容器 | 照常运行查询，返回不可解引用的 `std::ranges::dangling` |
+
+计数和布尔查询直接返回值，可以安全传入临时容器。需要稍后使用元素时，把所有者保存在具名局部变量中。把临时数组包进 span 不会延长数组寿命。迭代器和哨兵参数本身也不保留所有者信息，调用者须确保它们始终有效。
+
+## 支持范围
+
+- `<ranges>` 提供 begin、end、size、empty、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。
+- 迭代器须能解引用、前置递增并与哨兵比较。脚本库按可复制迭代器设计，选择最值还须允许保留较早的位置。指针末端须指向同类型元素，允许 const 差异，也可以提供单独的哨兵类。
+- 比较对象 less、greater、less_equal、greater_equal、equal_to、not_equal_to 复用 `<functional>` 中的透明版本。脚本库检查所用表达式，未实现完整的概念约束、依赖自由函数的区间发现、视图管道或通用迭代器适配器。
+- 对照用例位于 compiler/tests/corpus/modern/ranges_*.cpp。compiler/tests/cli.py 还检查临时所有者的解引用、临时对象的 begin 和越权写入只读元素。
