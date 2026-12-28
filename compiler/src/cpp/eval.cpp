@@ -65,17 +65,24 @@ Value Generator::increment(Value place, const Token& token, bool postfix) {
     return postfix ? before : place;
 }
 
+std::optional<Value> Generator::sequencedCall(E e, Value first) {
+    if (first.type == t.unit) return {};
+    const auto& at = e->token;
+    auto key = "operator" + at.text;
+    if (!unit.adlNames.contains(key) && !tx.functions.contains(key) &&
+        !unit.functionTemplates.contains(key) &&
+        !(first.type->tag == Tag::Record && hasMethod(first.type, key)))
+        return {};
+    auto second = inspect(e->args[1]);
+    if (second.type == t.unit) return {};
+    return overloaded(at, at.text, first, {second}, nullptr, e);
+}
+
 Value Generator::logical(E e) {
     const auto& at = e->token;
     const bool any = at.text == "||";
     auto first = eval(e->args[0]);
-    auto key = "operator" + at.text;
-    if ((unit.adlNames.contains(key) && !unit.associated(key, {first.type, typeOf(e->args[1])}).empty()) ||
-        (first.type->tag == Tag::Record && hasMethod(first.type, key)) ||
-        ((tx.functions.contains(key) || unit.functionTemplates.contains(key)) &&
-         (first.type->operatorOperand() || typeOf(e->args[1])->operatorOperand()))) {
-        if (auto result = overloaded(at, at.text, first, {inspect(e->args[1])}, nullptr, e)) return *result;
-    }
+    if (auto result = sequencedCall(e, first)) return *result;
     auto lhs = asBool(first, at);
     auto next = f.addBlock(), join = f.addBlock();
     ir::Edge done{join, {lhs.id}};
@@ -319,7 +326,9 @@ Value Generator::evaluate(E e) {
     case Form::binary: {
         if (s == ".*" || s == "->*") return memberAccess(e);
         if (s == ",") {
-            discard(args[0]);
+            auto first = eval(args[0]);
+            if (auto result = sequencedCall(e, first)) return *result;
+            discardedResult(args[0], first);
             return eval(args[1]);
         }
         if (s == "&&" || s == "||") return logical(e);

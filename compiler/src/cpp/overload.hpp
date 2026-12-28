@@ -85,12 +85,21 @@ Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* cons
 // If neither operand is a class, a free operator must use the actual
 // enumeration as a parameter. Unrelated overloads leave built-ins visible.
 bool freeOperatorCandidate(Unit& unit, const Function& fn, ArgumentType first, ArgumentType second);
+// These operators have special built-in sequencing rules when no viable
+// user overload is found. An ambiguous set must still be diagnosed.
+inline bool sequencedOperator(std::string_view symbol) {
+    constexpr std::string_view prefix = "operator";
+    if (symbol.starts_with(prefix)) symbol.remove_prefix(prefix.size());
+    return symbol == "," || symbol == "&&" || symbol == "||";
+}
+
 struct MemberChoice {
     Function* fn;
     Base receiver; // subobject offset and access through the using-declaration
 };
 // Operators compare the implicit object against the first parameter of
 // free functions. A free-function winner has no receiver subobject.
+// For comma and logical operators a null winner selects the built-in.
 MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<Function* const> free,
                             std::span<const ArgumentType> operands,
                             const std::function<void()>& synchronize = {}, bool substituting = false);

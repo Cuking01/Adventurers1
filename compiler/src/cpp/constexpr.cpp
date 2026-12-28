@@ -2692,7 +2692,12 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         }
         fail(at, "not a constant expression");
     }
-    if (op == ",") return argument(e->args[1], frame, execute);
+    if (op == ",") {
+        auto second = argument(e->args[1], frame, execute);
+        if (first.type() != t.unit && second.type() != t.unit)
+            if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
+        return second;
+    }
     if (op == "&&" || op == "||") {
         // A user-defined logical operator is a call. Probe its signature
         // without evaluating the RHS of a built-in short-circuit operation.
@@ -2868,7 +2873,8 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
         return {};
     Token name = at;
     name.text = "operator" + symbol;
-    if (unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
+    bool sequenced = sequencedOperator(symbol);
+    if (sequenced || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
         unit.names.contains(name.text)) {
         rest.insert(rest.begin(), first);
         auto candidates = freeFunctions(name, rest);
@@ -2876,21 +2882,23 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
             return !freeOperatorCandidate(unit, *fn, argumentType(first),
                                           rest.size() > 1 ? argumentType(rest[1]) : ArgumentType{});
         });
-        if (!candidates.empty()) {
+        if (!candidates.empty() || sequenced) {
             // Lookup does not require the path to be accessible. Check
             // base and member access only if a member wins.
             std::optional<Base> owner;
             if (first.type()->tag == Tag::Record)
                 owner = unit.memberPath(first.type(), name.text, true, frame.active, frame.context(),
                                         [&] { charge(name); });
-            if (!owner) {
+            if (!owner && !sequenced) {
                 auto& fn = choose(name, candidates, rest, {});
                 return invoke({&fn}, frame, name, rest, execute);
             }
             std::vector<ArgumentType> types;
             for (auto& arg : rest)
                 types.push_back(argumentType(arg));
-            auto [fn, part] = chooseOperator(unit, owner->type, name, candidates, types, {}, substituting);
+            auto [fn, part] = chooseOperator(unit, owner ? owner->type : nullptr, name, candidates, types, {},
+                                             substituting);
+            if (!fn) return {};
             if (!fn->method()) return invoke({fn}, frame, name, rest, execute);
             auto self = methodOwner(first.place, name, frame);
             if (!unit.accessible(self.type, part.access, frame.active, frame.context()))
@@ -3151,8 +3159,8 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     // overloaded operators. Count the active frame on every route.
     Step step(*this, name, Step::invocation);
     const auto& fn = *target.fn;
+    if (fn.flags.deleted) mismatch(name, "use of deleted function");
     if (substituting) {
-        if (fn.flags.deleted) mismatch(name, "use of deleted function");
         if (!target.accessChecked &&
             !unit.accessible(fn.owner, fn.flags.access, frame.active, frame.context()))
             mismatch(name, "inaccessible member function");

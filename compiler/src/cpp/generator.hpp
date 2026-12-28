@@ -126,6 +126,7 @@ class Generator {
     bool fallsThrough(Id label) const;
     void finishWarnings();
     void discard(E expression);
+    void discardedResult(E expression, Value value);
     const Function* active{};
     Function* deducing{};
     Ty deductionPattern{};
@@ -299,6 +300,7 @@ class Generator {
     Value binary(const Token& op, Value lhs, Value rhs);
     Value increment(Value place, const Token& op, bool postfix);
     Value conditional(E expr, Value destination = {});
+    std::optional<Value> sequencedCall(E expr, Value left);
     Value logical(E expr);
     Value unary(E expr, Value operand = {});
     Value memberAccess(E expr, Value* receiver = nullptr);

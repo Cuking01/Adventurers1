@@ -129,7 +129,10 @@ void Generator::finishWarnings() {
 }
 
 void Generator::discard(E e) {
-    auto value = eval(e);
+    discardedResult(e, eval(e));
+}
+
+void Generator::discardedResult(E e, Value value) {
     auto attrs = value.warning;
     if (!attrs && (e->form == Form::construct || e->form == Form::convert))
         attrs = unit.typeAttributes(value.type);

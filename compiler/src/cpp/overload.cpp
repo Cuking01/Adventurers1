@@ -768,9 +768,9 @@ std::optional<bool> memberConst(Unit& unit, const Function& fn) {
     return {};
 }
 
-Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
+Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                           std::span<const ArgumentType> operands, ArgumentType receiver, bool substituting,
-                          Ty operatorOwner = nullptr) {
+                          Ty operatorOwner = nullptr, bool mayUseBuiltin = false) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
         // The hidden this pointer is never a source argument. For a
@@ -815,6 +815,7 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
         else if (fn->body)
             prior->fn = fn;
     }
+    if (viable.empty() && mayUseBuiltin) return nullptr;
     if (viable.empty()) rejectOperand(substituting, name, "no matching call to '" + name.text + "'");
     auto* best = &viable.front();
     for (auto& candidate : viable)
@@ -824,7 +825,7 @@ Function& resolveOverload(Unit& unit, const Token& name, std::span<Function* con
             rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
     if (best->fn->method() && !receiver.type && !operatorOwner)
         rejectOperand(substituting, name, "non-static member function requires an object");
-    return *best->fn;
+    return best->fn;
 }
 
 bool hides(Unit& unit, const Function& derived, const Function& inherited) {
@@ -853,7 +854,7 @@ bool freeOperatorCandidate(Unit& unit, const Function& fn, ArgumentType first, A
 
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                          std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
-    return resolveOverload(unit, name, candidates, args, receiver, substituting);
+    return *resolveOverload(unit, name, candidates, args, receiver, substituting);
 }
 
 // Taking &f<Args...> without a target signature supplies no function
@@ -936,14 +937,16 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
 MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<Function* const> free,
                             std::span<const ArgumentType> operands, const std::function<void()>& synchronize,
                             bool substituting) {
-    auto members = memberCandidates(unit, owner, name, operands.subspan(1), nullptr, true);
+    std::vector<MemberChoice> members;
+    if (owner) members = memberCandidates(unit, owner, name, operands.subspan(1), nullptr, true);
     if (synchronize) synchronize();
     std::vector<Function*> all(free.begin(), free.end());
     for (auto& member : members)
         if (member.fn->method()) all.push_back(member.fn);
-    auto& winner = resolveOverload(unit, name, all, operands, {}, substituting, owner);
-    if (!winner.method()) return {&winner, {}};
-    return *std::ranges::find(members, &winner, &MemberChoice::fn);
+    auto winner =
+        resolveOverload(unit, name, all, operands, {}, substituting, owner, sequencedOperator(name.text));
+    if (!winner || !winner->method()) return {winner, {}};
+    return *std::ranges::find(members, winner, &MemberChoice::fn);
 }
 
 MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name,
@@ -955,7 +958,7 @@ MemberChoice chooseImported(Unit& unit, ArgumentType receiver, const Token& name
     std::vector<Function*> candidates;
     for (auto& item : group)
         candidates.push_back(item.fn);
-    auto& winner = resolveOverload(unit, name, candidates, args, receiver, substituting);
+    auto& winner = *resolveOverload(unit, name, candidates, args, receiver, substituting);
     return *std::ranges::find(group, &winner, &MemberChoice::fn);
 }
 } // namespace advcc::cpp

@@ -387,7 +387,7 @@ void constantConversions() {
            "main(){}",
            "no matching conversion");
     reject("struct A{constexpr operator int() const=delete;}; constexpr int n=A{}; int main(){}",
-           "requires a constexpr definition");
+           "use of deleted function");
     reject("class A{constexpr operator int() const{return 2;}}; constexpr int n=A{}; int main(){}",
            "inaccessible member function");
     reject(R"cpp(
