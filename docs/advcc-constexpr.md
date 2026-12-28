@@ -361,3 +361,9 @@ static_assert(score(4) == 7);
 隐式指针转换、静态转换和重载选择检查多级限定。可以把 `int**` 转成 `const int* const*`。转成 `const int**` 会留下一个可写的中间指针，允许它指向原本只读的对象，因此拒绝该转换。运行时，静态转换可以从公开且无歧义的非虚基类引用回到派生类引用，调用方须保证对象确实包含该派生类子对象。脚本整数为单个 64 位单元，宿主 C++ 中对照地址和整数往返时需选择足够宽的整数类型。
 
 验证程序位于 compiler/tests/corpus/casts。
+
+## 函数引用
+
+具名函数以及解引用的函数指针在引用绑定和类型查询时保留函数左值身份。按值传参、按值 auto 推导和标量比较将其转换为函数指针。求值器用同一符号表示函数和其地址，局部函数引用不占用数据对象的存储，也不会因引用变量离开作用域而使目标失效。
+
+compiler/tests/corpus/constant_callbacks/references.cpp 和 compiler/tests/corpus/constant_callbacks/reference_templates.cpp 检查按引用与按值推导、通过参数调用、条件选择返回函数引用、局部引用及取地址。不同函数地址之间的比较另在运行时检查，避免 GCC 13 启用 UBSan 后拒绝此常量表达式。

@@ -57,6 +57,8 @@ struct Place {
     bool inactive{}; // already inactive when the pointer to a frozen field was formed
     const UnionView* view{};
     Index displacement{};
+    // Functions have static identity, but no cells in the data arena.
+    Word function{};
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -100,6 +102,12 @@ struct Argument {
     bool lvalue() const { return place.type && place.category == Category::lvalue; }
     bool xvalue() const { return place.type && place.category == Category::xvalue; }
 };
+
+Argument functionValue(Literal pointer) {
+    Place place{pointer.type->sub};
+    place.function = pointer.bits;
+    return {pointer, place};
+}
 
 struct Local {
     std::string_view name;
@@ -786,8 +794,8 @@ const Cursor& Evaluator::cursor(Word handle, const Token& at) const {
 
 Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool elements) {
     auto type = elements ? object.type->sub : object.type;
-    if (type->tag == Tag::Function || type->tag == Tag::Void)
-        fail(at, "unsupported constexpr pointer target");
+    if (type->tag == Tag::Function) return read(object, at, execute);
+    if (type->tag == Tag::Void) fail(at, "unsupported constexpr pointer target");
     auto result = t.pointer(type);
     if (!execute) return {result, 0};
     auto id = elements ? remember({object, 0, true}, at) : reference(object, at);
@@ -1267,7 +1275,10 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
 Literal Evaluator::read(Place src, const Token& at, bool execute) {
     // A named function stays an lvalue in decltype and reference binding,
     // but scalar operations such as == must see its decayed pointer type.
-    if (!execute && src.type->tag == Tag::Function) return {t.pointer(src.type), 0};
+    if (src.type->tag == Tag::Function) {
+        if (execute && !src.function) fail(at, "missing constexpr function target");
+        return {t.pointer(src.type), execute ? src.function : 0};
+    }
     if (!execute) return {t.plain(src.type), 0};
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
@@ -1984,6 +1995,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
 // take a scalar snapshot now if a by-value conversion would be legal.
 Argument Evaluator::capture(Place place, const Token& at, bool execute) {
     if (!place.type) mismatch(at, "expected an object in constant expression");
+    if (place.type->tag == Tag::Function) return {read(place, at, execute), place};
     bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
     if (!execute || place.type->object() || !available || !active(place)) return {{}, place};
     return {read(place, at, true), place};
@@ -2035,7 +2047,7 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
         Expr source{Form::name, name};
         source.arguments = e->arguments;
         source.explicitTemplate = e->explicitTemplate;
-        if (auto fn = callback(&source, frame, callbackType)) return {*fn};
+        if (auto fn = callback(&source, frame, callbackType)) return functionValue(*fn);
         mismatch(at, "cannot take an instance method through an object");
     }
     mismatch(at, "unknown member '" + e->member + "'");
@@ -2113,7 +2125,7 @@ Argument Evaluator::argument(E e, Frame& frame, bool execute, Ty callbackType) {
     if (e->form == Form::name && e->token.text == "this")
         return {pointer(requireThis(frame, e->token, execute), e->token, execute)};
     if (e->form == Form::name)
-        if (auto fn = callback(e, frame, callbackType)) return {*fn};
+        if (auto fn = callback(e, frame, callbackType)) return functionValue(*fn);
     if (e->form == Form::member) {
         Step step(*this, e->token);
         auto value = memberValue(e, frame, execute, callbackType);
@@ -2271,6 +2283,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     bool forward = pattern->tag == Tag::RReference && pattern->sub == t.deduced;
     bool rvalue = pattern->tag == Tag::RReference && !(forward && arg.lvalue());
     Ty type = ref ? pattern->sub : pattern;
+    if (!ref && type->undeduced() && arg.type()->tag == Tag::Function)
+        type = deduceAutoType(t, type, arg.type(), arg.lvalue(), param.name);
     if (type->tag == Tag::Auto)
         type = t.qualified(arg.type(), type->readOnly || (ref && readOnly(arg.type())));
     if (type->pointer() && type->sub->tag == Tag::Auto) {
@@ -2284,7 +2298,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
         if (&frame == &caller && arg.place.temporaryReference && arg.place.lifetime >= frame.firstLocal)
             fail(param.name, "dangling constexpr reference to a temporary");
         if (readOnly(arg.place.type) && !readOnly(type)) fail(param.name, "reference discards const");
-        if (rvalue && arg.lvalue()) fail(param.name, "cannot bind rvalue reference to lvalue");
+        if (rvalue && arg.lvalue() && type->tag != Tag::Function)
+            fail(param.name, "cannot bind rvalue reference to lvalue");
         if (!rvalue && !readOnly(type) && !arg.lvalue())
             fail(param.name, "non-const reference requires an lvalue");
         arg.place.type = type;
@@ -2759,7 +2774,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
             auto ptr = number(first);
             if (ptr.type->functionPointer()) {
                 if (execute && !ptr.bits) fail(at, "null function pointer in constant expression");
-                return {ptr};
+                return functionValue(ptr);
             }
             return capture(dereference(ptr, at, execute), at, execute);
         }
@@ -3159,7 +3174,10 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     }
     // A function reference from declval or a forwarding call already
     // denotes a function. No pointer value is needed to check its arguments.
-    if (!execute && object.type && object.type->tag == Tag::Function) return indirect(object.type, {});
+    if (object.type && object.type->tag == Tag::Function) {
+        if (!execute) return indirect(object.type, {});
+        return callbackCall({read(object, name, true)});
+    }
     if (object.type && object.type->functionPointer()) return callbackCall(capture(object, name, execute));
     Expr functor{Form::member, name};
     if (object.type) {
@@ -3317,12 +3335,13 @@ Argument Evaluator::returnedReference(const Frame& frame, Ty result, const Token
     auto type = result->sub;
     bool rvalue = result->tag == Tag::RReference && !(type == t.deduced && value.lvalue());
     if (type->tag == Tag::Auto) type = t.qualified(value.type(), readOnly(type) || readOnly(value.type()));
+    if (type->tag == Tag::Function) rvalue = false;
     bool compatible = rvalue ? value.xvalue() : value.lvalue() || (value.xvalue() && readOnly(type));
     if (!compatible || t.plain(source.type) != t.plain(type) || (readOnly(source.type) && !readOnly(type)))
         fail(name, "invalid constexpr reference return");
     source.type = type;
     source.category = rvalue ? Category::xvalue : Category::lvalue;
-    if (!source.frozen.empty() || source.declaration) return capture(source, name, true);
+    if (!source.frozen.empty() || source.declaration || source.function) return capture(source, name, true);
     // A reference element can point outside its enclosing object. Preserve
     // that provenance through nested get<I> calls, while rejecting both
     // local storage and by-value arguments owned by the current function.
