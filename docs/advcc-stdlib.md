@@ -19,7 +19,7 @@
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
 | functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn 和透明运算对象 | 绑定器按值保存对象，见 docs/advcc-functional.md |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
-| iterator | begin、end、cbegin、cend、size、ssize、data、empty、distance、advance、next、prev | 支持内建数组、array、span 和 initializer_list。移动和测距使用随机访问 |
+| iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、reverse_iterator 和正反向位置查询 | 支持内建数组、array、span 和 initializer_list。移动和测距使用随机访问，见 docs/advcc-views.md |
 | limits | numeric_limits 的类型属性、精度、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型 |
 | memory | addressof | 取对象实际地址，可绕过重载的取址运算符 |
 | new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
@@ -36,7 +36,7 @@
 
 ## 部署与验证
 
-`__adv_bit_cast`、`__adv_invoke`、`__adv_ordered` 和 `__adv_range_queries` 分别实现位转换、调用适配、有序区间算法和按投影查询。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
+`__adv_bit_cast`、`__adv_invoke`、`__adv_ordered`、`__adv_range_queries` 和 `__adv_reverse_iterator` 分别实现位转换、调用适配、有序区间算法、按投影查询和反向迭代器。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
 
 在仓库根目录用本机工具链验证部署。
 

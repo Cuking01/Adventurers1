@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_reverse_iterator>
 #include <array>
 #include <cstddef>
 #include <type_traits>
@@ -23,6 +24,7 @@ public:
     using reference = T&;
     using const_reference = const T&;
     using iterator = pointer;
+    using reverse_iterator = std::reverse_iterator<iterator>;
     static constexpr size_t extent = Extent;
 
     template<size_t N = Extent>
@@ -78,6 +80,8 @@ public:
     constexpr T& back() const { return address[length - 1]; }
     constexpr T* begin() const { return address; }
     constexpr T* end() const { return shifted(length); }
+    constexpr reverse_iterator rbegin() const { return reverse_iterator(end()); }
+    constexpr reverse_iterator rend() const { return reverse_iterator(begin()); }
 
     constexpr std::span<T> first(size_t count) const { return std::span<T>(address, count); }
     constexpr std::span<T> last(size_t count) const { return subspan(length - count); }

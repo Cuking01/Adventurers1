@@ -124,6 +124,10 @@ int decide(int n) {
     return x.value();
 }
 """)
+    reverse = Path(__file__).resolve().parent / "corpus" / "views" / "reverse_const.cpp"
+    for case in range(1, 5):
+        message = "no converting constructor" if case == 2 else "modifiable lvalue"
+        run("--check", f"-DREJECT_CASE={case}", reverse, fails=True, contains=message)
     ranges = Path(__file__).resolve().parent / "corpus" / "modern" / "ranges_lifetime.cpp"
     for case, message in enumerate((
         "std::ranges::dangling", "no matching function", "std::ranges::dangling", "modifiable lvalue",

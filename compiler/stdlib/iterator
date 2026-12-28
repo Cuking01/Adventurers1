@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_reverse_iterator>
 #include <array>
 #include <initializer_list>
 #include <span>
@@ -109,6 +110,51 @@ constexpr T* data(const span<T, N>& values) {
 template<class T>
 constexpr const T* data(initializer_list<T> values) {
     return values.begin();
+}
+
+template<class T, size_t N>
+constexpr auto rbegin(T (&values)[N]) {
+    return std::make_reverse_iterator(values + N);
+}
+
+template<class T, size_t N>
+constexpr auto rend(T (&values)[N]) {
+    return std::make_reverse_iterator(values + 0);
+}
+
+template<class R>
+constexpr auto rbegin(R& range) -> decltype(range.rbegin()) {
+    return range.rbegin();
+}
+template<class R>
+constexpr auto rbegin(const R& range) -> decltype(range.rbegin()) {
+    return range.rbegin();
+}
+template<class R>
+constexpr auto rend(R& range) -> decltype(range.rend()) {
+    return range.rend();
+}
+template<class R>
+constexpr auto rend(const R& range) -> decltype(range.rend()) {
+    return range.rend();
+}
+
+template<class T>
+constexpr auto rbegin(initializer_list<T> values) {
+    return std::make_reverse_iterator(values.end());
+}
+template<class T>
+constexpr auto rend(initializer_list<T> values) {
+    return std::make_reverse_iterator(values.begin());
+}
+
+template<class R>
+constexpr auto crbegin(const R& range) {
+    return std::rbegin(range);
+}
+template<class R>
+constexpr auto crend(const R& range) {
+    return std::rend(range);
 }
 
 // The script containers all use random access iterators. Allow an empty

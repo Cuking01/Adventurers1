@@ -26,7 +26,7 @@ int main() {
 
 ## 创建和切片
 
-- 包含 span 后，内建数组和 std::array 都可以直接初始化视图，元素类型需显式写出。也可以使用 `std::span<T>(first, count)` 或 `std::span<T>(first, last)`。指针对描述同一数组中的左闭右开区间，允许相等。
+- 包含 span 后，内建数组和 std::array 都可以直接初始化视图。可以显式写出元素类型，也可以用 `std::span team(hp)` 推导元素类型和固定长度。也可以使用 `std::span<T>(first, count)` 或 `std::span<T>(first, last)`。指针对描述同一数组中的左闭右开区间，允许相等。
 - `std::span<T, N>` 的 extent 为 N，`std::span<T>` 的 extent 为 std::dynamic_extent。动态长度及固定零长度的视图允许默认构造，初始为空。固定长度可以转换为动态长度。动态长度转为固定长度时，调用方必须保证实际长度相符。脚本库暂未强制该转换显式书写。为兼容原生 C++20，请用 `std::span<int, 3> fixed(view)` 这样的直接初始化。
 - `const std::span<T>` 固定视图自身，指向的 T 仍可写。`std::span<const T>` 提供只读访问。内建数组、std::array 和可写视图都可以直接传给形参类型为 `std::span<const T>` 的函数。
 - first(n)、last(n)、subspan(offset) 和 subspan(offset, n) 返回动态长度的视图。`first<N>()`、`last<N>()` 和 `subspan<I, N>()` 返回长度为 N 的视图。`subspan<I>()` 在原长度固定时返回长度为原长度减 I 的视图，在原长度动态时仍为动态长度。
@@ -41,6 +41,31 @@ array 头支持 std::array 的常用成员类型别名、max_size、fill 和逐�
 iterator 头为内建数组、std::array、std::span 和 std::initializer_list 提供 begin、end、cbegin、cend、size、ssize、empty 和 data。ssize 返回带符号长度。distance、advance、next、prev 面向随机访问迭代器，移动后的迭代器必须仍在所属区间内或恰好位于尾后。
 
 algorithm 头增加 find_if_not、copy_n、swap_ranges 和 equal。copy_n 和 swap_ranges 返回写入或交换后的尾迭代器。交换区间不能重叠。equal 可以将两对迭代器传入以检查长度和元素，也可以只传第二个区间的起点，此时须保证它足够长。两种形式都可以在末尾传入二元谓词。
+
+## 反向遍历
+
+`std::array`、`std::span` 和 `std::string_view` 都有 rbegin 和 rend。包含 iterator 后，也可以对这些区间、内建数组和具名 initializer_list 使用 `std::rbegin`、`std::rend`、`std::crbegin` 和 `std::crend`。
+
+例如按相反的顺序查找最后出现的有效站位。
+
+~~~cpp
+#include <algorithm>
+#include <iterator>
+
+int main() {
+    int slots[] = {4, 0, 7, 0};
+    auto pos = std::find_if(std::rbegin(slots), std::rend(slots),
+                            [](int slot) { return slot != 0; });
+    if (pos == std::rend(slots)) return -1;
+    return pos.base() - std::begin(slots) - 1;
+}
+~~~
+
+结果是 2。反向迭代器的 `base()` 指向当前元素之后的正向位置，rbegin 保存 end，rend 保存 begin。`std::make_reverse_iterator(last)` 从任意有效端点构造反向迭代器。空区间首尾相等，构造、比较、测距和移动零步时不会访问元素。只有可解引用时才可以读取或写入元素。
+
+- array 的 crbegin、crend 和只读对象返回只读反向迭代器。string_view 始终只读。对 span，`const std::span<T>` 的 rbegin 仍可写入 T，要限制写入请传 `std::span<const T>`。
+- `std::reverse_iterator` 支持前后移动、比较和 base。指针作为底层迭代器时还可以加减偏移、下标访问和计算两个位置的距离。箭头访问取得所指对象的实际地址。脚本库面向解引用得到元素左值的迭代器，未覆盖复杂代理和完整的迭代器类别推导。
+- 普通迭代器函数不保留容器或视图的存储。不要把临时所有者的 rbegin 保存到下一条语句。对带成员投影的查询，见 docs/advcc-range-queries.md。
 
 ## 验证
 

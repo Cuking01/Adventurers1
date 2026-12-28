@@ -1,0 +1,113 @@
+#pragma once
+#include <cstddef>
+#include <memory>
+#include <type_traits>
+
+namespace std {
+// current is the position immediately after the element being read. In
+// particular rend() holds begin(), never a pointer before the storage.
+template<class I>
+class reverse_iterator {
+    I current{};
+
+public:
+    using iterator_type = I;
+    using difference_type = ptrdiff_t;
+    using reference = decltype(*std::declval<I&>());
+    using value_type = remove_cvref_t<reference>;
+    using pointer = remove_reference_t<reference>*;
+
+    constexpr reverse_iterator() = default;
+    constexpr explicit reverse_iterator(I it) : current(it) {}
+
+    template<class U, class = enable_if_t<is_convertible_v<U, I>>>
+    constexpr reverse_iterator(const reverse_iterator<U>& other) : current(other.base()) {}
+
+    constexpr I base() const { return current; }
+
+    constexpr reference operator*() const {
+        I previous = current;
+        --previous;
+        return *previous;
+    }
+    constexpr pointer operator->() const { return std::addressof(**this); }
+    constexpr reference operator[](difference_type offset) const { return *(*this + offset); }
+
+    constexpr reverse_iterator& operator++() {
+        --current;
+        return *this;
+    }
+    constexpr reverse_iterator& operator--() {
+        ++current;
+        return *this;
+    }
+    constexpr reverse_iterator operator++(int) {
+        auto old = *this;
+        ++*this;
+        return old;
+    }
+    constexpr reverse_iterator operator--(int) {
+        auto old = *this;
+        --*this;
+        return old;
+    }
+
+    constexpr reverse_iterator& operator+=(difference_type offset) {
+        if (offset) current -= offset;
+        return *this;
+    }
+    constexpr reverse_iterator& operator-=(difference_type offset) {
+        if (offset) current += offset;
+        return *this;
+    }
+    constexpr reverse_iterator operator+(difference_type offset) const {
+        auto result = *this;
+        result += offset;
+        return result;
+    }
+    template<class J>
+    constexpr difference_type operator-(const reverse_iterator<J>& other) const {
+        return current == other.base() ? 0 : other.base() - current;
+    }
+    constexpr reverse_iterator operator-(difference_type offset) const {
+        auto result = *this;
+        result -= offset;
+        return result;
+    }
+};
+
+template<class I>
+constexpr reverse_iterator<I> make_reverse_iterator(I it) {
+    return reverse_iterator<I>(it);
+}
+
+template<class I>
+constexpr reverse_iterator<I> operator+(ptrdiff_t n, const reverse_iterator<I>& it) {
+    return it + n;
+}
+
+template<class I, class J>
+constexpr bool operator==(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return a.base() == b.base();
+}
+template<class I, class J>
+constexpr bool operator!=(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return !(a == b);
+}
+template<class I, class J>
+constexpr bool operator<(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return b.base() < a.base();
+}
+template<class I, class J>
+constexpr bool operator>(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return b < a;
+}
+template<class I, class J>
+constexpr bool operator<=(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return !(b < a);
+}
+template<class I, class J>
+constexpr bool operator>=(const reverse_iterator<I>& a, const reverse_iterator<J>& b) {
+    return !(a < b);
+}
+}

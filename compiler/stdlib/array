@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_reverse_iterator>
 #include <cstddef>
 #include <utility>
 
@@ -15,6 +16,8 @@ struct array {
     using const_pointer = const T*;
     using iterator = T*;
     using const_iterator = const T*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     T storage[N];
 
@@ -38,6 +41,13 @@ struct array {
     constexpr const T* end() const { return storage + N; }
     constexpr const T* cend() const { return storage + N; }
 
+    constexpr reverse_iterator rbegin() { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crbegin() const { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+    constexpr const_reverse_iterator crend() const { return const_reverse_iterator(begin()); }
+
     constexpr void fill(const T& value) {
         for (size_t i = 0; i < N; ++i) storage[i] = value;
     }
@@ -60,6 +70,8 @@ struct array<T, 0> {
     using const_pointer = const T*;
     using iterator = T*;
     using const_iterator = const T*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     constexpr size_t size() const { return 0; }
     constexpr size_t max_size() const { return 0; }
@@ -80,6 +92,13 @@ struct array<T, 0> {
     constexpr const T& front() const { return this->data()[0]; }
     constexpr T& back() { return this->data()[0]; }
     constexpr const T& back() const { return this->data()[0]; }
+
+    constexpr reverse_iterator rbegin() { return reverse_iterator(end()); }
+    constexpr const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    constexpr const_reverse_iterator crbegin() const { return const_reverse_iterator(end()); }
+    constexpr reverse_iterator rend() { return reverse_iterator(begin()); }
+    constexpr const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+    constexpr const_reverse_iterator crend() const { return const_reverse_iterator(begin()); }
 
     constexpr void fill(const T&) {}
     constexpr void swap(array&) {}
