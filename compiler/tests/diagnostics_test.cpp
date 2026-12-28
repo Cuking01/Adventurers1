@@ -373,6 +373,18 @@ constexpr Invalid cases[] = {
     {"struct Outline{operator int()const{return 3;}};"
      "int main(){double(Outline::*p)()const=&Outline::operator int;}",
      "no matching member function address"},
+    {"struct Outline{template<class T>operator T()&&{return T(3);}};"
+     "int main(){int(Outline::*p)()const=&Outline::operator int;}",
+     "no matching member function address"},
+    {"struct Outline{template<class T>operator T()const=delete;};"
+     "int main(){int(Outline::*p)()const=&Outline::operator int;}",
+     "use of deleted function"},
+    {"class Outline{template<class T>operator T()const{return T(3);}};"
+     "int main(){int(Outline::*p)()const=&Outline::operator int;}",
+     "inaccessible function"},
+    {"struct A{template<class T>operator T()const{return T(3);}};class Outline:A{};"
+     "int main(){int(Outline::*p)()const=&Outline::operator int;}",
+     "inaccessible base class"},
 
     {"struct A{int x;};int main(){int A::*p=1;}", "invalid data member pointer conversion"},
     {"struct A{int x;};struct B{};int main(){int B::*p=&A::x;}", "unrelated or invalid"},

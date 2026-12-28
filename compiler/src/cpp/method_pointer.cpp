@@ -36,7 +36,7 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     auto& t = unit.types;
     if (source->form != Form::name || source->parenthesized) return {};
     auto at = source->token;
-    auto split = at.text.rfind("::");
+    auto split = memberSeparator(at.text);
     if (split == std::string::npos) return {};
     auto rec = unit.records.find(at.text.substr(0, split));
     if (rec == unit.records.end()) return {};
@@ -45,6 +45,32 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     // Resolve the whole name before splitting instance and static
     // candidates. A sibling field can make a function lookup ambiguous.
     auto path = unit.memberPath(owner, name, true, active, context);
+    std::vector<Function*> conversions;
+    if (source->type && name.starts_with("operator ") &&
+        unit.memberTemplateNames.contains(conversionTemplate)) {
+        // A conversion template is indexed independently of the target
+        // spelling. Deduce the written target before receiver matching.
+        auto candidate = unit.memberPath(owner, conversionTemplate, true, active, context);
+        if (candidate) {
+            if (candidate->offset == none)
+                rejectOperand(substituting, at, "ambiguous conversion template address");
+            auto key = at;
+            key.text = candidate->type->name + "::" + conversionTemplate;
+            if (unit.functionTemplates.contains(key.text))
+                for (auto fn : Parser::specialize(unit, key, {}, {{source->type, false}}))
+                    if (fn->type->sub == source->type) conversions.push_back(fn);
+            if (!conversions.empty()) {
+                // Keep both kinds on the same class. A closer declaration
+                // hides that target in its own bases.
+                if (!path || unit.base(candidate->type, path->type))
+                    path = candidate;
+                else if (unit.base(path->type, candidate->type))
+                    conversions.clear();
+                else
+                    rejectOperand(substituting, at, "ambiguous conversion function address");
+            }
+        }
+    }
     if (!path) return {};
     if (path->offset == none) {
         const auto& fields = unit.record(path->type).fields;
@@ -57,6 +83,10 @@ std::optional<Literal> selectMethodAddress(Unit& unit, E source, Ty expected, co
     token.text = name;
     auto actual = callbackArguments(expected ? expected->sub : nullptr);
     auto choices = memberCandidates(unit, path->type, token, actual, source->templateId(), bool(expected));
+    if (!expected && !conversions.empty())
+        rejectOperand(substituting, at, "conversion template address requires a target type");
+    for (auto fn : conversions)
+        choices.push_back({fn, {fn->owner, 0, fn->flags.access}});
     struct Candidate {
         Function* symbol;
         Ty signature;

@@ -310,6 +310,11 @@ struct Statement {
 };
 
 enum class Special { ordinary, constructor, destructor, conversion };
+
+// In C::operator rules::Score the final :: belongs to the return type.
+inline std::size_t memberSeparator(std::string_view name) {
+    return name.rfind("::", name.find("operator "));
+}
 enum class TemplateUse { ordinary, specialization, explicitInstantiation };
 struct Function {
     Token name;

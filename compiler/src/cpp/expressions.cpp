@@ -341,9 +341,12 @@ E Parser::primary() {
         }
         if (type->tag == Tag::Record && eat("::")) {
             bool templateKeyword = eat("template");
-            auto member = qualifiedName(&templateKeyword);
+            Ty conversion{};
+            auto member = qualifiedName(&templateKeyword, &conversion);
             member.text = resolveName(type->name + "::" + member.text);
-            return nameExpression(member, false, templateKeyword);
+            auto expr = nameExpression(member, false, templateKeyword);
+            if (conversion) expr->type = conversion;
+            return expr;
         }
         // A typedef or a template parameter can name a reference.
         // The single-expression functional cast has C-style cast semantics.

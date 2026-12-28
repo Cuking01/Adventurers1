@@ -23,3 +23,5 @@ static_assert(int(Score{4}) == 5);
 对普通转换函数可以写 `auto read = &Score::operator int;`。同一目标类型有多个重载时，写出完整成员函数指针类型，例如 `int (Score::*read)() const = &Score::operator int;`。指针调用 `(score.*read)()` 保留引用返回、基类子对象调整和虚派发，直接调用 explicit 转换也不要求该转换可隐式进行。
 
 访问级别、删除标记、const、引用限定符和返回类型按普通成员函数指针规则检查。测试见 compiler/tests/corpus/conversion_addresses。
+
+对转换函数模板取址时，请同时写出转换目标与指针签名。例如 `int (Score::*read)() const = &Score::operator int;` 会用右侧的 int 推导 `template<class T> operator T() const` 的 T，再按左侧的完整签名筛选。可以先声明类型别名，之后在赋值、传参和返回时沿用。GCC 与 Clang 对省略指针签名后的推导结果存在分歧，advcc 保守要求给出签名。转换目标可以带命名空间限定符，例如 `&Score::operator rules::Weight`。

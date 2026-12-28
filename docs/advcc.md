@@ -290,3 +290,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，支持普通转换函数取地址，覆盖次级基类调整、虚派发和访问限制。独立 35 项测试、1505 个三档程序及 118 个 GCC/Clang 专项程序通过。见 docs/advcc-conversion-definitions.md。
 - 2026-12-28，范围接口增加只读端点、反向端点、data、ssize 和借用限制，反向随机访问迭代器支持常量步数的距离与位移。独立 35 项测试、1509 个三档程序及 180 个双宿主专项程序通过。见 docs/advcc-range-queries.md。
 - 2026-12-28，span 构造在重载匹配阶段检查静态长度、元素限定和数组步长。独立 35 项测试、1510 个三档程序、189 个专项程序及 2560 组构造与转换检查通过。982e98b 的 Windows x64（Wine）和 Android ARM64 平板各 33 份映像与 Linux 一致。见 docs/advcc-views.md 和 docs/advcc-targets.md。
+- 2026-12-28，转换函数模板支持使用已知成员函数指针签名取址，修复赋值时的目标传递和限定目标类型查找。独立 35 项测试、1528 个三档程序和 577 个双宿主专项程序通过。见 docs/advcc-conversion-definitions.md。

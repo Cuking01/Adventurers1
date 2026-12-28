@@ -349,7 +349,7 @@ Value Generator::evaluate(E e) {
                 }
             }
             auto rhs = s == "=" && args[1]->form == Form::list ? argument(args[1], target)
-                       : s == "=" && (target->functionPointer() || functionName(args[1]))
+                       : s == "=" && (target->codePointer() || functionName(args[1]))
                            ? read(contextual(args[1], target), at)
                            : rvalue(args[1]);
             // Built-in assignment evaluates the right operand, including a

@@ -8,7 +8,7 @@ namespace {
 std::string_view unqualified(const Function& fn) {
     if (fn.special == Special::destructor) return "~";
     auto name = std::string_view(fn.name.text);
-    return name.substr(name.rfind("::") + 2);
+    return name.substr(memberSeparator(name) + 2);
 }
 
 bool overrides(const Function& candidate, const Function& slot) {
@@ -353,7 +353,7 @@ std::optional<Base> Unit::memberPath(Ty type, std::string_view name, bool method
                                      Ty context, const std::function<void()>& charge) {
     if (!type || type->tag != Tag::Record) return {};
     Base root{record(type).type, 0, Access::public_};
-    if (auto split = name.rfind("::"); split != std::string_view::npos) {
+    if (auto split = memberSeparator(name); split != std::string_view::npos) {
         auto it = aliases.find(std::string(name.substr(0, split)));
         if (it == aliases.end()) return {};
         auto parent = base(type, it->second);
@@ -398,7 +398,7 @@ bool Unit::qualifyClassCall(Token& name, const Function* active, Ty context, boo
                             const std::function<void()>& charge) {
     auto start = context ? context : active ? active->owner : nullptr;
     std::string_view key = name.text;
-    if (auto split = key.rfind("::"); split != std::string_view::npos) {
+    if (auto split = memberSeparator(key); split != std::string_view::npos) {
         auto it = records.find(name.text.substr(0, split));
         if (it == records.end()) return false;
         start = it->second.type;
@@ -427,7 +427,7 @@ std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, boo
 Value Generator::resolve(Value object, Token& name, bool method) {
     auto owner = memberOwner(object.type, name.text, method);
     if (!owner) fail(name, "unknown class member '" + name.text + "'");
-    if (auto pos = name.text.rfind("::"); pos != std::string::npos) name.text.erase(0, pos + 2);
+    if (auto pos = memberSeparator(name.text); pos != std::string::npos) name.text.erase(0, pos + 2);
     return adjust(object, *owner, name);
 }
 

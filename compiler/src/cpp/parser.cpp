@@ -104,7 +104,7 @@ Token Parser::qualifiedName(bool* templateKeyword, Ty* conversion) {
         bool disambiguator = eat("template");
         if (templateKeyword) *templateKeyword = disambiguator;
         if (at("operator")) {
-            name.text += "::" + operatorName().text;
+            name.text += "::" + operatorName(conversion).text;
             break;
         }
         name.text += "::" + identifier().text;

@@ -2408,7 +2408,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         if (source->form == Form::unary && source->token.text == "&") source = source->args[0];
         if (source->form == Form::member || source->form == Form::name) {
             auto target = argument(lhs, frame, false).type();
-            if (target->functionPointer()) callbackType = target;
+            if (target->codePointer()) callbackType = target;
         }
     }
     auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute, callbackType);
