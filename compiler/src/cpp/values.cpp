@@ -421,7 +421,7 @@ void Generator::initializeStaticImage(Index start, const Variable& var, Ty type)
     auto first = start - 1;
     std::copy(image.cells.begin(), image.cells.end(), module().globals.begin() + first);
     tx.materializePointers(first, image, var.name);
-    tx.materializeFunctions(first, type, var.name);
+    tx.materializeFunctions(first, type, var.name, &image.members);
 }
 
 void Generator::staticLocal(const Variable& var, Ty type) {
@@ -626,11 +626,12 @@ Index Translation::storage(Global& global) {
         if (cells.size() != n) fail(v.name, "inconsistent constant object size");
         data.insert(data.end(), cells.begin(), cells.end());
         materializePointers(global.address - 1, entry->second, v.name);
+        materializeFunctions(global.address - 1, v.type, v.name, &entry->second.members);
     } else if (auto value = unit.constants.find(v.name.text); value != unit.constants.end()) {
         data.push_back(castConstant(unit.types, v.name, value->second, v.type).bits);
+        materializeFunctions(global.address - 1, v.type, v.name);
     } else
         fail(v.name, "missing constant initializer");
-    if (v.flags.constant && !v.type->reference()) materializeFunctions(global.address - 1, v.type, v.name);
     return global.address;
 }
 

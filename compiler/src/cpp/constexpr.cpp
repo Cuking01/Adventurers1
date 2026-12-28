@@ -16,6 +16,17 @@ namespace {
 // Only a complete prvalue can donate its storage. An xvalue, such as
 // std::move(local), still aliases its original object.
 enum class Category { lvalue, temporary, xvalue };
+// A pointer to a field still needs its enclosing union choices after
+// subscripting, reference binding or relocation of a temporary. Offsets
+// are relative, so moving the complete object preserves the path.
+struct UnionView {
+    const Record& owner;
+    const Field& field;
+    E access{}; // expression naming this field, used only for direct assignment
+    const UnionView* outer{};
+    Index displacement{};
+};
+
 struct Place {
     Ty type{};
     Index first = none;
@@ -42,6 +53,9 @@ struct Place {
     const ConstantObject* image{};
     Index frozenOffset{};
     const Variable* declaration{};
+    bool inactive{}; // already inactive when the pointer to a frozen field was formed
+    const UnionView* view{};
+    Index displacement{};
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -192,7 +206,7 @@ bool returnsValue(S body) {
 // Members and bases are checked recursively by construct/checkCopy. Only
 // non-virtual objects without user-defined destruction have arena storage.
 bool supportedClass(const Record& record) {
-    return !record.union_ && record.virtuals.empty() && !record.destructor && !record.lambda;
+    return record.virtuals.empty() && !record.destructor && !record.lambda;
 }
 
 struct Target {
@@ -230,6 +244,12 @@ class Evaluator {
         }
     };
     std::vector<Cell> cells;
+    ActiveMembers activeMembers;
+    std::deque<UnionView> views;
+    bool active(const Place& place) const;
+    void select(Index first, const Record& owner, const Field* member, const Token& at);
+    void activate(Place place, E lhs, const Token& at);
+    void copyMembers(ActiveMembers& target, Index first, const Place& src, Index width, const Token& at);
     std::unordered_map<E, ConstantObject> strings;
     std::unordered_map<std::string, Literal> integralGlobals;
     std::vector<Cursor> pointers;
@@ -309,7 +329,8 @@ class Evaluator {
     enum class Slice { reference, copy, assignment };
     Argument asBase(Argument value, Ty target, const Frame& frame, const Token& at, Slice mode);
     Place dataOwner(Place object, const Token& at);
-    Place field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute);
+    Place field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute,
+                E access = nullptr);
     const LexicalType* uncaptured(const Frame& frame, const Token& name) const;
     Place captureThis(Frame& frame, const Token& at, bool execute);
     Place requireThis(Frame& frame, const Token& at, bool execute);
@@ -516,8 +537,11 @@ ConstantPointer Evaluator::freeze(Index slot, Word handle, const Token& at) {
          std::ranges::none_of(unit.globals,
                               [&](const auto& var) { return var.name.text == *object.symbol; })))
         fail(at, "non-null pointer cannot escape constant evaluation");
-    auto range = [](const Cursor& cursor) -> ConstantRange {
-        return {cursor.owner.type, cursor.owner.frozenOffset, cursor.index, cursor.elements};
+    // Taking a member address does not read it. An immutable object
+    // cannot later change alternatives, so a single bit survives thawing.
+    auto range = [&](const Cursor& cursor) -> ConstantRange {
+        auto& owner = cursor.owner;
+        return {owner.type, owner.frozenOffset, cursor.index, cursor.elements, owner.image && !active(owner)};
     };
     ConstantPointer result{slot, object.symbol, object.literal, range(value)};
     result.declaration = object.declaration;
@@ -530,7 +554,9 @@ Index Evaluator::thaw(const ConstantPointer& address, const Token& at) {
                 : address.declaration ? namedStorage(*address.declaration)
                                       : immutable(*address.name);
     auto range = [&](const ConstantRange& r) -> Cursor {
-        return {part(root, r.type, r.offset, at), r.index, r.elements};
+        auto place = part(root, r.type, r.offset, at);
+        place.inactive = r.inactive;
+        return {place, r.index, r.elements};
     };
     auto value = range(address.range);
     if (address.complete.type) {
@@ -563,6 +589,89 @@ Ty Evaluator::bound(const Variable& var, Ty type) {
     return t.array(type->sub, Index(var.init->args.size()));
 }
 
+bool Evaluator::active(const Place& place) const {
+    if (place.inactive) return false;
+    if (!place.view) return true;
+    if (place.first == none && !place.image) return false;
+    const auto& selected = place.image ? place.image->members : activeMembers;
+    auto slot = (place.image ? place.frozenOffset : place.first) - place.displacement;
+    for (auto view = place.view; view; view = view->outer) {
+        auto it = selected.find({slot, view->owner.depth});
+        if (it == selected.end() || it->second != &view->field) return false;
+        if (view->outer) slot -= view->displacement;
+    }
+    return true;
+}
+
+// Discard choices inside a replaced subobject. Unions enclosing it may
+// begin at exactly the same address and must keep their own active member.
+void forgetMembers(ActiveMembers& members, Index first, Index width, Index depth) {
+    auto it = members.lower_bound({first, 0});
+    while (it != members.end() && it->first.first - first < width) {
+        if (it->first.second <= depth)
+            it = members.erase(it);
+        else
+            ++it;
+    }
+}
+
+void Evaluator::select(Index first, const Record& owner, const Field* field, const Token& at) {
+    charge(at, owner.size);
+    forgetMembers(activeMembers, first, owner.size, owner.depth);
+    Index width = 0;
+    if (field) {
+        activeMembers.emplace(std::pair{first, owner.depth}, field);
+        width = unit.cells(field->var.type, at.location);
+    }
+    // Old values, pointers and callbacks do not survive a switch. The
+    // selected words need initialization, unused tail words are padding.
+    std::fill_n(cells.begin() + first, width, Cell{});
+    std::fill_n(cells.begin() + first + width, owner.size - width, Cell{0, true});
+}
+
+void Evaluator::activate(Place place, E lhs, const Token& at) {
+    // Only an assignment naming the variant member can start its lifetime.
+    // A stale alias still refers to the old, inactive alternative.
+    auto named = [&](E access) {
+        auto expr = lhs;
+        while (expr->form == Form::member || expr->form == Form::index) {
+            if (expr == access) return true;
+            expr = expr->args.front();
+        }
+        return expr->form == Form::name && expr == access;
+    };
+    auto visit = [&](auto&& self, const UnionView& view, Index slot) -> void {
+        if (view.outer) self(self, *view.outer, slot - view.displacement);
+        auto it = activeMembers.find({slot, view.owner.depth});
+        if (it != activeMembers.end() && it->second == &view.field) return;
+        if (!named(view.access)) fail(at, "assignment through inactive union member");
+        select(slot, view.owner, &view.field, at);
+    };
+    visit(visit, *place.view, place.first - place.displacement);
+}
+
+void Evaluator::copyMembers(ActiveMembers& target, Index first, const Place& src, Index width,
+                            const Token& at) {
+    const auto& source = src.image ? src.image->members : activeMembers;
+    if (source.empty() && target.empty()) return;
+    auto start = src.image ? src.frozenOffset : src.first;
+    if (&source == &target && start == first) return;
+    auto type = src.type;
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    if (type->tag != Tag::Record) return;
+    auto depth = unit.record(type).depth;
+    // An assignment either refers to the very same object (above) or to
+    // disjoint storage. Freeze/thaw copies also cross distinct maps.
+    forgetMembers(target, first, width, depth);
+    auto it = source.lower_bound({start, 0});
+    for (; it != source.end() && it->first.first - start < width; ++it) {
+        charge(at);
+        auto [slot, level] = it->first;
+        if (level <= depth) target.emplace(std::pair{first + (slot - start), level}, it->second);
+    }
+}
+
 Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     auto width = unit.cells(type, at.location);
     auto extent = unit.cells(base.type, at.location);
@@ -579,6 +688,9 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
         result.frozenOffset = base.frozenOffset + offset;
     }
     if (base.category != Category::lvalue) result.category = Category::xvalue;
+    result.inactive = base.inactive;
+    result.view = base.view;
+    result.displacement = base.displacement + offset;
     result.temporaryReference = base.temporaryReference;
     result.viaReference = base.viaReference;
     result.constObject = base.constObject;
@@ -810,7 +922,8 @@ Place Evaluator::dataOwner(Place object, const Token& at) {
     return owner;
 }
 
-Place Evaluator::field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute) {
+Place Evaluator::field(Place base, std::string_view name, Frame& frame, const Token& at, bool execute,
+                       E access) {
     if (!unit.record(base.type).bases.empty() || name.contains("::")) {
         base = memberOwner(base, name, frame, at, false);
         if (!base.type) return {};
@@ -842,6 +955,10 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         if (var.flags.mutable_) fail(at, "unsupported constexpr member");
         auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
         auto result = part(base, type, member.offset, at);
+        if (record.union_) {
+            result.view = &views.emplace_back(record, member, access, base.view, base.displacement);
+            result.displacement = 0;
+        }
         result.constObject |= readOnly(var.type);
         result.declared = var.type;
         return result;
@@ -1071,11 +1188,11 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             return result;
         }
         if (frame.self.type) {
-            if (auto result = field(frame.self, name, frame, at, execute); result.type) return result;
+            if (auto result = field(frame.self, name, frame, at, execute, e); result.type) return result;
             if (unit.record(frame.self.type).lambda) {
                 auto parent = captureThis(frame, at, false);
                 if (parent.type && memberOwner(parent, name, frame, at, false).type)
-                    return field(captureThis(frame, at, execute), name, frame, at, execute);
+                    return field(captureThis(frame, at, execute), name, frame, at, execute, e);
             }
         }
         if (auto local = e->local) {
@@ -1096,6 +1213,7 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) {
     if (!execute) return {t.plain(src.type), 0};
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
+    if (!active(src)) fail(at, "read of inactive union member");
     if (!src.frozen.empty()) return {t.plain(src.type), frozenCell(src, 0, at).bits};
     // Taking the address never reads an initializer. Even a dynamically
     // initialized const integral object has a constant address.
@@ -1393,12 +1511,16 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, bool assign)
     if (dest.first == none) fail(at, "constant expression may only modify local variables");
     if (assign || src.category != Category::temporary)
         checkCopy(dest.type, at, assign, !arg.lvalue(), readOnly(src.type));
-    if (arg.snapshot != none) src.first = arg.snapshot;
+    if (arg.snapshot != none)
+        src.first = arg.snapshot;
+    else if (!active(src))
+        fail(at, "copy of inactive union member");
     if (src.first == none && src.frozen.empty())
         fail(at, "read of non-constant global in constant expression");
     auto width = unit.cells(dest.type, at.location);
     charge(at, width);
     if (!assign && src.category == Category::temporary) relocate(dest, src, width, at);
+    copyMembers(activeMembers, dest.first, src, width, at);
     for (Index i = 0; i < width; ++i) {
         auto cell = src.first == none ? frozenCell(src, i, at) : cells[src.first + i];
         if (!cell.initialized) fail(at, "copy of uninitialized field in constant expression");
@@ -1580,8 +1702,14 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
         auto partObject = part(dest, base.type, base.offset, at);
         initialize(partObject, value, frame, at, mode);
     }
+    const Field* selected = nullptr;
+    if (record.union_) {
+        selected = record.selectedField(count ? init->args.front() : nullptr, ctor);
+        select(dest.first, record, selected, at);
+    }
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
+        if (record.union_ && selected != &member) continue;
         const auto& var = member.var;
         if (var.flags.mutable_) fail(var.name, "unsupported constexpr member");
         if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
@@ -1769,6 +1897,7 @@ ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
     ConstantObject result{dest.type, {}};
     auto count = unit.cells(dest.type, at.location);
     result.cells.reserve(count);
+    copyMembers(result.members, 0, dest, count, at);
     for (Index i = 0; i < count; ++i) {
         const auto& cell = cells[dest.first + i];
         if (cell.borrow == Borrow::capture) fail(at, "reference capture cannot escape constant evaluation");
@@ -1824,7 +1953,7 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
 Argument Evaluator::capture(Place place, const Token& at, bool execute) {
     if (!place.type) mismatch(at, "expected an object in constant expression");
     bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
-    if (!execute || place.type->object() || !available) return {{}, place};
+    if (!execute || place.type->object() || !available || !active(place)) return {{}, place};
     return {read(place, at, true), place};
 }
 
@@ -1862,7 +1991,7 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
     const auto& at = e->token;
     auto base = receiver(e, frame, execute);
     if (unit.record(base.type).lambda) fail(at, "cannot access a lambda capture as a member");
-    if (auto result = field(base, e->member, frame, at, execute); result.type) {
+    if (auto result = field(base, e->member, frame, at, execute, e); result.type) {
         if (e->templateId()) mismatch(at, "expected a member template");
         return {{}, result};
     }
@@ -2024,6 +2153,8 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
             place.type->tag == Tag::Record && place.category != Category::temporary) {
             arg.snapshot = storage(place.type, e->token).first;
             auto width = unit.cells(place.type, e->token.location);
+            if (!active(place)) fail(e->token, "copy of inactive union member");
+            copyMembers(activeMembers, arg.snapshot, place, width, e->token);
             std::copy_n(cells.begin() + place.first, width, cells.begin() + arg.snapshot);
         }
         if (e->listElement || e->form == Form::list) arg.listSource = e;
@@ -2144,6 +2275,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         return;
     }
     auto& record = unit.record(type);
+    if (record.union_) fail(at, "cannot decompose a union");
     if (record.lambda) fail(at, "cannot decompose a lambda closure");
     if (record.primary == "std::tuple") {
         if (record.arguments.size() != var.bindings.size()) fail(at, "tuple binding count mismatch");
@@ -2265,6 +2397,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         fail(lhs->token, "constant expression may only modify local variables");
     if (!left.lvalue()) fail(lhs->token, "expected a modifiable lvalue in constant expression");
     if (slot.type->tag == Tag::Record && at.text == "=") {
+        if (!active(slot)) activate(slot, lhs, at);
         transfer(slot, value, at, true);
         return {{t.unit, 0}}; // only discarded record assignments are supported
     }
@@ -2279,6 +2412,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         rhs = binary(op, before, rhs, true);
     }
     auto after = cast(at, rhs, slot.type, &frame);
+    if (!active(slot)) activate(slot, lhs, at);
     cells[slot.first] = Cell::scalar(after);
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
@@ -2403,6 +2537,7 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
         return {{}, result};
     }
     if (!member.bits) fail(at, "null data member pointer in constant expression");
+    if (unit.record(object.type).union_) fail(at, "constexpr union field requires a named access");
     Word offset = member.bits - memberBias + path.offset + object.baseOffset;
     if (offset >= none) fail(at, "invalid data member offset");
     return capture(part(completeObject(object, at), type, Index(offset), at), at, true);

@@ -57,6 +57,7 @@ SCRIPT_CASES = {
     "rotation": ("rotation.cpp", "2181\n4122\n3183\n"),
     "selection": ("selection.cpp", "-1\n43\n32\n"),
     "orders": ("orders.cpp", "109\n210\n407\n"),
+    "choices": ("choices.cpp", "13\n134\n216\n"),
     "proposals": ("proposals.cpp", "117\n336\n124\n"),
 }
 CASES = {

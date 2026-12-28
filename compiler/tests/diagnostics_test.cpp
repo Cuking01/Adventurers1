@@ -30,6 +30,38 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"union U{int x,y;};constexpr U u{1};static_assert(u.y==1);int main(){}", "inactive union member"},
+    {"union U{int x,y;};constexpr U u{1};constexpr auto p=&u.y;static_assert(*p==1);int main(){}",
+     "read of inactive union member"},
+    {"union U{int x,y;};constexpr int f(){U u{1};int& r=u.x;u.y=3;return r;}static_assert(f()==3);int "
+     "main(){}",
+     "inactive union member"},
+    {"union U{int x,y;};constexpr int f(){U u{1};int& r=u.x;u.y=3;r=5;return u.y;}static_assert(f()==5);int "
+     "main(){}",
+     "through inactive union member"},
+    {"union U{int x,y;};constexpr int f(){U u{1};int* p=&u.x;u.y=3;return *p;}static_assert(f()==3);int "
+     "main(){}",
+     "inactive union member"},
+    {"union U{int x,y[3];};constexpr int f(){U u{1};u.y[1]=1;int* p=u.y+1;u.x=3;return "
+     "*p;}static_assert(f()==0);int main(){}",
+     "inactive union member"},
+    {"union U{int x,y;};constexpr int f(){U u{1};u.y+=2;return u.y;}static_assert(f()==3);int main(){}",
+     "inactive union member"},
+    {"struct P{int x,y;};union U{int id;P p;};constexpr int f(){U u{1};u.p.y=3;return "
+     "u.p.x;}static_assert(f()==0);int main(){}",
+     "uninitialized variable"},
+    {"struct P{int x;};union U{int id;P p;};constexpr int f(){U u{1};auto p=u.p;return "
+     "p.x;}static_assert(f()==1);int main(){}",
+     "copy of inactive union member"},
+    {"struct P{int p;};union U{P p;int n;};constexpr int f(){U u{{1}};P* q=&u.p;u.n=7;q->p=5;return "
+     "u.n;}static_assert(f()==5);int main(){}",
+     "through inactive union member"},
+    {"union U{int x,y;};constexpr int f(){U u{1},v{.y=3};u=v;return u.x;}static_assert(f()==3);int main(){}",
+     "inactive union member"},
+    {"union U{int x,y;};constexpr U u{1};static_assert(u.*&U::x==1);int main(){}",
+     "union field requires a named access"},
+    {"union U{int x,y;};constexpr int f(){U u{1};auto [a,b]=u;return a;}static_assert(f()==1);int main(){}",
+     "cannot decompose a union"},
     {"union {int x;};int main(){}", "anonymous unions"},
     {"union X;struct X{int n;};int main(){}", "conflicting union"},
     {"union X{int n;};struct X x;int main(){}", "conflicting union"},

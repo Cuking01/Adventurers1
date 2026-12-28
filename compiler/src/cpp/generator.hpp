@@ -40,7 +40,8 @@ struct Translation {
     Id covariantAdapter(Id id, const Function& fn, Index offset);
     Callable callableFor(Function& fn);
     Word functionCode(Word value, const Token& at);
-    void materializeFunctions(Index slot, Ty type, const Token& at);
+    void materializeFunctions(Index slot, Ty type, const Token& at, const ActiveMembers* members = nullptr,
+                              Index offset = 0);
     void materializePointers(Index first, const ConstantObject& image, const Token& at);
     struct StoredLiteral {
         Index address, length;

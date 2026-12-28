@@ -758,6 +758,36 @@ void unionInterfaces() {
     }
 }
 
+void unionCallbacks() {
+    auto provider = object("int n; int tick(int x){n+=x;return n;}", {"tick"});
+    auto consumer = object(R"(
+        extern int add(int);
+        constexpr int twice(int n){return 2*n;}
+        union Cell { int id; int (*call)(int); const int* data; };
+        constexpr int bonus=7;
+        constexpr Cell rows[]={{1},{.call=twice},{.call=add},{.data=&bonus},{99}};
+        static_assert(rows[1].call(3)==6 && *rows[3].data==7);
+        int run() {
+            return rows[1].call(rows[0].id) + rows[2].call(*rows[3].data) + rows[4].id;
+        }
+    )",
+                           {"run"});
+    CHECK(consumer.initializer == ir::none && consumer.functionCells.size() == 2);
+    CHECK(consumer.globalCells.size() == 1);
+    auto team = object("extern int a();extern int b();int decide(){return a()*1000+b();}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"first", "run"}}, {"b", {"second", "run"}}}},
+                    LinkInstance{"first", &consumer, {{"add", {"left", "tick"}}}},
+                    LinkInstance{"second", &consumer, {{"add", {"right", "tick"}}}},
+                    LinkInstance{"left", &provider}, LinkInstance{"right", &provider}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none && linked.functionCells.size() == 4);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 108108);
+        CHECK(vm.run({}) && vm.result() == 115115);
+    }
+}
+
 void constantCallbacks() {
     auto provider = object("int state; int tick(int n){state+=n;return state;}", {"tick"});
     auto consumer = object(R"(
@@ -933,6 +963,7 @@ int main() {
     adjustedMethods();
     constantMethods();
     unionInterfaces();
+    unionCallbacks();
     constantCallbacks();
     exportedCallbacks();
     mixedRelocations();

@@ -543,6 +543,7 @@ struct ConstantRange {
     Index offset{};
     Index index{};
     bool elements{};
+    bool inactive{}; // addressable, but not readable through this frozen view
 };
 struct ConstantPointer {
     Index slot{};
@@ -553,10 +554,16 @@ struct ConstantPointer {
     const Variable* declaration{}; // storage without a constexpr image
 };
 
+// Sparse evaluator metadata. Nested unions can start at the same word,
+// but a parent's layout depth always exceeds its children's. Neither the
+// choices nor the source-level Field pointers enter a VM image.
+using ActiveMembers = std::map<std::pair<Index, Index>, const Field*>;
+
 struct ConstantObject {
     Ty type;
     std::vector<Word> cells;
     std::vector<ConstantPointer> pointers{}; // sorted by slot
+    ActiveMembers members{};
 };
 
 struct Unit {

@@ -237,7 +237,8 @@ Id Generator::functionConstant(Word value, const Token& at) {
 
 // Frozen objects store symbolic function numbers. Walk their declared layout
 // so integer fields with identical bits are never treated as relocations.
-void Translation::materializeFunctions(Index slot, Ty type, const Token& at) {
+void Translation::materializeFunctions(Index slot, Ty type, const Token& at, const ActiveMembers* members,
+                                       Index offset) {
     if (unit.functionSymbols.empty()) return;
     if (type->codePointer()) {
         auto raw = result.module.globals.at(slot);
@@ -249,13 +250,22 @@ void Translation::materializeFunctions(Index slot, Ty type, const Token& at) {
         if (!type->sub->codePointer() && !type->sub->object()) return;
         auto stride = unit.cells(type->sub, at.location);
         for (Index i = 0; i < type->count; ++i)
-            materializeFunctions(slot + i * stride, type->sub, at);
+            materializeFunctions(slot + i * stride, type->sub, at, members, offset + i * stride);
     } else if (type->tag == Tag::Record) {
         auto& r = unit.record(type);
+        if (r.union_) {
+            // The same word can contain an integer or a symbolic callback.
+            // Relocate only the alternative selected in the constant image.
+            if (!members) fail(at, "missing union initializer information");
+            auto found = members->find({offset, r.depth});
+            if (found != members->end())
+                materializeFunctions(slot, found->second->var.type, at, members, offset);
+            return;
+        }
         for (auto& b : r.bases)
-            materializeFunctions(slot + b.offset, b.type, at);
+            materializeFunctions(slot + b.offset, b.type, at, members, offset + b.offset);
         for (auto& field : r.fields)
-            materializeFunctions(slot + field.offset, field.var.type, at);
+            materializeFunctions(slot + field.offset, field.var.type, at, members, offset + field.offset);
     }
 }
 } // namespace advcc::cpp
