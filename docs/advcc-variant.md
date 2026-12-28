@@ -33,18 +33,59 @@ int choose(int slot) {
 | `index()`、`std::holds_alternative<T>(v)` | 读取当前索引或检查活跃类型 |
 | `std::get<I>(v)`、`std::get<T>(v)` | 返回引用，保留 const 和左右值类别。活跃索引不符会触发 VM 故障码 7 |
 | `std::get_if<I>(&v)`、`std::get_if<T>(&v)` | 返回指针。若传入空指针或索引不符，返回空指针 |
-| `std::visit(visitor, v)` | 单个 variant，转发访问器和值，以 `std::invoke` 调用一次。所有候选的返回类型和值类别必须一致，允许 void 或引用 |
+| `std::visit(visitor, values...)` | 按实参顺序转发各活跃候选，调用一次 `std::invoke`。所有组合的返回类型和值类别必须一致，可为 void 或引用 |
+| `std::visit<R>(visitor, values...)` | C++20 写法。各组合的结果须能隐式转换为 R，指定 void 时执行调用并丢弃结果 |
 | `std::variant_size_v<V>`、`std::variant_alternative_t<I, V>` | 编译期的候选数量及指定索引类型，也可使用对应的类模板 |
 
 重复类型按索引区分。按类型访问要求该类型恰好出现一次。替换或销毁候选后，之前取得的指针和引用不再可用。脚本没有异常恢复，正常构造后 `valueless_by_exception()` 返回假。错误不会转换为可捕获的 `bad_variant_access`。
 
-暂不提供多 variant 联合访问、显式返回类型的 `visit<R>`、variant 间比较、哈希、专用 swap 和常量表达式中的构造与访问。
+## 按状态和事件共同分派
+
+例如把战斗状态和本次事件分别放在两个 variant 中。不需要先读取索引再转换类型。
+
+```cpp
+#include <variant>
+
+struct Ready {};
+struct Casting { int left; };
+struct Start { int duration; };
+struct Tick {};
+
+using State = std::variant<Ready, Casting>;
+using Event = std::variant<Start, Tick>;
+
+struct Update {
+    State operator()(Ready, Start s) const { return Casting{s.duration}; }
+    State operator()(Casting c, Tick) const {
+        if (--c.left <= 0) return Ready{};
+        return c;
+    }
+    template<class S, class E>
+    State operator()(S current, E) const { return current; }
+};
+
+int main() {
+    State state;
+    Event start = Start{3}, tick = Tick{};
+    state = std::visit(Update{}, state, start);
+    state = std::visit(Update{}, state, tick);
+    return std::get<Casting>(state).left;
+}
+```
+
+即使一次运行只走一条分支，编译时也要覆盖每种可能的组合。这里的通用重载表示忙碌时忽略开始事件，空闲时忽略计时事件。返回新的状态后再赋给原变量，访问器运行期间引用的旧状态始终有效。更完整的例子见 compiler/tests/corpus/variant/transitions.cpp。
+
+可以传入多个 variant、单个 variant，或者让 `std::visit(f)` 调用无参函数。访问器和各候选分别保留 const 属性与左右值类别。转发过程不会复制或移动候选，访问器自身按值接收参数时仍会按相应的构造规则传值。支持普通函数、重载函数对象、Lambda 和成员指针。以成员函数指针为访问器时，首个 variant 提供对象、指针或引用包装器，后续 variant 提供成员函数的参数。
+
+需要不同返回类型时，例如同时返回 int 和 double，可以指定 `std::visit<double>`。显式要求引用时，脚本库沿用 `std::invoke_r` 的引用绑定检查，详见 docs/advcc-functional.md。通过临时 variant 取得的引用不能在完整表达式结束后继续使用。
+
+暂不提供 variant 间比较、哈希、专用 swap 和常量表达式中的构造与访问。
 
 ## 存储与计费
 
 对象本身使用一个索引单元和所有候选中最大的 `sizeof(T)` 个单元。无需堆分配，候选自身的内存申请另计。令 K 为候选数量。索引查询和已知类型的访问耗时为 O(1)，销毁、按活跃索引复制和访问器分派的额外开销为 O(K)。
 
-compiler/tests/corpus/variant/dispatch.cpp 中的 `Plan` 占 3 个 VM 单元。下表是基于 bf002fd 的一次本地计费，包含入口、候选切换、访问器和作用域退出时的析构。构造方案与优化器变化会影响具体数字。
+compiler/tests/corpus/variant/dispatch.cpp 中的 `Plan` 占 3 个 VM 单元。下表使用 1d9fc09 的编译器和当前脚本头本地测量，包含入口、候选切换、访问器和作用域退出时的析构。构造方案与优化器变化会影响具体数字。
 
 | evaluate 参数 | 分支 | -O0 | -O1 | -O2 |
 | ---: | --- | ---: | ---: | ---: |
@@ -52,7 +93,14 @@ compiler/tests/corpus/variant/dispatch.cpp 中的 `Plan` 占 3 个 VM 单元。�
 | -1 | 切换到 Wait | 251 | 221 | 69 |
 | 3 | 切换到 Use | 291 | 254 | 79 |
 
+联合访问逐个检查各自索引，最坏情况下的索引检查次数与候选数量之和成正比，未内联时每层还要转发参数。编译器需要实例化所有组合，组合数量为各候选数量的乘积。下表统计整个程序入口的消耗，包含所有访问、状态更新及构造析构。
+
+| 文件（位于 compiler/tests/corpus/variant） | 组合数量 | 调用次数 | -O0 | -O1 | -O2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| transitions.cpp | 3 × 2 | 8 | 3995 | 3530 | 1065 |
+| cartesian.cpp | 2 × 2 × 2 | 8 | 4587 | 4000 | 1929 |
+
 ```sh
 advcc -O2 --entry evaluate --arg 3 --stats --run compiler/tests/corpus/variant/dispatch.cpp
-python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite variant --check-headers --ubsan --cxx g++ --cxx clang++
+python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite variant --suite modern --check-headers --ubsan --cxx g++ --cxx clang++
 ```

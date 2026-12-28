@@ -192,6 +192,10 @@ int decide(int n) {
     for case, message in enumerate((
         "requires exactly one", "variant index out of range", "requires exactly one",
         "inconsistent deduced return types", "variant does not accept references",
+        "inconsistent deduced return types", "no matching conversion",
+        "invoke_r requires a compatible reference result", "invoke_r requires a compatible reference result",
+        "expression does not produce a value", "no matching call", "no matching conversion",
+        "invoke_r requires a compatible reference result",
     ), 1):
         run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
     results = Path(__file__).resolve().parent / "corpus" / "expected" / "requirements.cpp"

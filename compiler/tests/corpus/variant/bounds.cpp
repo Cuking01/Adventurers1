@@ -1,5 +1,13 @@
 #include <variant>
 
+struct Skip {};
+struct OnlyNumbers {
+    int operator()(int x, int y) const { return x + y; }
+};
+struct Consume {
+    int operator()(int&& x, int&& y) const { return x + y; }
+};
+
 // The CLI also calls inspect with the wrong active alternative.
 int inspect(int index) {
     std::variant<int, bool> choice = 17;
@@ -23,6 +31,32 @@ int main() {
 #elif REJECT_CASE == 5
     std::variant<int, bool&> invalid;
     return 0;
+#elif REJECT_CASE == 6
+    std::variant<int, double> a = 2, b = 3;
+    return std::visit([](auto x, auto y) { return x + y; }, a, b);
+#elif REJECT_CASE == 7
+    std::variant<int> a = 2;
+    std::variant<int, Skip> b = 3;
+    return std::visit(OnlyNumbers{}, a, b);
+#elif REJECT_CASE == 8
+    std::variant<int> a = 2;
+    return std::visit<const int&>([](int n) { return n; }, a);
+#elif REJECT_CASE == 9
+    std::variant<int> a = 2;
+    return std::visit<const double&>([](int& n) -> int& { return n; }, a);
+#elif REJECT_CASE == 10
+    std::variant<int> a = 2;
+    return std::visit<int>([](int n) {}, a);
+#elif REJECT_CASE == 11
+    std::variant<int> a = 2, b = 3;
+    return std::visit(Consume{}, a, b);
+#elif REJECT_CASE == 12
+    std::variant<int> a = 2;
+    std::variant<int, Skip> b = 3;
+    std::visit<void>(OnlyNumbers{}, a, b);
+    return 0;
+#elif REJECT_CASE == 13
+    return std::invoke_r<int&&>([] { return 42; });
 #else
     return inspect(0);
 #endif

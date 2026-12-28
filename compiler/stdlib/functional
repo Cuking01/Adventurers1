@@ -9,11 +9,25 @@ struct identity {
     constexpr T&& operator()(T&& value) const { return std::forward<T>(value); }
 };
 
+// Returning a reference cannot extend the lifetime of a temporary created
+// while converting a result. Pointer convertibility checks the binding of
+// the original object, including qualification and base adjustments.
+template<class R, class V>
+inline constexpr bool __adv_direct_reference = is_reference_v<V> &&
+    is_convertible_v<remove_reference_t<V>*, remove_reference_t<R>*>;
+
 template<class R, class F, class... Args>
 constexpr R invoke_r(F&& fn, Args&&... args) {
     if constexpr (is_void_v<R>) {
         std::invoke(std::forward<F>(fn), std::forward<Args>(args)...);
     } else {
+        if constexpr (is_reference_v<R>) {
+            using Source = invoke_result_t<F&&, Args&&...>;
+            using Info = __adv_ref_info<remove_cvref_t<Source>>;
+            static_assert(__adv_direct_reference<R, Source> ||
+                          (Info::wrapped && __adv_direct_reference<R, typename Info::type>),
+                          "invoke_r requires a compatible reference result");
+        }
         return std::invoke(std::forward<F>(fn), std::forward<Args>(args)...);
     }
 }

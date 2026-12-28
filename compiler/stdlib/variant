@@ -243,16 +243,39 @@ T&& get(variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
 template<class T, class... Ts>
 const T&& get(const variant<Ts...>&& value) { return std::move(std::get<T>(value)); }
 
-template<size_t I, class F, class V>
-decltype(auto) __adv_visit(F&& fn, V&& value) {
+// Rotate the remaining variants to the front. Selected alternatives
+// follow in their original argument order, as references with their original
+// value categories. No visitor or alternative is stored in a temporary.
+struct __adv_visit_deduced {};
+template<class R, size_t I, size_t Remaining, class F, class V, class... Tail>
+decltype(auto) __adv_visit(F&& fn, V&& value, Tail&&... tail) {
     if constexpr (I + 1 < variant_size_v<remove_cvref_t<V>>) {
-        if (value.index() != I) return std::__adv_visit<I + 1>(std::forward<F>(fn), std::forward<V>(value));
+        if (value.index() != I)
+            return std::__adv_visit<R, I + 1, Remaining>(std::forward<F>(fn), std::forward<V>(value),
+                                                        std::forward<Tail>(tail)...);
     }
-    return std::invoke(std::forward<F>(fn), std::get<I>(std::forward<V>(value)));
+    if constexpr (Remaining > 1) {
+        return std::__adv_visit<R, 0, Remaining - 1>(std::forward<F>(fn), std::forward<Tail>(tail)...,
+                                                     std::get<I>(std::forward<V>(value)));
+    } else if constexpr (is_same_v<R, __adv_visit_deduced>) {
+        return std::invoke(std::forward<F>(fn), std::forward<Tail>(tail)...,
+                           std::get<I>(std::forward<V>(value)));
+    } else {
+        return std::invoke_r<R>(std::forward<F>(fn), std::forward<Tail>(tail)...,
+                                std::get<I>(std::forward<V>(value)));
+    }
 }
 
-template<class F, class V>
-decltype(auto) visit(F&& fn, V&& value) {
-    return std::__adv_visit<0>(std::forward<F>(fn), std::forward<V>(value));
+template<class F, class... Vs>
+decltype(auto) visit(F&& fn, Vs&&... values) {
+    if constexpr (sizeof...(Vs) == 0) return std::invoke(std::forward<F>(fn));
+    else return std::__adv_visit<__adv_visit_deduced, 0, sizeof...(Vs)>(
+        std::forward<F>(fn), std::forward<Vs>(values)...);
+}
+template<class R, class F, class... Vs>
+R visit(F&& fn, Vs&&... values) {
+    if constexpr (sizeof...(Vs) == 0) return std::invoke_r<R>(std::forward<F>(fn));
+    else return std::__adv_visit<R, 0, sizeof...(Vs)>(
+        std::forward<F>(fn), std::forward<Vs>(values)...);
 }
 }
