@@ -130,6 +130,27 @@ int main() {
 
 表中为使用 2f9ba04 的编译器和当前脚本头运行 `advcc --run --stats` 得到的完整入口执行费用。数据顺序、回调、元素布局和编译器版本都会影响结果。队伍较小时，已排序的输入可能更适合插入排序。
 
+## 用投影重排名单
+
+已明确要改动候选列表时，可以把数据成员指针传给 `std::ranges::partial_sort`。下面选出生命值最低的两个单位，结果为 24。只读取排好序的两个位置。
+
+~~~cpp
+#include <algorithm>
+
+struct Actor { int id, hp; };
+
+int main() {
+    Actor team[] = {{1, 45}, {2, 18}, {3, 83}, {4, 31}, {5, 60}};
+    std::ranges::partial_sort(team, team + 2, {}, &Actor::hp);
+    return 10 * team[0].id + team[1].id;
+}
+~~~
+
+- `std::ranges::sort`、`stable_sort`、`partial_sort` 和 `nth_element` 共用普通版本的排序或选取算法。支持传整个区间或分别传迭代器和哨兵。后两者还需在首个参数后传分界迭代器。比较器和投影可选，默认用小于比较和原值。
+- 投影遵循 `std::invoke` 的调用规则。可以取字段、调用只读成员函数，或传递普通可调用对象。投影会按比较需要重复执行，昂贵的评分宜预先计算。
+- 四个入口都返回末尾迭代器，临时所有者的结果为 `std::ranges::dangling`。要求可写的元素引用和随机访问。不同类型的哨兵可能需要先走一遍区间。传入只读 span 对象可以修改它引用的可写元素，不能通过 `span<const T>` 修改元素。
+- 只有 stable_sort 保证维持同分者的相对顺序。若选取边界有同分者且要固定名单，比较时还需检查次要排序键。用例见 compiler/tests/corpus/modern/ranges_selection*.cpp。
+
 ## 反复选取下一项行动
 
 当队伍持续新增行动、每次只需取出一项时，可以在固定容量数组内维护一个堆。用 `make_heap(first, last, less)` 初始化，之后每次操作使用同一排序规则。默认规则让最大项在堆顶。要让最早的事件排在堆顶，可以让 `less(a, b)` 在 a 晚于 b 时返回真，再用事件编号处理同时发生的事件。
@@ -212,7 +233,7 @@ int main() {
 - 排序、旋转、原地合并、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
 - 调用者保证输出缓冲区足够长，二元 transform、二元 transform_reduce 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
-- 当前按顺序执行，未提供并行执行策略或 ranges 接口。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
+- 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
 ## 验证
 

@@ -26,7 +26,7 @@
 | new | 普通与数组分配、释放、容量查询 | 显式包含时启用脚本库实现，默认在固定数据区预留 512 格，见 docs/advcc-allocator.md |
 | numeric | iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
-| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 查询，可按成员投影选择目标，见 docs/advcc-range-queries.md |
+| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 算法，可按成员投影查询或重排目标，见 docs/advcc-range-queries.md |
 | span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
@@ -37,7 +37,7 @@
 
 ## 部署与验证
 
-私有头 `__adv_bit_cast`、`__adv_invoke`、`__adv_view_traits` 和 `__adv_reverse_iterator` 提供位转换、调用适配、视图类型判断和反向迭代器。`__adv_ordered` 和 `__adv_range_queries` 提供有序区间算法和按投影查询。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
+私有头 `__adv_bit_cast`、`__adv_invoke`、`__adv_view_traits` 和 `__adv_reverse_iterator` 提供位转换、调用适配、视图类型判断和反向迭代器。`__adv_ordered` 提供有序区间算法，`__adv_range_queries` 和 `__adv_range_selection` 用于按投影查询、排序和选取。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
 
 在仓库根目录用本机工具链验证部署。
 

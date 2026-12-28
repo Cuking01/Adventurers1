@@ -320,3 +320,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，默认移动操作因子对象不可移动而隐式删除时允许回退复制。独立 35 项测试、1630 个三档程序、212 个双宿主专项程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，内存链接清单保留 Windows 目录分隔符并定位模块行，独立 35 项测试、1630 个三档程序通过。见 docs/advcc-modules.md。
 - 2026-12-28，函数简写、模板形参、泛型 Lambda 和推导指引复用约束筛选与偏序，独立 35 项测试、1635 个三档程序、247 个双宿主专项程序通过。见 docs/advcc-constraints.md。
+- 2026-12-28，ranges 排序、部分排序、选取与投影扩展，独立 35 项测试、1641 个三档程序、198 个双宿主专项程序和 1480 组含重复键的边界对照通过。见 docs/advcc-algorithms.md。

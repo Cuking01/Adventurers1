@@ -104,6 +104,8 @@ auto left = std::ranges::advance(cursor, 3, end);
 
 计数和布尔查询直接返回值，可以安全传入临时容器。需要稍后使用元素时，把所有者保存在具名局部变量中。把临时数组包进 span 不会延长数组寿命。迭代器和哨兵参数本身也不保留所有者信息，调用者须确保它们始终有效。
 
+查询不改变候选的排列。需要实际重排名单、选出已排序的前几项或确定分界时，可用 docs/advcc-algorithms.md 中的 ranges 排序与选取接口。它们同样遵守上述借用规则。
+
 ## 支持范围
 
 - `<ranges>` 提供 begin、end、size、ssize、empty、distance、iterator_t、sentinel_t、borrowed_iterator_t、enable_borrowed_range 和 dangling。只接受有界内建数组或有成员 begin 和 end 的区间。size 还要求成员 size 或已知数组长度。begin 和 end 拒绝非借用的临时所有者。

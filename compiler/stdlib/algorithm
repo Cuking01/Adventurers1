@@ -952,3 +952,5 @@ constexpr void inplace_merge(It first, It middle, It last) {
     std::inplace_merge(first, middle, last, __adv_less{});
 }
 }
+
+#include <__adv_range_selection>
