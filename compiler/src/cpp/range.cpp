@@ -1,3 +1,4 @@
+#include "bindings.hpp"
 #include "generator.hpp"
 
 namespace advcc::cpp {
@@ -10,6 +11,8 @@ void Generator::decompose(const Variable& var) {
     bool immutable = ref ? var.type->sub->readOnly : var.type->readOnly;
     if (ref && var.type->tag == Tag::Reference && !source.lvalue() && !immutable)
         fail(var.name, "cannot bind non-const reference to temporary");
+    if (var.type->tag == Tag::RReference && immutable && source.lvalue())
+        fail(var.name, "cannot bind const rvalue reference to lvalue");
     // A built-in array binding keeps the element type even for a
     // by-value copy. Only an ordinary copied record loses top-level cv.
     auto type = source.type;
@@ -64,6 +67,34 @@ void Generator::decompose(const Variable& var) {
                 fail(name, "invalid std::tuple storage");
             bindMember(name, *head);
             object = *tail;
+        }
+        return;
+    }
+
+    // A named hidden reference is an lvalue only when its declared type
+    // collapses to T&. Otherwise select get<I>() on an xvalue.
+    bool lvalue = ref && (var.type->tag == Tag::Reference || source.lvalue());
+    auto accessors =
+        tupleAccessors(unit, type, lvalue, var, active, inDefaultMember ? self.type : staticContext);
+    tx.synchronize();
+    if (!accessors.empty()) {
+        object.expiring = !lvalue;
+        for (std::size_t i = 0; i < accessors.size(); ++i) {
+            auto& name = var.bindings[i];
+            auto [element, fn, delta, member] = accessors[i];
+            auto get = name;
+            get.text = fn->name.text;
+            auto target = requireSelected(get, tx.functions.at(get.text).front(), nullptr, Access::public_);
+            std::vector<Value> args;
+            if (!member)
+                args.push_back(object);
+            else if (fn->method())
+                args.push_back({t.pointer(t.qualified(fn->owner, readOnly(type))), offset(object.id, delta)});
+            auto value = invokeSelected(target, get, std::move(args), {}, false);
+            auto result = convert(value, t.reference(element, !value.lvalue()), name);
+            extend(result, name);
+            result.declared = element;
+            bindMember(name, result);
         }
         return;
     }

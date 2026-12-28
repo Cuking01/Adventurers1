@@ -1,3 +1,4 @@
+#include "bindings.hpp"
 #include "numeric.hpp"
 #include "opcodes.hpp"
 #include "overload.hpp"
@@ -133,7 +134,7 @@ bool pending(E e) {
     return e->pendingTemplate || pendingTypes(e->arguments) || (e->type && e->type->needsLookup());
 }
 
-bool referenceElements(const Record& rec) {
+bool tupleRecord(const Record& rec) {
     return rec.primary == "std::tuple" || rec.primary == "std::pair";
 }
 
@@ -814,14 +815,14 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
                 result.category = Category::xvalue;
             return result;
         }
-        if ((record.lambda || referenceElements(record)) && var.type->reference()) {
+        if (var.type->reference()) {
             auto slot = part(base, t.pointer(var.type->sub), member.offset, at);
             auto result = dereference(read(slot, at, execute), at, execute);
             result.viaReference = true;
             result.declared = var.type;
             return result;
         }
-        if (var.flags.mutable_ || var.type->reference()) fail(at, "unsupported constexpr member");
+        if (var.flags.mutable_) fail(at, "unsupported constexpr member");
         auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
         auto result = part(base, type, member.offset, at);
         result.constObject |= readOnly(var.type);
@@ -1233,7 +1234,7 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
     if (type->tag != Tag::Record) fail(at, "unsupported constexpr copy type");
     auto& rec = unit.record(type);
     bool moving = expiring && !immutable;
-    if (!assign && referenceElements(rec) && rec.constructors) {
+    if (!assign && tupleRecord(rec) && rec.constructors) {
         // tuple and pair also have forwarding and converting constructors.
         // Only a selected defaulted copy or move can be folded to a
         // memberwise transfer.
@@ -1322,7 +1323,12 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
         checkCopy(base.type, at, assign, moving, immutable);
     for (auto& field : rec.fields) {
         if (field.var.flags.mutable_) fail(at, "unsupported mutable constexpr member");
-        if (!assign && referenceElements(rec) && field.var.type->reference()) continue;
+        // Copying a reference member copies its address and its borrow.
+        // Ordinary memberwise assignment of a reference remains deleted.
+        if (field.var.type->tag == Tag::Reference) {
+            if (assign) fail(at, "assignment to a reference member requires a user-defined operator");
+            continue;
+        }
         checkCopy(field.var.type, at, assign, moving, immutable || readOnly(field.var.type));
     }
 }
@@ -1550,8 +1556,7 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     for (std::size_t i = 0; i < record.fields.size(); ++i) {
         const auto& member = record.fields[i];
         const auto& var = member.var;
-        if (var.flags.mutable_ ||
-            (var.type->reference() && (!referenceElements(record) || var.type->tag != Tag::Reference)))
+        if (var.flags.mutable_ || var.type->tag == Tag::RReference)
             fail(var.name, "unsupported constexpr member");
         if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
         auto place = part(dest, var.type, member.offset, var.name);
@@ -2090,6 +2095,31 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         }
         return;
     }
+    bool lvalue = ref && (var.type->tag == Tag::Reference || source.lvalue());
+    auto accessors = tupleAccessors(unit, type, lvalue, var, frame.active, frame.context());
+    if (!accessors.empty()) {
+        object.category = lvalue ? Category::lvalue : Category::xvalue;
+        for (std::size_t i = 0; i < accessors.size(); ++i) {
+            auto& name = var.bindings[i];
+            if (!names.insert(name.text).second) fail(name, "duplicate structured binding name");
+            auto [element, fn, delta, member] = accessors[i];
+            Target target{fn, {}, true};
+            std::vector<Argument> args;
+            if (!member)
+                args.push_back({{}, object});
+            else if (fn->method())
+                target.self = baseView(object, t.qualified(fn->owner, readOnly(type)), delta, name);
+            auto value = invoke(target, frame, name, args, true);
+            Variable param{name, t.reference(element, !value.lvalue())};
+            bind(frame, param, value, frame);
+            // The local outlives the synthetic parameter. Keep both the
+            // stable spelling and the declared tuple_element type.
+            auto& local = frame.locals.back();
+            local.name = name.text;
+            local.place.declared = element;
+        }
+        return;
+    }
     object = dataOwner(object, at);
     if (!object.type) fail(at, "member binding count mismatch");
     if (unit.record(object.type).lambda) fail(at, "cannot decompose a lambda closure");
@@ -2141,7 +2171,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
             value = converted(value, frame, at, execute, target);
         else if (unit.base(value.type(), target))
             value = asBase(value, target, frame, at, Slice::assignment);
-        else if (!referenceElements(unit.record(target)))
+        else if (!tupleRecord(unit.record(target)))
             value = converted(value, frame, at, execute, target);
     }
     // Evaluate the index expressions exactly once, after the right hand side.
@@ -2150,7 +2180,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     // tuple and pair assign through reference elements. Run their actual
     // operator=, keeping the checked trivial path for the empty tuple.
     if (at.text == "=" && value.type()->tag == Tag::Record && left.type()->tag == Tag::Record &&
-        referenceElements(unit.record(left.type()))) {
+        tupleRecord(unit.record(left.type()))) {
         if (auto result = overloaded(at, "=", left, {value}, frame, execute)) return *result;
     }
     // Scalar assignment operators are ordinary member calls. A class

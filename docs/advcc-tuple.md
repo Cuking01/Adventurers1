@@ -76,3 +76,39 @@ int main() {
 python3 compiler/tests/differential.py --advcc build/advcc/advcc --suite tuple --suite modern --cxx g++ --cxx clang++ --check-headers --ubsan
 python3 compiler/tests/cli.py --advcc build/advcc/advcc
 ```
+
+## 自定义结构化绑定
+
+脚本可以只公开部分字段，或指定解构顺序。下面的结果包含内部标记，对外按目标、评分的顺序解构。
+
+```cpp
+#include <tuple>
+
+struct Evaluation {
+    int internal, score, target;
+    template<std::size_t I> constexpr int& get() & {
+        if constexpr (I == 0) return target;
+        else return score;
+    }
+};
+
+namespace std {
+template<> struct tuple_size<Evaluation> : integral_constant<size_t, 2> {};
+template<size_t I> struct tuple_element<I, Evaluation> { using type = int; };
+}
+
+int main() {
+    Evaluation e{9, 7, 3};
+    auto& [target, score] = e;
+    score += target;
+    return e.score;
+}
+```
+
+编译器先检查 std::tuple_size 的常量 value。有该值就按元素数量和 std::tuple_element<I, T>::type 处理。数量不符、元素类型缺失或访问器不可用都会报错。没有该值的普通类仍按数据成员绑定。内建数组以及脚本库中的 array、pair、tuple 保留直接访问存储的实现。
+
+首个模板参数为非类型参数的成员 get 优先，其余情况仅按实参相关查找选择自由函数 get<I>。例如可把后者放在 Evaluation 所在的命名空间中。上例的成员只有左值版本，可用于 auto& 和绑定到左值的 auto&&。按值解构时先初始化一个隐藏对象，再以将亡值调用 get，需要提供相应重载。const 绑定还需要匹配只读对象。
+
+按声明顺序逐个求值 get，每个名字本身是左值。decltype(name) 保留 tuple_element 指定的类型，包括引用元素，decltype((name)) 则取表达式类型。get 返回的纯右值可以延长到绑定所在作用域结束。运行时与常量求值共用 compiler/src/cpp/bindings.cpp。该协议用于结构化绑定，标准库的 apply 和 tuple_cat 仍要求各自支持的输入类型。
+
+可运行用例在 compiler/tests/corpus/constant_bindings/custom_*.cpp 和 compiler/tests/corpus/tuple/custom_*.cpp。

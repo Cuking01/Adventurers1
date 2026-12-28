@@ -255,3 +255,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，optional 和 variant 的原位构造、emplace 及 make_optional<T> 接受带额外参数的列表输入，保留显式列表的转发。独立 34 项测试、1268 个三档程序通过。见 docs/advcc-optional.md 和 docs/advcc-variant.md。
 - 2026-12-28，后端将只有一次返回的汇合块与返回槽合并。两条返回路径的写入地址和顺序相同且仅有一个值不同时，使用一次选择再写回。lineup 的 O2 静态指令 133 降到 112。独立 34 项测试、1269 个三档程序通过。见 docs/advcc-return-paths.md。
 - 2026-12-28，双重模板头可用于成员函数模板显式特化，识别外层类作用域、引用限定和运算符。独立 34 项测试、1280 个三档程序和 260 个专项交叉程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，用户定义的元组协议支持成员或 ADL get、按值与按引用解构、第二个基类的接收者调整和返回临时对象的寿命。常量求值支持记录中的左值引用字段。独立 34 项测试、1289 个三档程序通过。见 docs/advcc-tuple.md 和 docs/advcc-constexpr.md。

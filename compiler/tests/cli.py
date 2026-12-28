@@ -185,6 +185,14 @@ int decide(int n) {
     ):
         for case in cases:
             run("--check", f"-DREJECT_CASE={case}", lists, fails=True, contains=message)
+    bindings = Path(__file__).resolve().parent / "corpus" / "tuple" / "custom_requirements.cpp"
+    for case, message in enumerate((
+        "inaccessible tuple member get", "use of deleted function", "no matching call",
+        "reference discards const", "no matching get for tuple binding", "missing tuple_element::type",
+        "inaccessible tuple_element::type", "tuple binding count mismatch",
+        "cannot bind const rvalue reference to lvalue",
+    ), 1):
+        run("--check", f"-DREJECT_CASE={case}", bindings, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"

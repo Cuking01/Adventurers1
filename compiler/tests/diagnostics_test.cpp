@@ -30,6 +30,16 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct B{int& x;};constexpr B f(){int n=3;return {n};}static_assert(f().x==3);int main(){}",
+     "dangling pointer in constant expression"},
+    {"struct B{int& x;};constexpr int f(){int x=3,y=4;B a{x},b{y};a=b;return x;}static_assert(f()==4);int "
+     "main(){}",
+     "assignment to a reference member"},
+    {"struct B{int& x;};constexpr int f(){const int x=3;B a{x};return a.x;}static_assert(f()==3);int "
+     "main(){}",
+     "constexpr reference element requires a matching lvalue"},
+    {"struct B{int& x;};constexpr int& f(){int n=3;return B{n}.x;}static_assert(f()==3);int main(){}",
+     "dangling constexpr reference return"},
     {"struct T{int a[2];constexpr const int* begin()const{return a;}"
      "constexpr const int* end()const{return a+2;}};"
      "constexpr const T& get(const T& t){return t;}"
