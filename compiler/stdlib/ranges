@@ -97,7 +97,7 @@ inline constexpr __adv_const_access<__adv_data> cdata{};
 
 struct __adv_size {
     template<class R>
-    constexpr auto operator()(R&& range) const {
+    constexpr auto operator()([[maybe_unused]] R&& range) const {
         if constexpr (is_array_v<remove_reference_t<R>>) return extent_v<remove_reference_t<R>>;
         else return range.size();
     }
