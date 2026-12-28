@@ -90,7 +90,16 @@ void Translation::declare(Function& f) {
     bool classMember = f.owner && !unit.record(f.owner).primary.empty() && f.virtualSlot == none;
     const bool requested = f.templateUse == TemplateUse::explicitInstantiation;
     if (requested && !f.body) fail(f.name, "explicit instantiation requires a function definition");
-    if (!f.body || f.flags.immediate || (!requested && (f.templateInstance || classMember))) return;
+    // A defaulted move may be implicitly deleted because of a subobject.
+    // Only generate its body if overload resolution actually selected it.
+    bool defaultedMove = f.flags.defaulted && f.method() && f.virtualSlot == none &&
+                         f.parameters.size() == 2 &&
+                         f.parameters[1].type == unit.types.reference(f.owner, true) &&
+                         (f.special == Special::constructor ||
+                          (f.name.text.ends_with("::operator=") && !f.parameters[0].type->sub->readOnly &&
+                           f.type->sub == unit.types.reference(f.owner)));
+    if (!f.body || f.flags.immediate || (!requested && (f.templateInstance || classMember || defaultedMove)))
+        return;
     schedule(*symbol);
 }
 

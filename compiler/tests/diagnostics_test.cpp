@@ -30,6 +30,18 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct X{X()=default;X(const X&)=default;X(X&&)=delete;};"
+     "int main(){X a;X b=static_cast<X&&>(a);}",
+     "use of deleted function"},
+    {"struct X{X& operator=(const X&)=default;X& operator=(X&&)=delete;};"
+     "int main(){X a,b;b=static_cast<X&&>(a);}",
+     "use of deleted function"},
+    {"struct X{X()=default;X(const X&)=delete;X(X&&)=delete;};struct Box{X x;};"
+     "int main(){Box a;Box b=static_cast<Box&&>(a);}",
+     "use of deleted function"},
+    {"struct X{X& operator=(const X&)=delete;X& operator=(X&&)=delete;};struct Box{X x;};"
+     "int main(){Box a,b;b=static_cast<Box&&>(a);}",
+     "use of deleted function"},
     {"struct Key{int n; Key(int v):n(v){} private: Key(const Key&)=default; public:static int run();};"
      "struct Box{Key key;};int Key::run(){Box a{{3}};Box b=a;return b.key.n;}int main(){return Key::run();}",
      "inaccessible function"},

@@ -482,6 +482,50 @@ bool constCopySource(Unit& unit, const Record& root, bool assignment) {
     }
     return true;
 }
+
+// A defaulted move which would be deleted is omitted from the overload
+// set. This is different from explicitly writing '= delete', which still
+// competes. Probe the operation on each subobject, without instantiating
+// the selected user-defined function bodies.
+bool memberwiseAvailable(Unit& unit, const Record& rec, bool assignment, Ty parameter, const Function* active,
+                         const Token& at) {
+    if (rec.plainStorage && (!assignment || rec.assignableStorage)) return true;
+    auto& t = unit.types;
+    bool moving = parameter->tag == Tag::RReference;
+    auto usable = [&](Ty type, bool mutableField = false) {
+        while (type->tag == Tag::Array)
+            type = type->sub;
+        if (type->reference()) return !assignment && (moving || type->tag == Tag::Reference);
+        if (type->tag != Tag::Record) return !assignment || !readOnly(type);
+        if (!assignment && !destructible(unit, type, active, rec.type)) return false;
+        const auto& nested = unit.record(type);
+        auto from = t.qualified(type, readOnly(type) || (!mutableField && readOnly(parameter->sub)));
+        ArgumentType arg{from, !moving};
+        CopyChoice choice;
+        try {
+            choice = assignment ? chooseAssignment(unit, nested, {type, true}, arg, at, true)
+                                : chooseCopy(unit, nested, arg, at, true, true);
+        } catch (const SubstitutionFailure&) {
+            return false;
+        }
+        if (choice.deleted) return false;
+        if (auto fn = choice.fn) {
+            if (!unit.accessible(fn->owner, fn->flags.access, active, rec.type)) return false;
+            if (!fn->flags.defaulted)
+                return validArgument(unit, arg, choice.parameter, false, active, rec.type);
+        }
+        // An implicit/defaulted move was already checked by its own
+        // overload selection. Only a fallback copy still needs checking.
+        return choice.parameter->tag == Tag::RReference ||
+               memberwiseAvailable(unit, nested, assignment, choice.parameter, choice.fn, at);
+    };
+    for (auto b : rec.bases)
+        if (!usable(b.type)) return false;
+    for (auto& f : rec.fields)
+        if (!usable(f.var.type, f.var.flags.mutable_)) return false;
+    return true;
+}
+
 CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, ArgumentType arg,
                           const Token& at, bool direct, bool substituting) {
     auto& t = unit.types;
@@ -518,11 +562,21 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
         auto specializations = Parser::specialize(unit, name, {}, {arg});
         choices.insert(choices.end(), specializations.begin(), specializations.end());
     }
+    bool converting = assignment && !unit.base(arg.type, rec.type);
+    std::erase_if(choices, [&](Function* fn) {
+        if (!fn->flags.defaulted || fn->flags.deleted) return false;
+        auto p = fn->parameters[1].type;
+        if (p->tag != Tag::RReference || t.plain(p->sub) != rec.type) return false;
+        if (!converting && !standardRank(unit, arg, p)) return false;
+        return !memberwiseAvailable(unit, rec, assignment, p, fn, at);
+    });
     Function implicit{}, convertedMove{};
     if (!declaredCopy) {
         // For a mutable xvalue an implicit T(T&&) always beats T(const T&).
         // Only that better implicit candidate needs to enter the ranking.
-        bool converting = assignment && !unit.base(arg.type, rec.type);
+        if (!suppressMove && (converting || (!arg.lvalue && !readOnly(arg.type))))
+            suppressMove =
+                !memberwiseAvailable(unit, rec, assignment, t.reference(rec.type, true), nullptr, at);
         bool move = !suppressMove && !converting && !arg.lvalue && !readOnly(arg.type);
         Ty param = t.reference(t.qualified(rec.type, !move && constCopySource(unit, rec, assignment)), move);
         if (!readOnly(receiver.type) && choices.empty() && standardRank(unit, arg, param))
