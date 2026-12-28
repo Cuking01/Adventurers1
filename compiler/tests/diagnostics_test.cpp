@@ -892,6 +892,21 @@ constexpr Invalid cases[] = {
      "no matching call"},
     {"template<class T>concept None=false; template<None T>struct X{T t;};int main(){auto x=X{1};}",
      "cannot deduce class template"},
+    {"template<class T>struct M {int f(){return 1;}int f()requires true{return 2;}};"
+     "using A=M<int>;int main(){int(A::*p)()=&A::f;}",
+     "ambiguous member function address"},
+    {"template<class T>struct M {static int f(){return 1;}static int f()requires true{return 2;}};"
+     "using A=M<int>;int main(){int(*p)()=&A::f;}",
+     "ambiguous function address"},
+    {"template<class T>struct M {int f()requires true{return 1;}int f()requires (sizeof(T)>0){return 2;}};"
+     "int main(){return M<int>{}.f();}",
+     "ambiguous call"},
+    {"template<class T>struct M {M()requires false{}};int main(){M<int> x;}", "no matching constructor"},
+    {"template<class T>struct M {virtual int f()requires true{return 0;}};int main(){M<int> x;}",
+     "a virtual function cannot have"},
+    {"template<class T>struct M {int f()requires true{return 1;}int f()requires true{return 2;}};"
+     "int main(){M<int> x;}",
+     "duplicate constrained member declaration"},
     {"template<class T> concept C = 1; static_assert(C<int>);int main(){}", "constraint must be a boolean"},
     {"template<class T> concept C = C<T>; static_assert(C<int>);int main(){}",
      "recursive concept definition"},

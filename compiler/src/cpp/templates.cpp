@@ -489,6 +489,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (suffix.at(0) && at("requires")) {
                 if (!trailing.empty()) fail(peek(), "duplicate requires-clause");
                 trailing = constraintClause();
+                if (owner && decl.name.text == owner->name.text) constructorInit = constructorInitializers();
                 continue;
             }
             if (at(";")) {

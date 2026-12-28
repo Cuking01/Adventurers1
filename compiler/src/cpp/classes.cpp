@@ -525,6 +525,21 @@ Function* Parser::memberDeclaration(const Record& owner, const Decl& d, Special 
     return nullptr;
 }
 
+// Consume the unavailable declaration without parsing a dependent body.
+// The caller owns the final semicolon of a prototype or a deleted definition.
+bool Parser::skipInactiveMember(Special special) {
+    pendingPacks.clear();
+    if (eat("=")) {
+        if (!eat("default") && !eat("delete")) fail(peek(), "expected default or delete");
+        return false;
+    }
+    if (at(";")) return false;
+    if (special == Special::constructor) constructorInitializers();
+    auto start = peek();
+    templateBody(start, false);
+    return true;
+}
+
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     if (d.name.text.contains("operator\"\"")) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
@@ -548,9 +563,38 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
                 declareLocal(p.name, p.type);
         result = trailingReturnType();
     }
+    const MemberConstraint* restriction = nullptr;
     if (at("requires")) {
-        if (!pattern || pattern->record) fail(peek(), "requires-clause needs a function template");
-        if (!trailingConstraint(d.parameters))
+        if (!pattern) fail(peek(), "requires-clause needs a function template");
+        if (pattern->record) {
+            if (!owner || !owner->templatedBody()) fail(peek(), "requires-clause needs a templated member");
+            if (spec.virtual_) fail(peek(), "a virtual function cannot have a requires-clause");
+            if (special == Special::destructor || special == Special::conversion)
+                fail(peek(), "constraints on destructors and conversion functions are not supported");
+            auto first = pos;
+            if (!trailingConstraint(d.parameters)) {
+                bool ctor = special == Special::constructor;
+                auto& params = d.parameters;
+                if ((ctor || d.name.text == "operator=") && !params.empty() &&
+                    (params.size() == 1 || params[1].init)) {
+                    auto p = params.front().type;
+                    if ((!ctor || p->reference()) &&
+                        types.plain(p->reference() ? p->sub : p) == owner->type) {
+                        if (p->tag == Tag::RReference)
+                            owner->inactive.move = true;
+                        else if (ctor)
+                            owner->inactive.copyConstructor = true;
+                        else
+                            owner->inactive.copyAssignment = true;
+                    }
+                }
+                return skipInactiveMember(special);
+            }
+            Tokens body = Tokens(tokens).subspan(first + 1, pos - first - 1);
+            auto normal = normalize(*pattern, body);
+            restriction = &unit.memberConstraints.emplace_back(std::vector<Token>(body.begin(), body.end()),
+                                                               std::move(normal));
+        } else if (!trailingConstraint(d.parameters))
             rejectOperand(substituting, d.name, "function constraints not satisfied");
     }
     substituting = false;
@@ -621,6 +665,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             prior = &unit.functions.emplace_back(d.name, type, std::move(d.parameters), nullptr, spec,
                                                  owner ? owner->type : nullptr, special);
         prior->refQualifier = ref;
+        prior->restriction = restriction;
         if (instance) {
             instance->function = prior;
             prior->templateInstance = true;

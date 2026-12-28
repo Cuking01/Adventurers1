@@ -262,13 +262,14 @@ bool better(Unit& unit, const Candidate& a, const Candidate& b, Ty operatorOwner
         // A non-generic closure also uses lazy code generation, but it is
         // an ordinary overload. Its lack of captures can elide the VM 'this'.
         if (bool(a.fn->origin) != bool(b.fn->origin)) return !a.fn->origin;
-        if (!a.fn->origin) return false;
+        if (!a.fn->origin) return preferredMember(*a.fn, *b.fn);
         if (operators && bool(a.object) != bool(b.object)) {
             if (a.object) return orderOperatorPatterns(unit, operatorOwner, *a.fn, *b.fn, a.ranks.size()) < 0;
             return orderOperatorPatterns(unit, operatorOwner, *b.fn, *a.fn, a.ranks.size()) > 0;
         }
         return orderPatterns(*a.fn->origin, *b.fn->origin, a.ranks.size() - operators, true) < 0;
     }
+    if (!a.fn->origin && !b.fn->origin) return preferredMember(*a.fn, *b.fn);
     return preferredTemplate(*a.fn, *b.fn, a.ranks.size());
 }
 
@@ -535,8 +536,10 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
     auto name = at;
     name.text = rec.type->name + "::" + (assignment ? "operator=" : rec.name.text);
     std::vector<Function*> choices;
-    bool declaredCopy = false, declaredMove = false;
-    bool suppressMove = rec.destructor && !rec.implicitDestructor;
+    bool declaredCopy = assignment ? rec.inactive.copyAssignment : rec.inactive.copyConstructor;
+    bool declaredMove = rec.inactive.move;
+    bool suppressMove = rec.inactive.copyConstructor || rec.inactive.copyAssignment || declaredMove ||
+                        (rec.destructor && !rec.implicitDestructor);
     for (auto fn : rec.methods) {
         if (!fn->method() || fn->parameters.size() < 2) continue;
         if (assignment && fn->name.text == name.text) choices.push_back(fn);

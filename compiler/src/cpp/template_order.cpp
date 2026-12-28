@@ -282,6 +282,20 @@ int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Fu
     return int(ab) - int(ba);
 }
 
+// C++20 through C++23 compare non-template member constraints during a
+// call. Taking the address of two matching concrete functions is ambiguous.
+bool preferredMember(const Function& a, const Function& b) {
+    if (a.restriction != b.restriction && a.type && b.type && a.owner == b.owner &&
+        a.method() == b.method() && a.refQualifier == b.refQualifier &&
+        a.type->parameters == b.type->parameters) {
+        if (!a.restriction || !b.restriction) return a.restriction != nullptr;
+        auto& p = a.restriction->normal;
+        auto& q = b.restriction->normal;
+        return subsumes(p, q) && !subsumes(q, p);
+    }
+    return false;
+}
+
 bool preferredTemplate(const Function& a, const Function& b, std::size_t count) {
     if (a.templateInstance != b.templateInstance) return !a.templateInstance;
     if (a.origin && b.origin && a.method() == b.method() && count >= a.method()) {

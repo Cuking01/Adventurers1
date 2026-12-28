@@ -303,6 +303,10 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
+        // The class has user-declared constructors even when the
+        // constraints of this specialization exclude every declaration.
+        if (!tx.functions.contains(name.text) && !unit.functionTemplates.contains(name.text))
+            fail(at, "no matching constructor for '" + rec.name.text + "'");
         callNamed(name, values, {rec.type, dest, true}, {},
                   init && init->copyList ? CallMode::copyList : CallMode::ordinary);
         return;

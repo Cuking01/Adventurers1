@@ -168,6 +168,7 @@ std::vector<Token> Parser::constraintClause() {
 bool Parser::trailingConstraint(const std::vector<Variable>& params) {
     if (!at("requires")) return true;
     Scope parameters(*this);
+    names.back().packs = pendingPacks;
     for (auto& param : params)
         if (!param.name.text.empty()) declareLocal(param.name, param.type);
     return constraint(constraintClause(), true);

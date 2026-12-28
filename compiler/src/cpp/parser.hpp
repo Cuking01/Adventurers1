@@ -243,6 +243,7 @@ class Parser {
     ConstraintSplit splitConstraint(Tokens sequence) const;
     std::vector<Token> constraintClause();
     bool trailingConstraint(const std::vector<Variable>& params);
+    bool skipInactiveMember(Special special);
     Constraints normalize(const Pattern& decl, Tokens sequence);
     Constraints mapConcept(const Pattern& decl, const Pattern& target, Tokens sequence);
     void constrain(Pattern& decl, Tokens trailing);

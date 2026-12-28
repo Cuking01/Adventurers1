@@ -50,6 +50,13 @@ void Translation::declare(Function& f) {
             continue;
         }
         if (c.syntax->type->parameters != f.type->parameters) continue;
+        if (c.syntax->restriction != f.restriction) {
+            if (auto other = c.syntax->restriction;
+                other && f.restriction &&
+                std::ranges::equal(other->spelling, f.restriction->spelling, {}, &Token::text, &Token::text))
+                fail(f.name, "duplicate constrained member declaration");
+            continue;
+        }
         if (c.syntax->type != f.type) fail(f.name, "conflicting function return type");
         if (f.body && c.syntax->body) fail(f.name, "function redefinition");
         if (f.refQualifier != RefQualifier::none) fail(f.name, "duplicate ref-qualified member declaration");

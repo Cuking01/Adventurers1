@@ -38,6 +38,7 @@ int orderConstraints(const Pattern& a, const Pattern& b);
 int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool call);
 int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Function& other,
                           std::size_t count);
+bool preferredMember(const Function& a, const Function& b);
 bool preferredTemplate(const Function& a, const Function& b, std::size_t count);
 bool sameTemplateParameters(const Pattern& a, const Pattern& b);
 

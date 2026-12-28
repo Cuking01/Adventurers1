@@ -193,6 +193,7 @@ inline bool pendingTypes(const std::vector<TemplateArgument>& args) {
 // Canonical overload sets found by ordinary lookup. Keep the unqualified
 // spelling separately: using N::f imports a name but does not disable ADL.
 struct Function;
+struct MemberConstraint;
 struct ImportedFunctions {
     std::vector<const Function*> ordinary;
     std::set<const Pattern*> templates;
@@ -332,6 +333,7 @@ struct Function {
     bool templateInstance{};
     bool userGuide{};
     const Pattern* origin{};
+    const MemberConstraint* restriction{};
     // Ref-qualification distinguishes C++ overloads. At the VM boundary
     // both forms still receive an ordinary pointer to the object.
     RefQualifier refQualifier = RefQualifier::none;
@@ -343,7 +345,7 @@ struct Function {
     // types. Their implicit object requirements still distinguish them.
     bool sameDeclaration(const Function& other) const {
         return name.text == other.name.text && type == other.type && method() == other.method() &&
-               refQualifier == other.refQualifier;
+               refQualifier == other.refQualifier && restriction == other.restriction;
     }
 };
 
@@ -407,6 +409,11 @@ struct Record {
     bool constructors = false;
     bool destructor = false;
     bool implicitDestructor = false;
+    // Constraints can remove a special member from the viable set.
+    // It still counts as user-declared for implicit copy/move generation.
+    struct {
+        bool copyConstructor{}, copyAssignment{}, move{};
+    } inactive;
     // Class queries run before a translation allocates any virtual tables.
     bool polymorphic = false;
     bool empty = false;
@@ -532,6 +539,10 @@ struct ConstraintAtom {
 };
 using ConstraintTerm = std::set<ConstraintAtom>;
 using Constraints = std::vector<ConstraintTerm>;
+struct MemberConstraint {
+    std::vector<Token> spelling;
+    Constraints normal;
+};
 
 struct Pattern : TemplateEnvironment {
     std::vector<Token> leadingConstraint;
@@ -616,6 +627,7 @@ struct Unit {
     std::deque<Statement> statements;
     std::deque<Function> functions;
     std::deque<Function> guides;
+    std::deque<MemberConstraint> memberConstraints;
     std::deque<Lambda> lambdas;
     std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;
