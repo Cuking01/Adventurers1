@@ -313,3 +313,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，常量求值逐成员执行自定义复制、移动和赋值，修正隐式操作的访问权限。独立 35 项测试、1617 个三档程序及 89 个双宿主专项程序通过。见 docs/advcc-constexpr.md。
 - 2026-12-28，numeric 增加顺序归约和投影归约，独立 35 项测试、1620 个三档程序、156 个双宿主专项程序和 528 组归约组合通过。见 docs/advcc-algorithms.md。
 - 2026-12-28，内存对象 ABI 比较使用解析后的实际函数，覆盖同一实体的多种导出名和跨实例差异。独立 35 项测试、1620 个三档程序通过。见 docs/advcc-link.md。
+- 2026-12-28，修正宏内 __has_include 跨续行后的物理行号。独立 35 项测试、1620 个三档程序和 12 组行号探测通过。见 docs/advcc-preprocessor.md。

@@ -176,11 +176,16 @@ class Lexer {
 
     Token header() {
         Token token{TokenKind::symbol, {}, location()};
-        while (cur.current() && cur.current() != '\n') {
-            const char c = cur.take();
-            token.text += c;
-            if (c == '>') break;
+        // Keep continuations until we know whether this is a literal
+        // header or a macro argument that needs physical token locations.
+        auto start = cur.rest;
+        while (cur.current() && cur.current() != '\n' && cur.current() != '>') cur.take();
+        auto length = start.size() - cur.rest.size();
+        if (cur.current() == '>') {
+            ++length;
+            cur.take();
         }
+        token.text = start.substr(0, length);
         return token;
     }
 
@@ -676,7 +681,7 @@ class Preprocessor {
                 lexer.line(pieces);
                 pieces.front().spaced = t.spaced;
                 for (auto& piece : std::views::reverse(pieces)) {
-                    piece.location.column += t.location.column - 1;
+                    if (piece.location.line == t.location.line) piece.location.column += t.location.column - 1;
                     queue.push_front(std::move(piece));
                 }
                 continue;
@@ -916,10 +921,13 @@ class Preprocessor {
     Header headerName(Range args, const Location& where, Expansion context = {}) {
         if (!args.empty() && args.front().angleHeader) {
             if (args.size() > 1) throw Error(args[1].location, "unexpected token after header name");
-            const auto& raw = args.front().text;
-            if (raw.size() <= 2 || !raw.ends_with('>'))
+            Cursor path(args.front().text);
+            path.take(); // '<'
+            std::string name;
+            while (path.current() && path.current() != '>') name += path.take();
+            if (name.empty() || path.current() != '>')
                 throw Error(where, "expected a header name in angle brackets");
-            return {raw.substr(1, raw.size() - 2), true};
+            return {std::move(name), true};
         }
         Tokens expanded;
         // A raw '<' after an alias for __has_include still begins a

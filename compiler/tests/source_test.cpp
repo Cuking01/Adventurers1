@@ -383,6 +383,7 @@ fix.hpp>
     CHECK(names == (std::vector<std::string>{"folder/a)@1.hpp", "folder/a)@1.hpp", "folder/spell  key.hpp",
                                               "folder/prefix.hpp", "hidden/item.hpp"}));
     fails("#include <>", "header name");
+    fails("#include <\\\n>", "header name");
     fails("#include <a> extra", "unexpected token after header");
     fails("#include <incomplete", "header name");
     fails("#if __has_include(<>)\n#endif", "header name");
@@ -564,12 +565,13 @@ argument
 keyword
 #endif
 #line 73 "logical.cpp"
-#if WRAP(__has_include(<__LINE__.txt>))
+#if WRAP(__has_include(<__LINE__.txt>)) && WRAP(__has_include(<\
+__LINE__.txt>))
 line
 #endif
 )cpp", lookup) == "literal body argument keyword line");
     CHECK(names == (std::vector<std::string>{"FILE_KEY.EXT", "FILE_KEY.EXT", "unit.hpp", "unit.hpp",
-                                              "unit.hpp", "unit.hpp", "defined.hpp", "73.txt"}));
+                                              "unit.hpp", "unit.hpp", "defined.hpp", "73.txt", "74.txt"}));
     fails("#define WRAP(x) x\n#if WRAP(__has_include(<x(y.hpp>))\n#endif", "unterminated macro invocation", 2);
     fails("#define WRAP(x) x\n#if WRAP(__has_include(<dir/a/b/c>))\n#endif", "source token limit", 2,
           {.maxTokens = 20});
