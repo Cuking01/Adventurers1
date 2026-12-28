@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -39,6 +40,18 @@ E Parser::allocation() {
         for (auto i = bounds.rbegin(); i != bounds.rend(); ++i)
             type = types.array(type, *i);
     }
+    // new Row for using Row = int[3] is an array allocation too.
+    // Normalize it before computing the cookie and the result pointer.
+    if (!array && type->tag == Tag::Array) {
+        array = true;
+        if (type->count) {
+            auto count = token;
+            count.kind = TokenKind::number;
+            count.text = std::to_string(type->count);
+            length = unit.make(Form::literal, count);
+        }
+        type = type->sub;
+    }
     E init = at("{") || at("(") ? initializer() : nullptr;
     if (array && !length) {
         if (!init || init->args.empty()) fail(token, "missing new array bound");
@@ -55,9 +68,10 @@ E Parser::allocation() {
 Value Generator::heapCall(const Token& at, const char* function, Value argument) {
     auto name = at;
     name.text = std::string("__adv_heap::") + function;
+    Ty expected = name.text.ends_with("::allocate") ? t.pointer(t.unit) : t.unit;
+    if (unevaluated) return {expected, expected == t.unit ? none : constant(0, expected)};
     if (!tx.functions.contains(name.text)) fail(at, "dynamic allocation requires #include <new>");
     auto result = direct(name, {argument});
-    Ty expected = name.text.ends_with("::allocate") ? t.pointer(t.unit) : t.unit;
     if (result.type != expected || result.place) fail(at, "invalid allocator signature");
     return result;
 }
@@ -83,6 +97,9 @@ Value Generator::allocate(E e) {
     if (type->reference() || type->tag == Tag::Function || type->tag == Tag::Void)
         fail(at, "invalid allocated type");
     auto stride = unit.cells(type, at.location);
+    if (!init && readOnly(type) &&
+        !canDefaultInitialize(unit, at, type, inDefaultMember ? self.type : staticContext, !length))
+        fail(at, "const object requires an initializer");
     auto size = constant(stride, t.natural);
     auto provided = init ? init->args.size() : 0;
     Id count = none;

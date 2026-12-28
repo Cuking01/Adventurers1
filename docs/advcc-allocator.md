@@ -73,3 +73,11 @@ build/advcc/advcc -O2 --run --repeat 3 compiler/tests/corpus/allocator/global.cp
 ```
 
 混合用例在 41 格内存中执行 96 次操作，校验仍在使用的载荷并在最终释放后检查可用空间。全局初始化用例同一实例连续三次输出 10、13、16，可检查缓存是否跨决策保留。
+
+## 类型查询和数组别名
+
+`requires { ::new T; }`、`requires { delete p; }` 和 decltype 只检查类型与初始化，不调用脚本分配器，不需要包含 <new>。在实际执行的常量表达式中，new 与 delete 仍会报错。默认初始化必须单独检查，例如可以值初始化 const int，却不能直接写 `new const int`。单个对象分配本身不需要销毁结果，数组还要能销毁已构造的元素。
+
+`using Row = int[4]` 后，`new Row` 分配四个 int 并返回 int*，调用方使用 `delete[]`。再定义 `using Grid = Row[2]` 时，`new Grid` 的结果为 Row*。普通数组别名和多维数组共享长度单元、布局以及逆序析构逻辑。内层聚合建议写出完整的花括号。
+
+compiler/tests/corpus/allocation/array_alias.cpp 验证数组分配、逆序析构和多维数组下标。compiler/tests/corpus/constraints/allocation.cpp 检查默认初始化、删除的构造和析构、数组及无副作用的类型查询。

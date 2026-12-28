@@ -46,7 +46,10 @@ bool canPass(Unit& unit, ArgumentType arg, Ty parameter);
 // Unevaluated initialization and assignment use the same special-member
 // selection as the type traits. A custom operator= may change the result.
 bool canConstruct(Unit& unit, const Token& at, Ty type, const std::vector<ArgumentType>& args, Ty context,
-                  const Function*& selected);
+                  const Function*& selected, bool singleAllocation = false);
+// Unlike value initialization, default initialization of a const object
+// must initialize every field not covered by a user-provided constructor.
+bool canDefaultInitialize(Unit& unit, const Token& at, Ty type, Ty context, bool singleAllocation);
 bool canAssign(Unit& unit, const Token& at, ArgumentType lhs, ArgumentType rhs, Ty context,
                const Function*& selected);
 // Shared type check for comparisons and the conditional operator. Keep

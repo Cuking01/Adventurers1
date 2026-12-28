@@ -49,16 +49,18 @@ struct Construction {
     }
 
     bool check(Ty target, const std::vector<ArgumentType>& args, Ty context = nullptr, bool base = false,
-               const Function** selected = nullptr) {
+               const Function** selected = nullptr, bool requireConstInit = false,
+               bool singleAllocation = false) {
         if (target->tag == Tag::Void || target->tag == Tag::Function) return false;
         if (target->tag == Tag::Array) {
             if (!target->count || args.size() > target->count) return false;
             for (auto arg : args)
                 if (!validArgument(unit, arg, target->sub, false, nullptr, context)) return false;
-            return args.size() == target->count || check(target->sub, {}, context);
+            return args.size() == target->count ||
+                   check(target->sub, {}, context, false, nullptr, requireConstInit);
         }
         if (target->tag != Tag::Record) {
-            if (args.empty()) return !target->reference();
+            if (args.empty()) return !target->reference() && !requireConstInit;
             if (args.size() != 1) return false;
             auto arg = args.front();
             if (target->reference())
@@ -73,7 +75,9 @@ struct Construction {
         }
         auto& rec = complete(unit, target, at);
         if (!base && rec.abstract()) return false;
-        if (!destructible(unit, target, nullptr, context)) return false;
+        // A single-object new-expression never destroys the result.
+        // Arrays still need to be able to clean up constructed elements.
+        if (!singleAllocation && !destructible(unit, target, nullptr, context)) return false;
         if (args.size() == 1 && unit.base(args.front().type, target))
             return validArgument(unit, args.front(), target, false, nullptr, context, true);
         if (rec.lambda) return args.empty() && rec.lambda->captures.empty() && !rec.lambda->captureDefault;
@@ -111,6 +115,7 @@ struct Construction {
         // initialization instead checks supplied arguments at the use site.
         if (args.size() > rec.bases.size() + rec.fields.size()) return false;
         if (rec.union_) {
+            if (requireConstInit && !rec.fields.empty()) return false;
             if (args.empty())
                 return rec.fields.empty() || std::ranges::any_of(rec.fields, [](const Field& f) {
                            return f.var.init || !readOnly(f.var.type);
@@ -123,8 +128,8 @@ struct Construction {
         auto subobject = [&](Ty type, bool isBase, bool initialized) {
             if (index < args.size()) return validArgument(unit, args[index++], type, false, nullptr, scope);
             if (initialized) return true;
-            if (args.empty() && readOnly(type) && !type->object() && !type->reference()) return false;
-            return check(type, {}, scope, isBase);
+            return check(type, {}, scope, isBase, nullptr,
+                         requireConstInit || (args.empty() && readOnly(type)));
         };
         for (auto b : rec.bases)
             if (!subobject(b.type, true, false)) return false;
@@ -218,9 +223,14 @@ bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
 } // namespace
 
 bool canConstruct(Unit& unit, const Token& at, Ty type, const std::vector<ArgumentType>& args, Ty context,
-                  const Function*& selected) {
+                  const Function*& selected, bool singleAllocation) {
     if (type->tag == Tag::Record && !unit.record(type).size) return false;
-    return Construction{unit, at}.check(type, args, context, false, &selected);
+    return Construction{unit, at}.check(type, args, context, false, &selected, false, singleAllocation);
+}
+
+bool canDefaultInitialize(Unit& unit, const Token& at, Ty type, Ty context, bool singleAllocation) {
+    if (type->tag == Tag::Record && !unit.record(type).size) return false;
+    return Construction{unit, at}.check(type, {}, context, false, nullptr, readOnly(type), singleAllocation);
 }
 
 bool canAssign(Unit& unit, const Token& at, ArgumentType lhs, ArgumentType rhs, Ty context,

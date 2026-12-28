@@ -434,7 +434,9 @@ class Evaluator {
     std::optional<Literal> methodAddress(E source, Frame& frame, Ty expected = nullptr);
     Argument projected(E e, Frame& frame, bool execute, Target* target = nullptr);
     Argument probeValue(Ty result);
-    void checkConstruction(E e, Frame& frame);
+    enum class ConstructionSite { expression, singleNew, arrayElement };
+    void checkConstruction(E e, Frame& frame, ConstructionSite site = ConstructionSite::expression);
+    Literal probeStorage(E e, Frame& frame);
     Argument modify(E e, Frame& frame, bool execute);
     Argument call(E e, Frame& frame, bool execute);
     Argument invoke(Target target, const Frame& frame, const Token& name, const std::vector<Argument>& args,
@@ -2119,7 +2121,68 @@ Argument Evaluator::memberValue(E e, Frame& frame, bool execute, Ty callbackType
     mismatch(at, "unknown member '" + e->member + "'");
 }
 
-void Evaluator::checkConstruction(E e, Frame& frame) {
+// Type queries about allocation must neither invoke a script allocator
+// nor evaluate a constructor. Only check the operand and its initialization.
+Literal Evaluator::probeStorage(E e, Frame& frame) {
+    const auto& at = e->token;
+    auto completeObjectType = [&](Ty type) {
+        while (type->tag == Tag::Array && type->count)
+            type = type->sub;
+        return !type->reference() && type->tag != Tag::Array && type->tag != Tag::Function &&
+               type->tag != Tag::Void && (type->tag != Tag::Record || unit.record(type).size);
+    };
+    auto operandType = [&](E arg) {
+        auto type = argument(arg, frame, false).type();
+        return type->tag == Tag::Array ? t.pointer(type->sub) : type;
+    };
+    if (e->form != Form::allocation) {
+        auto type = operandType(e->args.front());
+        if (!type->dataPointer() || !completeObjectType(type->sub) ||
+            !destructible(unit, type->sub, frame.active, frame.context()))
+            mismatch(at, "delete requires a pointer to a destructible object");
+        return {t.unit, 0};
+    }
+    auto type = e->type;
+    auto placement = e->args[0], length = e->args[1], init = e->args[2];
+    if (type->undeduced()) {
+        auto source = argument(init->args.front(), frame, false);
+        type = deduceAutoType(t, type, source.type(), source.lvalue(), at);
+    }
+    if (!completeObjectType(type)) mismatch(at, "invalid allocated type");
+    if (placement) {
+        auto p = operandType(placement);
+        if (!p->dataPointer() || readOnly(p->sub))
+            mismatch(at, "placement new requires a writable data pointer");
+    }
+    if (length && !operandType(length)->integral()) mismatch(at, "new array bound must be integral");
+    if (!init) {
+        if (!canDefaultInitialize(unit, at, type, frame.context(), !length))
+            mismatch(at, "invalid default initialization");
+    } else if (!length) {
+        Expr construction{Form::construct, init->token, init->args, type};
+        checkConstruction(&construction, frame, ConstructionSite::singleNew);
+    } else {
+        // A known bound with every element supplied needs no default tail.
+        bool tail = true;
+        if (length->form == Form::literal) {
+            auto count = expr(length, frame, true).bits;
+            if (count < init->args.size()) mismatch(at, "too many initializers for new array");
+            tail = count > init->args.size();
+        }
+        for (auto item : init->args) {
+            Expr element{Form::construct, init->token, {item}, type};
+            if (item->form == Form::list) element.args = item->args;
+            checkConstruction(&element, frame, ConstructionSite::arrayElement);
+        }
+        if (tail) {
+            Expr element{Form::construct, init->token, {}, type};
+            checkConstruction(&element, frame, ConstructionSite::arrayElement);
+        }
+    }
+    return {t.pointer(type), 0};
+}
+
+void Evaluator::checkConstruction(E e, Frame& frame, ConstructionSite site) {
     const auto& at = e->token;
     auto type = e->type;
     if (type->deducedClass() || type == t.unit) return;
@@ -2132,7 +2195,8 @@ void Evaluator::checkConstruction(E e, Frame& frame) {
     };
     if (at.text == "{" && type->tag == Tag::Record) {
         auto& rec = unit.record(type);
-        if (!rec.size || rec.abstract() || !destructible(unit, type, frame.active, frame.context()))
+        if (!rec.size || rec.abstract() ||
+            (site != ConstructionSite::singleNew && !destructible(unit, type, frame.active, frame.context())))
             mismatch(at, "invalid list construction");
         if (rec.aggregate() || listElement(unit, type)) {
             auto items = inspectList(e, probe);
@@ -2158,7 +2222,8 @@ void Evaluator::checkConstruction(E e, Frame& frame) {
         }
     }
     // A single parenthesized scalar uses explicit cast semantics.
-    if (at.text == "(" && !type->object() && !type->memberPointer() && e->args.size() == 1) {
+    if (site == ConstructionSite::expression && at.text == "(" && !type->object() && !type->memberPointer() &&
+        e->args.size() == 1) {
         argument(e->args.front(), frame, false);
         return;
     }
@@ -2168,10 +2233,12 @@ void Evaluator::checkConstruction(E e, Frame& frame) {
     if (at.text == "{" && !type->object() && shapes.size() == 1) {
         auto from = shapes.front().type;
         narrow(0, from, type);
-        if (type->tag == Tag::Enum && unit.fixedEnums.contains(t.plain(type)) && from->integral()) return;
+        if (site != ConstructionSite::arrayElement && type->tag == Tag::Enum &&
+            unit.fixedEnums.contains(t.plain(type)) && from->integral())
+            return;
     }
     const Function* selected = nullptr;
-    if (!canConstruct(unit, at, type, shapes, frame.context(), selected))
+    if (!canConstruct(unit, at, type, shapes, frame.context(), selected, site == ConstructionSite::singleNew))
         mismatch(at, "invalid direct initialization");
     if (at.text == "{" && (selected || type->tag == Tag::Array))
         for (std::size_t i = 0; i < shapes.size(); ++i)
@@ -3480,6 +3547,7 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     case Form::allocation:
     case Form::deleteObject:
     case Form::deleteArray:
+        if (!execute) return probeStorage(e, frame);
         fail(at, "new and delete are not supported in constant expressions");
     case Form::lambda:
         fail(at, "lambda in scalar constant expression");
