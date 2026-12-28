@@ -324,6 +324,10 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
     if "RET" not in run("-S", file):
         raise RuntimeError("missing disassembly")
     run("--run", "--arg", 5, "--stats", file, contains="decision cost")
+    # A fill pass before full unrolling lowers its static size threshold,
+    # leaving two loops in packed.cpp and tripling the execution budget.
+    packed = Path(__file__).resolve().parent / "corpus" / "local_loops" / "packed.cpp"
+    run("-O2", "--entry", "strategy", "--arg", 123, "--arg", 456, "--run", "--budget", 40, packed)
     run("--run", "--arg", 1, "--init-budget", 0, file, fails=True, contains="initialization failed")
     run("--run", "--arg", 1, "--init-budget", 1000, "--budget", 0, file, fails=True, contains="decision failed")
     run("--run", file, fails=True, contains="1 entry arguments")

@@ -90,7 +90,106 @@ std::vector<std::uint8_t> countUses(const Function& f, const CFG& cfg) {
     }
     return counts;
 }
+
+// An unconditional fill of local[start, limit) kills earlier unobserved
+// stores to those cells. Keep the loop itself. In particular, preserve any
+// other uses of the counter and the last values of loop-carried arguments.
+void discardBeforeFill(const Function& f, const CFG& cfg, Id pre, const Addresses& addresses,
+                       std::vector<bool>& erase) {
+    const auto& entry = f.blocks[pre].end;
+    if (f.blocks[pre].code.empty() || entry.kind != End::jump) return;
+    Id header = entry.yes.block;
+    const auto& h = f.blocks[header];
+    if (h.end.kind != End::branch || cfg.predecessors[header].size() != 2) return;
+    Id body = h.end.yes.block;
+    const auto& back = f.blocks[body].end;
+    if (body == pre || cfg.predecessors[body].size() != 1 || back.kind != End::jump ||
+        back.yes.block != header)
+        return;
+
+    // The front end normalizes a comparison mask with integer NEG.
+    const auto& condition = f.nodes[h.end.value];
+    const auto& test =
+        condition.kind == Kind::compute && condition.op == Op::NEG ? f.nodes[condition.inputs[0]] : condition;
+    if (test.kind != Kind::compute || (test.op != Op::ULT && test.op != Op::SLT)) return;
+    Id i = test.inputs[0];
+    auto it = std::ranges::find(h.parameters, i);
+    if (it == h.parameters.end()) return;
+    auto pos = std::size_t(it - h.parameters.begin());
+    const auto& start = f.nodes[entry.yes.arguments[pos]];
+    const auto& limit = f.nodes[test.inputs[1]];
+    const auto& step = f.nodes[back.yes.arguments[pos]];
+    if (start.kind != Kind::constant || limit.kind != Kind::constant || start.data >= limit.data ||
+        step.kind != Kind::compute || step.op != Op::ADD)
+        return;
+    Id x = step.inputs[0], y = step.inputs[1];
+    if (x != i) std::swap(x, y);
+    if (x != i || f.nodes[y].kind != Kind::constant || f.nodes[y].data != 1) return;
+
+    // std::array can copy a signed counter into an unsigned subscript.
+    auto subscript = [&](Id id) {
+        const auto& n = f.nodes[id];
+        return id == i || (n.kind == Kind::compute && n.op == Op::MOV && n.inputs[0] == i);
+    };
+    // Validate every destination first. A later read, call or fault could
+    // observe earlier stores even if it belongs to a different array.
+    std::vector<Word> offsets;
+    for (Id b : {header, body}) {
+        for (Id id : f.blocks[b].code) {
+            const auto& n = f.nodes[id];
+            if (n.kind == Kind::constant || n.kind == Kind::local ||
+                (n.kind == Kind::compute && !mayFault(n.op)))
+                continue;
+            if (b != body || n.kind != Kind::store) return;
+            const auto& address = f.nodes[n.inputs[0]];
+            if (address.kind != Kind::compute || address.op != Op::ADD) return;
+            Id index = address.inputs[0], base = address.inputs[1];
+            if (!subscript(index)) std::swap(index, base);
+            if (!subscript(index)) return;
+            // A field may have a fixed offset computed in the preheader.
+            Word offset = f.nodes[base].kind == Kind::local ? f.nodes[base].data : addresses.offsets[base];
+            // This also bounds signed limits and rules out counter wraparound.
+            if (offset >= f.locals || limit.data > f.locals - offset) return;
+            offsets.push_back(offset);
+        }
+    }
+    if (offsets.empty()) return;
+    std::ranges::sort(offsets);
+
+    // Scan backwards only to the last possible observation. Equal-width
+    // fill ranges can overlap. Test the rightmost start <= this cell.
+    const auto& code = f.blocks[pre].code;
+    for (auto node = code.rbegin(); node != code.rend(); ++node) {
+        const auto& n = f.nodes[*node];
+        if (n.kind == Kind::load || n.kind == Kind::call || n.kind == Kind::callIndirect ||
+            n.kind == Kind::system || (n.kind == Kind::compute && mayFault(n.op)))
+            break;
+        if (n.kind != Kind::store) continue;
+        auto destination = addresses.locate(f, n.inputs[0]);
+        if (destination.space == Space::indirect) break;
+        if (destination.space != Space::local || destination.index < start.data) continue;
+        auto upper = std::ranges::upper_bound(offsets, destination.index - start.data);
+        if (upper != offsets.begin() && destination.index < *std::prev(upper) + limit.data)
+            erase[*node] = true;
+    }
+}
 } // namespace
+
+bool simplifyFills(Function& f) {
+    if (!f.locals || f.blocks.size() < 3) return false;
+    CFG cfg(f);
+    Addresses addresses(f);
+    std::vector<bool> erase(f.nodes.size());
+    bool changed = false;
+    for (Id b : cfg.order) {
+        auto& code = f.blocks[b].code;
+        for (Id id : code)
+            addresses.note(f, id);
+        discardBeforeFill(f, cfg, b, addresses, erase);
+        changed |= std::erase_if(code, [&](Id id) { return erase[id]; }) != 0;
+    }
+    return changed;
+}
 
 bool simplifyMemory(Function& f) {
     if (std::ranges::none_of(f.nodes,

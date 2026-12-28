@@ -263,6 +263,131 @@ void loopHeader() {
     CHECK(machine.execute() && !machine.entryFrame()[0] && !machine.memory()[1]);
 }
 
+enum class Fill {
+    field,
+    signedIndex,
+    boundary,
+    observed,
+    preFault,
+    bodyFault,
+    read,
+    empty,
+    dynamic,
+    other,
+    longRange,
+    stride,
+    badIndex,
+    earlyExit,
+    global,
+    overlap,
+    otherStore,
+    wideOffset
+};
+
+Module fill(Fill mode) {
+    Module m;
+    auto& f = m.functions.emplace_back("fill", Type::u64);
+    f.locals = 6;
+    Id input = f.parameter(0, Type::u64), check = f.parameter(0, Type::u64);
+    Id h = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    const bool signedIndex = mode == Fill::signedIndex;
+    const auto type = signedIndex ? Type::i64 : Type::u64;
+    auto literal = [&](Word n) { return f.constant(0, n, type); };
+    Id slot = local(f, 0);
+    Id one = literal(1), two = literal(2);
+    Id base = f.compute(0, Op::ADD, Type::pointer, {slot, one});
+    if (mode == Fill::wideOffset)
+        base = f.compute(0, Op::ADD, Type::pointer, {slot, literal(0x100000001ull)});
+    if (mode == Fill::global) {
+        m.globals.resize(6);
+        base = global(f, 1);
+    }
+    for (Index j = 0; j < f.locals; ++j) {
+        store(f, local(f, j), literal(40 + j));
+        if (j == 2 && mode == Fill::boundary) f.compute(0, Op::UDIV, Type::u64, {input, check});
+    }
+    auto result = f.compute(0, Op::ADD, Type::pointer, {slot, check});
+    if (mode == Fill::observed) load(f, result);
+    if (mode == Fill::preFault) f.compute(0, Op::UDIV, Type::u64, {input, check});
+    Id limit = mode == Fill::dynamic ? input : literal(mode == Fill::longRange ? 6 : 4);
+    Id i = f.parameter(h, type);
+    f.jump(0, h, {mode == Fill::empty ? limit : one});
+    Id test =
+        f.compute(h, signedIndex ? Op::SLT : Op::ULT, Type::mask, {mode == Fill::other ? input : i, limit});
+    if (signedIndex) test = f.compute(h, Op::NEG, type, {test});
+    f.branch(h, test, {body}, {done});
+    Id index = signedIndex ? f.compute(body, Op::MOV, Type::u64, {i}) : i;
+    if (mode == Fill::badIndex) index = f.compute(body, Op::SUB, type, {i, one});
+    Id dest = f.compute(body, Op::ADD, Type::pointer, {index, base});
+    Id value = f.compute(body, Op::ADD, Type::u64, {input, index});
+    if (mode == Fill::read) value = f.emit(body, {Kind::load, Type::u64, 0, {dest}});
+    if (mode == Fill::bodyFault) {
+        Id divisor = f.compute(body, Op::SUB, type, {i, two});
+        value = f.compute(body, Op::UDIV, Type::u64, {input, divisor});
+    }
+    f.emit(body, {Kind::store, Type::unit, 0, {dest, value}});
+    if (mode == Fill::overlap || mode == Fill::otherStore) {
+        Id second = f.compute(body, Op::ADD, Type::pointer, {slot, mode == Fill::overlap ? i : check});
+        f.emit(body, {Kind::store, Type::unit, 0, {second, input}});
+    }
+    Id next = f.compute(body, Op::ADD, type, {mode == Fill::stride ? two : one, i});
+    if (mode == Fill::earlyExit)
+        f.branch(body, input, {h, {next}}, {done});
+    else
+        f.jump(body, h, {next});
+    f.ret(done, f.emit(done, {Kind::load, Type::u64, 0, {result}}));
+    verify(m);
+    return m;
+}
+
+void overwritten() {
+    for (auto mode : {Fill::field, Fill::signedIndex, Fill::boundary, Fill::overlap}) {
+        auto m = fill(mode);
+        vm::Machine before(lower(m, false));
+        CHECK(simplifyFills(m.functions[0]));
+        verify(m);
+        vm::Machine after(lower(m));
+        auto& f = m.functions[0];
+        auto stores =
+            std::ranges::count_if(f.blocks[0].code, [&](Id id) { return f.nodes[id].kind == Kind::store; });
+        // Only offsets [2, 5) are overwritten. A potentially failing
+        // preheader division after offset 2 keeps the first of these.
+        auto expected = mode == Fill::boundary ? 4 : 3;
+        if (mode == Fill::overlap) --expected; // The second column also fills offset 1.
+        CHECK(stores == expected);
+        for (Index i = 0; i < f.locals; ++i) {
+            for (auto* p : {&before, &after}) {
+                p->entryFrame()[1] = 103;
+                p->entryFrame()[2] = i;
+                auto result = p->execute();
+                if (mode == Fill::boundary && i == 0) {
+                    CHECK(result.fault == vm::Fault::divideByZero);
+                    CHECK(p->entryFrame()[3 + 2] == 42);
+                } else {
+                    auto value = i >= 2 && i < 5 ? 102 + i : 40 + i;
+                    if (mode == Fill::overlap && i >= 1 && i < 4) value = 103;
+                    CHECK(result && p->entryFrame()[0] == value);
+                }
+            }
+        }
+    }
+    for (auto mode : {Fill::observed, Fill::preFault, Fill::bodyFault, Fill::read, Fill::empty, Fill::dynamic,
+                      Fill::other, Fill::longRange, Fill::stride, Fill::badIndex, Fill::earlyExit,
+                      Fill::global, Fill::otherStore, Fill::wideOffset}) {
+        auto m = fill(mode);
+        auto initial = dump(m);
+        CHECK(!simplifyFills(m.functions[0]));
+        vm::Machine after(lower(m));
+        CHECK(dump(m) == initial);
+        if (mode == Fill::preFault || mode == Fill::bodyFault) {
+            after.entryFrame()[1] = 103;
+            after.entryFrame()[2] = 0;
+            CHECK(after.execute().fault == vm::Fault::divideByZero);
+            CHECK(after.entryFrame()[3 + 4] == 44);
+        }
+    }
+}
+
 void knownCallback() {
     Module m;
     m.globals = {0};
@@ -490,6 +615,7 @@ int main() {
     joins();
     indirect();
     loopHeader();
+    overwritten();
     knownCallback();
     keepFoldedStore();
     differential();

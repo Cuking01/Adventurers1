@@ -58,6 +58,9 @@ static std::vector<PassReport> optimizePipeline(Module& m, unsigned level, std::
         // tail position. Do not run a new round of inlining.
         detail::retryTailCalls(m, reports);
         unrollLocalLoops(m, reports);
+        // Let full unrolling compare against the original loop first.
+        // Otherwise a cheaper initialization can hide a much faster trace.
+        if (local("fill", simplifyFills)) fold();
         combine(m, reports);
         verify(m);
         local("licm", hoistInvariants);

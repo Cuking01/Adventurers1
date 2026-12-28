@@ -27,6 +27,8 @@ bool simplifyCFG(Function& f);
 bool selectValues(Function& f);
 bool hoistInvariants(Function& f);
 bool simplifyMemory(Function& f);
+// Remove overwritten local initialization only after the full unroll trial.
+bool simplifyFills(Function& f);
 bool simplifyRanges(Function& f);
 std::vector<PassReport> optimize(Module& m, unsigned level);
 
