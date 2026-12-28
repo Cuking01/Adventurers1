@@ -764,6 +764,73 @@ void exportOrder() {
     }
 }
 
+void callbackArguments() {
+    const std::string api = "template<auto F> struct Pick { int score; };";
+    const auto rules = object(api + R"(
+        int other(int x) {return x+1;}
+        constexpr auto earlier=&other;
+        int rate(int x) {return x*3;}
+        Pick<&rate> item{7};
+        Pick<&rate> make() {return {9};}
+    )",
+                              {"rate", "other", "item", "make"});
+    const auto caller = object(api + R"(
+        extern int apply(int);
+        extern Pick<&apply> selected;
+        extern Pick<&apply> offer();
+        int run() {return apply(selected.score)+offer().score;}
+    )",
+                               {"run"});
+    const auto relay = object(api + R"(
+        extern int alias(int);
+        Pick<&alias> next{11};
+    )",
+                              {"next"});
+    // Local names and the order in which constant evaluation discovers
+    // callbacks differ. Only the final binding determines the argument.
+    for (unsigned level : {0u, 1u, 2u}) {
+        std::array plan{
+            LinkInstance{"team",
+                         &caller,
+                         {{"apply", {"a", "rate"}}, {"selected", {"a", "item"}}, {"offer", {"a", "make"}}}},
+            LinkInstance{"relay", &relay, {{"alias", {"a", "rate"}}}}, LinkInstance{"a", &rules},
+            LinkInstance{"b", &rules}};
+        auto build = [&] { return advcc::link(plan, {"team", "run"}, level); };
+        auto check = [&](unsigned expected) {
+            Instance vm(buildImage(build(), level != 0));
+            CHECK(vm.initialize() && vm.run() && vm.result() == expected);
+        };
+        check(30);
+        auto& names = plan[0].bindings;
+        names["apply"] = {"a", "other"};
+        rejects(build, "function pointer template argument mismatch");
+        names["apply"] = {"a", "rate"};
+        names["offer"] = {"b", "make"};
+        rejects(build, "function pointer template argument mismatch");
+        names["offer"] = {"a", "make"};
+        names["selected"] = {"relay", "next"};
+        check(42);
+        plan[1].bindings["alias"] = {"b", "rate"};
+        rejects(build, "function pointer template argument mismatch");
+    }
+
+    // Internal functions, methods and specializations have no independently
+    // bindable identity in the C++ object interface.
+    for (auto source : {"static int hidden(int x){return x;} Pick<&hidden> value;",
+                        "struct Hero {int hp; int read()const{return hp;}}; Pick<&Hero::read> value;",
+                        "template<class T>T add(T n){return n+1;} Pick<&add<int>> value;"})
+        rejects([&] { object(api + source, {"value"}); }, "public non-template free function");
+    rejects([&] { object(api + "union Pair{int a,b;}; Pick<&Pair::a> value;", {"value"}); },
+            "overlapping union members");
+    const auto hidden =
+        object(api + "int rate(int x){return x;} Pick<&rate> out; int run(){return 0;}", {"out", "run"});
+    std::array missing{LinkInstance{"entry", &hidden}};
+    rejects([&] { advcc::link(missing, {"entry", "run"}); }, "function import or export");
+    const auto null =
+        object("using F=int(*)(int); template<F fn>struct Rule { int n; }; Rule<nullptr> v;", {"v"});
+    CHECK(null.symbols.front().typeFunctions.empty());
+}
+
 void unionInterfaces() {
     const std::string api = "union Pick{int slot;int range[3];};";
     auto rules = object(api + R"(
@@ -1005,6 +1072,7 @@ int main() {
     constantCallbacks();
     exportedCallbacks();
     exportOrder();
+    callbackArguments();
     mixedRelocations();
     teamStrategy();
     importedCallbacks();

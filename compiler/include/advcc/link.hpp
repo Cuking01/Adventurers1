@@ -16,6 +16,10 @@ struct Symbol {
     ir::Index cells;  // zero for functions, data width otherwise
     std::string type; // language ABI key, includes qualifiers and indirection
     bool imported{};
+    // Non-null function arguments in the ABI type, in key traversal order.
+    // Resolve each local name through the instance's bindings before
+    // comparing it. Never put a translation unit's function ID in the key.
+    std::vector<std::string> typeFunctions{};
 };
 
 struct Object {

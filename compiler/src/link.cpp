@@ -101,6 +101,19 @@ struct Layout {
         }
     }
 
+    // The same local declaration can be bound to different copies of a
+    // module. Conversely, two local aliases can denote one exported callback.
+    // All imports bind directly to exports, so a single lookup suffices.
+    std::pair<std::string_view, std::string_view> typeFunction(const std::string& name) const {
+        const auto local = symbols.find(name);
+        if (local == symbols.end() || local->second->kind != SymbolKind::function)
+            fail("template argument '" + name + "' must name a function import or export");
+        if (!local->second->imported) return {source.name, name};
+        const auto binding = source.bindings.find(name);
+        if (binding == source.bindings.end()) fail("unresolved import '" + name + "'");
+        return {binding->second.instance, binding->second.symbol};
+    }
+
     Layout(const LinkInstance& input, Module& out) : source(input) {
         const auto& obj = *source.object;
         const auto& m = obj.module;
@@ -116,6 +129,8 @@ struct Layout {
         for (const auto& s : obj.symbols)
             declare(s);
         for (const auto& s : obj.symbols) {
+            for (const auto& name : s.typeFunctions)
+                typeFunction(name);
             if (s.imported) continue;
             const bool placeholder =
                 s.kind == SymbolKind::function
@@ -155,6 +170,11 @@ struct Layout {
         if (local.kind != remote.kind || local.cells != remote.cells || local.type != remote.type)
             fail("incompatible import '" + local.name + "' from '" + provider.source.name + "." +
                  remote.name + "'");
+        if (!std::ranges::equal(local.typeFunctions, remote.typeFunctions, [&](const auto& a, const auto& b) {
+                return typeFunction(a) == provider.typeFunction(b);
+            }))
+            fail("function pointer template argument mismatch for '" + local.name + "' from '" +
+                 provider.source.name + "." + remote.name + "'");
         if (local.kind == SymbolKind::function) {
             const auto& a = source.object->module.functions[local.index];
             const auto& b = provider.source.object->module.functions[remote.index];

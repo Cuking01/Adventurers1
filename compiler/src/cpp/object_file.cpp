@@ -14,6 +14,7 @@ class InterfaceType {
     std::map<Ty, std::size_t> records;
     std::map<Ty, std::size_t> enums;
     std::string key = "cpp2:";
+    std::vector<std::string> typeFunctions;
 
     void access(Access level) {
         key += level == Access::public_ ? '+' : level == Access::protected_ ? '#' : '-';
@@ -39,6 +40,24 @@ class InterfaceType {
         key += '}';
     }
 
+    void argumentValue(Ty type, Word value) {
+        if (value && type->memberPointer() && !type->memberFunction() &&
+            unit.record(unit.memberClass(type)).union_)
+            fail(site, "module template argument cannot identify overlapping union members");
+        if (!value || !type->codePointer()) {
+            key += "=" + std::to_string(value);
+            return;
+        }
+        // The constant evaluator numbers declarations within one translation
+        // unit. Resolve the symbol when the owning instance is known.
+        const auto& fn = unit.symbolicFunction(value, site);
+        if (fn.owner || fn.flags.internal || fn.templateInstance || fn.origin)
+            fail(site, "function pointer template argument in module interface requires a public "
+                       "non-template free function");
+        key += "=function";
+        typeFunctions.push_back(fn.name.text);
+    }
+
     void record(Ty type) {
         const auto& r = unit.record(type);
         if (!r.size || r.lambda || r.enclosing || !r.virtuals.empty() || r.constructors || r.destructor)
@@ -54,7 +73,7 @@ class InterfaceType {
                 key += "template(" + arg.primary->name.text + ")";
             } else
                 append(arg.type);
-            if (arg.value) key += "=" + std::to_string(*arg.value);
+            if (arg.value) argumentValue(arg.type, *arg.value);
             key += ",";
         }
         key += ">:" + std::to_string(r.size);
@@ -117,26 +136,26 @@ class InterfaceType {
 
   public:
     InterfaceType(Unit& unit, const Token& site) : unit(unit), site(site) {}
-    std::string operator()(Ty type) {
+    void assign(Symbol& symbol, Ty type) {
         append(type);
-        return std::move(key);
+        symbol.type = std::move(key);
+        symbol.typeFunctions = std::move(typeFunctions);
     }
 };
 
 Symbol dataSymbol(Unit& unit, const Global& data, bool imported) {
     auto& name = data.syntax->name;
-    return {name.text,
-            SymbolKind::data,
-            data.address,
-            unit.cells(data.type, name.location),
-            InterfaceType(unit, name)(data.type),
-            imported};
+    Symbol result{name.text, SymbolKind::data, data.address, unit.cells(data.type, name.location),
+                  {},        imported};
+    InterfaceType(unit, name).assign(result, data.type);
+    return result;
 }
 
 Symbol functionSymbol(Unit& unit, const Callable& fn, bool imported) {
     auto& syntax = *fn.syntax;
-    return {syntax.name.text, SymbolKind::function, fn.id, 0, InterfaceType(unit, syntax.name)(syntax.type),
-            imported};
+    Symbol result{syntax.name.text, SymbolKind::function, fn.id, 0, {}, imported};
+    InterfaceType(unit, syntax.name).assign(result, syntax.type);
+    return result;
 }
 } // namespace
 

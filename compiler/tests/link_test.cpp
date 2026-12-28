@@ -396,6 +396,8 @@ void invalidObjects() {
         rejects(expected, [&] { advcc::link(instances, {"test", "ready"}); });
     };
     broken("duplicate symbol", [](Object& obj) { obj.symbols[1].name = "ready"; });
+    broken("function import or export", [](Object& obj) { obj.symbols[0].typeFunctions = {"slot"}; });
+    broken("function import or export", [](Object& obj) { obj.symbols[1].typeFunctions = {"missing"}; });
     broken("function symbol", [](Object& obj) { obj.symbols[0].cells = 1; });
     broken("function symbol", [](Object& obj) { obj.symbols[0].index = none; });
     broken("data symbol", [](Object& obj) { obj.symbols[1].index = 0; });
