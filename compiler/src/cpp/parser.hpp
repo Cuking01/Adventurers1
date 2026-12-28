@@ -183,6 +183,7 @@ class Parser {
     };
     static Function* memberDeclaration(const Record& owner, const Decl& d, Special special, bool constant,
                                        RefQualifier ref);
+    void specializeMember(Function& member, Decl d, Flags spec);
     void registerLiteral(const Decl& decl);
     RefQualifier refQualifier();
     bool function(Decl d, Flags spec, Record* owner = nullptr, Special special = Special::ordinary);

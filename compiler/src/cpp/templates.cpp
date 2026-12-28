@@ -472,6 +472,28 @@ void Parser::explicitInstantiation(const Token& start) {
         if (fn->body && !fn->flags.immediate) requestInstantiation(*fn, start);
 }
 
+// Keep the declaration (and any pointers to it, including virtual slots)
+// intact. A deferred primary body has not been instantiated yet, so the
+// specialization can replace it without asking it to type-check.
+void Parser::specializeMember(Function& member, Decl d, Flags spec) {
+    if (member.templateUse != TemplateUse::ordinary)
+        fail(d.name, "duplicate member specialization or specialization after instantiation");
+    if (member.body) {
+        auto pending = unit.pendingBodies.find(member.body);
+        if (pending == unit.pendingBodies.end() || pending->second.parsing)
+            fail(d.name, "member specialization after instantiation");
+        unit.pendingBodies.erase(pending);
+        member.body = nullptr;
+    }
+    member.name.location = d.name.location;
+    member.templateUse = TemplateUse::specialization;
+    member.flags.deleted = false;
+    if (!function(std::move(d), spec, &unit.record(member.owner))) {
+        if (!member.flags.deleted) fail(member.name, "member specialization requires a definition");
+        expect(";");
+    }
+}
+
 // Match a definition to the signature of its primary. Do not instantiate
 // the primary body here: it need not make sense for the specialized type.
 void Parser::explicitFunction(const Token& start, ExplicitForm form) {
@@ -493,8 +515,6 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     if (owner) {
         unit.requireDefinition(owner, decl.name);
         if (!owner->name.starts_with(space)) fail(decl.name, "definition outside the enclosing namespace");
-        if (unit.declaration(owner).templatedBody() && form == ExplicitForm::specialization)
-            fail(decl.name, "member of a class template requires a separate template head");
         if (!unit.declaration(owner).templatedBody() && explicitOwner)
             fail(decl.name, "extra template head for a member of a non-template class");
         decl.name.text.erase(0, decl.name.text.rfind("::") + 2);
@@ -525,18 +545,26 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     };
     auto posAfterDecl = pos;
     auto result = suffix(*this, decl.type->sub);
-    if (instantiateOnly) {
+    if (instantiateOnly)
         expect(";");
-        if (!explicitArgs && owner && unit.declaration(owner).templatedBody()) {
+    else
+        pos = posAfterDecl;
+    if (!explicitOwner && owner && unit.declaration(owner).templatedBody()) {
+        if (!explicitArgs) {
             auto [type, constant, ref] = result;
             if (auto fn =
                     memberDeclaration(unit.declaration(owner), decl, Special::ordinary, constant, ref)) {
                 if (fn->type->sub != type) fail(decl.name, "conflicting function return type");
-                return requestInstantiation(*fn, start);
+                if (instantiateOnly) return requestInstantiation(*fn, start);
+                return specializeMember(*fn, std::move(decl), spec);
             }
         }
-    } else
-        pos = posAfterDecl;
+        if (!instantiateOnly) {
+            if (unit.functionTemplates.contains(key))
+                fail(decl.name, "member of a class template requires a separate template head");
+            fail(decl.name, "no matching member declaration for '" + key + "'");
+        }
+    }
     auto group = unit.functionTemplates.find(key);
     if (group == unit.functionTemplates.end()) fail(decl.name, "unknown primary function template");
     if (!explicitArgs) explicitArgs.emplace();

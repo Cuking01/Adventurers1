@@ -391,6 +391,26 @@ constexpr Invalid cases[] = {
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"template<class T>struct Rated{int read(T n)const{return n;}};"
+     "template<>int Rated<int>::read(int n){return 2;}int main(){}",
+     "no matching member declaration"},
+    {"template<class T>struct Rated{int read(T n)const{return n;}};"
+     "template<>double Rated<int>::read(int n)const{return 2;}int main(){}",
+     "conflicting function return type"},
+    {"template<class T>struct Rated{int read(T n)const{return n;}};"
+     "template<>int Rated<int>::read(int n)const{return 2;}"
+     "template<>int Rated<int>::read(int n)const{return 3;}int main(){}",
+     "duplicate member specialization"},
+    {"template<class T>struct Rated{int read(T n)const{return n;}};template struct Rated<int>;"
+     "template<>int Rated<int>::read(int n)const{return 2;}int main(){}",
+     "specialization after instantiation"},
+    {"template<class T>struct Rated{constexpr int read(T n)const{return n;}};"
+     "constexpr int n=Rated<int>{}.read(3);template<>constexpr int Rated<int>::read(int n)const{return 2;}"
+     "int main(){return n;}",
+     "specialization after instantiation"},
+    {"template<class T>struct Rated{int read(T n)const{return n;}};"
+     "template<>int Rated<int>::read(int n)const=delete;int main(){return Rated<int>{}.read(4);}",
+     "use of deleted function"},
     {"template<class T>int force(T);template int force<int>(int);int main(){}",
      "explicit instantiation requires a function definition"},
     {"template<class T>struct Forced;template struct Forced<int>;int main(){}",

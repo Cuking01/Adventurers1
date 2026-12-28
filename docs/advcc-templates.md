@@ -112,6 +112,8 @@ template<> int score<int>(int x) { return x + 20; }
 
 类模板的成员函数模板可以同时固定外围参数和函数参数。例如 `template<> template<> int Policy<int>::score<double>(double n) const` 选择 `Policy<int>` 中对应的只读成员。外围类由偏特化产生时也写两个空模板头。若外围类已经有自己的完整显式特化，针对这份类体声明的成员模板写一个空模板头即可。支持静态成员、调用运算符和引用限定符，形参及函数体可使用外围类的注入类名。
 
+普通成员本身没有模板参数时，只用一层模板头，例如 `template<> int Score<int>::read(int n) const`。这会保留原声明的访问级别、默认实参、静态属性和虚函数槽，替换尚未实例化的函数体。常量求值或显式实例化已经要求原定义时，再提供特化会报错。当前要求 constexpr 限定与原声明一致，不支持用此形式特化构造、析构或转换函数。样例见 compiler/tests/corpus/member_specialization。
+
 本方言要求直接提供特化的定义或 = delete。已经实例化的参数组合不能再次特化。由于运行期函数体在翻译单元解析后才生成，延迟到代码生成的调用不会触发完整的 C++ 声明次序诊断。请将特化放在第一次使用之前。部分特化仍限于类模板。样例位于 compiler/tests/corpus/function_specialization。
 
 ## 显式实例化定义
