@@ -325,7 +325,7 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 常量求值暂不支持动态分配，以及涉及虚函数、析构、mutable 字段的用户记录。只查询表达式类型时，可以沿 if constexpr 选取转发函数的单条 return 语句，不推演运行期分支。常量表中不保存引用成员。单独的 constinit 左值引用可指向静态对象。记录的普通赋值只支持丢弃结果的场景。常量求值遇到未初始化的读取、越界下标、修改只读对象、非恒定全局读取或未定义算术时会报告诊断。
 
-每次独立求值最多消耗 100,000 步，嵌套求值最多 512 层。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
+每次独立求值最多消耗 100,000 步。同时活跃的求值操作另有 512 单位的嵌套预算。普通语句和标量求值占 1，运算符、调用表达式和实际调用函数各占 2，初始化占 3，退出相应操作就释放。该限制考虑宿主栈使用量，函数指针、重载运算符等隐式调用路径同样计入。MinGW Release 的诊断测试使用 1 MiB 栈覆盖无限递归和正常递归。表达式、语句、寻址、初始化、记录传递、分配的局部单元和字符串解码都计入工作量。循环中反复声明同一个数组会累计计费。每个翻译单元缓存的 constexpr 数组及类对象合计最多 1,000,000 个单元。运行时 VM 的数据空间和指令预算另行计算。
 
 compiler/src/cpp/constexpr.cpp 实现求值与对象存储。compiler/tests/corpus/constants、compiler/tests/corpus/constant_values、compiler/tests/corpus/constant_conversions、compiler/tests/corpus/constant_operators、compiler/tests/corpus/constant_pointers、compiler/tests/corpus/constant_lambdas、compiler/tests/corpus/constant_bindings、compiler/tests/corpus/constant_inheritance、compiler/tests/corpus/constant_captures 和 compiler/tests/corpus/constexpr_tables 提供可与原生编译器交叉验证的样例。compiler/tests/corpus/modern/constant_conversion.cpp 验证 consteval 转换。compiler/tests/cpp_test.cpp 另测方言规定的求值顺序及非法复制、转换、指针和引用等诊断。
 

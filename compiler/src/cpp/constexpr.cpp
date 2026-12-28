@@ -284,11 +284,18 @@ class Evaluator {
     }
     struct Step {
         Evaluator& evaluator;
-        Step(Evaluator& ev, const Token& at) : evaluator(ev) {
+        // Nesting and total work are independent. An active invocation
+        // keeps more host state than a scalar expression, even when its
+        // callee only executes one statement.
+        static constexpr unsigned limit = 512;
+        static constexpr unsigned operation = 2, call = 2, invocation = 2, initialization = 3;
+        unsigned weight;
+        Step(Evaluator& ev, const Token& at, unsigned weight = 1) : evaluator(ev), weight(weight) {
             ev.charge(at);
-            if (++ev.depth > 512) fail(at, "constant expression is too deep");
+            if (weight > limit - ev.depth) fail(at, "constant expression is too deep");
+            ev.depth += weight;
         }
-        ~Step() { --evaluator.depth; }
+        ~Step() { evaluator.depth -= weight; }
     };
 
     bool truth(E e, Frame& frame, bool execute = true) {
@@ -369,7 +376,6 @@ class Evaluator {
                                     const Function*& selected, Select select);
     void bind(Frame& frame, const Variable& param, Argument arg, const Frame& caller);
     void decompose(Frame& frame, const Variable& var, Argument source);
-    Flow range(S s, Frame& frame);
     Argument returnedReference(const Frame& frame, Ty type, const Token& name);
     // Expression mismatches in an immediate context discard a candidate.
     // Keep syntax errors, compiler limits and nested definitions as errors.
@@ -443,6 +449,18 @@ class Evaluator {
 
     // Unevaluated operands need a type without reads, writes or a function call.
     Literal expr(E e, Frame& frame, bool execute = true);
+    // Inlining either scratch-heavy case makes every recursive statement
+    // reserve its maximum frame, even a block containing a single return.
+#if defined(_MSC_VER)
+#define ADVCC_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__)
+#define ADVCC_NOINLINE [[gnu::noinline]]
+#else
+#define ADVCC_NOINLINE
+#endif
+    ADVCC_NOINLINE void returnValue(S s, Frame& frame);
+    ADVCC_NOINLINE Flow range(S s, Frame& frame);
+#undef ADVCC_NOINLINE
     Flow statement(S s, Frame& frame);
     Flow switchBody(S body, Frame& frame, Literal key);
 
@@ -1804,7 +1822,7 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
 }
 
 void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
-    Step step(*this, at);
+    Step step(*this, at, Step::initialization);
     auto type = dest.type;
     if (type->reference()) return initializeReference(dest, init, frame, at, mode);
     if (type->tag == Tag::Array) {
@@ -2546,7 +2564,7 @@ Argument Evaluator::projected(E e, Frame& frame, bool execute, Target* target) {
 Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) {
     const auto& at = e->token;
     const auto& op = at.text;
-    Step step(*this, at);
+    Step step(*this, at, Step::operation);
     if (op == "++" || op == "--" ||
         (op.ends_with('=') && op != "!=" && op != "==" && op != "<=" && op != ">="))
         return modify(e, frame, execute);
@@ -2841,7 +2859,7 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
 }
 
 Argument Evaluator::call(E e, Frame& frame, bool execute) {
-    Step step(*this, e->token);
+    Step step(*this, e->token, Step::call);
     auto callee = e->args[0];
     std::optional<Expr> replacement;
     if (pending(callee)) {
@@ -3006,6 +3024,9 @@ Ty Evaluator::probeResult(const Function& fn) {
 
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
                            const std::vector<Argument>& args, bool execute) {
+    // Invocation also occurs without a call expression, e.g. for
+    // overloaded operators. Count the active frame on every route.
+    Step step(*this, name, Step::invocation);
     const auto& fn = *target.fn;
     if (substituting) {
         if (fn.flags.deleted) mismatch(name, "use of deleted function");
@@ -3209,6 +3230,36 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
     fail(at, "not a constant expression");
 }
 
+// A compound statement can be active for every nested expression and
+// recursive call. Keep the return object's scratch storage out of that frame.
+void Evaluator::returnValue(S s, Frame& frame) {
+    auto type = t.plain(frame.active->type->sub);
+    if (type->tag == Tag::Record && s->expr->form == Form::list) {
+        auto temp = storage(type, s->token);
+        auto init = *s->expr;
+        init.copyList = true;
+        initialize(temp, &init, frame, s->token);
+        temp.category = Category::temporary;
+        frame.result = Argument{{}, temp};
+    } else {
+        auto value = argument(s->expr, frame, true, type->functionPointer() ? type : nullptr);
+        if (value.value.type)
+            checkListConversion(unit, s->expr, value.value.type, type, value.value.bits, frame.context(),
+                                frame.active);
+        if (type == t.exact) {
+            frame.exactResult = expressionType(s->expr, value);
+            type = frame.exactResult;
+        }
+        // A named local or a by-value parameter can be moved on
+        // return. Do not implicitly move an ordinary reference.
+        if ((type->tag == Tag::Record || type == t.deduced) && s->expr->form == Form::name &&
+            value.type()->tag == Tag::Record && frame.lookup(s->expr->token.text).type &&
+            (!value.place.declared || value.place.declared->tag != Tag::Reference))
+            value.place.category = Category::xvalue;
+        frame.result = value;
+    }
+}
+
 Flow Evaluator::statement(S s, Frame& frame) {
     Step step(*this, s->token);
     auto branch = [&](S body) {
@@ -3238,33 +3289,7 @@ Flow Evaluator::statement(S s, Frame& frame) {
         discard(s->expr);
         break;
     case Stmt::ret:
-        if (s->expr) {
-            auto type = t.plain(frame.active->type->sub);
-            if (type->tag == Tag::Record && s->expr->form == Form::list) {
-                auto temp = storage(type, s->token);
-                auto init = *s->expr;
-                init.copyList = true;
-                initialize(temp, &init, frame, s->token);
-                temp.category = Category::temporary;
-                frame.result = Argument{{}, temp};
-            } else {
-                auto value = argument(s->expr, frame, true, type->functionPointer() ? type : nullptr);
-                if (value.value.type)
-                    checkListConversion(unit, s->expr, value.value.type, type, value.value.bits,
-                                        frame.context(), frame.active);
-                if (type == t.exact) {
-                    frame.exactResult = expressionType(s->expr, value);
-                    type = frame.exactResult;
-                }
-                // A named local or a by-value parameter can be moved on
-                // return. Do not implicitly move an ordinary reference.
-                if ((type->tag == Tag::Record || type == t.deduced) && s->expr->form == Form::name &&
-                    value.type()->tag == Tag::Record && frame.lookup(s->expr->token.text).type &&
-                    (!value.place.declared || value.place.declared->tag != Tag::Reference))
-                    value.place.category = Category::xvalue;
-                frame.result = value;
-            }
-        }
+        if (s->expr) returnValue(s, frame);
         return Flow::ret;
     case Stmt::next:
         return Flow::next;

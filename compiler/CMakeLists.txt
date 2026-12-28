@@ -130,6 +130,11 @@ if(BUILD_TESTING)
     advcc_test(source advcc_source)
     advcc_test(cpp advcc_cpp)
     advcc_test(diagnostics advcc_cpp)
+    if(MINGW)
+        # Exercise recursion diagnostics on a 1 MiB Windows stack, even
+        # when the linker would normally reserve twice as much.
+        target_link_options(advcc_diagnostics_test PRIVATE "$<$<CONFIG:Release>:-Wl,--stack,1048576>")
+    endif()
     advcc_test(ir advcc_ir)
     advcc_test(simplify advcc_ir)
     advcc_test(image advcc_ir)

@@ -1109,6 +1109,12 @@ constexpr Invalid cases[] = {
     {"int g; constexpr int f(){return ++g;} constexpr int n=f(); int main(){}", "modify"},
     {"constexpr int f(){int n;return n;} constexpr int x=f(); int main(){}", "uninitialized"},
     {"constexpr int f(){return f();} constexpr int n=f(); int main(){}", "too deep"},
+    {"constexpr int f(int x){int (*cb)(int)=f;return cb(x);}constexpr int n=f(0);int main(){}", "too deep"},
+    {"constexpr int f(){int a[2]={1,2};for(int x:a)return f();return 0;}constexpr int n=f();int main(){}",
+     "too deep"},
+    {"struct S{constexpr int operator+(int n)const{return *this+n;}};constexpr int n=S{}+1;int main(){}",
+     "too deep"},
+    {"struct R{int n;constexpr R(int x):n(R{x}.n){}};constexpr R r{0}; int main(){}", "too deep"},
     {"constexpr int f(){for(;;)continue;return 1;} constexpr int n=f(); int main(){}", "step limit"},
     {"int f(){return 1;} constexpr int x=f(); int main(){}", "constexpr"},
     {"constexpr int n=static_cast<int>(1.0/0.0); int main(){}", "undefined arithmetic"},
@@ -1231,6 +1237,8 @@ int main() {
 
         // Nearby valid cases must still lower, including a void expression with no IR value.
         auto program = compile({"ok.cpp", R"cpp(
+            constexpr int depth(int n){return n ? 1+depth(n-1) : 0;}
+            static_assert(depth(45)==45);
             void idle(){return void();}
             int main(){
                 int value=3;
