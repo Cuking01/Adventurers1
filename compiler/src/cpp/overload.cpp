@@ -129,22 +129,20 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     if (arg.elements) return rankList(unit, arg.elements, parameter);
     if (auto step = standardRank(unit, arg, parameter)) return step;
     Ty target = parameter->reference() ? parameter->sub : parameter;
-    if (!target->object() && arg.type->tag == Tag::Record) {
-        auto fn = conversionOperator(unit, arg, parameter, false);
-        if (!fn) return {};
-        auto type = fn->type->sub;
-        auto step = standardRank(unit, {type->reference() ? type->sub : type, type->tag == Tag::Reference},
-                                 parameter);
-        step->conversion = fn;
-        step->trailing = std::exchange(step->grade, Grade::user);
-        return step;
-    }
-    if (target->tag != Tag::Record || unit.base(arg.type, target) ||
-        (parameter->tag == Tag::Reference && !readOnly(target)))
-        return {};
-    auto ctors = conversionConstructors(unit, arg, target);
-    if (std::ranges::none_of(ctors, [](auto f) { return !f->flags.explicit_; })) return {};
-    return Rank{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
+    Function* fn = nullptr;
+    if (target->tag == Tag::Record && !unit.base(arg.type, target))
+        fn = recordConversion(unit, arg, parameter, false);
+    else if (!target->object() && arg.type->tag == Tag::Record)
+        fn = conversionOperator(unit, arg, parameter, false);
+    if (!fn) return {};
+    if (fn->special == Special::constructor)
+        return Rank{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
+    auto type = fn->type->sub;
+    auto step =
+        standardRank(unit, {type->reference() ? type->sub : type, type->tag == Tag::Reference}, parameter);
+    step->conversion = fn;
+    step->trailing = std::exchange(step->grade, Grade::user);
+    return step;
 }
 
 // Negative if a is better. A value and an otherwise identical reference
@@ -257,8 +255,16 @@ bool canPass(Unit& unit, ArgumentType arg, Ty parameter) {
     return rank(unit, arg, parameter).has_value();
 }
 
-Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, const Token* at) {
+namespace {
+struct OperatorChoice {
+    Function* fn{};
+    bool ambiguous{};
+};
+
+OperatorChoice matchOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit) {
     Ty from = object.type;
+    auto target = to && to->reference() ? to->sub : to;
+    const bool recordResult = target && target->tag == Tag::Record;
     // A derived declaration hides conversions to the same type, but not
     // other inherited conversions. Process each inheritance path separately.
     struct Match {
@@ -275,7 +281,9 @@ Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
             if (fn->special != Special::conversion) continue;
             auto result = fn->type->sub;
             auto type = result->reference() ? result->sub : result;
-            if (type->object() || type->tag == Tag::Void) continue;
+            if (type->tag == Tag::Void || type->tag == Tag::Array ||
+                (type->tag == Tag::Record) != recordResult)
+                continue;
             if (std::find(hidden.begin(), hidden.begin() + inherited, result) != hidden.begin() + inherited)
                 continue;
             hidden.push_back(result);
@@ -296,6 +304,13 @@ Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
         hidden.resize(inherited);
     };
     if (from->tag == Tag::Record) visit(visit, from);
+    // Direct binding to a class lvalue precedes making a temporary for
+    // a const reference, even when a value conversion also exists.
+    if (recordResult && to->tag == Tag::Reference) {
+        auto alias = [](const Match& m) { return m.function->type->sub->tag == Tag::Reference; };
+        if (std::ranges::any_of(matches, alias))
+            std::erase_if(matches, [&](const auto& m) { return !alias(m); });
+    }
     auto prefer = [&](const Match& a, const Match& b) {
         if (int order = compare(a.receiver, b.receiver)) return order < 0;
         return to && compare(unit, a.trailing, b.trailing) < 0;
@@ -306,13 +321,20 @@ Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
             if (prefer(c, *best)) best = &c;
         for (auto& c : matches) {
             if (&c == best || prefer(*best, c)) continue;
-            if (at) fail(*at, "ambiguous conversion from '" + describe(from) + "'");
-            return nullptr;
+            return {nullptr, true};
         }
-        return best->function;
+        return {best->function};
     }
+    return {};
+}
+} // namespace
+
+Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowExplicit, const Token* at) {
+    auto result = matchOperator(unit, object, to, allowExplicit);
+    if (result.fn) return result.fn;
     if (at) {
-        auto message = "no matching conversion from '" + describe(from) + "'";
+        if (result.ambiguous) fail(*at, "ambiguous conversion from '" + describe(object.type) + "'");
+        auto message = "no matching conversion from '" + describe(object.type) + "'";
         if (to) message += " to '" + describe(to) + "'";
         fail(*at, message);
     }
@@ -339,6 +361,76 @@ std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty t
             add(fn);
     }
     return result;
+}
+
+Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, const Token* at) {
+    auto target = unit.types.plain(to->reference() ? to->sub : to);
+    auto ambiguous = [&]() -> Function* {
+        if (at)
+            fail(*at,
+                 "ambiguous conversion from '" + describe(from.type) + "' to '" + describe(target) + "'");
+        return nullptr;
+    };
+    auto op = matchOperator(unit, from, to, direct);
+    if (op.ambiguous) return ambiguous();
+    // Direct reference binding to a conversion result preserves the
+    // referred object's identity. A constructor can only make a temporary.
+    if (to->reference() && op.fn && op.fn->type->sub->reference()) return op.fn;
+    if (to->tag == Tag::Reference && !readOnly(to->sub)) {
+        if (at) fail(*at, "cannot bind non-const reference to a converted temporary");
+        return nullptr;
+    }
+    auto choices = conversionConstructors(unit, from, target);
+    const bool hasConstructor = !choices.empty();
+    if (!direct) std::erase_if(choices, [](auto fn) { return fn->flags.explicit_; });
+    if (choices.empty()) {
+        if (op.fn || !at) return op.fn;
+        if (hasConstructor) fail(*at, "explicit constructor in copy initialization");
+        fail(*at, "no converting constructor for '" + describe(target) + "'");
+    }
+    Function* ctor;
+    try {
+        ctor = &chooseOverload(unit, unit.record(target).name, choices, {&from, 1}, {target, true}, true);
+    } catch (const SubstitutionFailure&) {
+        return ambiguous();
+    }
+    if (!op.fn) return ctor;
+    // Compare the constructor's first parameter with the conversion
+    // function's implicit object parameter using the same source expression.
+    auto object = op.fn->parameters.front().type->sub;
+    auto ref = unit.types.reference(object, !from.lvalue && op.fn->refQualifier != RefQualifier::lvalue);
+    auto receiver = standardRank(unit, from, ref);
+    auto param = standardRank(unit, from, ctor->parameters[1].type);
+    if (!receiver || !param) return ambiguous();
+    // An unqualified member may receive an rvalue without gaining the
+    // preference of an explicitly &&-qualified member.
+    if (op.fn->refQualifier == RefQualifier::none) receiver->rvalueBinding = param->rvalueBinding;
+    int order = compare(unit, *receiver, *param);
+    if (order < 0) return op.fn;
+    if (order > 0) return ctor;
+    if (direct) return ctor;
+    if (ctor->origin && !op.fn->origin) return op.fn;
+    return ambiguous();
+}
+
+Ty commonRecord(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx) {
+    auto towards = [&](ArgumentType source, ArgumentType target, bool xvalue) -> Ty {
+        if (xvalue || target.lvalue) {
+            auto ref = unit.types.reference(target.type, xvalue);
+            if (unit.base(source.type, target.type)) {
+                if (standardRank(unit, source, ref)) return ref;
+            } else {
+                auto fn = recordConversion(unit, source, ref, false);
+                if (fn && fn->special == Special::conversion && fn->type->sub->reference()) return ref;
+            }
+        }
+        auto type = unit.types.plain(target.type);
+        return canPass(unit, source, type) ? type : nullptr;
+    };
+    auto left = towards(b, a, ax), right = towards(a, b, bx);
+    if (left && right) fail(at, "ambiguous conditional conversion");
+    if (!left && !right) fail(at, "incompatible conditional operands");
+    return left ? left : right;
 }
 
 namespace {
@@ -460,8 +552,14 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
     Initialization check{unit, active, context};
     if (auto fn = step->conversion) {
         auto result = fn->type->sub;
-        return check.usable(*fn) && check.path(arg.type, fn->owner) &&
-               check.path(result->reference() ? result->sub : result, to);
+        if (!check.usable(*fn) || !check.path(arg.type, fn->owner)) return false;
+        auto source = result->reference() ? result->sub : result;
+        if (to->tag != Tag::Record) return check.path(source, to);
+        if (!result->reference() && !destructible(unit, source, active, context)) return false;
+        // matchOperator already proved the trailing step is standard. A
+        // reference result used by value can still require a deleted copy.
+        return validArgument(unit, {source, result->tag == Tag::Reference}, parameter, !result->reference(),
+                             active, context, directCopy);
     }
     if (to->functionPointer() && arg.type->tag == Tag::Record && unit.record(arg.type).lambda)
         return validClosureConversion(unit, arg.type, to, active, context);

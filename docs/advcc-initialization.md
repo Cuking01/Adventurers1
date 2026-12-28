@@ -33,3 +33,28 @@ int decide(int used) {
 局部 const 整数在初始化式可常量求值时保留该值和声明身份。运行期仍可以取得它的地址。内部同名变量会遮住外部常量。执行 consteval 时，形参在一次调用里恰好取到了小值，不能因此满足列表初始化的常量表达式要求。常量求值器不能验证的转换会保守拒绝，可先用检查和显式转换表明意图。
 
 正例与跨编译器拒绝用例在 compiler/tests/corpus/narrowing。对 reject.cpp 依次定义 REJECT_CASE 为 1 到 30 可独立复查拒绝路径。默认不定义时作为普通程序参加数值差分。
+
+## 类之间的用户定义转换
+
+```cpp
+struct Action { int slot; };
+struct Choice {
+    int selected;
+    constexpr operator Action() const { return {selected}; }
+};
+struct View {
+    Action current;
+    constexpr operator Action&() { return current; }
+};
+constexpr Action first = Choice{2};
+```
+
+用 Choice 初始化 Action、把它传给按值形参或从返回 Action 的函数返回时，可以通过转换函数直接构造目标。相同类型的纯右值省略复制，允许目标禁用复制和移动。转换结果是引用时，绑定引用保留原对象的身份，例如把 View 绑定给 Action& 后可以改写 current。用引用结果构造副本时仍会检查复制或移动构造函数。结果是派生对象时，引用调整到目标基类子对象，按值转换则只取目标部分。
+
+遇到构造函数和转换函数都可用的情况，比较构造函数首个实参与转换函数接收对象的绑定质量。直接初始化时同等匹配的构造函数优先。隐式初始化会排除 explicit 候选，同样好的两个非模板候选可能形成歧义。列表初始化先处理匹配的 std::initializer_list 构造函数。聚合类型的花括号仍优先按成员初始化。一次隐式转换不串联两个用户定义转换。
+
+两个不同类作为条件表达式分支时，先分别检查到对方类型的转换。只有一个方向可行时选择该方向，能直接绑定到另一分支的引用就保留对应的值类别。运行时只执行选中分支所需的转换。转换函数可以通过非首基类调用，也可以在运行时虚派发。
+
+对照了 245 个小程序，覆盖引用限定、只读性、显式转换、来源对象的值类别以及构造函数竞争。GCC 13 和 Clang 18 在 229 个程序上一致。其余 16 个涉及显式转换与引用绑定、按值和引用候选并存、单元素列表初始化等差异，当前采用 Clang 18 的结果。复杂的多层重载排序仍按脚本方言支持的候选范围处理。
+
+样例在 compiler/tests/corpus/conversions/record_*.cpp 和 compiler/tests/corpus/constant_conversions/record*.cpp。

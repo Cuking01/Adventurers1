@@ -195,25 +195,26 @@ Value Generator::materialize(Ty type, E init, const Token& at) {
     return result;
 }
 
+void Generator::constructFromOperator(Id dest, Ty type, Value from, Function& fn, const Token& at) {
+    // Same-type prvalues construct directly in the caller's storage.
+    // References and derived results still need a copy or a slice.
+    auto value = invokeConversion(from, fn, at, {type, dest});
+    if (value.id != dest) copy(dest, type, value, at);
+}
+
 Value Generator::convertObject(Value from, Ty target, const Token& at, Id destination, bool explicitCast) {
-    auto& rec = unit.record(target);
+    auto& rec = unit.record(target->reference() ? target->sub : target);
+    auto& fn = *recordConversion(unit, from.argumentType(), target, explicitCast, &at);
+    if (target->reference() && fn.special == Special::conversion) return invokeConversion(from, fn, at);
     if (rec.abstract()) fail(at, "cannot instantiate abstract class");
-    auto name = at;
-    name.text = rec.type->name + "::" + rec.name.text;
-    auto viable = conversionConstructors(unit, {from.type, from.lvalue(), from.nullConstant}, target);
-    if (viable.empty()) fail(at, "no converting constructor for '" + describe(target) + "'");
-    tx.synchronize();
-    std::vector<Callable> choices;
-    for (auto fn : viable) {
-        if (fn->flags.explicit_ && !explicitCast) continue;
-        for (auto choice : tx.functions.at(fn->name.text))
-            if (choice.syntax == fn) choices.push_back(choice);
-    }
-    if (choices.empty()) fail(at, "explicit constructor in copy initialization");
     auto dest = destination == none ? temporary(rec.type, at) : destination;
-    std::vector<Value> args{{t.pointer(rec.type), dest}, from};
-    auto ctor = select(name, std::span(args).subspan(1), choices, {rec.type, dest, true});
-    invokeSelected(ctor, name, std::move(args), {}, false);
+    if (fn.special == Special::conversion) {
+        constructFromOperator(dest, rec.type, from, fn, at);
+    } else {
+        auto name = at;
+        name.text = fn.name.text;
+        invokeSelected(conversionTarget(fn, name), name, {{t.pointer(rec.type), dest}, from}, {}, false);
+    }
     Value result{rec.type, dest};
     if (destination == none) schedule(result, at);
     return result;
@@ -250,31 +251,41 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     }
     const std::vector<E> empty;
     const auto& values = init ? init->args : empty;
+    if (rec.constructors) {
+        if (auto fn =
+                listConstructor(unit, rec, init, [&](E arg) { return callShape(arg).argumentType(); })) {
+            auto name = at;
+            name.text = fn->name.text;
+            auto target = conversionTarget(*fn, name);
+            Expr sequence{Form::list, init->token, values};
+            E argument = &sequence;
+            callSet(name, {target}, std::span(&argument, 1), {rec.type, dest, true}, {},
+                    init->copyList ? CallMode::copyList : CallMode::ordinary);
+            return;
+        }
+    }
     // An overloaded function has no type until we know the field or
     // constructor parameter that receives its address.
     if (values.size() == 1 && values[0]->form != Form::list && !functionName(values[0])) {
-        auto source = t.plain(typeOf(values.front()));
+        auto shape = inspect(values.front());
+        auto source = t.plain(shape.type);
         if (source == rec.type ||
             ((init->token.text == "static_cast" || rec.aggregate()) && unit.base(source, rec.type)))
             return construct(dest, type, values[0], at, subobject, listOwner);
+        if ((rec.constructors || init->token.text != "{") && source->tag == Tag::Record &&
+            !unit.base(source, rec.type)) {
+            auto conversion = recordConversion(unit, shape.argumentType(), rec.type, true);
+            if (conversion && conversion->special == Special::conversion) {
+                constructFromOperator(dest, rec.type, eval(values[0]), *conversion, at);
+                return;
+            }
+        }
     }
 
     if (listType(type)) return this->list(dest, rec, init, at, listOwner);
     if (rec.constructors) {
         Token name = at;
         name.text = rec.type->name + "::" + rec.name.text;
-        if (auto fn =
-                listConstructor(unit, rec, init, [&](E arg) { return callShape(arg).argumentType(); })) {
-            tx.synchronize();
-            auto& group = tx.functions.at(fn->name.text);
-            auto target = std::ranges::find(group, fn, &Callable::syntax);
-            if (target == group.end()) fail(at, "missing list constructor");
-            Expr sequence{Form::list, init->token, values};
-            E argument = &sequence;
-            callSet(name, {*target}, std::span(&argument, 1), {rec.type, dest, true}, {},
-                    init->copyList ? CallMode::copyList : CallMode::ordinary);
-            return;
-        }
         callNamed(name, values, {rec.type, dest, true}, {},
                   init && init->copyList ? CallMode::copyList : CallMode::ordinary);
         return;

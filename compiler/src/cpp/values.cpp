@@ -44,20 +44,27 @@ Value Generator::comparison(Id mask, bool invert) {
     return {t.boolean, op(Op::NEG, t.boolean, {mask})};
 }
 
+// Do not repeat overload selection after checking explicit and implicit
+// conversions. Template lookup may have added the selected definition.
+Callable Generator::conversionTarget(Function& fn, const Token& name) {
+    tx.synchronize();
+    auto& group = tx.functions.at(fn.name.text);
+    auto match = std::ranges::find(group, &fn, &Callable::syntax);
+    if (match == group.end()) fail(name, "missing conversion declaration");
+    return requireSelected(name, *match, fn.owner, fn.flags.access);
+}
+
+Value Generator::invokeConversion(Value source, Function& fn, const Token& at, Value destination) {
+    auto receiver = adjust(source, *unit.base(source.type, fn.owner), at);
+    auto name = at;
+    name.text = fn.name.text;
+    return invokeSelected(conversionTarget(fn, name), name, {{t.pointer(receiver.type), receiver.id}},
+                          destination, true);
+}
+
 Value Generator::scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit) {
     auto fn = conversionOperator(unit, {value.type, value.lvalue()}, to, allowExplicit, &at);
-    tx.synchronize(); // lookup may have instantiated the class of a reference parameter
-    auto receiver = adjust(value, *unit.base(value.type, fn->owner), at);
-    Token name = at;
-    name.text = fn->name.text;
-    std::vector<Value> args{{t.pointer(receiver.type), receiver.id}};
-    // Re-running ordinary overload resolution could choose an explicit
-    // conversion that was excluded by the implicit conversion context.
-    auto& group = tx.functions.at(name.text);
-    auto match = std::ranges::find(group, fn, &Callable::syntax);
-    if (match == group.end()) fail(name, "missing conversion declaration");
-    auto choice = requireSelected(name, *match, fn->owner, fn->flags.access);
-    auto result = invokeSelected(choice, name, std::move(args), {}, true);
+    auto result = invokeConversion(value, *fn, at);
     if (value.listSource)
         checkListConversion(unit, value.listSource, result.type, to, {}, staticContext, active);
     return result;
@@ -135,7 +142,9 @@ Value Generator::convert(Value value, Ty to, const Token& at, bool explicitCast)
         }
     }
     if (to->reference()) {
-        if (value.type->tag == Tag::Record && !to->sub->object())
+        if (to->sub->tag == Tag::Record && !unit.base(value.type, to->sub))
+            value = convertObject(value, to, at, none, explicitCast);
+        else if (value.type->tag == Tag::Record && !to->sub->object())
             value = scalarConversion(value, to, at, explicitCast);
         bool expiring = to->tag == Tag::RReference && to->sub->tag != Tag::Function;
         if (explicitCast && value.place && expiring) value.expiring = true;

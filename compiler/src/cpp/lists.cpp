@@ -138,6 +138,9 @@ bool acceptsList(Unit& unit, const Record& record, const BracedElements& items) 
     // An initializer_list constructor consumes the complete sequence, even
     // if its ordinary parameter count differs from the number of elements.
     if (listCandidate(unit, name, [&] { return items; }, &record, items->empty(), true)) return true;
+    if (items->size() == 1 && items->front().type->tag == Tag::Record &&
+        recordConversion(unit, items->front(), record.type, true))
+        return true;
     std::vector<Function*> candidates;
     for (auto fn : record.methods)
         if (fn->special == Special::constructor && fn->method() && !fn->origin) candidates.push_back(fn);

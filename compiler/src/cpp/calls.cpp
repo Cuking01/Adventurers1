@@ -211,8 +211,12 @@ Value Generator::argument(E expr, Ty param) {
         // it to a new aggregate here would lose both identity and mutability.
         if (param->reference() && type->tag == Tag::Record && expr->args.size() == 1) {
             auto item = expr->args.front();
-            if (item->form != Form::list && !functionName(item) && unit.base(typeOf(item), type))
-                return argument(item, param);
+            if (item->form != Form::list && !functionName(item)) {
+                auto source = typeOf(item);
+                if (unit.base(source, type)) return argument(item, param);
+                if (expr->token.text == "(" && source->tag == Tag::Record)
+                    return convertObject(eval(item), param, expr->token, none, true);
+            }
         }
         if (type->object()) return materialize(type, expr, expr->token);
         if (expr->args.empty()) return {type, constant(0, type)};
@@ -220,11 +224,8 @@ Value Generator::argument(E expr, Ty param) {
     auto value = contextual(expr, param);
     if (!param) return value;
     auto target = param->reference() ? param->sub : param;
-    if (target->tag == Tag::Record && !unit.base(value.type, target)) {
-        if (param->tag == Tag::Reference && !target->readOnly)
-            fail(expr->token, "cannot bind non-const reference to a converted temporary");
-        return convertObject(value, target, expr->token);
-    }
+    if (target->tag == Tag::Record && !unit.base(value.type, target))
+        return convertObject(value, param, expr->token);
     if (value.type->tag == Tag::Record && !target->object()) {
         if (!param->reference()) return convert(value, param, expr->token);
         value = scalarConversion(value, param, expr->token);

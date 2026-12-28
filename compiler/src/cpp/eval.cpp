@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 namespace advcc::cpp {
@@ -105,9 +106,27 @@ Value Generator::conditional(E e, Value destination) {
     if (lhs.type->tag == Tag::Record) {
         auto rhs = inspect(e->args[2]);
         auto type = t.plain(lhs.type);
-        if (type == t.plain(rhs.type) && !(lhs.place && rhs.place && lhs.expiring == rhs.expiring)) {
+        bool distinct = rhs.type->tag == Tag::Record && type != t.plain(rhs.type);
+        if (distinct) {
+            type = commonRecord(unit, at, lhs.argumentType(), lhs.expiring, rhs.argumentType(), rhs.expiring);
+            if (type->reference()) {
+                f.branch(block, condition.id, {left}, {right});
+                auto reference = [&](Id arm, E expr) {
+                    block = arm;
+                    auto value = convert(eval(expr), type, at);
+                    f.jump(block, join, {value.id});
+                };
+                reference(left, e->args[1]);
+                reference(right, e->args[2]);
+                block = join;
+                --conditionalDepth;
+                return {type->sub, f.parameter(block, ir::Type::pointer), true, type->tag == Tag::RReference};
+            }
+        }
+        if (distinct ||
+            (type == t.plain(rhs.type) && !(lhs.place && rhs.place && lhs.expiring == rhs.expiring))) {
             const bool reuse = destination.type && t.plain(destination.type) == type;
-            type = t.qualified(type, lhs.type->readOnly || rhs.type->readOnly);
+            if (!distinct) type = t.qualified(type, lhs.type->readOnly || rhs.type->readOnly);
             Value value{type, reuse ? destination.id : temporary(type, at)};
             f.branch(block, condition.id, {left}, {right});
             block = left;

@@ -297,12 +297,14 @@ class Evaluator {
     Place captureThis(Frame& frame, const Token& at, bool execute);
     Place requireThis(Frame& frame, const Token& at, bool execute);
     Place closure(E expr, Frame& frame, bool execute);
-    bool directObject(E init, Ty type, Frame& frame);
+    ArgumentType singleArgument(E init, Frame& frame);
     void construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
     void constructWith(Place dest, const Frame& caller, const Token& at, const Function& ctor,
                        const std::vector<Argument>& args, bool zero);
     void members(Place dest, E init, Frame& frame, const Token& at, Initialization mode,
                  const Function* ctor);
+    Argument invokeConversion(Argument value, const Function& conversion, const Frame& frame, const Token& at,
+                              bool execute);
     Argument convertRecord(Argument value, const Frame& frame, const Token& at, bool execute, Ty target,
                            bool allowExplicit);
     Place address(E e, Frame& frame, bool execute);
@@ -1126,22 +1128,24 @@ Argument Evaluator::asBase(Argument value, Ty target, const Frame& frame, const 
     return value;
 }
 
-// A converting constructor sees the original expression type (including
-// array bounds). Only its parameter may apply a standard conversion.
+// The selected conversion may directly bind a reference, construct a
+// prvalue of the destination class or supply a derived result to slice.
 Argument Evaluator::convertRecord(Argument value, const Frame& frame, const Token& at, bool execute,
                                   Ty target, bool allowExplicit) {
     Step step(*this, at);
     auto type = t.plain(target->reference() ? target->sub : target);
-    auto choices = conversionConstructors(unit, argumentType(value), type);
-    if (choices.empty()) fail(at, "no converting constructor for '" + describe(type) + "'");
-    if (!allowExplicit) std::erase_if(choices, [](auto fn) { return fn->flags.explicit_; });
-    if (choices.empty()) fail(at, "explicit constructor in copy initialization");
-    const auto& ctor = choose(at, choices, {value}, {type});
+    auto fn =
+        recordConversion(unit, argumentType(value), target, allowExplicit, substituting ? nullptr : &at);
+    if (!fn) mismatch(at, "invalid conversion in dependent expression");
+    if (fn->special == Special::conversion) {
+        auto result = invokeConversion(value, *fn, frame, at, execute);
+        return asBase(result, type, frame, at, target->reference() ? Slice::reference : Slice::copy);
+    }
     Place place{type};
     if (execute) {
         if (!supportedClass(unit.record(type))) fail(at, "unsupported constexpr class");
         place = storage(type, at);
-        constructWith(place, frame, at, ctor, {value}, false);
+        constructWith(place, frame, at, *fn, {value}, false);
     }
     place.category = Category::temporary;
     return {{}, place};
@@ -1174,6 +1178,12 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
     auto fn =
         conversionOperator(unit, argumentType(value), target, allowExplicit, substituting ? nullptr : &at);
     if (!fn) mismatch(at, "invalid conversion in dependent expression");
+    return invokeConversion(value, *fn, frame, at, execute);
+}
+
+Argument Evaluator::invokeConversion(Argument value, const Function& conversion, const Frame& frame,
+                                     const Token& at, bool execute) {
+    auto fn = &conversion;
     auto base = unit.base(value.type(), fn->owner);
     if (!base || base->offset == none ||
         !unit.accessibleBase(value.type(), *base, frame.active, frame.context()) ||
@@ -1378,8 +1388,8 @@ Place Evaluator::byValue(Ty type, Argument source, const Token& at) {
     return dest;
 }
 
-bool Evaluator::directObject(E init, Ty type, Frame& frame) {
-    if (!init || init->args.size() != 1 || init->args.front()->form == Form::list) return false;
+ArgumentType Evaluator::singleArgument(E init, Frame& frame) {
+    if (!init || init->args.size() != 1 || init->args.front()->form == Form::list) return {};
     auto item = init->args.front();
     auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
     // Defer overload resolution until the field supplies the signature.
@@ -1387,7 +1397,7 @@ bool Evaluator::directObject(E init, Ty type, Frame& frame) {
                     (unit.functionTemplates.contains(source->token.text) ||
                      std::ranges::any_of(unit.functions,
                                          [&](const auto& fn) { return fn.name.text == source->token.text; }));
-    return !function && unit.base(argument(item, frame, false).type(), type);
+    return function ? ArgumentType{} : argumentType(argument(item, frame, false));
 }
 
 void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
@@ -1404,9 +1414,33 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
         return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at);
-    if (!record.constructors && directObject(init, record.type, frame))
-        return transfer(
-            dest, asBase(argument(init->args.front(), frame, true), record.type, frame, at, Slice::copy), at);
+    if (record.constructors) {
+        if (auto fn = listConstructor(unit, record, init,
+                                      [&](E arg) { return argumentType(callShape(arg, frame)); })) {
+            if (fn->flags.explicit_ && init->copyList)
+                fail(at, "explicit constructor in copy-list initialization");
+            Expr sequence{Form::list, init->token, init->args};
+            auto list = listArgument(&sequence, fn->parameters[1].type, frame);
+            return constructWith(dest, frame, at, *fn, {list}, mode.zero);
+        }
+    }
+    auto source = singleArgument(init, frame);
+    if (source.type && source.type->tag == Tag::Record) {
+        if (unit.base(source.type, record.type)) {
+            if (!record.constructors)
+                return transfer(
+                    dest,
+                    asBase(argument(init->args.front(), frame, true), record.type, frame, at, Slice::copy),
+                    at);
+        } else if (record.constructors || init->token.text != "{") {
+            auto fn = recordConversion(unit, source, record.type, true);
+            if (fn && fn->special == Special::conversion) {
+                auto result =
+                    invokeConversion(argument(init->args.front(), frame, true), *fn, frame, at, true);
+                return transfer(dest, asBase(result, record.type, frame, at, Slice::copy), at);
+            }
+        }
+    }
 
     if (init && listElement(unit, dest.type)) {
         auto type = checkedListElement(t, record, at);
@@ -1441,14 +1475,6 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
         // lifetime of temporaries bound to its members.
         mode.persistLists &= init && init->token.text == "{";
         return members(dest, init, frame, at, mode, nullptr);
-    }
-    if (auto fn =
-            listConstructor(unit, record, init, [&](E arg) { return argumentType(callShape(arg, frame)); })) {
-        if (fn->flags.explicit_ && init->copyList)
-            fail(at, "explicit constructor in copy-list initialization");
-        Expr sequence{Form::list, init->token, init->args};
-        auto list = listArgument(&sequence, fn->parameters[1].type, frame);
-        return constructWith(dest, frame, at, *fn, {list}, mode.zero);
     }
     const Function* ctor = nullptr;
     auto selectCtor = [&](const std::vector<Argument>& args) -> const Function& {
@@ -1704,7 +1730,11 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
             bind(frame, var, listArgument(var.init, type, frame, true), frame);
             return;
         }
-        bind(frame, var, argument(var.init, frame, true), frame);
+        auto value = argument(var.init, frame, true);
+        if (type->reference() && type->sub->tag == Tag::Record && value.type()->tag == Tag::Record &&
+            var.init->form == Form::list && var.init->token.text == "(")
+            value = converted(value, frame, var.name, true, type, true);
+        bind(frame, var, value, frame);
         return;
     }
     if (!type->numeric() && !type->pointer() && !type->memberPointer() && !type->object() &&
@@ -1745,8 +1775,10 @@ Argument Evaluator::listArgument(E e, Ty param, Frame& frame, bool extend) {
             fail(e->token, "designators require an aggregate class");
         return argument(e->args.front(), frame, true);
     }
-    if (param->reference() && type->tag == Tag::Record && directObject(e, type, frame))
-        return argument(e->args.front(), frame, true);
+    if (param->reference() && type->tag == Tag::Record) {
+        auto source = singleArgument(e, frame);
+        if (source.type && unit.base(source.type, type)) return argument(e->args.front(), frame, true);
+    }
     if (type->tag == Tag::Array && !type->count)
         fail(e->token, "braced array argument requires a known bound");
     auto value = storage(type, e->token);
@@ -2105,8 +2137,12 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     auto value = increment ? Argument{{t.integer, 1}} : argument(e->args[1], frame, execute, callbackType);
     if (at.text == "=" && value.type()->tag == Tag::Record) {
         auto target = argument(lhs, frame, false).type();
-        value = target->tag == Tag::Record ? asBase(value, target, frame, at, Slice::assignment)
-                                           : converted(value, frame, at, execute, target);
+        if (target->tag != Tag::Record)
+            value = converted(value, frame, at, execute, target);
+        else if (unit.base(value.type(), target))
+            value = asBase(value, target, frame, at, Slice::assignment);
+        else if (!referenceElements(unit.record(target)))
+            value = converted(value, frame, at, execute, target);
     }
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
@@ -2848,9 +2884,19 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
         chosen.place.type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         return chosen;
     }
-    if (a.type()->tag == Tag::Record && t.plain(a.type()) == t.plain(b.type())) {
+    if (a.type()->tag == Tag::Record && b.type()->tag == Tag::Record) {
         auto chosen = yes ? a : b;
         auto type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
+        if (t.plain(a.type()) != t.plain(b.type())) {
+            type = commonRecord(unit, e->token, argumentType(a), a.xvalue(), argumentType(b), b.xvalue());
+            if (!execute) return probeValue(type);
+            chosen = converted(chosen, frame, e->token, true, type);
+            if (type->reference()) {
+                chosen.place.type = type->sub;
+                chosen.place.category = type->tag == Tag::RReference ? Category::xvalue : Category::lvalue;
+                return chosen;
+            }
+        }
         Place value = execute ? byValue(type, chosen, e->token) : Place{type};
         value.category = Category::temporary;
         return {{}, value};

@@ -48,6 +48,13 @@ bool validArgument(Unit& unit, ArgumentType arg, Ty parameter, bool prvalue, con
 // Candidates for one implicit conversion. Each constructor argument must
 // bind by a standard conversion, without invoking another user conversion.
 std::vector<Function*> conversionConstructors(Unit& unit, ArgumentType arg, Ty target);
+// Resolve a single user conversion to a class or a class reference. The
+// result is either a converting constructor or a conversion function.
+// Without a diagnostic location, failure is a non-viable conversion.
+Function* recordConversion(Unit& unit, ArgumentType from, Ty to, bool direct, const Token* at = nullptr);
+// Common type of two different class operands. A reference result means
+// both arms bind directly and the conditional itself remains a glvalue.
+Ty commonRecord(Unit& unit, const Token& at, ArgumentType a, bool ax, ArgumentType b, bool bx);
 // Select a conversion to a scalar or scalar reference. For a built-in
 // operator without a fixed operand type, to is null. During overload
 // probing there is no diagnostic location and failure is non-fatal.

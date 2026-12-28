@@ -34,6 +34,20 @@ struct Construction {
         return !fn.flags.deleted && unit.accessible(fn.owner, fn.flags.access, nullptr, context);
     }
 
+    std::optional<bool> recordOperator(ArgumentType arg, Ty target, Ty context) {
+        auto type = target->reference() ? target->sub : target;
+        if (arg.type->tag != Tag::Record || type->tag != Tag::Record || unit.base(arg.type, type)) return {};
+        auto fn = recordConversion(unit, arg, target, true);
+        if (!fn || fn->special != Special::conversion) return {};
+        auto result = fn->type->sub;
+        auto source = result->reference() ? result->sub : result;
+        auto path = unit.base(arg.type, fn->owner);
+        return accessible(*fn, context) && path && path->offset != none &&
+               unit.accessibleBase(arg.type, *path, nullptr, context) &&
+               validArgument(unit, {source, result->tag == Tag::Reference}, target, !result->reference(),
+                             nullptr, context, true);
+    }
+
     bool check(Ty target, const std::vector<ArgumentType>& args, Ty context = nullptr, bool base = false) {
         if (target->tag == Tag::Void || target->tag == Tag::Function) return false;
         if (target->tag == Tag::Array) {
@@ -46,6 +60,8 @@ struct Construction {
             if (args.empty()) return !target->reference();
             if (args.size() != 1) return false;
             auto arg = args.front();
+            if (target->reference())
+                if (auto conversion = recordOperator(arg, target, context)) return *conversion;
             // nullptr permits direct initialization of bool only.
             if (target->tag == Tag::Bool && arg.type == unit.types.null) return true;
             if (arg.type->tag == Tag::Record && !target->reference()) {
@@ -60,6 +76,8 @@ struct Construction {
         if (args.size() == 1 && unit.base(args.front().type, target))
             return validArgument(unit, args.front(), target, false, nullptr, context, true);
         if (rec.lambda) return args.empty() && rec.lambda->captures.empty() && !rec.lambda->captureDefault;
+        if (args.size() == 1)
+            if (auto conversion = recordOperator(args.front(), target, context)) return *conversion;
         if (rec.constructors) {
             std::vector<Function*> candidates;
             for (auto fn : rec.methods)

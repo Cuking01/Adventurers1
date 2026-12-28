@@ -213,6 +213,8 @@ class Generator {
     void store(Id pointer, Id value);
     Id temporary(Ty type, const Token& at);
     Value read(Value value, const Token& at);
+    Callable conversionTarget(Function& fn, const Token& name);
+    Value invokeConversion(Value source, Function& fn, const Token& at, Value destination = {});
     Value scalarConversion(Value value, Ty to, const Token& at, bool allowExplicit = false);
     Value asBool(Value value, const Token& at, bool flip = false);
     Value comparison(Id mask, bool invert = false);
@@ -247,6 +249,7 @@ class Generator {
     std::optional<Value> field(Value base, const Token& at);
     void copy(Id dest, Ty type, Value from, const Token& at, bool assignment = false);
     void memberwise(Id dest, Ty type, Value from, const Token& at, bool assignment);
+    void constructFromOperator(Id dest, Ty type, Value from, Function& fn, const Token& at);
     Value convertObject(Value from, Ty target, const Token& at, Id destination = none,
                         bool explicitCast = false);
     void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id listOwner = none);

@@ -25,6 +25,13 @@ struct Hide { private: ~Hide(); };
 struct Has { Hide value; };
 struct Ref { int&& value; };
 struct X { X(int*); X(double*); };
+struct Value { int n; };
+struct Locked {
+    Locked(const Locked&) = delete;
+    Locked(Locked&&) = delete;
+};
+template<class T> struct Source { operator T(); };
+template<class T> struct ExplicitSource { explicit operator T(); };
 using Fn = int(double);
 """
 
@@ -51,6 +58,25 @@ def comparable(target: str, source: str) -> bool:
     )
 
 
+def record_conversions() -> list[str]:
+    cases = []
+    for record in ("Value", "Locked"):
+        targets = (record, f"{record}&", f"const {record}&", f"{record}&&")
+        for result in targets:
+            for target in targets:
+                for wrapper in ("Source", "ExplicitSource"):
+                    source = f"{wrapper}<{result}>&"
+                    cases.append(f"std::is_convertible_v<{source}, {target}>")
+                    # GCC 13 and Clang 18 disagree on explicit conversion
+                    # to a temporary or an xvalue for a const lvalue ref.
+                    if wrapper == "ExplicitSource" and (
+                            result == record and target in (targets[2], targets[3])
+                            or result == targets[3] and target == targets[2]):
+                        continue
+                    cases.append(f"std::is_constructible_v<{target}, {source}>")
+    return cases
+
+
 def expressions() -> list[str]:
     cases = [f"std::is_constructible_v<{target}>" for target in TYPES]
     cases.extend(f"std::is_constructible_v<{target}, {source}>"
@@ -62,6 +88,7 @@ def expressions() -> list[str]:
     cases.extend(f"std::is_{op}_assignable_v<{target}>"
                  for op in ("move", "copy") for target in TYPES)
     cases.extend(f"std::is_destructible_v<{target}>" for target in TYPES)
+    cases.extend(record_conversions())
     return cases
 
 
