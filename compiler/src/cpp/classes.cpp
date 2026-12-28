@@ -442,6 +442,8 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         if (d.type->tag == Tag::Void || (d.type->undeduced() && !deduceConstant))
             fail(d.name, "invalid member type");
         if (spec.virtual_) fail(d.name, "invalid data member specifier");
+        if (spec.mutable_ && (spec.constant || spec.internal || d.type->reference() || readOnly(d.type)))
+            fail(d.name, "mutable requires a non-static, non-const data member without reference type");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
             d.name.text = instance ? instance->name : owner.type->name + "::" + d.name.text;
@@ -542,6 +544,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
         if (!instance) registerLiteral(d.name, literalKind(d.name, d.parameters));
     }
+    if (spec.mutable_) fail(d.name, "mutable requires a non-static data member");
     if (spec.staticInit) fail(d.name, "constinit requires a variable");
     bool isConst = eat("const");
     auto ref = refQualifier();

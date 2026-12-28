@@ -60,6 +60,9 @@ struct Place {
     Index displacement{};
     // Functions have static identity, but no cells in the data arena.
     Word function{};
+    bool frozenMutable(Index i = 0) const {
+        return image && !image->mutableCells.empty() && image->mutableCells[frozenOffset + i];
+    }
 };
 
 // Only the evaluator knows these handles. The VM never sees a pointer into
@@ -601,6 +604,7 @@ Index Evaluator::thaw(const ConstantPointer& address, const Token& at) {
 }
 
 Evaluator::Cell Evaluator::frozenCell(const Place& source, Index index, const Token& at) {
+    if (source.frozenMutable(index)) fail(at, "read of mutable member outside its constant evaluation");
     if (source.image && !source.image->pointers.empty()) {
         const auto& pointers = source.image->pointers;
         auto slot = source.frozenOffset + index;
@@ -1022,9 +1026,9 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
             result.declared = var.type;
             return result;
         }
-        if (var.flags.mutable_) fail(at, "unsupported constexpr member");
-        auto type = base.type->readOnly ? t.qualified(var.type) : var.type;
+        auto type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
         auto result = part(base, type, member.offset, at);
+        if (var.flags.mutable_) result.constObject = false;
         if (record.union_) {
             result.view = &views.emplace_back(record, member, access, base.view, base.displacement);
             result.displacement = 0;
@@ -1517,9 +1521,9 @@ void Evaluator::transferMembers(Place dest, Place src, const Record& rec, const 
         transfer(to, {{}, from}, at, context, assign, true);
     }
     for (const auto& [field, offset] : rec.fields) {
-        if (field.flags.mutable_) fail(at, "unsupported mutable constexpr member");
         auto to = part(dest, field.type, offset, at);
-        auto from = part(src, sourceType(field.type), offset, at);
+        auto from = part(src, field.flags.mutable_ ? field.type : sourceType(field.type), offset, at);
+        if (field.flags.mutable_) from.constObject = false;
         from.constObject |= readOnly(field.type);
         transfer(to, {{}, from}, at, context, assign, true);
     }
@@ -1582,6 +1586,10 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
     // Union alternatives have already been restricted to plain storage.
     // An empty class also owns one initialized cell in the VM layout.
     if (rec.union_ || (rec.fields.empty() && rec.bases.empty())) {
+        // The defaulted union operation copies the entire representation,
+        // even when another alternative happens to be active.
+        if (rec.union_ && rec.mutableStorage && src.image)
+            fail(at, "copy of union with mutable members outside its constant evaluation");
         if (assign && !rec.assignableStorage) fail(at, "assignment to a const object in constant expression");
         return transferCells(dest, src, at);
     }
@@ -1774,7 +1782,6 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
         const auto& member = record.fields[i];
         if (record.union_ && selected != &member) continue;
         const auto& var = member.var;
-        if (var.flags.mutable_) fail(var.name, "unsupported constexpr member");
         if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
         auto place = part(dest, var.type, member.offset, var.name);
         if (ctor) {
@@ -2021,6 +2028,40 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
     return freezeObject(dest, var.name);
 }
 
+// Record the actual active subobjects once. Looking up an address later
+// must not depend on how it was formed (field name, pointer-to-member,
+// reference, base conversion, etc.). Never follow references here.
+static void markMutable(Unit& unit, ConstantObject& image, Ty type, Index offset, const Token& at) {
+    auto recordType = type;
+    while (recordType->tag == Tag::Array)
+        recordType = recordType->sub;
+    if (recordType->tag != Tag::Record || !unit.record(recordType).mutableStorage) return;
+    if (type->tag == Tag::Array) {
+        auto stride = unit.cells(type->sub, at.location);
+        for (Index i = 0; i < type->count; ++i)
+            markMutable(unit, image, type->sub, offset + i * stride, at);
+        return;
+    }
+    const auto& record = unit.record(type);
+    auto mark = [&](const Field& field) {
+        auto first = offset + field.offset;
+        if (field.var.flags.mutable_) {
+            if (image.mutableCells.empty()) image.mutableCells.resize(image.cells.size());
+            std::fill_n(image.mutableCells.begin() + first, unit.cells(field.var.type, at.location), true);
+        } else
+            markMutable(unit, image, field.var.type, first, at);
+    };
+    if (record.union_) {
+        auto it = image.members.find({offset, record.depth});
+        if (it != image.members.end() && it->second) mark(*it->second);
+        return;
+    }
+    for (auto base : record.bases)
+        markMutable(unit, image, base.type, offset + base.offset, at);
+    for (auto& field : record.fields)
+        mark(field);
+}
+
 ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
     ConstantObject result{dest.type, {}};
     auto count = unit.cells(dest.type, at.location);
@@ -2035,6 +2076,7 @@ ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
         } else
             result.cells.push_back(cell.bits);
     }
+    markMutable(unit, result, dest.type, 0, at);
     return result;
 }
 
@@ -2087,7 +2129,8 @@ Argument Evaluator::capture(Place place, const Token& at, bool execute) {
     if (!place.type) mismatch(at, "expected an object in constant expression");
     if (place.type->tag == Tag::Function) return {read(place, at, execute), place};
     bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
-    if (!execute || place.type->object() || !available || !active(place)) return {{}, place};
+    if (!execute || place.type->object() || !available || !active(place) || place.frozenMutable())
+        return {{}, place};
     return {read(place, at, true), place};
 }
 

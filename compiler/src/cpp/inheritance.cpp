@@ -179,6 +179,7 @@ void Unit::layout(Record& owner) {
         while (element->tag == Tag::Array)
             element = element->sub;
         if (element->tag == Tag::Record) {
+            owner.mutableStorage |= record(element).mutableStorage;
             owner.depth = std::max(owner.depth, record(element).depth + 1);
             if (owner.depth > 128) fail(where, "excessive subobject nesting");
         }
@@ -203,6 +204,7 @@ void Unit::layout(Record& owner) {
             hasDefault = true;
             owner.plainStorage = false;
         }
+        owner.mutableStorage |= field.var.flags.mutable_;
         append(field.var.type, field.offset, field.var.name);
     }
     owner.size = std::max(Index(size), Index(1));

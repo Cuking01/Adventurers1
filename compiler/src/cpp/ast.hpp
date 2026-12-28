@@ -414,6 +414,7 @@ struct Record {
     // alternatives of a union without hidden construction or destruction.
     bool plainStorage = false;
     bool assignableStorage = false;
+    bool mutableStorage = false; // includes mutable subobjects of bases and fields
     const Field* selectedField(E first, const Function* ctor = nullptr) const;
     bool final_ = false;
     bool constructors = false;
@@ -615,6 +616,9 @@ struct ConstantObject {
     std::vector<Word> cells;
     std::vector<ConstantPointer> pointers{}; // sorted by slot
     ActiveMembers members{};
+    // A constant address may still refer to a mutable subobject. The
+    // optional mask follows the complete object, including pointer aliases.
+    std::vector<bool> mutableCells{};
 };
 
 enum class LiteralKind { integer, floating, character, string, raw, digits };

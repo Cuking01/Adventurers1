@@ -659,6 +659,7 @@ void prepareConstantDeclaration(Unit& unit, Variable& v, Ty context) {
 S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
+    if (spec.mutable_) fail(start, "mutable requires a non-static data member");
     if (globalScope && qualifiedSpecial(spec)) return nullptr;
     auto base = specifier(true, &spec);
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
