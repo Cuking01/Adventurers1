@@ -678,6 +678,8 @@ struct Unit {
     bool staticMember(Ty owner, std::string_view name, bool method) const;
     std::optional<Base> memberPath(Ty type, std::string_view name, bool method, const Function* active,
                                    Ty context, const std::function<void()>& charge = {});
+    bool qualifyClassCall(Token& name, const Function* active, Ty context, bool substituting = false,
+                          const std::function<void()>& charge = {});
     bool staticUse(Ty owner, const std::string& name) const;
 };
 

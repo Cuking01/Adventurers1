@@ -2852,6 +2852,11 @@ void Evaluator::enter(Frame& child, const Frame& caller, const Token& at, const 
     child.active = &fn;
     if (!accessChecked && !unit.accessible(fn.owner, fn.flags.access, caller.active, caller.context()))
         fail(at, "inaccessible member function");
+    if (fn.owner && !fn.method()) {
+        const auto& owner = unit.record(fn.owner);
+        if (!owner.size && !owner.templatedBody())
+            fail(at, "constant call before the class definition is complete");
+    }
     bool defaultCtor = fn.special == Special::constructor && fn.flags.defaulted && args.empty();
     // Lambda call operators are implicitly constexpr when their executed
     // operations satisfy the same rules as a constexpr function body.
@@ -2989,6 +2994,14 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         name.text = functor.member = "operator()";
         self = methodOwner(object, name, frame);
         if (!self.type) mismatch(name, "expected a callable in constant expression");
+        callee = &functor;
+    } else if (!self.type && callee->form == Form::name && !callee->globalName() &&
+               unit.qualifyClassCall(name, frame.active, frame.context(), substituting,
+                                     [&] { charge(name); })) {
+        functor.form = Form::name;
+        functor.token = name;
+        functor.arguments = callee->arguments;
+        functor.explicitTemplate = callee->explicitTemplate;
         callee = &functor;
     }
     const Function* fn = nullptr;

@@ -566,11 +566,9 @@ Value Generator::call(E e, Value destination) {
     } else if (named && self.type && unit.record(self.type).lambda) {
         auto outer = captureThis(name);
         if (outer.type && hasMethod(outer.type, name.text)) base = outer;
-    } else if (named && staticContext && hasMethod(staticContext, name.text)) {
-        name.text = staticContext->name + "::" + name.text;
-    } else if (named && active && active->owner && hasMethod(active->owner, name.text)) {
-        name.text = active->owner->name + "::" + name.text;
     }
+    if (named && !base.type && !callee->globalName() && unit.qualifyClassCall(name, active, staticContext))
+        tx.synchronize();
     if (named && !base.type && unit.importingClass(name.text))
         return callNamed(name, std::span(e->args).subspan(1), {}, destination, CallMode::ordinary,
                          callee->templateId());

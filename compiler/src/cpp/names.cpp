@@ -253,7 +253,9 @@ MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty co
     const auto& rec = unit.record(owner);
     auto qualified = owner->name + "::" + name;
     if (unit.staticMembers.contains(qualified)) return {true, owner};
-    if (rec.usingMethods.contains(name) || unit.functionTemplates.contains(qualified)) return {true};
+    if (rec.usingMethods.contains(name)) return {true};
+    if (unit.functionTemplates.contains(qualified))
+        return {true, unit.staticMember(owner, name, true) ? owner : nullptr};
     for (auto fn : rec.methods)
         if (fn->special == Special::ordinary && fn->name.text == qualified)
             return {true, unit.staticMember(owner, name, true) ? owner : nullptr};
@@ -304,7 +306,15 @@ std::string Parser::lexicalName(const std::string& name, LookupSet* functions, b
             if (known(full) || known(owner->name + "::" + head)) return full;
             if (head == name) {
                 auto member = findMember(unit, owner, name, owner);
-                if (member.staticOwner) return member.staticOwner->name + "::" + name;
+                if (member.staticOwner) {
+                    // A later declaration in this class can still hide
+                    // an inherited method in an inline function body.
+                    auto active = enclosingFunction();
+                    if (active && active->owner == owner && member.staticOwner != owner &&
+                        !unit.record(owner).size && unit.staticMember(member.staticOwner, name, true))
+                        return name;
+                    return member.staticOwner->name + "::" + name;
+                }
                 if (member.found) return name;
             }
         }

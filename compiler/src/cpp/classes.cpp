@@ -19,18 +19,27 @@ void staticConstant(Unit& unit, Ty owner, Variable& v) {
 
 // Member offsets depend on all the base subobjects and even virtual
 // functions declared later in this class. Never freeze a provisional offset.
-bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed) {
+bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed, const Pattern* primary) {
     if (!init) return false;
     if (init->form == Form::unary && init->token.text == "&" && init->args.front()->form == Form::name &&
         init->args.front()->token.text.starts_with(owner->name + "::"))
         return true;
     if (init->form == Form::name) {
+        // An out-of-line static member template receives its body only
+        // after the enclosing class has collected all overloads.
+        if (primary && !init->globalName() && !primary->memberFunctions.empty()) {
+            std::string_view key = init->token.text;
+            if (key.starts_with(owner->name + "::")) key.remove_prefix(owner->name.size() + 2);
+            if (std::ranges::any_of(primary->memberFunctions,
+                                    [&](const auto& fn) { return fn.name.text == key; }))
+                return true;
+        }
         for (auto p : delayed)
             if (init->token.text == p->name.text || owner->name + "::" + init->token.text == p->name.text)
                 return true;
     }
     for (auto arg : init->args)
-        if (needsLayout(arg, owner, delayed)) return true;
+        if (needsLayout(arg, owner, delayed, primary)) return true;
     return false;
 }
 } // namespace
@@ -414,8 +423,9 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             if (!definition) continue;
             auto& stored = unit.globals.emplace_back(std::move(v));
             if (spec.constant) {
+                const auto* primary = owner.origin == Record::Origin::primary ? pattern : nullptr;
                 if (delayed && ((d.type->memberPointer() && d.type->name == owner.type->name) ||
-                                needsLayout(stored.init, owner.type, *delayed)))
+                                needsLayout(stored.init, owner.type, *delayed, primary)))
                     delayed->push_back(&stored);
                 else
                     staticConstant(unit, owner.type, stored);

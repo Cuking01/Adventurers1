@@ -306,6 +306,22 @@ constexpr Invalid cases[] = {
     {"struct A{int f(){return 1;}};class B:A{};int main(){auto p=&B::f;}", "inaccessible base class"},
     {"struct A{int f(){return 1;}};struct B:A{};struct C:A{};struct D:B,C{};int main(){auto p=&D::f;}",
      "ambiguous member function"},
+    {"struct Outline{template<class U>int score(U x){return x+1;}"
+     "static int read(){return Outline::score(3);}};int main(){return Outline::read();}",
+     "non-static member function requires an object"},
+    {"struct A{template<class T>static int score(T x){return x;}};"
+     "struct B{template<class T>static int score(T x){return x+1;}};"
+     "struct Outline:A,B{static int read(){return score(3);}};int main(){return Outline::read();}",
+     "ambiguous member function"},
+    {"struct A{template<class T>static int score(T x){return x;}};class Outline:A{};"
+     "int main(){return Outline::score(4);}",
+     "inaccessible base class"},
+    {"class A{template<class T>static int score(T x){return x;}};"
+     "struct Outline:A{static int read(){return score(3);}};int main(){return Outline::read();}",
+     "inaccessible function"},
+    {"struct Outline{template<class T>static constexpr int score(T x){return x+1;}"
+     "static constexpr int cap=score(4);};int main(){return Outline::cap;}",
+     "constant call before the class definition is complete"},
 
     {"struct A{int x;};int main(){int A::*p=1;}", "invalid data member pointer conversion"},
     {"struct A{int x;};struct B{};int main(){int B::*p=&A::x;}", "unrelated or invalid"},

@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 
@@ -322,14 +323,21 @@ bool Unit::hasFunctionTemplate(const std::string& name) const {
                                [&](auto from) { return hasFunctionTemplate(from.type->name + "::" + key); });
 }
 
-// Static declarations need no unique base subobject. A mixed overload set
-// or a pending template can still select an instance method.
+// Static declarations need no unique base subobject. Keep mixed overload
+// sets unqualified until selection can determine whether they need 'this'.
 bool Unit::staticMember(Ty owner, std::string_view name, bool method) const {
     auto full = owner->name + "::" + std::string(name);
     if (!method) return staticMembers.contains(full);
     const auto& rec = record(owner);
-    if (rec.usingMethods.contains(std::string(name)) || functionTemplates.contains(full)) return false;
+    if (rec.usingMethods.contains(std::string(name))) return false;
     bool found = false;
+    if (auto group = functionTemplates.find(full); group != functionTemplates.end()) {
+        for (const auto& pattern : group->second) {
+            auto prefix = std::span(pattern.tokens).first(pattern.head.open);
+            if (std::ranges::find(prefix, "static", &Token::text) == prefix.end()) return false;
+            found = true;
+        }
+    }
     for (auto fn : rec.methods) {
         if (fn->name.text != full) continue;
         if (fn->method()) return false;
@@ -381,6 +389,33 @@ std::optional<Base> Unit::memberPath(Ty type, std::string_view name, bool method
     };
     if (!visit(visit, root)) return Base{found->type, none, Access::private_};
     return isMethod == method ? found : std::nullopt;
+}
+
+// A call without an object still performs class member lookup. Resolve
+// the written qualifier once, or start from the surrounding static scope.
+// Overload resolution must still reject a selected non-static method.
+bool Unit::qualifyClassCall(Token& name, const Function* active, Ty context, bool substituting,
+                            const std::function<void()>& charge) {
+    auto start = context ? context : active ? active->owner : nullptr;
+    std::string_view key = name.text;
+    if (auto split = key.rfind("::"); split != std::string_view::npos) {
+        auto it = records.find(name.text.substr(0, split));
+        if (it == records.end()) return false;
+        start = it->second.type;
+        key.remove_prefix(split + 2);
+    } else {
+        // A closure may refer to static members without capturing this.
+        while (start && record(start).lexicalFunction)
+            start = record(start).lexicalFunction->owner;
+    }
+    if (!start) return false;
+    auto path = memberPath(start, key, true, active, context, charge);
+    if (!path) return false;
+    if (path->offset == none) rejectOperand(substituting, name, "ambiguous member function");
+    if (!accessibleBase(start, *path, active, context))
+        rejectOperand(substituting, name, "inaccessible base class");
+    name.text = path->type->name + "::" + std::string(key);
+    return true;
 }
 
 std::optional<Base> Generator::memberOwner(Ty type, const std::string& name, bool method) const {

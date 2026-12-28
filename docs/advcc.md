@@ -281,3 +281,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，O2 提升局部联合体的混合类型存储，复用简单循环的输入槽。独立 35 项测试、1443 个三档程序通过。1152 份有状态策略各运行 128 次，512 份降低开销，其他持平。见 docs/advcc-union-optimizer.md。
 - 2026-12-28，增加 ranges::minmax_element、equal_range 与按端点构造的 subrange。独立 35 项测试、1445 个三档程序、232 个专项程序通过，另核对 6560 组极值与 2186 组等价区间。见 docs/advcc-range-queries.md。
 - 2026-12-28，范围查询区分同类型指针查询值与迭代器，支持成员指针和 Lambda 投影。独立 35 项测试、1446 个三档程序、178 个专项程序通过。见 docs/advcc-range-queries.md。
+- 2026-12-28，静态成员模板调用补齐限定名、继承、类内查找和混合重载。在 35 项独立测试、1463 个三档程序和 480 个 GCC/Clang 交叉程序上验证。见 docs/advcc-templates.md。
