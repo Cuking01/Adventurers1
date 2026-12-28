@@ -154,6 +154,62 @@ void sharedReturn() {
     }
 }
 
+void loopEntrySlots() {
+    using enum Type;
+    Module m;
+    auto& f = m.functions.emplace_back("loop entry", u64);
+    const Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+    const Id x = f.parameter(0, u64), one = f.constant(0, 1, u64);
+    const Id first = f.compute(0, Op::ADD, u64, {x, one});
+    f.jump(0, head, {f.constant(0, 3, u64), first});
+    const Id count = f.parameter(head, u64), value = f.parameter(head, u64);
+    f.branch(head, count, {body}, {done});
+    const Id less = f.compute(body, Op::SUB, u64, {count, one});
+    const Id more = f.compute(body, Op::ADD, u64, {value, count});
+    f.jump(body, head, {less, more});
+    f.ret(done, value);
+    for (bool optimize : {false, true}) {
+        const auto p = lower(m, optimize);
+        if (optimize) {
+            // Initializing the count must not evict the second parameter.
+            CHECK(p.code.at(0).op == Op::ADD && p.code.at(1).op == Op::MOV);
+            CHECK(p.code[1].mode(1) == vm::Mode::immediate && p.code[1].value[1] == 3);
+            CHECK(p.code[1].value[0] != p.code[0].value[0]);
+        }
+        vm::Machine machine(p);
+        for (Word input : {Word(0), ~Word(0), Word(1) << 63}) {
+            machine.entryFrame()[1] = input;
+            CHECK(machine.execute() && machine.entryFrame()[0] == input + 7);
+        }
+    }
+}
+
+void rawMove() {
+    using enum Type;
+    for (bool indirect : {false, true}) {
+        Module m;
+        m.globals = {std::bit_cast<Word>(2.5), 0x7ff8000000000001ULL};
+        auto& f = m.functions.emplace_back("raw copy", u64);
+        const Id input = f.parameter(0, indirect ? pointer : u64);
+        const Id raw = indirect ? f.emit(0, {Kind::load, u64, 0, {input}}) : input;
+        const Id view = f.compute(0, Op::MOV, f64, {raw});
+        f.ret(0, f.compute(0, Op::F2U, u64, {view}));
+        for (bool optimize : {false, true}) {
+            const auto p = lower(m, optimize);
+            if (optimize && !indirect) CHECK(p.code.size() == 2 && p.code[0].op == Op::F2U);
+            vm::Machine machine(p);
+            if (indirect) {
+                machine.entryFrame()[1] = 0;
+                CHECK(machine.execute().fault == vm::Fault::address);
+            }
+            machine.entryFrame()[1] = indirect ? 2 : m.globals[1];
+            CHECK(machine.execute().fault == vm::Fault::conversion);
+            machine.entryFrame()[1] = indirect ? 1 : m.globals[0];
+            CHECK(machine.execute() && machine.entryFrame()[0] == 2);
+        }
+    }
+}
+
 void recursive(bool optimize) {
     Module m;
     auto& f = m.functions.emplace_back("factorial", Type::i64);
@@ -958,13 +1014,22 @@ void randomLoops() {
         };
         store(0, a, seed);
         store(0, b, steps);
-        f.jump(0, header, {steps, seed, one, steps});
+        if (trial % 3) {
+            // Incoming temporaries compete with a constant or a repeated
+            // argument. Their slots may already be free at the loop head.
+            Id left = f.compute(0, Op::ADD, Type::u64, {steps, seed});
+            Id right = f.compute(0, Op::XOR, Type::u64, {steps, seed});
+            f.jump(0, header, {steps, left, trial % 2 ? one : right, trial % 2 ? right : left});
+        } else {
+            f.jump(0, header, {steps, seed, one, steps});
+        }
         Id i = f.parameter(header, Type::u64), x = f.parameter(header, Type::u64),
            y = f.parameter(header, Type::u64), z = f.parameter(header, Type::u64);
         f.branch(header, i, {body}, {done});
         Id old = load(body, choose(addresses));
         constexpr Op operations[]{Op::XOR, Op::SUB, Op::ADD, Op::SHL, Op::MUL, Op::UDIV};
-        Id result = f.compute(body, choose(operations), Type::u64, {old, y});
+        Id rhs = trial % 5 ? y : f.compute(body, Op::MOV, Type::u64, {y});
+        Id result = f.compute(body, choose(operations), Type::u64, {old, rhs});
         store(body, choose(addresses), result);
         Id values[]{x, y, z, seed, one, result, old, i};
         auto side = [&] { return Edge{join, {choose(values), choose(values), choose(values)}}; };
@@ -1000,6 +1065,8 @@ int main() {
     wideLoop();
     scan();
     sharedReturn();
+    loopEntrySlots();
+    rawMove();
     rotatedLoop();
     initialTest();
     frameOffsets();

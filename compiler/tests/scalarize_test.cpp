@@ -166,14 +166,52 @@ void mixedTypes() {
     CHECK(scalarize(f));
     verify(m);
     // The third cell is read using a different type through an alias.
-    CHECK(f.scalars == (std::vector<Index>{0, 1}));
-    CHECK(promote(f) == 2);
+    // After normalization it has a single, bit-preserving SSA history.
+    CHECK(f.scalars == (std::vector<Index>{0, 1, 2}));
+    CHECK(!scalarize(f));
+    CHECK(promote(f) == 3);
     verify(m);
-    CHECK(f.locals == 1 && f.nodes[addr].data == 0 && f.nodes[other].data == 0);
+    CHECK(f.locals == 0);
     vm::Machine after(lower(m));
     constexpr Word bits = 0x7ff8000000001234ull;
     CHECK(execute(before, {~Word(0), bits}) == ~bits);
     CHECK(execute(after, {~Word(0), bits}) == ~bits);
+}
+
+void rawWordCopies() {
+    using enum Type;
+    Module m;
+    auto& f = m.functions.emplace_back("copy", f64);
+    f.locals = 2;
+    const Id tag = f.parameter(0, u64), scalar = f.parameter(0, f64), bits = f.parameter(0, u64);
+    const Id src = local(f, 0), dst = offset(f, src, 1);
+    const Id write = f.addBlock(), join = f.addBlock();
+    store(f, src, bits);
+    f.branch(0, tag, {write}, {join});
+    store(f, local(f, 0, write), scalar, write);
+    f.jump(write, join);
+    // The implicit copy uses raw words. A later write to either source
+    // alias must not affect the saved value, even across the join.
+    store(f, dst, load(f, src, u64, join), join);
+    store(f, src, f.constant(join, 0, u64), join);
+    f.ret(join, load(f, local(f, 1, join), f64, join));
+    vm::Machine before(lower(m, false));
+    optimize(m, 2);
+    verify(m);
+    CHECK(f.locals == 0);
+    vm::Machine after(lower(m));
+    auto check = [&](Word a, Word b) {
+        for (Word flag : {Word(0), Word(1), Word(1) << 63}) {
+            const Word wanted = flag ? a : b;
+            CHECK(execute(before, {flag, a, b}) == wanted);
+            CHECK(execute(after, {flag, a, b}) == wanted);
+        }
+    };
+    check(0x7ff0000000000123ULL, 0x8000000000000000ULL);
+    check(0, 0xfff8000000004321ULL);
+    std::mt19937_64 random(0x0913);
+    for (unsigned n = 0; n < 512; ++n)
+        check(random(), random());
 }
 
 void indexedRecords() {
@@ -274,6 +312,53 @@ void unchanged(Module& m) {
     CHECK(dump(m) == original && f.scalars.empty());
     CHECK(!promote(f));
     verify(m);
+}
+
+void globalIndices() {
+    using enum Type;
+    auto test = [](Op op, Word bound, Word x, bool safe, vm::Fault fault, bool aliases = false) {
+        Module m;
+        m.globals = {0, 1, 2, 3, 4, 5};
+        auto& f = m.functions.emplace_back("history", u64);
+        f.locals = 2;
+        const Id input = f.parameter(0, u64), weight = f.parameter(0, f64);
+        const Id src = local(f, 0), copy = offset(f, src, 1);
+        store(f, src, weight);
+        store(f, copy, load(f, src, u64));
+        store(f, f.emit(0, {Kind::global, pointer, 1}), input);
+        const Id table = f.emit(0, {Kind::global, pointer, 3});
+        const Id index = f.compute(0, op, u64, {input, f.constant(0, bound, u64)});
+        const Id slot = f.compute(0, Op::ADD, pointer, {index, table});
+        store(f, slot, f.constant(0, 37, u64));
+        f.ret(0, f.compute(0, Op::XOR, u64, {load(f, copy, u64), load(f, src, u64)}));
+        unchanged(m); // no global bounds without a module
+        const auto plain = lower(m, false);
+        optimize(m, 2);
+        CHECK(f.locals == (safe ? 0u : 2u));
+        const auto optimized = lower(m);
+        for (auto* program : {&plain, &optimized}) {
+            vm::Machine machine(*program);
+            constexpr Word payload = 0xfff8000000001033ULL;
+            machine.entryFrame()[1] = x;
+            machine.entryFrame()[2] = payload;
+            CHECK(machine.execute().fault == fault);
+            CHECK(machine.memory()[1] == x);
+            if (fault == vm::Fault::none) {
+                CHECK(machine.entryFrame()[0] == (aliases ? 37 ^ payload : 0));
+                if (safe) CHECK(machine.memory()[6] == 37);
+            }
+        }
+    };
+    using enum vm::Fault;
+    test(Op::AND, 3, 7, true, none);
+    test(Op::UREM, 4, 7, true, none);
+    // Global 3 + 7 aliases local zero after six globals, the return
+    // slot and two arguments. The base by itself proves nothing.
+    test(Op::AND, 7, 7, false, none, true);
+    test(Op::UREM, 8, 7, false, none, true);
+    test(Op::AND, Word(1) << 40, Word(1) << 40, false, address);
+    test(Op::SREM, 4, Word(-3), false, address);
+    test(Op::UREM, 0, 7, false, divideByZero);
 }
 
 void rejectIndices() {
@@ -607,9 +692,11 @@ int main() {
     nestedFields();
     selectedAddresses();
     mixedTypes();
+    rawWordCopies();
     indexedRecords();
     selectorEffects();
     rejectIndices();
+    globalIndices();
     rejectUses();
     aliasing();
     calleeAliases();

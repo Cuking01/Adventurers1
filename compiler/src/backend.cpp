@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 
+#include "global_bounds.hpp"
 #include "opcodes.hpp"
 
 #include <algorithm>
@@ -174,13 +175,16 @@ struct Frame {
                 active.pop();
             }
         };
+        auto availableSlot = [&](Id other) {
+            if (other == none) return none;
+            const auto source = value[other];
+            if (source.mode != vm::Mode::local || source.value < first) return none;
+            return available[source.value - first];
+        };
         auto reuse = [&](Id id) {
             if (!hints.empty()) {
                 for (Id other : {hints[id].back, hints[id].forward}) {
-                    if (other == none) continue;
-                    const auto source = value[other];
-                    if (source.mode != vm::Mode::local || source.value < first) continue;
-                    Index i = available[source.value - first];
+                    Index i = availableSlot(other);
                     if (i == none) continue; // still live, including across backedges
                     std::swap(free[i], free.back());
                     available[free[i] - first] = i;
@@ -228,10 +232,19 @@ struct Frame {
                 active.pop();
                 active.emplace(through, slot);
             }
+            // With one forward edge and one backedge, reserve incoming
+            // slots before a parameter like a constant trip count claims
+            // one. At joins of multiple forward edges this can instead
+            // create a costly permutation on another path.
+            if (optimize && through > position && cfg.predecessors[b].size() == 2 &&
+                block.parameters.size() > 1) {
+                for (Id id : block.parameters)
+                    if (availableSlot(hints[id].forward) != none) allocateValue(id);
+            }
             for (Id id : block.parameters) {
                 if (!b)
                     value[id] = vm::local((fn.result != Type::unit) + fn.nodes[id].data);
-                else
+                else if (value[id].mode == vm::Mode::unused)
                     allocateValue(id);
             }
             for (Id id : block.code) {
@@ -409,21 +422,11 @@ class Emitter {
     // staging its arguments. Prove the source is inside the globals, not
     // in that scratch area. Nothing here assumes the table is immutable.
     bool tableCell(Id b, Id pointer) const {
-        const auto& address = fn.nodes[pointer];
-        if (address.kind != Kind::compute || address.op != Op::ADD ||
-            frame.value[pointer].mode != vm::Mode::local)
-            return false;
-        Id base = address.inputs[0], index = address.inputs[1];
-        if (fn.nodes[base].kind != Kind::global) std::swap(base, index);
-        if (fn.nodes[base].kind != Kind::global) return false;
-        const Word count = p.globals.size() - fn.nodes[base].data + 1;
-        const auto& offset = fn.nodes[index];
-        if (offset.kind == Kind::compute && (offset.op == Op::AND || offset.op == Op::UREM)) {
-            const auto& bound = fn.nodes[offset.inputs[1]];
-            if (bound.kind == Kind::constant &&
-                (offset.op == Op::AND ? bound.data < count : bound.data && bound.data <= count))
-                return true;
-        }
+        if (frame.value[pointer].mode != vm::Mode::local) return false;
+        const auto range = detail::globalIndex(fn, pointer, p.globals.size());
+        if (!range) return false;
+        if (range->bounded(fn)) return true;
+        const auto [index, count] = *range;
         // Accept a short dominating unsigned guard only if this child
         // is reachable exclusively via its true edge. A join between
         // the two edges (including the same destination) proves nothing.
@@ -515,6 +518,19 @@ class Emitter {
                 if (n.kind == Kind::load && consumeLoad(b, j, id, next)) {
                     frame.value[id] = dereference(n.inputs[0]);
                     continue;
+                }
+                // A raw type change often precedes its only consumer. A
+                // register source stays intact through this next operation's
+                // reads. Exclude indirect operands, scratch and rematerialized
+                // addresses, whose lifetimes or faults can depend on lowering.
+                if (n.kind == Kind::compute && n.op == Op::MOV && frame.local(id) == none && next &&
+                    next->kind == Kind::compute &&
+                    std::ranges::find(next->inputs, id) != next->inputs.end()) {
+                    const auto source = frame.value[n.inputs[0]];
+                    if (source.mode == vm::Mode::local && source.value < frame.scratch) {
+                        frame.value[id] = source;
+                        continue;
+                    }
                 }
                 if (uses == 1 && next && next->kind == Kind::store && next->inputs[1] == id) {
                     const Id address = next->inputs[0];

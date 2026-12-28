@@ -1,6 +1,7 @@
 #include "scalarize.hpp"
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "global_bounds.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -24,16 +25,18 @@ struct Address {
 struct LocalAccesses {
     const Function& f;
     detail::AggregatePass& access;
+    Word globals;
     std::vector<Address> addresses;
     std::vector<Id> derived;
-    std::vector<Id> readBlocks; // blocks containing two-way loads
+    std::vector<Id> rewriteBlocks;
     std::size_t reads = 0;
+    bool mixed = false;
     // Key by actual cell, not by the expression used to reach it. Space
     // depends on the number of accesses, even for large, sparse arrays.
     std::map<Index, Type> types;
 
-    LocalAccesses(const Function& fn, detail::AggregatePass& pass)
-        : f(fn), access(pass), addresses(fn.nodes.size()) {}
+    LocalAccesses(const Function& fn, detail::AggregatePass& pass, Word count)
+        : f(fn), access(pass), globals(count), addresses(fn.nodes.size()) {}
 
     // An optional constant record stride times an index that is zero or
     // a single positive value. Use the existing SSA condition only once.
@@ -118,7 +121,10 @@ struct LocalAccesses {
 
     void note(Index cell, Type type) {
         auto [it, fresh] = types.emplace(cell, type);
-        if (!fresh && it->second != type) it->second = Type::unit; // mixed representation
+        if (!fresh && it->second != type) {
+            it->second = Type::unit;
+            mixed = true;
+        }
     }
 
     bool instruction(Id id) {
@@ -130,7 +136,11 @@ struct LocalAccesses {
             if (store && addresses[n.inputs[1]]) return false; // address escapes as data
             const Id pointer = n.inputs[0];
             const Address address = addresses[pointer];
-            if (!address) return f.nodes[pointer].kind == Kind::global;
+            if (!address) {
+                if (f.nodes[pointer].kind == Kind::global) return true;
+                const auto range = detail::globalIndex(f, pointer, globals);
+                return range && range->bounded(f);
+            }
             const Type type = store ? f.nodes[n.inputs[1]].type : n.type;
             note(address.first, type);
             if (address.conditional()) {
@@ -155,29 +165,38 @@ struct LocalAccesses {
             const auto before = reads;
             for (Id id : block.code)
                 if (!instruction(id)) return false;
-            if (reads != before) readBlocks.push_back(b);
+            if (reads != before) rewriteBlocks.push_back(b);
             const auto& t = block.end;
             if (t.value != none && addresses[t.value]) return false;
             for (const Edge* e : {&t.yes, &t.no})
                 for (Id id : e->arguments)
                     if (addresses[id]) return false;
         }
-        if (!reads) return true;
-        // Each expanded load needs three new IDs. Keep the original
-        // all-fixed path for aggregates with conflicting cell types.
-        if (reads > (none - f.nodes.size()) / 3) return false;
-        return std::ranges::none_of(types, [](const auto& cell) { return cell.second == Type::unit; });
+        if (mixed) {
+            // At most one raw move per access. A conditional pointer
+            // could combine two cells of different representations.
+            if (reads || f.nodes.size() > none / 2) return false;
+            rewriteBlocks = cfg.order;
+        }
+        return reads <= (none - f.nodes.size()) / 3;
     }
 
     // Resolve both cells at the original load site. Neither direct access
     // can fail, and promote() turns them into SSA uses of their latest values.
     void rewrite(Function& fn) const {
+        // A union's typed member accesses and its implicit word copies
+        // share a single SSA history. At the boundaries MOV transports
+        // all bits, including a NaN payload or a symbolic pointer.
+        auto raw = [&](Id pointer) {
+            const Address a = addresses[pointer];
+            return mixed && a && types.at(a.first) == Type::unit;
+        };
         // Reuse the old address ID for the first alternative. Every use
         // of a conditional address is either rewritten here or in turn
         // was a derived address with its own computed alternatives.
         for (Id id : derived)
             fn.nodes[id] = {Kind::local, Type::pointer, addresses[id].first};
-        for (Id b : readBlocks) {
+        for (Id b : rewriteBlocks) {
             auto& block = fn.blocks[b];
             std::vector<Id> code;
             auto emit = [&](Node node) {
@@ -195,6 +214,15 @@ struct LocalAccesses {
                         Id first = emit({Kind::load, type, 0, {p}});
                         Id second = emit({Kind::load, type, 0, {q}});
                         fn.nodes[id] = {Kind::compute, type, 0, {a.condition, second, first}, Op::SEL};
+                    } else if (type != Type::u64 && raw(p)) {
+                        const Id bits = emit({Kind::load, Type::u64, 0, {p}});
+                        fn.nodes[id] = {Kind::compute, type, 0, {bits}, Op::MOV};
+                    }
+                } else if (fn.nodes[id].kind == Kind::store) {
+                    const Id value = fn.nodes[id].inputs[1];
+                    if (fn.nodes[value].type != Type::u64 && raw(fn.nodes[id].inputs[0])) {
+                        const Id bits = emit({Kind::compute, Type::u64, 0, {value}, Op::MOV});
+                        fn.nodes[id].inputs[1] = bits;
                     }
                 }
                 code.push_back(id);
@@ -271,7 +299,7 @@ bool scalarize(Function& f) {
 
 bool detail::AggregatePass::operator()(Function& f) {
     if (!f.locals) return false;
-    LocalAccesses pass(f, *this);
+    LocalAccesses pass(f, *this, module ? module->globals.size() : 0);
     if (!pass.analyze()) return false;
 
     // Do not change offsets or storage here. All pointer arithmetic must be
@@ -280,10 +308,10 @@ bool detail::AggregatePass::operator()(Function& f) {
     for (Index cell : f.scalars)
         pass.types.erase(cell);
     const auto old = f.scalars.size();
-    for (auto [cell, type] : pass.types)
-        if (type != Type::unit) f.scalars.push_back(cell);
+    for (const auto& cell : pass.types)
+        f.scalars.push_back(cell.first);
     if (f.scalars.size() != old) std::ranges::sort(f.scalars);
-    return f.scalars.size() != old || !pass.derived.empty();
+    return f.scalars.size() != old || !pass.derived.empty() || pass.mixed;
 }
 
 } // namespace advcc::ir
