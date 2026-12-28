@@ -57,6 +57,11 @@ void Translation::declare(Function& f) {
                 fail(f.name, "duplicate constrained member declaration");
             continue;
         }
+        auto previous = c.syntax->flags.placeholder;
+        auto current = f.flags.placeholder;
+        if (bool(previous) != bool(current) || (previous && (previous->name.text != current->name.text ||
+                                                             previous->arguments != current->arguments)))
+            fail(f.name, "conflicting placeholder constraint on return type");
         if (c.syntax->type != f.type) fail(f.name, "conflicting function return type");
         if (f.body && c.syntax->body) fail(f.name, "function redefinition");
         if (f.refQualifier != RefQualifier::none) fail(f.name, "duplicate ref-qualified member declaration");
@@ -84,8 +89,14 @@ void Translation::declare(Function& f) {
         hasDefault |= p.init != nullptr;
     }
     if (!symbol) symbol = &group.emplace_back(&f);
-    if (f.type->sub->undeduced() && (!f.body || f.flags.virtual_))
-        fail(f.name, "return type deduction requires a nonvirtual definition");
+    if (f.type->sub->undeduced()) {
+        // This translation unit is already parsed. A prototype can precede
+        // the definition, but a module cannot import an undeduced result.
+        if (f.flags.virtual_ || (!f.body && std::ranges::none_of(unit.functions, [&](const Function& fn) {
+                return fn.body && fn.sameDeclaration(f);
+            })))
+            fail(f.name, "return type deduction requires a nonvirtual definition");
+    }
     symbol->syntax = &f;
     for (Id i = 0; i < m.systems.size(); ++i) {
         if (m.systems[i].name != f.name.text) continue;

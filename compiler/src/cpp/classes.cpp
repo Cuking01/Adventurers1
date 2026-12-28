@@ -427,7 +427,7 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         return specialMember(owner, spec);
     if (explicitSpecifier) fail(peek(), "explicit requires a constructor or conversion function");
     if (at("~")) return specialMember(owner, spec);
-    auto base = specifier();
+    auto base = specifier(false, &spec);
     do {
         auto d = declarator(base);
         if (d.type->tag == Tag::Function) {
@@ -553,12 +553,12 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     eat("noexcept");
     Ty result = d.type->sub;
     if (eat("->")) {
-        if (result != types.deduced) fail(d.name, "trailing return type requires auto");
+        if (result != types.deduced || spec.placeholder) fail(d.name, "trailing return type requires auto");
         Scope parameters(*this);
         if (substituting)
             for (const auto& p : d.parameters)
                 declareLocal(p.name, p.type);
-        result = trailingReturnType();
+        result = trailingReturnType(&spec);
     }
     const MemberConstraint* restriction = nullptr;
     if (at("requires")) {

@@ -250,6 +250,11 @@ struct Attributes {
     std::optional<std::string> deprecated;
 };
 
+struct PlaceholderConstraint {
+    Token name;
+    std::vector<TemplateArgument> arguments;
+};
+
 struct Flags {
     bool constant = false;
     bool immediate = false;
@@ -267,6 +272,7 @@ struct Flags {
     bool mutable_ = false;
     Access access = Access::public_;
     const Attributes* attributes{};
+    const PlaceholderConstraint* placeholder{};
 };
 
 struct Variable {
@@ -361,6 +367,7 @@ struct Capture {
 
 struct Lambda {
     Ty result{};
+    const PlaceholderConstraint* placeholder{};
     int captureDefault{}; // 0 absent, '=' value, '&' reference
     std::vector<Capture> captures{};
     std::vector<Variable> parameters{};
@@ -631,6 +638,7 @@ struct Unit {
     std::deque<Function> functions;
     std::deque<Function> guides;
     std::deque<MemberConstraint> memberConstraints;
+    std::deque<PlaceholderConstraint> placeholders;
     std::deque<Lambda> lambdas;
     std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;

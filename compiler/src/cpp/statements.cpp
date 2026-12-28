@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "parser.hpp"
 #include <algorithm>
 
 namespace advcc::cpp {
@@ -8,6 +9,7 @@ void Generator::deduceResult(Ty type, const Token& at) {
         if (type != result) fail(at, "inconsistent deduced return types");
         return;
     }
+    if (deducing->flags.placeholder) typeContext().checkPlaceholder(deducing->flags, deductionPattern, type);
     result = type;
     deducing->type = t.function(result, deducing->type->parameters);
     if (result->object()) {

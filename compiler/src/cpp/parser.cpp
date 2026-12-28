@@ -179,6 +179,21 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
         name += "::" + peek(offset + 1).text;
         offset += 2;
     }
+    if (use == TypeUse::statement || use == TypeUse::controlHeader) {
+        auto conceptName = unit.variableTemplates.find(resolveName(name));
+        if (conceptName != unit.variableTemplates.end() && conceptName->second.concept_) {
+            // A concept-id can also begin an ordinary expression.
+            if (peek(offset).text == "<") {
+                TemplateNesting depth;
+                do {
+                    if (peek(offset).kind == TokenKind::end) return false;
+                    depth.accept(peek(offset++).text);
+                    if (!depth.valid()) return false;
+                } while (!depth.at(0));
+            }
+            return oneOf(peek(offset).text, {"auto", "decltype"});
+        }
+    }
     if (peek(offset).text == "<" && unit.classTemplates.contains(templateName(name))) {
         if (use == TypeUse::expression) return true;
         // Name lookup distinguishes List<T>::value_type from List<T>::size.
@@ -221,8 +236,22 @@ bool Parser::startsDeclaration(bool header) const {
            oneOf(peek().text, {"constexpr", "static", "extern", "inline", "thread_local", "constinit"});
 }
 
-Ty Parser::specifier(bool deduction) {
+Ty Parser::specifier(bool deduction, Flags* declaration) {
     bool isConst = eat("const");
+    if (declaration && !unit.variableTemplates.empty()) {
+        auto constraint = typeConstraint();
+        if (!constraint.empty()) {
+            if (!at("auto") && !(at("decltype") && peek(1).text == "(" && peek(2).text == "auto"))
+                fail(peek(), "expected auto or decltype(auto) after type-constraint");
+            if (!discarded) {
+                auto p = constraintContext(constraint, substituting);
+                auto name = p.referenceName();
+                auto args = p.at("<") ? p.templateArguments() : std::vector<TemplateArgument>{};
+                if (!p.end()) fail(p.peek(), "unexpected token in placeholder constraint");
+                declaration->placeholder = &unit.placeholders.emplace_back(std::move(name), std::move(args));
+            }
+        }
+    }
     Ty type = nullptr;
     if (eat("__underlying_type")) {
         auto op = expect("(");
@@ -352,9 +381,9 @@ Ty Parser::typeId() {
     return type;
 }
 
-Ty Parser::trailingReturnType() {
+Ty Parser::trailingReturnType(Flags* declaration) {
     auto at = peek();
-    auto base = specifier();
+    auto base = specifier(false, declaration);
     auto result = declarator(base, true, true).type;
     if (types.plain(base) == types.exact && result != types.exact)
         fail(at, "decltype(auto) must stand alone");
@@ -630,11 +659,11 @@ S Parser::declarations(bool globalScope, bool terminate) {
     auto start = peek();
     auto spec = flags();
     if (globalScope && qualifiedSpecial(spec)) return nullptr;
-    auto base = specifier(true);
+    auto base = specifier(true, &spec);
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     if (!globalScope && base->tag == Tag::Auto &&
         (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
-        if (spec.internal || spec.external || spec.constant || spec.staticInit)
+        if (spec.internal || spec.external || spec.constant || spec.staticInit || spec.placeholder)
             fail(start, "invalid structured binding specifier");
         if (at("&") || at("&&")) base = types.reference(base, take().text == "&&");
         Variable var{expect("["), base};

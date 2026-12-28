@@ -19,6 +19,7 @@ struct TypeContext {
     bool substituting{};
     Ty resolve(Ty type, const Token& at) const;
     void resolve(Expr& expression) const;
+    void checkPlaceholder(const Flags& flags, Ty pattern, Ty result) const;
 };
 
 // Only invalid dependent types in an immediate substitution context
@@ -211,9 +212,9 @@ class Parser {
     enum class TypeUse { ordinary, expression, statement, controlHeader, typeId };
     bool startsType(std::size_t offset = 0, TypeUse use = TypeUse::ordinary) const;
     bool startsDeclaration(bool header) const;
-    Ty specifier(bool deduction = false);
+    Ty specifier(bool deduction = false, Flags* declaration = nullptr);
     Ty typeId();
-    Ty trailingReturnType();
+    Ty trailingReturnType(Flags* declaration = nullptr);
     bool attributeStart() const { return at("[") && peek(1).text == "["; }
     const Attributes* attributes(bool statement = false);
     Flags flags(bool* explicitSpecifier = nullptr);

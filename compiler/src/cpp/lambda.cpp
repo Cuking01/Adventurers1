@@ -78,7 +78,9 @@ E Parser::lambda() {
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
     lambdaQualifiers(lambda);
-    lambda.result = eat("->") ? trailingReturnType() : types.deduced;
+    Flags flags;
+    lambda.result = eat("->") ? trailingReturnType(&flags) : types.deduced;
+    lambda.placeholder = flags.placeholder;
     lambda.body = functionBody();
     return result;
 }
@@ -184,7 +186,7 @@ void Parser::instantiateLambda(Record& closure) {
         if (take().text == "constexpr") flags.constant = true;
     bool mutable_ = closure.lambda->mutable_;
     eat("noexcept");
-    auto result = eat("->") ? trailingReturnType() : types.deduced;
+    auto result = eat("->") ? trailingReturnType(&flags) : types.deduced;
     if (at("requires") && !constraint(constraintClause(), true))
         rejectOperand(substituting, pattern->name, "lambda constraints not satisfied");
     auto token = pattern->name;
@@ -644,6 +646,7 @@ Function& ordinaryClosureCall(Unit& unit, Record& rec, const Token& at) {
     token.text = rec.type->name + "::operator()$" + std::to_string(rec.callOperators.size());
     Flags flags;
     flags.internal = rec.fields.empty();
+    flags.placeholder = lambda.placeholder;
     auto& fn = unit.functions.emplace_back(token, t.function(lambda.result, signature), std::move(params),
                                            lambda.body, flags, rec.type);
     // As for generic lambdas, a constexpr-only invocation must not emit a VM function.

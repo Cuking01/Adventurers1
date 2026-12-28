@@ -1955,7 +1955,23 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
     frame.staticContext = context;
     if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
         frame.staticContext = it->second.owner;
-    var.type = listDeduction(bound(var), var.init, frame);
+    auto pattern = bound(var);
+    if (t.plain(pattern) == t.exact) {
+        auto init = var.init;
+        if (!init) fail(var.name, "decltype(auto) requires an initializer");
+        if (init->form == Form::list) {
+            if (init->token.text != "(" || init->args.size() != 1)
+                fail(var.name, "decltype(auto) requires a single expression");
+            init = init->args.front();
+        }
+        auto exact = expressionType(init, argument(init, frame, false));
+        if (var.flags.placeholder) typeContext(frame).checkPlaceholder(var.flags, t.exact, exact);
+        var.type = t.qualified(exact);
+    } else {
+        var.type = listDeduction(pattern, var.init, frame);
+        if (var.flags.placeholder && !var.type->undeduced())
+            typeContext(frame).checkPlaceholder(var.flags, pattern, var.type);
+    }
     if (!var.init && var.type->tag != Tag::Record && !var.flags.staticInit)
         fail(var.name, "constexpr object requires an initializer");
     bool zero = false;
@@ -1975,10 +1991,12 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
         if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
         auto value = argument(init, frame, false);
         var.type = deduceAutoType(t, var.type, value.type(), value.lvalue(), var.name);
+        if (var.flags.placeholder) typeContext(frame).checkPlaceholder(var.flags, pattern, var.type);
     }
     if (var.type->undeduced()) {
         auto value = argument(var.init, frame, true);
         var.type = t.qualified(deduceAutoType(t, var.type, value.type(), value.lvalue(), var.name));
+        if (var.flags.placeholder) typeContext(frame).checkPlaceholder(var.flags, pattern, var.type);
         if (var.type->dataPointer()) {
             auto ptr = converted(value, frame, var.name, true, var.type);
             dest = storage(var.type, var.name);
@@ -2029,6 +2047,8 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         return;
     }
     auto type = listDeduction(bound(var, typeContext(frame).resolve(var.type, var.name)), var.init, frame);
+    if (var.flags.placeholder && !type->undeduced())
+        typeContext(frame).checkPlaceholder(var.flags, var.type, type);
     if (type->reference() || type->undeduced() || !var.bindings.empty()) {
         if (!var.init) fail(var.name, "missing initializer");
         if (type->reference() && var.init->form == Form::list &&
@@ -2425,6 +2445,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
         auto sub = t.qualified(arg.type()->sub, type->sub->readOnly || readOnly(arg.type()->sub));
         type = t.qualified(t.pointer(sub), type->readOnly);
     }
+    if (param.flags.placeholder)
+        typeContext(frame).checkPlaceholder(param.flags, param.type, ref ? t.reference(type, rvalue) : type);
     if (ref && arg.place.type && t.plain(arg.place.type) == t.plain(type)) {
         // A reference returned by an operator does not extend the lifetime
         // of a temporary receiver. A call parameter only lasts for this call.
@@ -3382,8 +3404,10 @@ Ty Evaluator::probeResult(const Function& fn) {
     }
     if (!ret || !ret->expr) return result;
     auto value = argument(ret->expr, frame, false);
-    if (result == t.exact) return expressionType(ret->expr, value);
-    return deduceAutoType(t, result, value.type(), value.lvalue(), ret->token);
+    auto type = result == t.exact ? expressionType(ret->expr, value)
+                                  : deduceAutoType(t, result, value.type(), value.lvalue(), ret->token);
+    if (fn.flags.placeholder) typeContext(frame).checkPlaceholder(fn.flags, result, type);
+    return type;
 }
 
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
@@ -3422,13 +3446,16 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
     auto flow = statement(fn.body, child);
     if (flow == Flow::stop || flow == Flow::next) fail(name, "invalid control flow in constexpr call");
     if (!child.result) {
-        if (result == t.unit || ((result == t.deduced || result == t.exact) && !returnsValue(fn.body)))
+        if (result == t.unit || ((result == t.deduced || result == t.exact) && !returnsValue(fn.body))) {
+            if (fn.flags.placeholder) typeContext(child).checkPlaceholder(fn.flags, result, t.unit);
             return {{t.unit, 0}};
+        }
         fail(name, "missing return value in constexpr call");
     }
     if (result == t.exact) result = child.exactResult;
     if (result->undeduced())
         result = deduceAutoType(t, result, child.result->type(), child.result->lvalue(), name);
+    if (fn.flags.placeholder) typeContext(child).checkPlaceholder(fn.flags, fn.type->sub, result);
     if (result->tag == Tag::Record) {
         auto value = byValue(result, converted(*child.result, child, name, true, result), name, child);
         // A return statement does not extend the lifetime of a temporary

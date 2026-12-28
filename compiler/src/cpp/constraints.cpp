@@ -367,6 +367,41 @@ bool Parser::constraint(Tokens sequence, bool dependent) {
     }
 }
 
+// Apply a type-constraint to the type substituted for the placeholder,
+// not to e.g. the whole pointer declarator. Keep a collapsed lvalue
+// reference when auto&& participates in forwarding deduction.
+void TypeContext::checkPlaceholder(const Flags& flags, Ty pattern, Ty result) const {
+    if (!flags.placeholder || !pattern->undeduced()) return;
+    auto& condition = *flags.placeholder;
+    auto& t = unit.types;
+    auto type = result;
+    if (pattern != t.exact) {
+        if (pattern->reference()) {
+            bool forward =
+                pattern->tag == Tag::RReference && pattern->sub == t.deduced && type->tag == Tag::Reference;
+            pattern = pattern->sub;
+            if (!forward && type->reference()) type = type->sub;
+        }
+        while (pattern->pointer() || pattern->memberPointer()) {
+            if (pattern->tag != type->tag) fail(condition.name, "invalid constrained placeholder type");
+            type = type->sub;
+            pattern = pattern->sub;
+        }
+        if (pattern->readOnly) type = t.plain(type);
+    }
+    auto args = condition.arguments;
+    for (auto& arg : args)
+        arg.type = resolve(arg.type, condition.name);
+    args.insert(args.begin(), TemplateArgument{type});
+    auto& decl = unit.variableTemplates.at(condition.name.text);
+    auto& match = Parser::instantiate(unit, decl, std::move(args));
+    if (!match.type) fail(condition.name, "recursive concept definition");
+    if (!match.satisfied)
+        fail(condition.name,
+             "deduced type '" + describe(type) + "' does not satisfy '" + condition.name.text + "'");
+    if (synchronize) synchronize();
+}
+
 bool Parser::returnConstraint(Ty type) {
     auto name = referenceName();
     auto it = unit.variableTemplates.find(name.text);

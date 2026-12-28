@@ -1,5 +1,6 @@
 #include "generator.hpp"
 #include "overload.hpp"
+#include "parser.hpp"
 
 #include <algorithm>
 
@@ -396,9 +397,12 @@ Ty Generator::storageType(const Variable& var, Ty pattern) {
     Ty type = resolveType(pattern, var.name);
     if (!type->undeduced()) return type;
     if (!var.init) fail(var.name, "auto requires an initializer");
-    if (type->tag == Tag::Auto && var.init->form == Form::list && (var.init->copyList || type->name.empty()))
-        return t.qualified(deduceList(var.init), type->readOnly);
-    return deduce(type, var.init, inspect(var.init), var.name);
+    auto result =
+        type->tag == Tag::Auto && var.init->form == Form::list && (var.init->copyList || type->name.empty())
+            ? t.qualified(deduceList(var.init), type->readOnly)
+            : deduce(type, var.init, inspect(var.init), var.name);
+    if (var.flags.placeholder) typeContext().checkPlaceholder(var.flags, type, result);
+    return result;
 }
 
 // A goto may bypass a declaration without bypassing the storage itself.
@@ -505,6 +509,7 @@ void Generator::local(const Variable& var) {
         if (!var.init) fail(var.name, "auto requires an initializer");
         auto value = eval(var.init);
         type = deduce(type, var.init, value, var.name);
+        if (var.flags.placeholder) typeContext().checkPlaceholder(var.flags, var.type, type);
         if (type->reference()) {
             define(var.name, {type->sub, bind(value, type, var.name), true, false, type});
             extend(value, var.name);

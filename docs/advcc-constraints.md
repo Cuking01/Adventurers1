@@ -49,6 +49,19 @@ auto total = [](std::integral auto... n) { return (0 + ... + n); };
 
 类型形参、以 auto 声明的非类型模板形参、简写的函数参数和泛型 Lambda 均可带类型约束。概念的第一个实参是推导出来的类型，后续实参来自写出的列表。参数包按逻辑与折叠，空包满足条件。按声明顺序检查显式模板形参上的约束、模板头子句、简写形参上的约束和函数后置子句。泛型 Lambda 可同时有显式模板头和形参约束。
 
+## 变量和返回值的占位类型
+
+```cpp
+constexpr std::integral auto start = 7;
+std::same_as<const int> auto* address = &start;
+std::same_as<const int&> decltype(auto) alias = (start);
+auto scale = [](std::integral auto n) -> std::integral auto { return 3 * n; };
+```
+
+全局变量、静态成员、局部变量、范围循环变量和函数或 Lambda 的返回值可使用带约束的 auto 和 decltype(auto)。返回值约束允许写在前面或尾置返回类型上。先做推导，再用占位符本身代表的类型检查概念。上例中 address 的约束检查 const int，alias 保留左值引用。转发引用 auto&& 绑定左值时，概念检查的类型也包含左值引用。
+
+变量和返回值的约束失败会在推导时诊断。按实参类型排除重载请约束形参或使用 requires。结构化绑定不支持占位符约束。
+
 ## 候选筛选与偏序
 
 ```cpp
