@@ -53,7 +53,7 @@ struct array {
     }
 
     constexpr void swap(array& other) {
-        for (size_t i = 0; i < N; ++i) std::swap(storage[i], other.storage[i]);
+        for (size_t i = 0; i < N; ++i) std::__adv_swap_element(storage[i], other.storage[i]);
     }
 };
 
@@ -115,9 +115,11 @@ template<class T, class... U>
 array(T, U...) -> array<T, __adv_array_length<T, U...>::value>;
 
 template<class T, size_t N>
-constexpr void swap(array<T, N>& left, array<T, N>& right) {
+constexpr enable_if_t<N == 0 || is_swappable_v<T>> swap(array<T, N>& left, array<T, N>& right) {
     left.swap(right);
 }
+template<class T, size_t N>
+enable_if_t<N != 0 && !is_swappable_v<T>> swap(array<T, N>&, array<T, N>&) = delete;
 
 template<class T, size_t N>
 constexpr bool operator==(const array<T, N>& a, const array<T, N>& b) {

@@ -344,3 +344,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，加入 default_initializable、semiregular、regular，用未求值的默认初始化检查区分const 标量、数组和类。35 项、1683 个三档程序及 1470 个概念查询通过。
 - 2026-12-28，加入 ranges::swap、swappable 和 swappable_with，覆盖关联命名空间交换、内建数组递归及移动后备。35 项、1684 个三档程序及 1649 个概念查询通过。
 - 2026-12-28，冻结 c69c045。GCC 13 Release 和 Clang 18 ASan/UBSan、浮点转换检查各通过 35 项测试，Release 含 1676 个三档程序。安装包测试覆写了 Clang 的 CTest 临时日志，独立构建日志可确认 35 项结果。另用独立差分运行器核对 2692 个程序，包含 1024 个生成程序，三档映像逐字节一致，631 个程序还核对了脚本头。宿主 Clang 缺少 expected 时只用脚本头。Windows x64（Wine）与 Android arm64 平板各通过 24 项和 33 份映像检查。四组迁移安装包也通过嵌入示例。
+- 2026-12-28，约束 pair、tuple 和 array 的赋值与交换。补 is_swappable、is_swappable_with，覆盖只读元素、引用、仅移动与自定义交换。35 项、1686 个三档程序、492 个专项和 869 个额外查询通过。见 docs/advcc-stdlib.md。

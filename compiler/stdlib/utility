@@ -77,17 +77,21 @@ constexpr bool in_range(T value) {
     return std::cmp_equal(static_cast<R>(value), value);
 }
 
+// A member named swap would otherwise hide an element's own overload.
 template<class T>
-constexpr void swap(T& a, T& b) {
-    T saved = std::move(a);
-    a = std::move(b);
-    b = std::move(saved);
+constexpr void __adv_swap_element(T& a, T& b) {
+    swap(a, b);
 }
 
-template<class T, size_t N>
-constexpr void swap(T (&a)[N], T (&b)[N]) {
-    for (size_t i = 0; i < N; ++i) swap(a[i], b[i]);
-}
+// A disabled assignment accepts only an incomplete tag. The move
+// constructor suppresses implicit assignment, including in C++17.
+struct __adv_no_assignment;
+template<class T, class... Elements>
+using __adv_copy_arg = conditional_t<(is_copy_assignable_v<Elements> && ...),
+                                     const T&, const __adv_no_assignment&>;
+template<class T, class... Elements>
+using __adv_move_arg = conditional_t<(is_move_assignable_v<Elements> && ...),
+                                     T&&, __adv_no_assignment&&>;
 
 template<class T, class U>
 struct pair {
@@ -110,31 +114,33 @@ struct pair {
         : first(std::forward<A>(source.first)), second(std::forward<B>(source.second)) {}
 
     // Reference elements assign through the reference and never rebind it.
-    constexpr pair& operator=(const pair& source) {
+    constexpr pair& operator=(__adv_copy_arg<pair, T, U> source) {
         first = source.first;
         second = source.second;
         return *this;
     }
-    constexpr pair& operator=(pair&& source) {
+    constexpr pair& operator=(__adv_move_arg<pair, T, U> source) {
         first = std::forward<T>(source.first);
         second = std::forward<U>(source.second);
         return *this;
     }
     template<class A, class B>
-    constexpr pair& operator=(const pair<A, B>& source) {
+    constexpr enable_if_t<!is_same_v<pair<A, B>, pair>, pair&>
+    operator=(const pair<A, B>& source) {
         first = source.first;
         second = source.second;
         return *this;
     }
     template<class A, class B>
-    constexpr pair& operator=(pair<A, B>&& source) {
+    constexpr enable_if_t<!is_same_v<pair<A, B>, pair>, pair&>
+    operator=(pair<A, B>&& source) {
         first = std::forward<A>(source.first);
         second = std::forward<B>(source.second);
         return *this;
     }
     constexpr void swap(pair& other) {
-        std::swap(first, other.first);
-        std::swap(second, other.second);
+        std::__adv_swap_element(first, other.first);
+        std::__adv_swap_element(second, other.second);
     }
     constexpr bool operator==(const pair& other) const {
         return first == other.first && second == other.second;
@@ -151,9 +157,13 @@ struct pair {
 };
 
 template<class T, class U>
-constexpr void swap(pair<T, U>& left, pair<T, U>& right) {
+constexpr enable_if_t<is_swappable_v<T> && is_swappable_v<U>>
+swap(pair<T, U>& left, pair<T, U>& right) {
     left.swap(right);
 }
+// Prevent fallback to whole-object swap when element swap is disabled.
+template<class T, class U>
+enable_if_t<!(is_swappable_v<T> && is_swappable_v<U>)> swap(pair<T, U>&, pair<T, U>&) = delete;
 
 // <functional> specializes this rule for reference_wrapper. All ordinary
 // arguments decay into values, even when supplied as lvalues.

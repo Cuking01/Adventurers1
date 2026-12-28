@@ -31,7 +31,7 @@
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
 | tuple | tuple、get、make_tuple、tie、forward_as_tuple、tuple_cat、apply、make_from_tuple | 引用元素不会延长实参寿命，见 docs/advcc-tuple.md |
-| type_traits | integral_constant、类型判断与变换、数组维度、公共类型与引用、条件类型、构造与赋值检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
+| type_traits | integral_constant、类型判断与变换、数组维度、公共类型与引用、条件类型、构造、赋值与交换检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
 | utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range、to_underlying 和整数序列 | 支持仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 
@@ -127,9 +127,13 @@ python3 compiler/tests/trait_differential.py --advcc build/advcc/advcc --cxx g++
 
 另有 122 组类之间的转换和构造检查，覆盖按值、只读与可写左值引用、右值引用、显式转换函数以及禁用复制的类。额外排除了两个宿主对显式转换与临时引用绑定结论不同的 6 组。
 
-## 赋值和析构
+## 赋值、交换和析构
 
 `is_assignable<T, U>`、`is_copy_assignable<T>`、`is_move_assignable<T>` 和 `is_destructible<T>` 都可通过 `_v` 直接取布尔值。赋值运算的左操作数保留类型和值类别，通常查询 `is_assignable_v<Item&, Source>`。默认赋值会检查成员数组、引用和只读字段。隐式析构在所属类的访问上下文中检查子对象，引用本身不销毁所指对象。
+
+`is_swappable_v<T>` 检查两个 T 左值能否交换。`is_swappable_with_v<T, U>` 保留各自的值类别，要求两个方向的调用都成立。两者都考虑 `std::swap` 和通过实参关联的命名空间找到的重载。C++20 的 `std::ranges::swap` 另有移动交换的后备规则，见 docs/advcc-constraints.md。
+
+同类型 pair 和 tuple 按元素检查复制与移动赋值，引用元素会写入被引用的对象。array、pair 与 tuple 的交换优先使用元素的自定义 swap。零长度 array 不要求元素可交换。相关用例见 compiler/tests/corpus/type_traits/swappable.cpp 和 compiler/tests/corpus/constraints/swap_elements.cpp。
 
 compiler/tests/trait_differential.py 还检查 1890 组赋值和析构类型组合，连同原有构造检查和类之间 122 组转换和构造检查，共 3930 组。正例见 compiler/tests/corpus/type_traits/assignable.cpp、compiler/tests/corpus/type_traits/destructible.cpp。复杂的转换链及隐式特殊成员与自定义模板同时竞争时的完整排序尚未覆盖。
 

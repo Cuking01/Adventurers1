@@ -15,9 +15,11 @@ struct tuple {
 };
 
 template<class... Ts>
-constexpr void swap(tuple<Ts...>& left, tuple<Ts...>& right) {
+constexpr enable_if_t<(is_swappable_v<Ts> && ...)> swap(tuple<Ts...>& left, tuple<Ts...>& right) {
     left.swap(right);
 }
+template<class... Ts>
+enable_if_t<!(is_swappable_v<Ts> && ...)> swap(tuple<Ts...>&, tuple<Ts...>&) = delete;
 
 // A one-argument construction may wrap one element or unpack a pair/tuple.
 // Only these two source families participate in converting construction.
@@ -31,7 +33,7 @@ struct tuple<Head, Tail...> {
     tuple<Tail...> tail;
 
     constexpr void swap(tuple& other) {
-        std::swap(head, other.head);
+        std::__adv_swap_element(head, other.head);
         tail.swap(other.tail);
     }
 
@@ -44,25 +46,27 @@ struct tuple<Head, Tail...> {
 
     // Assign through reference members for tie. Moving a reference element
     // must preserve its declared reference category.
-    constexpr tuple& operator=(const tuple& source) {
+    constexpr tuple& operator=(__adv_copy_arg<tuple, Head, Tail...> source) {
         head = source.head;
         tail = source.tail;
         return *this;
     }
-    constexpr tuple& operator=(tuple&& source) {
+    constexpr tuple& operator=(__adv_move_arg<tuple, Head, Tail...> source) {
         head = std::forward<Head>(source.head);
         tail = std::move(source.tail);
         return *this;
     }
     template<class U, class... Other>
-    constexpr tuple& operator=(const tuple<U, Other...>& source) {
+    constexpr enable_if_t<!is_same_v<tuple<U, Other...>, tuple>, tuple&>
+    operator=(const tuple<U, Other...>& source) {
         static_assert(sizeof...(Other) == sizeof...(Tail));
         head = source.head;
         tail = source.tail;
         return *this;
     }
     template<class U, class... Other>
-    constexpr tuple& operator=(tuple<U, Other...>&& source) {
+    constexpr enable_if_t<!is_same_v<tuple<U, Other...>, tuple>, tuple&>
+    operator=(tuple<U, Other...>&& source) {
         static_assert(sizeof...(Other) == sizeof...(Tail));
         head = std::forward<U>(source.head);
         tail = std::move(source.tail);
