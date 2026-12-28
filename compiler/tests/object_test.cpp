@@ -847,6 +847,12 @@ void callbackArguments() {
         Pick<&alias> next{11};
     )",
                               {"next"});
+    // An IR producer may export one function under two different names.
+    auto exported = rules;
+    auto alias = exported.symbols.front();
+    CHECK(alias.name == "rate");
+    alias.name = "alternative";
+    exported.symbols.push_back(alias);
     // Local names and the order in which constant evaluation discovers
     // callbacks differ. Only the final binding determines the argument.
     for (unsigned level : {0u, 1u, 2u}) {
@@ -854,8 +860,8 @@ void callbackArguments() {
             LinkInstance{"team",
                          &caller,
                          {{"apply", {"a", "rate"}}, {"selected", {"a", "item"}}, {"offer", {"a", "make"}}}},
-            LinkInstance{"relay", &relay, {{"alias", {"a", "rate"}}}}, LinkInstance{"a", &rules},
-            LinkInstance{"b", &rules}};
+            LinkInstance{"relay", &relay, {{"alias", {"a", "rate"}}}}, LinkInstance{"a", &exported},
+            LinkInstance{"b", &exported}};
         auto build = [&] { return advcc::link(plan, {"team", "run"}, level); };
         auto check = [&](unsigned expected) {
             Instance vm(buildImage(build(), level != 0));
@@ -863,6 +869,10 @@ void callbackArguments() {
         };
         check(30);
         auto& names = plan[0].bindings;
+        names["apply"] = {"a", "alternative"};
+        check(30);
+        names["apply"] = {"b", "alternative"};
+        rejects(build, "function pointer template argument mismatch");
         names["apply"] = {"a", "other"};
         rejects(build, "function pointer template argument mismatch");
         names["apply"] = {"a", "rate"};
@@ -870,6 +880,8 @@ void callbackArguments() {
         rejects(build, "function pointer template argument mismatch");
         names["offer"] = {"a", "make"};
         names["selected"] = {"relay", "next"};
+        check(42);
+        plan[1].bindings["alias"] = {"a", "alternative"};
         check(42);
         plan[1].bindings["alias"] = {"b", "rate"};
         rejects(build, "function pointer template argument mismatch");

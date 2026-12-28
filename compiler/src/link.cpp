@@ -101,17 +101,11 @@ struct Layout {
         }
     }
 
-    // The same local declaration can be bound to different copies of a
-    // module. Conversely, two local aliases can denote one exported callback.
-    // All imports bind directly to exports, so a single lookup suffices.
-    std::pair<std::string_view, std::string_view> typeFunction(const std::string& name) const {
+    Id typeFunctionIndex(const std::string& name) const {
         const auto local = symbols.find(name);
         if (local == symbols.end() || local->second->kind != SymbolKind::function)
             fail("template argument '" + name + "' must name a function import or export");
-        if (!local->second->imported) return {source.name, name};
-        const auto binding = source.bindings.find(name);
-        if (binding == source.bindings.end()) fail("unresolved import '" + name + "'");
-        return {binding->second.instance, binding->second.symbol};
+        return local->second->index;
     }
 
     Layout(const LinkInstance& input, Module& out) : source(input) {
@@ -130,7 +124,7 @@ struct Layout {
             declare(s);
         for (const auto& s : obj.symbols) {
             for (const auto& name : s.typeFunctions)
-                typeFunction(name);
+                typeFunctionIndex(name);
             if (s.imported) continue;
             const bool placeholder =
                 s.kind == SymbolKind::function
@@ -170,11 +164,6 @@ struct Layout {
         if (local.kind != remote.kind || local.cells != remote.cells || local.type != remote.type)
             fail("incompatible import '" + local.name + "' from '" + provider.source.name + "." +
                  remote.name + "'");
-        if (!std::ranges::equal(local.typeFunctions, remote.typeFunctions, [&](const auto& a, const auto& b) {
-                return typeFunction(a) == provider.typeFunction(b);
-            }))
-            fail("function pointer template argument mismatch for '" + local.name + "' from '" +
-                 provider.source.name + "." + remote.name + "'");
         if (local.kind == SymbolKind::function) {
             const auto& a = source.object->module.functions[local.index];
             const auto& b = provider.source.object->module.functions[remote.index];
@@ -221,6 +210,26 @@ struct Layout {
                 }
             }
         }
+    }
+};
+
+// Both sides may refer to imports of a third module. Compare only once
+// every binding is known. Two names for one definition map to the same
+// linked function, but two instances have distinct copies of that function.
+struct ArgumentCheck {
+    const Layout& importer;
+    const Symbol& local;
+    const Layout& provider;
+    const Symbol& remote;
+
+    void verify() const {
+        auto same = [&](const auto& a, const auto& b) {
+            return importer.functions[importer.typeFunctionIndex(a)] ==
+                   provider.functions[provider.typeFunctionIndex(b)];
+        };
+        if (!std::ranges::equal(local.typeFunctions, remote.typeFunctions, same))
+            importer.fail("function pointer template argument mismatch for '" + local.name + "' from '" +
+                          provider.source.name + "." + remote.name + "'");
     }
 };
 
@@ -339,6 +348,7 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
         return {instance->second, *symbol->second};
     };
 
+    std::vector<ArgumentCheck> checks;
     for (auto& layout : layouts) {
         const auto& bindings = layout.source.bindings;
         for (const auto& [name, target] : bindings) {
@@ -352,10 +362,14 @@ Compilation link(std::span<const LinkInstance> instances, const LinkTarget& entr
             if (binding == bindings.end()) layout.fail("unresolved import '" + s.name + "'");
             const auto [provider, remote] = resolve(binding->second);
             layout.bind(s, layouts[provider], remote);
+            if (!s.typeFunctions.empty() || !remote.typeFunctions.empty())
+                checks.push_back({layout, s, layouts[provider], remote});
             layout.dependencies.push_back(provider);
         }
         layout.relocate(m, result.functionCells);
     }
+    for (const auto& check : checks)
+        check.verify();
 
     const auto [root, symbol] = resolve(entry);
     if (symbol.kind != SymbolKind::function) invalid("entry must be an exported function");
