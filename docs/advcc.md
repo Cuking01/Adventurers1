@@ -248,3 +248,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，支持内外层都给定实参时的成员类模板显式特化，以及已全特化的外层类中独立的成员模板定义。34 项独立测试、1235 个三档程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，后端压缩固定指针间接寻址，并在可证明安全时将可写回调表读取合并到 CALLR。team 连续 128 次决策的 O2 预算由 15040 降至 13056。合并后 34 项独立测试、1236 个三档程序通过。见 docs/advcc-pointer-operands.md。
 - 2026-12-28，支持类到类的值转换和引用转换，复用转换构造函数、重载排序及常量求值。新增 13 个非法程序诊断和 122 组类型查询。合并后通过独立 34 项测试、1244 个三档程序、200 个双宿主 UBSan 专项程序和 3930 组类型查询。见 docs/advcc-initialization.md。
+- 2026-12-28，公开继承 variant 的类可用于 visit、get 和 get_if。修复 static_cast 中嵌套模板右尖括号对参数包展开的干扰，visit 转发实参现直接采用该写法。独立 34 项测试、1247 个三档程序通过。见 docs/advcc-variant.md。

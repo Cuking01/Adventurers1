@@ -237,7 +237,9 @@ template<size_t I, class T> using tuple_element_t = typename tuple_element<I, T>
 template<size_t I, class T>
 struct tuple_element<I, const T> { using type = const tuple_element_t<I, T>; };
 
-template<size_t I, class Tuple>
+// Exclude unrelated families, e.g. public subclasses of variant. An
+// unconstrained forwarding reference would beat their base-class overloads.
+template<size_t I, class Tuple, class = typename tuple_size<remove_cvref_t<Tuple>>::type>
 constexpr decltype(auto) get(Tuple&& value) {
     using Base = remove_cvref_t<Tuple>;
     using Access = tuple_element<I, Base>;
@@ -268,7 +270,7 @@ struct __adv_index { using type = __adv_unique_index<Wanted>; };
 template<class Wanted, class A, class B>
 struct __adv_index<Wanted, pair<A, B>> { using type = __adv_unique_index<Wanted, A, B>; };
 
-template<class Wanted, class Tuple>
+template<class Wanted, class Tuple, class = typename tuple_size<remove_cvref_t<Tuple>>::type>
 constexpr decltype(auto) get(Tuple&& value) {
     using Index = typename __adv_index<Wanted, remove_cvref_t<Tuple>>::type;
     return std::get<Index::find()>(std::forward<Tuple>(value));

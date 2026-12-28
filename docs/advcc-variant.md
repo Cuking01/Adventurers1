@@ -77,6 +77,8 @@ int main() {
 
 可以传入多个 variant、单个 variant，或者让 `std::visit(f)` 调用无参函数。访问器和各候选分别保留 const 属性与左右值类别。转发过程不会复制或移动候选，访问器自身按值接收参数时仍会按相应的构造规则传值。支持普通函数、重载函数对象、Lambda 和成员指针。以成员函数指针为访问器时，首个 variant 提供对象、指针或引用包装器，后续 variant 提供成员函数的参数。
 
+具名行动类型可以公开继承一个 variant，例如在另一个基类中携带行动发起者。访问前会确定唯一的 variant 基类，保留原实参的 const 与左右值类别。派生类另有同名 `index()` 时仍使用基类的活跃索引。要求该基类可访问、没有歧义，且派生对象内只有一个对应的基类子对象。`std::get`、`std::get_if` 与 `std::holds_alternative` 同样适用。编译期 `std::variant_size` 和 `std::variant_alternative` 仍要传入 variant 类型。例子见 compiler/tests/corpus/variant/derived.cpp。
+
 需要不同返回类型时，例如同时返回 int 和 double，可以指定 `std::visit<double>`。显式要求引用时，脚本库沿用 `std::invoke_r` 的引用绑定检查，详见 docs/advcc-functional.md。通过临时 variant 取得的引用不能在完整表达式结束后继续使用。
 
 ## 比较和交换
@@ -91,20 +93,20 @@ int main() {
 
 对象本身使用一个索引单元和所有候选中最大的 `sizeof(T)` 个单元。无需堆分配，候选自身的内存申请另计。令 K 为候选数量。索引查询和已知类型的访问耗时为 O(1)，销毁、按活跃索引复制和访问器分派的额外开销为 O(K)。
 
-compiler/tests/corpus/variant/dispatch.cpp 中的 `Plan` 占 3 个 VM 单元。下表使用 1d9fc09 的编译器和当前脚本头本地测量，包含入口、候选切换、访问器和作用域退出时的析构。构造方案与优化器变化会影响具体数字。
+compiler/tests/corpus/variant/dispatch.cpp 中的 `Plan` 占 3 个 VM 单元。下表使用 451b472 的编译器加基类推导、cv 排序修正和当前脚本头本地测量，包含入口、候选切换、访问器和作用域退出时的析构。构造方案与优化器变化会影响具体数字。
 
 | evaluate 参数 | 分支 | -O0 | -O1 | -O2 |
 | ---: | --- | ---: | ---: | ---: |
-| 8 | 保留 monostate | 155 | 135 | 41 |
-| -1 | 切换到 Wait | 251 | 221 | 64 |
-| 3 | 切换到 Use | 291 | 254 | 79 |
+| 8 | 保留 monostate | 150 | 124 | 39 |
+| -1 | 切换到 Wait | 246 | 206 | 61 |
+| 3 | 切换到 Use | 286 | 238 | 76 |
 
 联合访问逐个检查各自索引，最坏情况下的索引检查次数与候选数量之和成正比，未内联时每层还要转发参数。编译器需要实例化所有组合，组合数量为各候选数量的乘积。下表统计整个程序入口的消耗，包含所有访问、状态更新及构造析构。
 
 | 文件（位于 compiler/tests/corpus/variant） | 组合数量 | 调用次数 | -O0 | -O1 | -O2 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| transitions.cpp | 3 × 2 | 8 | 3995 | 3530 | 1065 |
-| cartesian.cpp | 2 × 2 × 2 | 8 | 4587 | 4000 | 1929 |
+| transitions.cpp | 3 × 2 | 8 | 3915 | 3293 | 1006 |
+| cartesian.cpp | 2 × 2 × 2 | 8 | 4467 | 3735 | 1719 |
 
 ```sh
 advcc -O2 --entry evaluate --arg 3 --stats --run compiler/tests/corpus/variant/dispatch.cpp

@@ -197,6 +197,7 @@ int decide(int n) {
         "expression does not produce a value", "no matching call", "no matching conversion",
         "invoke_r requires a compatible reference result",
         "no matching conversion", "no matching call", "no matching call",
+        "inaccessible base class", "no matching function", "ambiguous base class",
     ), 1):
         run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
     results = Path(__file__).resolve().parent / "corpus" / "expected" / "requirements.cpp"

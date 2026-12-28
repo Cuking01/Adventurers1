@@ -8,6 +8,16 @@ struct Consume {
     int operator()(int&& x, int&& y) const { return x + y; }
 };
 
+#if REJECT_CASE == 17
+struct Private : private std::variant<int> {};
+#elif REJECT_CASE == 18
+struct Mixed : std::variant<int>, std::variant<bool> {};
+#elif REJECT_CASE == 19
+struct Left : std::variant<int> {};
+struct Right : std::variant<int> {};
+struct Diamond : Left, Right {};
+#endif
+
 // The CLI also calls inspect with the wrong active alternative.
 int inspect(int index) {
     std::variant<int, bool> choice = 17;
@@ -67,6 +77,15 @@ int main() {
 #elif REJECT_CASE == 16
     std::variant<int, bool> value = 2;
     return value == 2;
+#elif REJECT_CASE == 17
+    Private value;
+    return std::visit([](int n) { return n; }, value);
+#elif REJECT_CASE == 18
+    Mixed value;
+    return std::visit([](int n) { return n; }, value);
+#elif REJECT_CASE == 19
+    Diamond value;
+    return std::visit([](int n) { return n; }, value);
 #else
     return inspect(0);
 #endif

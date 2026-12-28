@@ -33,9 +33,12 @@ bool Parser::hasPacks() const {
 
 bool Parser::templateOpen(Tokens sequence, std::size_t i) const {
     if (!i || sequence[i - 1].kind != TokenKind::identifier) return false;
+    auto& head = sequence[i - 1].text;
+    // Named casts introduce an angle-delimited type-id. Count both levels
+    // of static_cast<Ref<T>>(xs)... before looking for the outer ellipsis.
+    if (head == "static_cast" || head == "const_cast" || head == "reinterpret_cast") return true;
     // A template pack has no single primary until expansion chooses an
     // element. Its inner commas still belong to the template-id.
-    auto& head = sequence[i - 1].text;
     if (pack(head) &&
         std::ranges::any_of(names, [&](const auto& s) { return s.templateHeads.contains(head); }))
         return true;

@@ -225,8 +225,12 @@ template<size_t I, class V> using variant_alternative_t = typename variant_alter
 template<size_t I, class V>
 struct variant_alternative<I, const V> { using type = const variant_alternative_t<I, V>; };
 
-template<size_t I, class V>
-variant_alternative_t<I, V>* get_if(V* value) {
+template<size_t I, class... Ts>
+variant_alternative_t<I, variant<Ts...>>* get_if(variant<Ts...>* value) {
+    return value ? value->template __adv_at<I>() : nullptr;
+}
+template<size_t I, class... Ts>
+const variant_alternative_t<I, variant<Ts...>>* get_if(const variant<Ts...>* value) {
     return value ? value->template __adv_at<I>() : nullptr;
 }
 template<class T, class... Ts>
@@ -342,16 +346,24 @@ decltype(auto) __adv_visit(F&& fn, V&& value, Tail&&... tail) {
     }
 }
 
+// Normalize a public, unambiguous subclass to its actual variant base.
+// Keep the caller's cv/ref category; a derived index() must not intercept.
+template<class... Ts> variant<Ts...>& __adv_as_variant(variant<Ts...>&);
+template<class... Ts> const variant<Ts...>& __adv_as_variant(const variant<Ts...>&);
+template<class... Ts> variant<Ts...>&& __adv_as_variant(variant<Ts...>&&);
+template<class... Ts> const variant<Ts...>&& __adv_as_variant(const variant<Ts...>&&);
+template<class V> using __adv_visit_value = decltype(std::__adv_as_variant(std::declval<V>()));
+
 template<class F, class... Vs>
 decltype(auto) visit(F&& fn, Vs&&... values) {
     if constexpr (sizeof...(Vs) == 0) return std::invoke(std::forward<F>(fn));
     else return std::__adv_visit<__adv_visit_deduced, 0, sizeof...(Vs)>(
-        std::forward<F>(fn), std::forward<Vs>(values)...);
+        std::forward<F>(fn), static_cast<__adv_visit_value<Vs>>(values)...);
 }
 template<class R, class F, class... Vs>
 R visit(F&& fn, Vs&&... values) {
     if constexpr (sizeof...(Vs) == 0) return std::invoke_r<R>(std::forward<F>(fn));
     else return std::__adv_visit<R, 0, sizeof...(Vs)>(
-        std::forward<F>(fn), std::forward<Vs>(values)...);
+        std::forward<F>(fn), static_cast<__adv_visit_value<Vs>>(values)...);
 }
 }
