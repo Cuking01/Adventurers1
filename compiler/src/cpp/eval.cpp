@@ -55,7 +55,8 @@ Value Generator::binary(const Token& token, Value a, Value b) {
 }
 
 Value Generator::increment(Value place, const Token& token, bool postfix) {
-    if (t.plain(place.type) == t.boolean) fail(token, "cannot increment or decrement bool");
+    if (place.type->tag == Tag::Record) place = scalarConversion(place, nullptr, token);
+    if (auto error = incrementError(unit, place.type, place.lvalue())) fail(token, error);
     auto before = read(place, token);
     auto sign = token;
     sign.text.resize(1);

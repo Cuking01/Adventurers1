@@ -8,6 +8,10 @@ namespace advcc::cpp {
 // Validate a number without imposing a machine range on its spelling.
 bool floatingSpelling(Types& types, const Token& token);
 
+// Shared by emitted code and unevaluated operands (e.g. iterator probes).
+bool hasPointerStride(Unit& unit, Ty pointer);
+const char* incrementError(Unit& unit, Ty type, bool lvalue);
+
 // A source comparison returns a bool (0 or 1), whereas VM comparisons
 // produce word masks. "invert" also handles floating != with NaNs.
 struct Arithmetic {

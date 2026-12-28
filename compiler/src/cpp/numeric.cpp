@@ -80,6 +80,25 @@ Literal literal(Types& types, const Token& token) {
     return number(types, token, false);
 }
 
+bool hasPointerStride(Unit& unit, Ty pointer) {
+    if (!pointer->dataPointer()) return false;
+    auto element = pointer->sub;
+    while (element->tag == Tag::Array && element->count)
+        element = element->sub;
+    return element->tag != Tag::Void && element->tag != Tag::Array &&
+           (element->tag != Tag::Record || unit.record(element).size);
+}
+
+const char* incrementError(Unit& unit, Ty type, bool lvalue) {
+    if (type->tag == Tag::Bool) return "cannot increment or decrement bool";
+    if (!lvalue || readOnly(type)) return "expected a modifiable lvalue";
+    if (type->dataPointer()) {
+        if (!hasPointerStride(unit, type)) return "pointer arithmetic requires a complete object type";
+    } else if (!type->numeric() || type->tag == Tag::Enum)
+        return "expected arithmetic or object pointer operand for increment or decrement";
+    return nullptr;
+}
+
 Ty common(Types& t, Ty a, Ty b) {
     if (a->tag == Tag::Enum) a = a->sub;
     if (b->tag == Tag::Enum) b = b->sub;

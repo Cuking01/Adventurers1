@@ -867,11 +867,7 @@ Literal Evaluator::pointerArithmetic(const Token& at, Literal a, Literal b, bool
     if (op == "+" || op == "-") {
         if (!a.type->pointer() || b.type == t.null) mismatch(at, "invalid pointer arithmetic");
         // Even an unevaluated or zero displacement requires a stride.
-        auto element = a.type->sub;
-        while (element->tag == Tag::Array && element->count)
-            element = element->sub;
-        if (element->tag == Tag::Void || element->tag == Tag::Array ||
-            (element->tag == Tag::Record && !unit.record(element).size))
+        if (!hasPointerStride(unit, a.type))
             mismatch(at, "pointer arithmetic requires a complete object type");
     }
     if ((op == "+" || op == "-") && a.type->pointer() && b.type->integral()) {
@@ -2425,7 +2421,6 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     }
     // Evaluate the index expressions exactly once, after the right hand side.
     auto left = argument(lhs, frame, execute);
-    auto slot = left.place;
     // tuple and pair assign through reference elements. Run their actual
     // operator=, keeping the checked trivial path for the empty tuple.
     if (at.text == "=" && value.type()->tag == Tag::Record && left.type()->tag == Tag::Record &&
@@ -2442,9 +2437,17 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         if (auto result = overloaded(at, at.text, left, std::move(rest), frame, execute)) return *result;
         value = converted(value, frame, at, execute, nullptr);
     }
-    if (!execute) return left;
-    if (slot.constObject || (slot.type && readOnly(slot.type)))
+    if (increment && left.type()->tag == Tag::Record) left = converted(left, frame, at, execute, nullptr);
+    auto slot = left.place;
+    if (execute && (slot.constObject || (slot.type && readOnly(slot.type))))
         fail(lhs->token, "modification of const variable");
+    if (increment) {
+        if (auto error = incrementError(unit, left.type(), left.lvalue())) mismatch(at, error);
+        // The prefix operation denotes the original object. The postfix
+        // operation yields its old value, even in an unevaluated operand.
+        if (!execute && e->form == Form::postfix) return {{t.plain(left.type()), 0}};
+    }
+    if (!execute) return left;
     if (!slot.type || slot.first == none)
         fail(lhs->token, "constant expression may only modify local variables");
     if (!left.lvalue()) fail(lhs->token, "expected a modifiable lvalue in constant expression");
@@ -2455,7 +2458,6 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     }
     if (slot.type->object()) fail(lhs->token, "expected a modifiable scalar in constant expression");
     auto rhs = scalar(value, at, true);
-    if (increment && slot.type == t.boolean) fail(at, "cannot increment or decrement bool");
     Literal before{};
     if (at.text != "=") {
         before = read(slot, lhs->token, true);
