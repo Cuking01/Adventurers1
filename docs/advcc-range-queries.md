@@ -38,6 +38,8 @@ int main() {
 
 谓词、比较器和投影遵循 `std::invoke` 的调用方式。普通对象的数据成员直接读取，成员函数、间接对象和 `std::reference_wrapper` 也可用。需要在调用结束后观察谓词自身的状态时，传入 `std::ref(pred)`。成员访问和接收对象的组合见 compiler/tests/corpus/modern/ranges_receivers.cpp。
 
+内建数组作首个实参时，第二个指针既可能是区间末端，也可能是要查找的值。例如 `std::ranges::find(team, &team[0], &Actor::target)` 查找第一个以零号队员为目标的角色。选择重载时会检查投影后的比较能否成立。见 compiler/tests/corpus/modern/ranges_pointers.cpp。
+
 ## 查询有序记录
 
 先按同一比较器和投影排好记录，再根据键查找。对于按 `tick` 递增的行动序列，可以用下面两行选出计时值等于 6 的整段行动。

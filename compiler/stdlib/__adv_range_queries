@@ -78,9 +78,24 @@ inline constexpr __adv_truth<true, true> all_of{};
 inline constexpr __adv_truth<false, false> any_of{};
 inline constexpr __adv_truth<false, true> none_of{};
 
+// For an array of objects, a pointer to one of those objects can be
+// either the end iterator or a projected field value, e.g.
+// find(team, &team[0], &Actor::target). Test the projected comparison
+// before deciding which interpretation applies.
+template<class I, class P>
+using __adv_projected = invoke_result_t<P&, decltype(*std::declval<I&>())>;
+
+template<class I, class T, class P, class = void>
+struct __adv_can_find : false_type {};
+template<class I, class T, class P>
+struct __adv_can_find<I, T, P, void_t<decltype(std::declval<__adv_projected<I, P>>() ==
+                                              std::declval<const T&>())>> : true_type {};
+
 template<bool Count>
 struct __adv_value {
-    template<class I, class S, class T, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    template<class I, class S, class T, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>,
+             class = enable_if_t<__adv_can_find<I, T, P>::value>>
     constexpr auto operator()(I first, S last, const T& value, P proj = P{}) const {
         ptrdiff_t matches = 0;
         for (; first != last; ++first) {
@@ -93,7 +108,9 @@ struct __adv_value {
         else return first;
     }
 
-    template<class R, class T, class P = identity, class = __adv_whole<R, T>>
+    template<class R, class T, class P = identity,
+             class = enable_if_t<__adv_range<R>::value && (!__adv_pair<decay_t<R>, T>::value ||
+                                                         __adv_can_find<decay_t<R>, T, P>::value)>>
     constexpr auto operator()(R&& range, const T& value, P proj = P{}) const {
         auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), value, proj);
         if constexpr (Count || __adv_borrowed<R>) return result;
@@ -214,13 +231,27 @@ struct __adv_order_check {
 inline constexpr __adv_order_check<false> is_sorted{};
 inline constexpr __adv_order_check<true> is_sorted_until{};
 
+// The same overlap exists for ordered lookups. Require the comparison
+// to work both ways between a projected element and the search key.
+template<class I, class T, class C, class P, class = void>
+struct __adv_can_order : false_type {};
+template<class I, class T, class C, class P>
+struct __adv_can_order<I, T, C, P, void_t<__adv_projected<I, P>>>
+    : bool_constant<is_invocable_v<C&, __adv_projected<I, P>, const T&> &&
+                    is_invocable_v<C&, const T&, __adv_projected<I, P>>> {};
+
+template<class R, class T, class C, class P>
+using __adv_whole_order = enable_if_t<__adv_range<R>::value &&
+    (!__adv_pair<decay_t<R>, T>::value || __adv_can_order<decay_t<R>, T, C, P>::value)>;
+
 // A pointer pair gives a constant-time size. For an unsized sentinel,
 // discover the length once, then halve the remaining length at each step.
 // The key is projected from each element, never from the search value.
 template<bool Upper, bool Contains = false>
 struct __adv_bound {
     template<class I, class S, class T, class C = less, class P = identity,
-             class = enable_if_t<__adv_pair<I, S>::value>>
+             class = enable_if_t<__adv_pair<I, S>::value>,
+             class = enable_if_t<__adv_can_order<I, T, C, P>::value>>
     constexpr auto operator()(I first, S last, const T& value, C comp = C{}, P proj = P{}) const {
         ptrdiff_t n = std::ranges::distance(first, last);
         while (n > 0) {
@@ -243,7 +274,7 @@ struct __adv_bound {
         else return first;
     }
 
-    template<class R, class T, class C = less, class P = identity, class = __adv_whole<R, T>>
+    template<class R, class T, class C = less, class P = identity, class = __adv_whole_order<R, T, C, P>>
     constexpr auto operator()(R&& range, const T& value, C comp = C{}, P proj = P{}) const {
         auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), value, comp, proj);
         if constexpr (Contains || __adv_borrowed<R>) return result;
@@ -257,14 +288,15 @@ inline constexpr __adv_bound<false, true> binary_search{};
 
 struct __adv_equal_range {
     template<class I, class S, class T, class C = less, class P = identity,
-             class = enable_if_t<__adv_pair<I, S>::value>>
+             class = enable_if_t<__adv_pair<I, S>::value>,
+             class = enable_if_t<__adv_can_order<I, T, C, P>::value>>
     constexpr subrange<I> operator()(I first, S last, const T& value, C comp = C{}, P proj = P{}) const {
         I low = std::ranges::lower_bound(first, last, value, comp, proj);
         I high = std::ranges::upper_bound(low, last, value, comp, proj);
         return {low, high};
     }
 
-    template<class R, class T, class C = less, class P = identity, class = __adv_whole<R, T>>
+    template<class R, class T, class C = less, class P = identity, class = __adv_whole_order<R, T, C, P>>
     constexpr borrowed_subrange_t<R> operator()(R&& range, const T& value, C comp = C{}, P proj = P{}) const {
         auto result = (*this)(std::ranges::begin(range), std::ranges::end(range), value, comp, proj);
         if constexpr (__adv_borrowed<R>) return result;
