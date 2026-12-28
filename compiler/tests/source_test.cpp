@@ -190,6 +190,40 @@ _tag
     fails("#if __has_include(\"file\"_tag)\n#endif", "header name");
 }
 
+void preprocessingTokens() {
+    CHECK(run(R"cpp(
+#define TEXT(x) #x
+#define UNUSED(x) 7
+#define ADDRESS user@host.com
+#define SHOW(x) TEXT(x)
+#if 0
+    hidden @ignored $other
+#endif
+TEXT(name@example.org) SHOW(ADDRESS) TEXT(\t) UNUSED(@action)
+)cpp") == R"out("name@example.org" "user@host.com" "\t" 7)out");
+    CHECK(run("#define DISCARD(x)\nDISCARD(@unused)\n") == "");
+    fails("#define BAD @\nBAD", "invalid source character", 2);
+    fails("#define PASS(x) x\nPASS(\n  @)", "invalid source character", 3);
+    fails("x $ y", "invalid source character");
+    fails("x \\ y", "invalid source character");
+    fails("#error signal@slot.hpp: failed", "signal@slot.hpp: failed");
+    fails("#define CAT(x,y) x##y\nCAT(@,name)", "invalid token paste", 2);
+
+    // Non-newline whitespace can occur between a continuation and its
+    // newline. Token positions still count physical source lines.
+    auto tokens = preprocess({"src", "#define V(x) x + \\ \t\r\n1\nV(ta\\  \nrget) __LINE__\n"});
+    CHECK(spells(tokens) == "target + 1 4");
+    CHECK(tokens[0].location.line == 3 && tokens[0].location.column == 3);
+    CHECK(tokens[3].location.line == 4 && tokens[3].location.column == 7);
+    CHECK(run("#line 40\n\\ \n__LINE__ // trailing \\ \t\nhidden\n__LINE__") == "41 43");
+    CHECK(run("a /\\ \n* x *\\ \r/ +\\\t\n+ b") == "a ++ b");
+    CHECK(run("\"a\\  \nb\" R\"(a\\  \nb)\"") == "\"ab\" R\"(a\\  \nb)\"");
+    CHECK(run("#define H <unit@slot.hpp>\n#include H", [](auto name, auto from, bool angle) {
+        CHECK(name == "unit@slot.hpp" && from == "root" && angle);
+        return Source{"unit", "included"};
+    }) == "included");
+}
+
 void macros() {
     CHECK(run(R"cpp(
 #define M 3
@@ -555,6 +589,7 @@ int main() {
     literals();
     adjacentStrings();
     literalSuffixes();
+    preprocessingTokens();
     macros();
     rescanning();
     conditionalBranches();

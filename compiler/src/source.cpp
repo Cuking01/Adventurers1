@@ -39,6 +39,10 @@ bool letter(char c) {
 }
 bool horizontal(char c) { return c == ' ' || c == '\t' || c == '\v' || c == '\f'; }
 
+// These are individual preprocessing tokens. They may disappear in an
+// inactive group, an unused argument or the operand of #.
+bool preprocessingOnly(char c) { return c == '@' || c == '$' || c == '`' || c == '\\'; }
+
 // Count physical lines (rebased by #line). Only the logical cursor skips
 // escaped newlines, so R"(...)" can still read the original text.
 class Cursor {
@@ -67,8 +71,13 @@ class Cursor {
         return c;
     }
     void splice() {
-        while (rest.starts_with("\\\n") || rest.starts_with("\\\r")) {
-            take(false);
+        // C++23 also permits non-newline whitespace after the backslash.
+        // Inspect first: an ordinary escape must retain its original spelling.
+        while (rest.starts_with('\\')) {
+            std::size_t i = 1;
+            while (i < rest.size() && horizontal(rest[i])) ++i;
+            if (i == rest.size() || (rest[i] != '\n' && rest[i] != '\r')) break;
+            rest.remove_prefix(i);
             take(false);
         }
     }
@@ -221,7 +230,7 @@ class Lexer {
         } else if (c == '"' || c == '\'') {
             literal(token, false);
         } else {
-            if (!std::string_view("{}[]()#;:?.~!+-*/%&|^=<>,").contains(c))
+            if (!std::string_view("{}[]()#;:?.~!+-*/%&|^=<>,").contains(c) && !preprocessingOnly(c))
                 throw Error(token.location, "invalid source character");
             t += cur.take();
             if (cur.current()) {
@@ -643,7 +652,10 @@ class Preprocessor {
             spaced |= token.spaced;
             if (token.kind == TokenKind::end) continue; // placemarker inside #__VA_OPT__
             if (text.size() > 1 && spaced) text += ' ';
-            escape(text, token.text);
+            if (token.kind == TokenKind::character || token.kind == TokenKind::string)
+                escape(text, token.text);
+            else
+                text += token.text;
             spaced = false;
         }
         text += '"';
@@ -977,15 +989,21 @@ class Preprocessor {
             once.insert(lexer.sourceName);
         else if (word == "error") {
             std::string message = "#error";
-            for (const auto& token : args) message += " " + token.text;
+            for (const auto& token : args) {
+                if (&token == &args.front() || token.spaced) message += ' ';
+                message += token.text;
+            }
             throw Error(where, message);
         } else throw Error(where, "unsupported preprocessor directive #" + word);
     }
 
     void append(Tokens pending) {
         if (pending.empty()) return;
-        for (auto& token : expand(std::move(pending)))
+        for (auto& token : expand(std::move(pending))) {
+            if (token.kind == TokenKind::symbol && token.text.size() == 1 && preprocessingOnly(token.text[0]))
+                throw Error(token.location, "invalid source character");
             result.push_back(std::move(token));
+        }
     }
 
     Location file(const Source& input, std::size_t depth) {
