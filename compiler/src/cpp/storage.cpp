@@ -57,7 +57,7 @@ E Parser::allocation() {
         if (!init || init->args.empty()) fail(token, "missing new array bound");
         auto count = token;
         count.kind = TokenKind::number;
-        count.text = std::to_string(init->args.size());
+        count.text = std::to_string(arrayElements(type, init));
         length = unit.make(Form::literal, count);
     }
     if (type->undeduced() && (array || !init || init->args.size() != 1 || type->tag != Tag::Auto))
@@ -101,7 +101,7 @@ Value Generator::allocate(E e) {
         !canDefaultInitialize(unit, at, type, inDefaultMember ? self.type : staticContext, !length))
         fail(at, "const object requires an initializer");
     auto size = constant(stride, t.natural);
-    auto provided = init ? init->args.size() : 0;
+    auto provided = length ? arrayElements(type, init) : 0;
     Id count = none;
     bool allExplicit = false;
     if (length) {
@@ -111,11 +111,14 @@ Value Generator::allocate(E e) {
         requireStorage(op(Op::ULE, ir::Type::mask, {count, constant((none - 1) / stride, t.natural)}));
         if (provided) {
             requireStorage(op(Op::ULE, ir::Type::mask, {constant(provided, t.natural), count}));
+            std::optional<Word> bound;
             try {
-                allExplicit = evaluateConstant(unit, length).bits == provided;
+                bound = evaluateConstant(unit, length).bits;
             } catch (const Error&) {
                 // A variable count needs the implicit trailing initializer.
             }
+            if (bound && *bound < provided) fail(at, "too many initializers for new array");
+            allExplicit = bound == provided;
         }
         size = op(Op::MUL, t.natural, {size, count});
         if (!placement) size = op(Op::ADD, t.natural, {size, constant(1, t.natural)});
@@ -140,8 +143,13 @@ Value Generator::allocate(E e) {
             store(start, count);
             start = offset(start, 1);
         }
-        for (Index i = 0; i < provided; ++i)
-            initialize(offset(start, i * stride), type, init->args[i], at);
+        if (characterInitializer(type, init)) {
+            initialize(start, t.array(type, Index(provided)), init, at);
+        } else {
+            ArrayCursor cursor{init};
+            for (Index i = 0; i < provided; ++i)
+                initialize(offset(start, i * stride), type, cursor.take(type), at);
+        }
         if (!allExplicit) {
             auto rest = provided ? op(Op::SUB, t.natural, {count, constant(provided, t.natural)}) : count;
             auto base = offset(start, Index(provided * stride));

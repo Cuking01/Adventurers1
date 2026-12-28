@@ -1,14 +1,11 @@
 #pragma once
 #include "advcc/link.hpp"
+#include "array_init.hpp"
 #include "numeric.hpp"
 
 #include <span>
 
 namespace advcc::cpp {
-
-// A string literal may have its own optional braces when initializing a
-// character array. Arrays of pointers or records consume one literal per item.
-E characterInitializer(Types& t, Ty array, E init);
 
 struct TypeContext;
 struct Callable {

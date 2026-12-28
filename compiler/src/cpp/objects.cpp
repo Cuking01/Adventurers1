@@ -341,12 +341,10 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             continue;
         }
         if (!accessible(type, var.flags.access)) fail(at, "inaccessible member '" + var.name.text + "'");
-        if (!designated && var.type->tag == Tag::Array && value->form != Form::list &&
-            (value->token.kind != TokenKind::string || t.plain(var.type->sub) != t.character)) {
-            auto count = std::min<std::size_t>(values.size() - i, var.type->count);
-            auto begin = values.begin() + i;
-            value = unit.make(Form::list, value->token, {begin, begin + count});
-            i += count;
+        ArrayCursor cursor{init, i};
+        if (!designated && var.type->tag == Tag::Array) {
+            value = cursor.take(var.type);
+            i = cursor.next;
         } else
             ++i;
         initialize(target, var.type, value, var.name, lifetimeOwner);

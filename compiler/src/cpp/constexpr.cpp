@@ -1,3 +1,4 @@
+#include "array_init.hpp"
 #include "bindings.hpp"
 #include "numeric.hpp"
 #include "opcodes.hpp"
@@ -309,7 +310,6 @@ class Evaluator {
     Ty listDeduction(Ty type, E init, Frame& frame);
     Cell frozenCell(const Place& source, Index index, const Token& at);
     Index thaw(const ConstantPointer& address, const Token& at);
-    Ty bound(const Variable& var, Ty type = nullptr);
     Place part(Place base, Ty type, Index offset, const Token& at);
     Place completeObject(Place object, const Token& at);
     Place baseView(Place object, Ty type, Signed adjustment, const Token& at);
@@ -601,16 +601,6 @@ Evaluator::Cell Evaluator::frozenCell(const Place& source, Index index, const To
         if (it != pointers.end() && it->slot == slot) return {thaw(*it, at), true, Borrow::pointer};
     }
     return {source.frozen[index], true};
-}
-
-Ty Evaluator::bound(const Variable& var, Ty type) {
-    if (!type) type = var.type;
-    if (type->tag != Tag::Array || type->count) return type;
-    if (!var.init) fail(var.name, "missing array bound");
-    if (var.init->token.kind == TokenKind::string) return t.array(type->sub, string(var.init).type->count);
-    if (var.init->form != Form::list || var.init->args.empty() || var.init->args.size() >= none)
-        fail(var.name, "invalid array initializer");
-    return t.array(type->sub, Index(var.init->args.size()));
 }
 
 bool Evaluator::active(const Place& place) const {
@@ -1182,7 +1172,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
 }
 
 Place Evaluator::namedStorage(const Variable& var) {
-    auto type = bound(var);
+    auto type = arrayBound(t, var);
     // A reference denotes its referent, never the hidden pointer cell.
     if (type->reference()) return {type->sub};
     Place place{type};
@@ -1217,7 +1207,7 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
     for (const auto& var : unit.globals) {
         if (var.name.text != name) continue;
         if (!execute) {
-            auto type = bound(var);
+            auto type = arrayBound(t, var);
             return {type->reference() ? type->sub : type};
         }
         return namedStorage(var);
@@ -1796,14 +1786,10 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
                     initialize(place, value->args.front(), frame, var.name, mode);
                     continue;
                 }
-            } else if (var.type->tag == Tag::Array && value->form != Form::list &&
-                       value->token.kind != TokenKind::string) {
-                // Match the generator's brace elision for one array field.
-                auto n = std::min<std::size_t>(count - next, var.type->count);
-                auto begin = init->args.begin() + next;
-                Expr list{Form::list, value->token, {begin, begin + n}};
-                next += n;
-                initialize(place, &list, frame, var.name, mode);
+            } else if (var.type->tag == Tag::Array) {
+                ArrayCursor cursor{init, next};
+                initialize(place, cursor.take(var.type), frame, var.name, mode);
+                next = cursor.next;
                 continue;
             } else {
                 ++next;
@@ -1908,20 +1894,21 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, In
     auto type = dest.type;
     if (type->reference()) return initializeReference(dest, init, frame, at, mode);
     if (type->tag == Tag::Array) {
-        if (init && init->token.kind == TokenKind::string && t.plain(type->sub) == t.character) {
-            auto source = string(init).frozen;
+        if (auto literal = characterInitializer(type->sub, init)) {
+            auto source = string(literal).frozen;
             if (source.size() > type->count) fail(at, "string does not fit including its terminator");
             for (Index i = 0; i < type->count; ++i)
                 cells[dest.first + i] = {i < source.size() ? source[i] : 0, true};
             return;
         }
-        if (init && (init->form != Form::list || init->args.size() > type->count))
-            fail(at, "invalid array initializer");
+        if (init && init->form != Form::list) fail(at, "invalid array initializer");
+        ArrayCursor cursor{init};
         for (Index i = 0; i < type->count; ++i) {
-            auto item = init && i < init->args.size() ? init->args[i] : nullptr;
-            initialize(element(dest, i, at), item, frame, at,
+            initialize(element(dest, i, at), cursor.take(type->sub), frame, at,
                        {.zero = mode.zero || init, .persistLists = mode.persistLists});
         }
+        if (init && cursor.next != init->args.size())
+            fail(init->args[cursor.next]->token, "invalid array initializer");
         return;
     }
     if (type->tag == Tag::Record) {
@@ -1955,7 +1942,7 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
     frame.staticContext = context;
     if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
         frame.staticContext = it->second.owner;
-    auto pattern = bound(var);
+    auto pattern = arrayBound(t, var);
     if (t.plain(pattern) == t.exact) {
         auto init = var.init;
         if (!init) fail(var.name, "decltype(auto) requires an initializer");
@@ -2046,7 +2033,8 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         frame.locals.push_back({var.name.text, immutable(it->first)});
         return;
     }
-    auto type = listDeduction(bound(var, typeContext(frame).resolve(var.type, var.name)), var.init, frame);
+    auto type =
+        listDeduction(arrayBound(t, var, typeContext(frame).resolve(var.type, var.name)), var.init, frame);
     if (var.flags.placeholder && !type->undeduced())
         typeContext(frame).checkPlaceholder(var.flags, var.type, type);
     if (type->reference() || type->undeduced() || !var.bindings.empty()) {
@@ -2182,22 +2170,35 @@ Literal Evaluator::probeStorage(E e, Frame& frame) {
         Expr construction{Form::construct, init->token, init->args, type};
         checkConstruction(&construction, frame, ConstructionSite::singleNew);
     } else {
-        // A known bound with every element supplied needs no default tail.
-        bool tail = true;
-        if (length->form == Form::literal) {
-            auto count = expr(length, frame, true).bits;
-            if (count < init->args.size()) mismatch(at, "too many initializers for new array");
-            tail = count > init->args.size();
-        }
-        for (auto item : init->args) {
-            Expr element{Form::construct, init->token, {item}, type};
-            if (item->form == Form::list) element.args = item->args;
-            checkConstruction(&element, frame, ConstructionSite::arrayElement);
-        }
-        if (tail) {
-            Expr element{Form::construct, init->token, {}, type};
-            checkConstruction(&element, frame, ConstructionSite::arrayElement);
-        }
+        auto check = [&](auto& visit, Ty element, E list, std::optional<Word> bound) -> void {
+            if (auto literal = characterInitializer(element, list)) {
+                if (bound && decodeLiteral(literal->token).size() >= *bound)
+                    mismatch(at, "string does not fit including its terminator");
+                return;
+            }
+            if (list->form != Form::list) mismatch(at, "invalid array initializer");
+            ArrayCursor cursor{list};
+            Word provided = 0;
+            while (auto item = cursor.take(element)) {
+                ++provided;
+                if (bound && provided > *bound) mismatch(at, "too many initializers for new array");
+                if (element->tag == Tag::Array) {
+                    visit(visit, element->sub, item, element->count);
+                    continue;
+                }
+                Expr construction{Form::construct, list->token, {item}, element};
+                if (item->form == Form::list) construction.args = item->args;
+                checkConstruction(&construction, frame, ConstructionSite::arrayElement);
+            }
+            // A known bound with every element supplied needs no default tail.
+            if (!bound || provided < *bound) {
+                Expr tail{Form::construct, list->token, {}, element};
+                checkConstruction(&tail, frame, ConstructionSite::arrayElement);
+            }
+        };
+        std::optional<Word> bound;
+        if (length->form == Form::literal) bound = expr(length, frame, true).bits;
+        check(check, type, init, bound);
     }
     return {t.pointer(type), 0};
 }

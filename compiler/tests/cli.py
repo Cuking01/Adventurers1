@@ -282,6 +282,9 @@ int decide(int n) {
         output("18\n37\n57\n", opt, "--run", "--repeat", 3, "--arg", 5, heap)
         for count in (1, 6, -1, 1 << 62):
             run(opt, "--run", "--arg", count, heap, fails=True, contains="(trap) code 2")
+        rows = Path(__file__).resolve().parent / "corpus" / "allocation" / "flat_rows.cpp"
+        output("5\n", opt, "--run", "--entry", "score", "--arg", 3, rows)
+        run(opt, "--run", "--entry", "score", "--arg", 2, rows, fails=True, contains="(trap) code 2")
         output("-17\n", "-I", inc, "--run", "--entry", "main", source)
         output("1.375\n", "-I", inc, "--run", "--entry", "identity", "--arg", 1.375, source)
         output("0\n", "-I", inc, "--run", "--entry", "add", "--arg", "0xffffffffffffffff",

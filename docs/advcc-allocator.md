@@ -4,7 +4,7 @@ compiler/stdlib/new 在每个脚本实例中预留一块全局数组，为编译
 
 ## 使用方式
 
-普通 new / delete 和 new[] / delete[] 要显式包含 `<new>`。未包含时，脚本无需为堆保留空间。分配器依靠普通脚本函数和全局单元工作，VM 实例的内存容量固定。请求超出索引范围、元素数少于初值个数、剩余容量不足或分配器返回空指针时，普通 new 触发 trap 2，本次执行中止。delete 可以接收值为空的对象指针。数组形式会逆序析构。通过次要基类指针 delete 需要虚析构函数，释放前调整回完整对象的起始地址。
+普通 new / delete 和 new[] / delete[] 要显式包含 `<new>`。未包含时，脚本无需为堆保留空间。分配器依靠普通脚本函数和全局单元工作，VM 实例的内存容量固定。若编译期已知的数组长度容不下初值，编译器直接报错。请求超出索引范围、动态长度不足、剩余容量不足或分配器返回空指针时，普通 new 触发 trap 2，本次执行中止。delete 可以接收值为空的对象指针。数组形式会逆序析构。通过次要基类指针 delete 需要虚析构函数，释放前调整回完整对象的起始地址。
 
 ```cpp
 #include <new>
@@ -78,6 +78,8 @@ build/advcc/advcc -O2 --run --repeat 3 compiler/tests/corpus/allocator/global.cp
 
 `requires { ::new T; }`、`requires { delete p; }` 和 decltype 只检查类型与初始化，不调用脚本分配器，不需要包含 <new>。在实际执行的常量表达式中，new 与 delete 仍会报错。默认初始化必须单独检查，例如可以值初始化 const int，却不能直接写 `new const int`。单个对象分配本身不需要销毁结果，数组还要能销毁已构造的元素。
 
-`using Row = int[4]` 后，`new Row` 分配四个 int 并返回 int*，调用方使用 `delete[]`。再定义 `using Grid = Row[2]` 时，`new Grid` 的结果为 Row*。普通数组别名和多维数组共享长度单元、布局以及逆序析构逻辑。内层聚合建议写出完整的花括号。
+`using Row = int[4]` 后，`new Row` 分配四个 int 并返回 int*，调用方使用 `delete[]`。再定义 `using Grid = Row[2]` 时，`new Grid` 的结果为 Row*。普通数组别名和多维数组共享长度单元、布局以及逆序析构逻辑。
+
+使用花括号初始化时，`new Row[1]{1, 2}` 会把两个初值放入同一行，其余两个元素补零。`new Row[]{{1}, 2, 3}` 由分组后的行数推导出两行。若首维是运行期参数，也按分组后的行数检查容量，检查通过才求值各项初值。placement new[] 使用相同规则。
 
 compiler/tests/corpus/allocation/array_alias.cpp 验证数组分配、逆序析构和多维数组下标。compiler/tests/corpus/constraints/allocation.cpp 检查默认初始化、删除的构造和析构、数组及无副作用的类型查询。

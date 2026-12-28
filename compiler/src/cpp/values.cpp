@@ -359,21 +359,6 @@ void Generator::assign(Value lhs, Value rhs, const Token& at) {
     store(lhs.id, convert(rhs, lhs.type, at).id);
 }
 
-namespace {
-Ty arrayBound(Types& t, const Variable& var) {
-    auto type = var.type;
-    if (type->tag != Tag::Array || type->count) return type;
-    if (!var.init) fail(var.name, "missing array bound");
-    auto n = var.init->args.size();
-    if (auto literal = characterInitializer(t, type, var.init))
-        n = decodeLiteral(literal->token).size() + 1;
-    else if (var.init->form != Form::list)
-        fail(var.name, "expected an array initializer");
-    if (!n || n >= none) fail(var.name, "invalid array bound");
-    return t.array(type->sub, Index(n));
-}
-} // namespace
-
 void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at, false, lifetimeOwner);
     if (type->tag == Tag::Array) return initializeArray(dest, type, init, at, lifetimeOwner);

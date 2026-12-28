@@ -4,10 +4,66 @@
 
 namespace advcc::cpp {
 
-E characterInitializer(Types& t, Ty array, E init) {
-    if (!init || t.plain(array->sub) != t.character) return nullptr;
+E characterInitializer(Ty element, E init) {
+    if (!init || element->tag != Tag::Char) return nullptr;
     if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
     return init->form == Form::literal && init->token.kind == TokenKind::string ? init : nullptr;
+}
+
+namespace {
+// An explicit brace, even {}, consumes exactly one subobject. A bare
+// scalar starts a row only when we're at its boundary. Never iterate
+// past the supplied clauses to account for implicit zero initialization.
+bool elided(Ty type, E item) {
+    return type->tag == Tag::Array && item->form != Form::list && !characterInitializer(type->sub, item);
+}
+
+void advance(Ty type, const std::vector<E>& items, std::size_t& next) {
+    if (!type->count) fail(items[next]->token, "missing inner array bound");
+    for (Index i = 0; i < type->count && next < items.size(); ++i) {
+        if (elided(type->sub, items[next]))
+            advance(type->sub, items, next);
+        else
+            ++next;
+    }
+}
+} // namespace
+
+E ArrayCursor::take(Ty element) {
+    if (!init || next == init->args.size()) return nullptr;
+    auto start = next;
+    auto item = init->args[next];
+    if (init->token.text != "{" || !elided(element, item)) return init->args[next++];
+    advance(element, init->args, next);
+    group.token = {TokenKind::symbol, "{", item->token.location};
+    group.args.assign(init->args.begin() + start, init->args.begin() + next);
+    group.listElement = true;
+    return &group;
+}
+
+std::size_t arrayElements(Ty element, E init) {
+    if (!init) return 0;
+    if (auto literal = characterInitializer(element, init)) return decodeLiteral(literal->token).size() + 1;
+    if (element->tag != Tag::Array || init->token.text != "{") return init->args.size();
+    std::size_t count = 0;
+    for (std::size_t next = 0; next < init->args.size(); ++count) {
+        if (elided(element, init->args[next]))
+            advance(element, init->args, next);
+        else
+            ++next;
+    }
+    return count;
+}
+
+Ty arrayBound(Types& t, const Variable& var, Ty type) {
+    if (!type) type = var.type;
+    if (type->tag != Tag::Array || type->count) return type;
+    if (!var.init) fail(var.name, "missing array bound");
+    if (var.init->form != Form::list && !characterInitializer(type->sub, var.init))
+        fail(var.name, "expected an array initializer");
+    auto n = arrayElements(type->sub, var.init);
+    if (!n || n >= none) fail(var.name, "invalid array bound");
+    return t.array(type->sub, Index(n));
 }
 
 // Mutable arrays with entirely static scalar initializers belong in the
@@ -26,15 +82,18 @@ bool Generator::staticArray(Index index, Ty type, E init, const Token& at) {
             image[offset] = castConstant(t, at, evaluateConstant(unit, value, nullptr, nullptr, ty), ty).bits;
             return true;
         }
-        if (auto literal = characterInitializer(t, ty, value)) {
+        if (auto literal = characterInitializer(ty->sub, value)) {
             auto text = decodeLiteral(literal->token);
             if (text.size() >= ty->count) return false;
             std::copy(text.begin(), text.end(), image.begin() + offset);
             return true;
         }
-        if (value->form != Form::list || value->args.size() > ty->count) return false;
+        if (value->form != Form::list) return false;
         auto stride = unit.cells(ty->sub, at.location);
-        for (auto child : value->args) {
+        ArrayCursor cursor{value};
+        Index i = 0;
+        while (auto child = cursor.take(ty->sub)) {
+            if (i++ == ty->count) return false;
             if (!visit(visit, ty->sub, child, offset)) return false;
             offset += stride;
         }
@@ -84,7 +143,7 @@ bool Generator::largeArray(Index count, Index stride) {
 void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner) {
     const auto stride = unit.cells(type->sub, at.location);
     Index first = 0;
-    if (auto literal = characterInitializer(t, type, init)) {
+    if (auto literal = characterInitializer(type->sub, init)) {
         auto text = decodeLiteral(literal->token);
         if (text.size() >= type->count) fail(at, "string does not fit including its terminator");
         for (auto code : text) {
@@ -93,9 +152,10 @@ void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id li
             ++first;
         }
     } else if (init) {
-        if (init->form != Form::list || init->args.size() > type->count)
-            fail(at, "invalid array initializer");
-        for (auto child : init->args) {
+        if (init->form != Form::list) fail(at, "invalid array initializer");
+        ArrayCursor cursor{init};
+        while (auto child = cursor.take(type->sub)) {
+            if (first == type->count) fail(child->token, "invalid array initializer");
             initialize(offset(dest, first * stride), type->sub, child, at, lifetimeOwner);
             ++first;
         }

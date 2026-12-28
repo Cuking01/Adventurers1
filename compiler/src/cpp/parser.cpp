@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "array_init.hpp"
 #include "numeric.hpp"
 
 #include <algorithm>
@@ -723,6 +724,11 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (!discarded && (!spec.external || at("=") || at("{"))) unit.requireDefinition(d.type, d.name);
             Variable v{d.name, d.type, initializer(), spec};
             v.local = binding;
+            // Later sizeof/decltype queries in this scope see the completed
+            // array even if the initializer expressions need runtime values.
+            if (!discarded && binding && v.init && v.type->tag == Tag::Array && !v.type->count &&
+                !v.type->needsLookup())
+                binding->type = v.type = arrayBound(types, v);
             if (!discarded && d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
