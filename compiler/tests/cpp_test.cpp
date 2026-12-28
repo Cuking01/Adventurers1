@@ -941,6 +941,16 @@ void staticInitialization() {
     reject("constinit int n=3;static_assert(n==3);int main(){}", "non-constant global");
     reject("constinit const int n;int main(){}", "requires an initializer");
     reject("constinit int& ref=1;int main(){}", "matching lvalue");
+    reject("constexpr int& a=1;int main(){}", "matching lvalue");
+    reject("constexpr int n=1;constexpr int& a=n;int main(){}", "matching lvalue");
+    reject("int n=4;constexpr auto& a=n;static_assert(a==4);int main(){}", "non-constant global");
+    reject("constexpr int&& a=2;static_assert(a==2);int main(){}", "non-constant global");
+    reject("constexpr int a[]={1,2};constexpr auto& b=a;int main(){b[1]=3;}", "modifiable lvalue");
+    reject("constexpr const int& get(const int& x){return x;}constexpr const int& a=get(3);int main(){}",
+           "non-null pointer cannot escape");
+    reject("constexpr const int& get(){int n=1;return n;}constexpr auto& a=get();int main(){}",
+           "dangling constexpr reference return");
+    reject("using F=int(int);constexpr F& a=*(F*)nullptr;int main(){}", "null function pointer");
 }
 
 void constantMove() {

@@ -371,3 +371,9 @@ compiler/tests/corpus/constant_callbacks/references.cpp 和 compiler/tests/corpu
 引用成员、简单捕获中的函数引用和 constinit 函数引用都能保存函数符号。简单捕获 `[f]` 和 `[&f]` 均保留对原函数的引用，初始化捕获 `[g = f]` 按值推导为函数指针。函数的右值引用用作调用或转换结果时仍产生左值。对象中的代码地址按字段布局登记重定位，链接两份相同的策略时，每份都能绑定到各自导入的函数。
 
 compiler/tests/corpus/constant_callbacks/reference_fields.cpp、reference_captures.cpp、reference_overloads.cpp 和 compiler/tests/object_test.cpp 覆盖重载选择、数组中的引用、闭包离开定义作用域及两份策略连续多次调用导入函数。
+
+## 静态引用
+
+命名空间和类的静态 constexpr 引用在声明处绑定。函数目标保留符号，数据目标保留原对象、下标范围和成员偏移。引用链最终指向同一份存储，只在有运行时用途时生成对应单元。通过 constexpr 引用可以在运行时修改目标可写的全局对象，但不能在常量表达式中读取其值。
+
+静态引用直接绑定临时对象或它的成员时，编译器为完整对象保留单独的存储。函数间接返回的临时对象引用不会因此延长寿命。常量对象中的数据引用成员、持有局部数据引用的闭包仍按原有限制检查。回归见 compiler/tests/corpus/constant_references 和 compiler/tests/object_test.cpp。

@@ -19,7 +19,7 @@ std::optional<Literal> staticValue(Unit& unit, const Variable& v, Ty context) {
 
 void Generator::initializeGlobal(const Variable& global) {
     // Static values land in the image before any dynamic initialization runs.
-    if (global.flags.constant && !global.type->reference()) return;
+    if (global.flags.constant) return;
     auto index = tx.globals.at(global.name.text).address;
     if (global.flags.staticInit) return initializeStaticImage(index, global, global.type);
     if (staticArray(index, global.type, global.init, global.name))

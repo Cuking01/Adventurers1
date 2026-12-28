@@ -8,13 +8,8 @@ namespace advcc::cpp {
 
 namespace {
 void staticConstant(Unit& unit, Ty owner, Variable& v) {
-    if (v.type->object() || v.type->dataPointer() || v.type->tag == Tag::Auto) {
-        prepareConstantObject(unit, v);
-        unit.staticMembers.at(v.name.text).type = v.type;
-    } else if (v.init) {
-        auto x = evaluateConstant(unit, v.init, owner, nullptr, v.type);
-        unit.constants[v.name.text] = castConstant(unit.types, v.name, x, v.type);
-    }
+    prepareConstantDeclaration(unit, v, owner);
+    unit.staticMembers.at(v.name.text).type = v.type;
 }
 
 // Member offsets depend on all the base subobjects and even virtual
@@ -441,7 +436,9 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         }
         if (spec.staticInit && (!spec.internal || spec.constant))
             fail(d.name, "constinit requires static storage and cannot be constexpr");
-        bool deduceConstant = spec.internal && (spec.constant || spec.staticInit) && d.type->tag == Tag::Auto;
+        bool deduceConstant =
+            spec.internal && (spec.constant || spec.staticInit) &&
+            (d.type->tag == Tag::Auto || (d.type->reference() && d.type->sub->tag == Tag::Auto));
         if (d.type->tag == Tag::Void || (d.type->undeduced() && !deduceConstant))
             fail(d.name, "invalid member type");
         if (spec.virtual_) fail(d.name, "invalid data member specifier");

@@ -769,6 +769,35 @@ void methodPointers() {
     rejects([&] { advcc::link(plan, {"team", "decide"}); });
 }
 
+void staticReferences() {
+    auto policy = object(R"(
+        int total=1;
+        constexpr int& alias=total;
+        using Fn=int(int);
+        constexpr int accumulate(int n){return n+2;}
+        constexpr Fn& fn=accumulate;
+        constexpr const int& boost=4;
+        int run(int adjustment){return alias+=fn(adjustment)+boost;}
+    )",
+                         {"run"});
+    CHECK(policy.initializer == ir::none && policy.functionCells.size() == 1 &&
+          policy.globalCells.size() == 2);
+    auto team =
+        object("extern int a(int); extern int b(int); int decide(){return a(1)*100+b(2);}", {"decide"});
+    std::array plan{LinkInstance{"team", &team, {{"a", {"first", "run"}}, {"b", {"second", "run"}}}},
+                    LinkInstance{"first", &policy}, LinkInstance{"second", &policy}};
+    for (auto level : {0u, 1u, 2u}) {
+        auto linked = advcc::link(plan, {"team", "decide"}, level);
+        CHECK(linked.initializer == ir::none && linked.functionCells.size() == 2);
+        Instance vm(buildImage(linked, level != 0));
+        CHECK(vm.initialize() && vm.run({}) && vm.result() == 809);
+        CHECK(vm.run({}) && vm.result() == 1517);
+    }
+    auto unused =
+        object("constexpr int x=1;constexpr auto& a=x;constexpr const int& b=4;static_assert(a+b==5);", {});
+    CHECK(unused.module.globals.empty() && unused.initializer == ir::none);
+}
+
 void referenceCallbacks() {
     auto provider = object("int state; int apply(int x){state+=x;return state;}", {"apply"});
     auto rules = object(R"(
@@ -1173,6 +1202,7 @@ int main() {
     constantCallbacks();
     exportedCallbacks();
     referenceCallbacks();
+    staticReferences();
     exportOrder();
     callbackArguments();
     aliasComparisons();

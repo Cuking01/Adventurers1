@@ -618,7 +618,7 @@ bool needsTypeContext(const Unit& unit, const Variable& var) {
 } // namespace
 
 void prepareConstantDeclaration(Unit& unit, Variable& v, Ty context) {
-    if (v.type->object() || v.type->dataPointer() || v.type->tag == Tag::Auto) {
+    if (v.type->object() || v.type->dataPointer() || v.type->reference() || v.type->tag == Tag::Auto) {
         prepareConstantObject(unit, v);
     } else if (v.init) {
         auto x = evaluateConstant(unit, v.init, context, nullptr, v.type);
@@ -697,7 +697,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (!discarded && d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
-            if (!discarded && spec.constant && !v.type->reference()) {
+            if (!discarded && spec.constant && (globalScope || !v.type->reference())) {
                 if (!globalScope) {
                     auto key = "$constant" + std::to_string(unit.uniqueName++);
                     names.back().locals.erase(d.name.text);

@@ -569,7 +569,7 @@ void Translation::allocate(Variable& v) {
         }
     }
     data.requiresStaticInit |= v.flags.staticInit;
-    if (!v.flags.external && (!v.flags.constant || v.type->reference())) storage(data);
+    if (!v.flags.external && !v.flags.constant) storage(data);
     pending.erase(&v);
 }
 
@@ -630,7 +630,7 @@ Index Translation::storage(Global& global) {
     if (n > 1'000'000 || data.size() + n > 1'000'000) fail(v.name, "excessive static storage");
     global.address = Index(data.size() + 1);
     globalRanges.emplace_back(global.address, n);
-    if (!v.flags.constant || v.type->reference())
+    if (!v.flags.constant)
         data.resize(data.size() + n);
     else if (auto entry = unit.constantObjects.find(v.name.text); entry != unit.constantObjects.end()) {
         const auto& cells = entry->second.cells;

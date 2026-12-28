@@ -72,6 +72,8 @@ struct Cursor {
 };
 
 struct Lifetime {
+    Ty type{};
+    Index first{};
     bool alive = true;
     bool bound = false;
     Index cursors = 0;
@@ -121,6 +123,7 @@ struct Initialization {
     bool zero = true;
     bool persistLists = false;
     bool extendReferences = false;
+    bool staticReference = false;
 };
 
 struct Frame {
@@ -359,6 +362,7 @@ class Evaluator {
     void transfer(Place dest, Argument source, const Token& at, const Frame& caller, bool assign = false,
                   bool direct = false);
     Place byValue(Ty type, Argument source, const Token& at, const Frame& caller);
+    void persistTemporary(Index lifetime, bool immutableView, const Token& at);
     void initializeReference(Place dest, E init, Frame& frame, const Token& at, Initialization mode);
     void initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode = {});
     void declare(const Variable& var, Frame& frame);
@@ -510,7 +514,7 @@ Place Evaluator::storage(Ty type, const Token& at) {
     result.constObject = readOnly(type);
     result.lifetime = Index(lives.size());
     temporaries.push_back(result.lifetime);
-    lives.emplace_back();
+    lives.push_back({type, start});
     return result;
 }
 
@@ -1197,7 +1201,17 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
             return result;
         }
     }
-    if (unit.constants.contains(name) || unit.constantObjects.contains(name)) return immutable(name);
+    if (unit.constants.contains(name) || unit.constantObjects.contains(name)) {
+        auto slot = immutable(name);
+        if (!slot.type->reference()) return slot;
+        auto ref = slot.type;
+        // The image stores one relocatable address. A lookup denotes the
+        // referent, including its original range and storage identity.
+        slot.type = t.pointer(ref->sub);
+        auto result = dereference(read(slot, at, execute), at, execute);
+        result.declared = ref;
+        return result;
+    }
     for (const auto& var : unit.globals) {
         if (var.name.text != name) continue;
         if (!execute) {
@@ -1804,6 +1818,30 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     }
 }
 
+// A namespace reference bound directly to a temporary owns the whole
+// object, even when it denotes a single member. Preserve every cursor's
+// original range and any complete-object base adjustment.
+void Evaluator::persistTemporary(Index lifetime, bool immutableView, const Token& at) {
+    auto& life = lives[lifetime];
+    auto name = at;
+    name.text = "$temporary" + std::to_string(unit.uniqueName++);
+    saveObject(unit, name, freezeObject({life.type, life.first}, at));
+    auto& backing =
+        unit.globals.emplace_back(Variable{name, life.type, nullptr, {.constant = true, .internal = true}});
+    // A writable temporary can have a constant address without its contents
+    // being readable during constant evaluation.
+    auto root = immutableView ? immutable(name.text) : namedStorage(backing);
+    for (auto id = life.cursors; id; id = pointers[id - 1].next) {
+        charge(at);
+        auto& owner = pointers[id - 1].owner;
+        auto saved = part(root, owner.type, owner.first - life.first, at);
+        saved.inactive = !active(owner);
+        saved.complete = owner.complete;
+        saved.baseOffset = owner.baseOffset;
+        owner = saved;
+    }
+}
+
 void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
     if (!init) fail(at, "missing initializer for constexpr reference element");
     auto ref = dest.type;
@@ -1844,18 +1882,23 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
         value = {{}, temp};
     }
     auto id = value.place.lifetime;
-    if (mode.extendReferences && dest.lifetime != none && id != none && id >= first &&
-        !value.place.temporaryReference && !value.place.viaReference && !lives[id].bound) {
+    auto address = pointer(value.place, at, true);
+    bool directTemporary = id != none && id >= first && !value.place.temporaryReference &&
+                           !value.place.viaReference && !lives[id].bound;
+    if (mode.staticReference && directTemporary) {
+        persistTemporary(id, readOnly(type), at);
+    } else if (mode.extendReferences && dest.lifetime != none && directTemporary) {
         auto& owner = lives[dest.lifetime];
         auto& child = lives[id];
         child.sibling = owner.child;
         owner.child = id;
         child.bound = true;
     }
-    auto address = pointer(value.place, at, true);
-    // Code addresses are stable symbols, not cursors into evaluator storage.
-    cells[dest.first] =
-        ref->functionReference() ? Cell::scalar(address) : Cell{address.bits, true, Borrow::element};
+    // Code addresses and static references are relocatable. A reference
+    // element borrowing local storage must not escape in a frozen image.
+    cells[dest.first] = ref->functionReference() || mode.staticReference
+                            ? Cell::scalar(address)
+                            : Cell{address.bits, true, Borrow::element};
 }
 
 void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
@@ -1924,6 +1967,13 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
         if (zero && readOnly(element)) fail(var.name, "const object requires an initializer");
     }
     Place dest;
+    if (var.type->reference() && var.type->undeduced()) {
+        auto init = var.init;
+        if (!init) fail(var.name, "reference requires an initializer");
+        if (init->form == Form::list && init->args.size() == 1) init = init->args.front();
+        auto value = argument(init, frame, false);
+        var.type = deduceAutoType(t, var.type, value.type(), value.lvalue(), var.name);
+    }
     if (var.type->undeduced()) {
         auto value = argument(var.init, frame, true);
         var.type = t.qualified(deduceAutoType(t, var.type, value.type(), value.lvalue(), var.name));
@@ -1941,9 +1991,9 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
     } else {
         dest = storage(var.type, var.name);
         initialize(dest, var.init, frame, var.name,
-                   {.zero = zero, .persistLists = !var.local || var.flags.internal});
-        if (var.flags.staticInit && var.type->tag == Tag::Reference && !var.type->functionReference())
-            cells[dest.first].borrow = Borrow::pointer;
+                   {.zero = zero,
+                    .persistLists = !var.local || var.flags.internal,
+                    .staticReference = var.type->reference()});
     }
     return freezeObject(dest, var.name);
 }
@@ -3747,7 +3797,7 @@ ConstantObject evaluateStaticImage(Unit& unit, Variable variable, const Function
 
 void prepareConstantObject(Unit& unit, Variable& variable) {
     auto image = Evaluator(unit).object(variable);
-    if (!image.type->object() && image.pointers.empty()) {
+    if (!image.type->object() && !image.type->reference() && image.pointers.empty()) {
         unit.constants[variable.name.text] = {image.type, image.cells.front()};
         return;
     }

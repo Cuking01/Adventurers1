@@ -14,7 +14,7 @@ Ty expressionType(Types& t, E e, Value v) {
 }
 
 Ty pointerMatch(Types& types, Ty pattern, Ty actual, const Token& at) {
-    if (pattern->tag == Tag::Auto) return types.qualified(actual, pattern->readOnly || actual->readOnly);
+    if (pattern->tag == Tag::Auto) return types.qualified(actual, pattern->readOnly || readOnly(actual));
     if (pattern->memberPointer() && actual->memberPointer() && actual->name == pattern->name) {
         auto member = *pattern;
         member.sub = pointerMatch(types, pattern->sub, actual->sub, at);
