@@ -24,7 +24,7 @@ Index checked(Word n) {
 }
 
 bool isCall(Kind k) {
-    return k == Kind::call || k == Kind::callIndirect || k == Kind::system;
+    return k == Kind::call || k == Kind::callIndirect;
 }
 
 // The reserved prefix (ABI cells and addressable objects) cannot be recycled.
@@ -267,7 +267,7 @@ struct Frame {
             // A discarded return value never leaves the call area.
             if (optimize && isCall(n.kind) && !last[id]) return;
             if (n.kind == Kind::constant || n.kind == Kind::global) {
-                value[id] = vm::imm(n.data);
+                value[id] = vm::imm(n.kind == Kind::global ? n.data + vm::globalBase - 1 : n.data);
             } else if (n.kind == Kind::function) {
                 value[id] = vm::imm(n.data + 1);
             } else if (local(id) == none || last[id]) {
@@ -352,7 +352,7 @@ class Emitter {
     Operand dereference(Id id) {
         const auto& n = fn.nodes[id];
         if (frame.local(id) != none) return vm::local(frame.objects + frame.local(id));
-        if (n.kind == Kind::global) return vm::absolute(n.data);
+        if (n.kind == Kind::global) return vm::absolute(n.data + vm::globalBase - 1);
         const auto pointer = frame.value[id];
         if (pointer.mode == vm::Mode::local) return vm::indirect(pointer.value);
         if (pointer.mode == vm::Mode::absolute) return vm::indirectAbsolute(pointer.value);
@@ -377,8 +377,6 @@ class Emitter {
         }
         if (node.kind == Kind::callIndirect)
             emit(I::callIndirect(frame.value[node.inputs[0]], base));
-        else if (node.kind == Kind::system)
-            emit(I::sys(checked(node.data), base));
         else
             emit(I::call(checked(node.data), base));
         if (returns && dest.mode != vm::Mode::unused) move(dest, vm::local(base));
@@ -414,9 +412,11 @@ class Emitter {
         case Kind::store:
             move(dereference(n.inputs[0]), frame.value[n.inputs[1]]);
             break;
+        case Kind::system:
+            emit(I::sys(dest, frame.value[n.inputs[0]], frame.value[n.inputs[1]], frame.value[n.inputs[2]]));
+            break;
         case Kind::call:
         case Kind::callIndirect:
-        case Kind::system:
             call(n, dest);
             break;
         }
@@ -454,7 +454,7 @@ class Emitter {
             }
             for (Id input : n.inputs)
                 if (input == id && --remaining == 0) return true;
-            if (n.kind == Kind::store || isCall(n.kind)) return false;
+            if (n.kind == Kind::store || n.kind == Kind::system || isCall(n.kind)) return false;
         }
         return false;
     }
@@ -923,7 +923,7 @@ class Emitter {
         }
         for (const auto& [ins, block] : fixups)
             p.code[ins].extra = labels[block];
-        if (Word(frame.slots) + p.globals.size() + 1 > none)
+        if (Word(frame.slots) + p.globals.size() + vm::globalBase > none)
             throw std::length_error("VM function and globals cannot fit in address space");
         p.functions.push_back({entry, frame.slots});
     }

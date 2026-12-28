@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -74,8 +75,7 @@ Module loop(Case mode, unsigned count = 5, int products = 12) {
         updated = f.compute(body, Op::F2U, Type::u64, {bits});
     }
     if (mode == Case::host) {
-        m.systems.push_back({"notify", {}, Type::unit});
-        f.emit(body, {Kind::system, Type::unit});
+        probes::emit(f, body, Type::unit, 0);
     }
     if (mode == Case::external) f.emit(body, {Kind::call, Type::unit, 1});
     if (mode == Case::zero || mode == Case::unknown) {
@@ -118,7 +118,7 @@ void aliasesAndState() {
             vm->entryFrame()[2] = y;
             CHECK(vm->execute());
             CHECK(vm->entryFrame()[0] == sum);
-            CHECK(vm->memory()[1] == state);
+            CHECK(vm->memory()[adventure::vm::globalBase] == state);
         }
     }
 }
@@ -146,7 +146,8 @@ void sameSize() {
         }
         const auto x = before.execute(), y = after.execute();
         CHECK(x && y && y.remaining > x.remaining);
-        CHECK(before.entryFrame()[0] == after.entryFrame()[0] && before.memory()[1] == after.memory()[1]);
+        CHECK(before.entryFrame()[0] == after.entryFrame()[0] &&
+              before.memory()[adventure::vm::globalBase] == after.memory()[adventure::vm::globalBase]);
     }
 }
 
@@ -172,9 +173,9 @@ void indirectAlias() {
         vm::Machine vm(*p);
         vm.entryFrame()[1] = 13;
         vm.entryFrame()[2] = 5;
-        vm.entryFrame()[3] = 1; // The unknown destination aliases the direct global.
+        vm.entryFrame()[3] = vm::globalBase; // The unknown destination aliases the direct global.
         CHECK(vm.execute());
-        CHECK(vm.memory()[1] == 13);
+        CHECK(vm.memory()[adventure::vm::globalBase] == 13);
         CHECK(vm.entryFrame()[0] == 27 + 4 * 31);
     }
 }
@@ -198,7 +199,7 @@ void faults() {
             if (mode == Case::raw || mode == Case::indirectWrite) vm.entryFrame()[3] = 0;
             CHECK(vm.execute().fault == fault);
             // The store on the failing iteration also commits.
-            CHECK(vm.memory()[1] == (mode == Case::zero ? 42u : x + 20u));
+            CHECK(vm.memory()[adventure::vm::globalBase] == (mode == Case::zero ? 42u : x + 20u));
         }
     }
 }
@@ -343,7 +344,7 @@ void paired() {
             if (mode == Phase::divide)
                 CHECK(result.fault == vm::Fault::divideByZero);
             else
-                CHECK(result && machine.memory()[1] == 17);
+                CHECK(result && machine.memory()[adventure::vm::globalBase] == 17);
         }
     }
 }

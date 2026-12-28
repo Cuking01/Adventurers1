@@ -1,12 +1,13 @@
 #pragma once
 
-#if defined(__ADVCC__) && !defined(ADVCC_HEAP_CELLS)
-#define ADVCC_HEAP_CELLS 512
+#if defined(__ADVCC__) && !defined(ADVCC_HEAP_CELLS) && !defined(__ADV_BUILD_HEAP)
+#define ADVCC_HEAP_CELLS (__adv_heap::capacity())
 void* operator new(unsigned);
 void* operator new[](unsigned);
 void operator delete(void*);
 void operator delete[](void*);
 namespace __adv_heap {
+unsigned capacity();
 void* allocate(unsigned);
 void deallocate(void*);
 unsigned available();
@@ -15,20 +16,37 @@ unsigned largest_available();
 #else
 // Explicit pool sizes instantiate the allocator in the user's translation
 // unit. The default library is built through the same path.
-#ifndef ADVCC_HEAP_CELLS
+#if !defined(ADVCC_HEAP_CELLS) && !defined(__ADV_BUILD_HEAP)
 #define ADVCC_HEAP_CELLS 512
 #endif
 
 namespace __adv_heap {
-#if ADVCC_HEAP_CELLS >= 3
+#if defined(__ADV_BUILD_HEAP) || ADVCC_HEAP_CELLS >= 3
 // Offsets count unsigned cells. pool[0] heads the address-ordered free list.
 // Each block at b stores its exclusive end in pool[b]. Free blocks reuse
 // their first payload cell for the next free block. The array size ends the list.
+#ifdef __ADV_BUILD_HEAP
+// Cache the VM heap bounds once, before user global constructors run.
+inline unsigned* pool = reinterpret_cast<unsigned*>(*reinterpret_cast<unsigned*>(7u));
+inline unsigned initialize() {
+    unsigned n = *reinterpret_cast<unsigned*>(8u) - reinterpret_cast<unsigned>(pool);
+    if (n >= 3) {
+        pool[0] = 1;
+        pool[1] = n;
+        pool[2] = n;
+    }
+    return n;
+}
+inline unsigned extent = initialize();
+inline unsigned capacity() { return extent; }
+#define ADVCC_HEAP_CELLS extent
+#else
 inline unsigned pool[ADVCC_HEAP_CELLS] = {1, ADVCC_HEAP_CELLS, ADVCC_HEAP_CELLS};
+#endif
 
 inline void* allocate(unsigned cells) {
     if (cells == 0) cells = 1;
-    if (cells >= (ADVCC_HEAP_CELLS) - 1) return nullptr;
+    if ((ADVCC_HEAP_CELLS) < 3 || cells >= (ADVCC_HEAP_CELLS) - 1) return nullptr;
     unsigned link = 0;
     unsigned first = pool[link];
     while (first < (ADVCC_HEAP_CELLS)) {
@@ -80,6 +98,7 @@ inline void deallocate(void* storage) {
 }
 
 inline unsigned available() {
+    if ((ADVCC_HEAP_CELLS) < 3) return 0;
     unsigned total = 0;
     for (unsigned b = pool[0]; b < (ADVCC_HEAP_CELLS); b = pool[b + 1])
         total += pool[b] - b - 1;
@@ -87,6 +106,7 @@ inline unsigned available() {
 }
 
 inline unsigned largest_available() {
+    if ((ADVCC_HEAP_CELLS) < 3) return 0;
     unsigned largest = 0;
     for (unsigned b = pool[0]; b < (ADVCC_HEAP_CELLS); b = pool[b + 1]) {
         unsigned cells = pool[b] - b - 1;

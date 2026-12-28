@@ -309,7 +309,7 @@ struct Dispatch {
             for (Id b : CFG(f).order) {
                 for (Id id : f.blocks[b].code) {
                     const auto& n = f.nodes[id];
-                    if (n.kind == Kind::system && !m.systems[n.data].stable) return false;
+                    if (n.kind == Kind::system) return false;
                     if (n.kind == Kind::store) {
                         auto a = addresses.locate(f, n.inputs[0]);
                         if (a.space == Space::indirect) return false;

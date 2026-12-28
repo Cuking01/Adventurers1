@@ -1,4 +1,5 @@
 #include "advcc/analysis.hpp"
+#include "sys_probe.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -136,7 +137,6 @@ void irreducible() {
 void escapesAndPacking() {
     Module m;
     auto& f = m.functions.emplace_back("escape", Type::pointer);
-    m.systems.push_back({"inspect", {Type::pointer}});
     f.locals = 10;
     f.scalars = {9, 7, 6, 5, 4, 1, 0};
     Id join = f.addBlock();
@@ -153,13 +153,13 @@ void escapesAndPacking() {
     f.compute(0, Op::ADD, Type::pointer, {array, f.constant(0, 1)});
     store(f, 0, mixed, value);
     load(f, 0, mixed, Type::u64);
-    f.emit(0, {Kind::system, Type::unit, 0, {local(f, 6)}});
+    probes::emit(f, 0, Type::unit, 0, {local(f, 6)});
     f.jump(0, join, {shared});
     f.parameter(join, Type::pointer);
     f.ret(join, escaped);
 
     checkPromotion(m, 2);
-    CHECK(f.locals == 8 && f.scalars == (std::vector<Index>{2, 3, 4, 5, 7}));
+    CHECK(f.locals == 9 && f.scalars == (std::vector<Index>{2, 3, 4, 5, 7}));
     CHECK(f.nodes[array].data == 0 && f.nodes[second].data == 1);
     CHECK(f.nodes[pointee].data == 2 && f.nodes[mixed].data == 3);
     CHECK(f.nodes[host].data == 4 && f.nodes[shared].data == 5);

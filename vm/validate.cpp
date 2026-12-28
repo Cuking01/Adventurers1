@@ -10,16 +10,19 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
         throw std::invalid_argument("unsupported extensions");
     if (p.code.size() > options.maxInstructions)
         throw std::invalid_argument("static instruction limit exceeded");
-    if (p.globals.size() >= options.words || p.entry >= functions.size() || functions.front().entry != 0)
+    if (p.globals.size() + Word(globalBase) > options.words || p.entry >= functions.size() ||
+        functions.front().entry != 0)
         throw std::invalid_argument("invalid program layout");
+    const auto capacity = stackCapacity(p, options);
+    if (Word(capacity) + globalBase + p.globals.size() > options.words)
+        throw std::invalid_argument("stack exceeds VM memory");
     for (const auto& sys : calls)
-        if (!sys.invoke || !sys.cost || Word(sys.arguments) + sys.results > options.words)
-            throw std::invalid_argument("invalid system call");
+        if (bool(sys.invoke) != bool(sys.cost)) throw std::invalid_argument("invalid system call");
 
     for (std::size_t f = 0; f < functions.size(); ++f) {
         const auto [start, slots] = functions[f];
         const auto end = f + 1 < functions.size() ? functions[f + 1].entry : p.code.size();
-        if (start >= end || end > p.code.size() || slots > options.words - (p.globals.size() + 1))
+        if (start >= end || end > p.code.size() || slots > capacity)
             throw std::invalid_argument("invalid function layout");
         for (Index pc = start; pc < end; ++pc) {
             auto reject = [pc](const char* why) {
@@ -54,15 +57,8 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
             const auto offset = ins.value[0];
             switch (ins.op) {
             case CALL:
-            case SYS:
                 if (ins.mode(0) != Mode::immediate || offset > slots) reject("invalid frame offset");
-                if (ins.op == CALL) {
-                    if (id >= functions.size()) reject("unknown function");
-                } else {
-                    if (id >= calls.size()) reject("unknown system call");
-                    const auto& sys = calls[id];
-                    if (Word(sys.arguments) + sys.results > slots - offset) reject("invalid SYS frame");
-                }
+                if (id >= functions.size()) reject("unknown function");
                 break;
             case CALLR:
                 if (id || ins.mode(1) != Mode::immediate || ins.value[1] > slots)

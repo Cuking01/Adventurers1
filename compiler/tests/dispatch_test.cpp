@@ -1,6 +1,7 @@
 #include "advcc/analysis.hpp"
 #include "advcc/image.hpp"
 #include "advcc/link.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -148,8 +149,7 @@ Compilation fixture(Mode mode) {
     Id replace = f.emit(0, {Kind::function, Type::pointer, 1});
     store(0, mark, x);
     if (mode == Mode::host) {
-        m.systems.push_back({"tick", {}, Type::unit});
-        f.emit(0, {Kind::system, Type::unit});
+        probes::emit(f, 0, Type::unit, 0);
     }
     if (mode == Mode::raw) store(0, f.parameter(0, Type::pointer), replace);
     Id table = first, block = 0;
@@ -194,14 +194,16 @@ void boundaries() {
     vm::Machine write(lower(r.module));
     write.entryFrame()[1] = 5;
     write.entryFrame()[2] = 0;
-    CHECK(write.execute().fault == vm::Fault::address && write.memory()[5] == 5);
-    write.entryFrame()[2] = 1;
-    CHECK(write.execute() && write.entryFrame()[0] == 34);
+    CHECK(write.execute().fault == vm::Fault::address && write.memory()[adventure::vm::globalBase + 4] == 5);
+    vm::Machine valid(lower(r.module));
+    valid.entryFrame()[1] = 5;
+    valid.entryFrame()[2] = vm::globalBase;
+    CHECK(valid.execute() && valid.entryFrame()[0] == 34);
     auto h = fixture(host);
     CHECK(indirect(h));
-    vm::Machine call(lower(h.module), {}, {{0, 0, 1, [](auto, auto) { return false; }}});
+    vm::Machine call(lower(h.module), {}, {probes::handler(0, 1, [](auto, auto) { return false; })});
     call.entryFrame()[1] = 27;
-    CHECK(call.execute().fault == vm::Fault::system && call.memory()[5] == 27);
+    CHECK(call.execute().fault == vm::Fault::system && call.memory()[adventure::vm::globalBase + 4] == 27);
 }
 
 void retainedBody() {
@@ -261,9 +263,9 @@ void addressBits() {
             if (id == 2) pruneFunctions(c);
             vm::Machine machine(lower(m, level != 0));
             CHECK(machine.execute());
-            auto values = machine.memory();
+            auto values = machine.memory().subspan(vm::globalBase - 1);
             CHECK(values[1] == id && values[2] == Word(-3) && values[3] == 0xfffffffdu);
-            CHECK(values[4] == 4 && values[5] == 4);
+            CHECK(values[4] == vm::globalBase + 3 && values[5] == 4);
             CHECK(values[6] == ((id + 0xfffffffdu) & 0xffffffffu) && values[7] == (id == 4));
             CHECK(values[8] == (id == 4 ? ~Word{0} : 0) && values[9] == (id == 4 ? 21u : 13u));
         }

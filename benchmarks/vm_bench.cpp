@@ -66,16 +66,18 @@ int main() {
     Program team{{{MOV, a, imm(0)}, {MOV, c, imm(0)}}, {{0, 5}}, {}};
     for (Index slot = 1; slot <= 5; ++slot) {
         const auto next = Index(team.code.size() + 6);
-        team.code.emplace_back(MOV, local(3), imm(slot));
-        team.code.push_back(I::sys(0, 2));
+        team.code.emplace_back(MOV, c, imm(slot));
+        team.code.push_back(I::sys(local(3), imm(0), imm(globalBase + 2), imm(1)));
         team.code.emplace_back(ULT, b, a, c);
         team.code.push_back(I::branch(JZ, b, next));
         team.code.emplace_back(MOV, a, c);
         team.code.emplace_back(MOV, local(4), imm(slot));
     }
     team.code.emplace_back(RET);
-    measure("5 proposals + SYS", std::move(team), {{1, 1, 1, [](auto args, auto out) {
-                                                        out[0] = args[0] % 4;
-                                                        return true;
-                                                    }}});
+    measure("5 proposals + SYS", std::move(team),
+            {{[](auto) { return 1; },
+              [](auto args) {
+                  args[0] %= 4;
+                  return 0;
+              }}});
 }

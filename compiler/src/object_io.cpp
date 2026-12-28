@@ -16,7 +16,7 @@ using ir::Word;
 
 // ADVO and ADVA share framing, not the executable image ABI. Changes to
 // IR tag numbering, symbol identity or layout require a new object version.
-constexpr Index objectVersion = 2, archiveVersion = 1;
+constexpr Index objectVersion = 3, archiveVersion = 1;
 constexpr std::size_t objectLimit = 64u << 20, archiveLimit = 256u << 20;
 constexpr std::size_t headerSize = 24;
 void require(bool ok, std::string_view reason) {
@@ -168,12 +168,6 @@ void objectFields(auto& io, auto& obj) {
         io.flag(s.unbounded);
     });
     auto& m = obj.module;
-    io.sequence(m.systems, [&](auto& s) {
-        io.text(s.name);
-        io.sequence(s.arguments, type);
-        type(s.result);
-        io.flag(s.stable);
-    });
     io.sequence(m.globals, [&](auto& value) { io.word(value); });
     io.sequence(m.functions, [&](auto& f) {
         io.text(f.name);
@@ -185,7 +179,7 @@ void objectFields(auto& io, auto& obj) {
             type(n.type);
             io.word(n.data);
             words(n.inputs);
-            io.tag(n.op, ir::Op::CALLR);
+            io.tag(n.op, ir::Op::GETBUDGET);
         });
         io.sequence(f.blocks, [&](auto& b) {
             words(b.parameters);

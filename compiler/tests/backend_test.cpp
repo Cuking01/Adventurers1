@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,10 @@ namespace vm = adventure::vm;
     } while (false)
 
 namespace {
+// One-based fixture addresses. Preserve the null and out-of-range sentinels.
+constexpr Word addr(Word index) {
+    return index && index != ~Word{} ? vm::globalBase + index - 1 : index;
+}
 void scan() {
     Module m;
     auto& f = m.functions.emplace_back("add_chain", Type::i64);
@@ -31,7 +36,7 @@ void scan() {
     const auto p = lower(m);
     CHECK(p.functions[0].slots <= 3);
     CHECK(p.extensions == 0 && p.code.size() == 1001);
-    vm::Machine machine(p, {.words = 4, .budget = 1001});
+    vm::Machine machine(p, {.words = vm::globalBase + 3, .budget = 1001});
     machine.entryFrame()[1] = 42;
     CHECK(machine.execute() && machine.entryFrame()[0] == 1042);
 
@@ -107,7 +112,7 @@ void permutations(bool optimize) {
                 unsigned from = i;
                 for (unsigned j = 0; j < iterations; ++j)
                     from = permutation[from];
-                CHECK(machine.memory()[i + 1] == 10 + from);
+                CHECK(machine.memory()[i + vm::globalBase] == 10 + from);
             }
         }
     }
@@ -288,7 +293,6 @@ void joinedCalls() {
     for (auto use : {Use::first, Use::literal, Use::call, Use::again}) {
         Module m;
         m.globals = {37};
-        m.systems = {{"test", {u64}, u64}};
         auto& f = m.functions.emplace_back("choose callback", u64);
         const Id mode = f.parameter(0, u64), input = f.parameter(0, u64), cb = f.parameter(0, pointer);
         const Id test = f.addBlock(), select = f.addBlock(), direct = f.addBlock(), indirect = f.addBlock();
@@ -300,10 +304,11 @@ void joinedCalls() {
                  {system});
         f.jump(direct, join, {f.emit(direct, {Kind::call, u64, 1, {input}})});
         f.jump(indirect, join, {f.emit(indirect, {Kind::callIndirect, u64, 0, {cb, input}})});
-        f.jump(system, join, {f.emit(system, {Kind::system, u64, 0, {input}})});
+        f.jump(system, join, {probes::emit(f, system, u64, 0, {input})});
         const Id x = f.parameter(join, u64);
         Id more = f.constant(join, 3, u64);
-        if (use == Use::literal) more = f.emit(join, {Kind::load, u64, 0, {f.constant(join, 1, pointer)}});
+        if (use == Use::literal)
+            more = f.emit(join, {Kind::load, u64, 0, {f.constant(join, vm::globalBase, pointer)}});
         if (use == Use::call) more = f.emit(join, {Kind::call, u64, 1, {more}});
         Id result = f.compute(join, Op::ADD, u64, {x, more});
         if (use == Use::again) {
@@ -320,15 +325,17 @@ void joinedCalls() {
                 // Three outgoing arguments and the constant fallback.
                 CHECK(std::ranges::count(p.code, Op::MOV, &vm::Instruction::op) == 4);
             }
-            vm::Machine machine(p, {}, {{1, 1, 11, [](auto in, auto out) {
-                                             out[0] = in[0] + 9;
-                                             return in[0] != 0;
-                                         }}});
+            auto host = probes::handler(1, 11, [](auto in, auto out) {
+                out[0] = in[0] + 9;
+                return in[0] != 0;
+            });
+            for (Word mode : {1, 2}) {
+                vm::Machine bad(p, {}, {host});
+                bad.entryFrame()[1] = mode;
+                CHECK(bad.execute().fault == (mode == 1 ? vm::Fault::functionPointer : vm::Fault::system));
+            }
+            vm::Machine machine(p, {}, {host});
             auto frame = machine.entryFrame();
-            frame[1] = 1;
-            CHECK(machine.execute().fault == vm::Fault::functionPointer);
-            frame[1] = 2;
-            CHECK(machine.execute().fault == vm::Fault::system);
             frame[3] = 2;
             for (Word choice : {0, 1, 2, 3}) {
                 for (Word n : {Word(1), Word(11), ~Word(0)}) {
@@ -357,14 +364,12 @@ void rawMove() {
         for (bool optimize : {false, true}) {
             const auto p = lower(m, optimize);
             if (optimize && !indirect) CHECK(p.code.size() == 2 && p.code[0].op == Op::F2U);
+            if (indirect) CHECK(vm::Machine(p).execute().fault == vm::Fault::address);
+            vm::Machine conversion(p);
+            conversion.entryFrame()[1] = indirect ? addr(2) : m.globals[1];
+            CHECK(conversion.execute().fault == vm::Fault::conversion);
             vm::Machine machine(p);
-            if (indirect) {
-                machine.entryFrame()[1] = 0;
-                CHECK(machine.execute().fault == vm::Fault::address);
-            }
-            machine.entryFrame()[1] = indirect ? 2 : m.globals[1];
-            CHECK(machine.execute().fault == vm::Fault::conversion);
-            machine.entryFrame()[1] = indirect ? 1 : m.globals[0];
+            machine.entryFrame()[1] = indirect ? addr(1) : m.globals[0];
             CHECK(machine.execute() && machine.entryFrame()[0] == 2);
         }
     }
@@ -393,7 +398,7 @@ void recursive(bool optimize) {
     vm::Machine machine(p);
     machine.entryFrame()[1] = 7;
     CHECK(machine.execute() && machine.entryFrame()[0] == 10080);
-    vm::Machine tiny(p, {.words = 45});
+    vm::Machine tiny(p, {.words = vm::globalBase + 44});
     tiny.entryFrame()[1] = 50;
     CHECK(tiny.execute().fault == vm::Fault::stack);
 }
@@ -429,12 +434,13 @@ void largeRecursive(bool reverse) {
     f.ret(b, f.compute(b, Op::ADD, u64, {result, one}));
 
     for (unsigned level : {0, 1, 2}) {
-        const auto p = lowerAtLevel(m, level);
+        auto p = lowerAtLevel(m, level);
         // The raw unoptimized variant is one instruction over the default
         // static limit, even with more than enough memory for all frames.
         vm::Options opts;
         if (level == 0) {
             opts.words = 65536;
+            p.stackWords = 60000;
             CHECK(p.code.size() == opts.maxInstructions + 1);
             bool rejected = false;
             try {
@@ -455,7 +461,7 @@ void largeRecursive(bool reverse) {
                 CHECK(full.code.size() == opts.maxInstructions);
                 vm::validate(full, opts, {});
             }
-            vm::Machine tiny(p, {.words = 64, .budget = 1000000});
+            vm::Machine tiny(p, {.words = vm::globalBase + 63, .budget = 1000000});
             tiny.entryFrame()[1] = count + 64;
             CHECK(tiny.execute().fault == vm::Fault::stack);
         }
@@ -498,9 +504,10 @@ void wideLoop() {
     f.ret(end, sum);
 
     for (unsigned level : {0, 1, 2}) {
-        const auto p = lowerAtLevel(m, level);
+        auto p = lowerAtLevel(m, level);
         vm::Options opts;
-        if (level == 0) opts.words = 16384;
+        opts.words = 16384;
+        p.stackWords = 16000;
         vm::Machine machine(p, opts);
         for (Word n : {0, 1, 2, 7}) {
             machine.entryFrame()[1] = n;
@@ -516,7 +523,6 @@ void wideLoop() {
 void memory(bool optimize) {
     Module m;
     m.globals = {9};
-    m.systems = {{"query", {Type::i64, Type::i64}, Type::i64}, {"trace", {Type::i64}, Type::unit}};
     auto& f = m.functions.emplace_back("pointers", Type::i64);
     f.locals = 2;
     const auto first = f.emit(0, {Kind::local, Type::pointer, 0});
@@ -528,9 +534,9 @@ void memory(bool optimize) {
     f.emit(0, {Kind::store, Type::unit, 0, {other, f.constant(0, 42)}});
     f.emit(0, {Kind::call, Type::unit, 1, {second}});
     const auto loaded = f.emit(0, {Kind::load, Type::i64, 0, {other}});
-    const auto result = f.emit(0, {Kind::system, Type::i64, 0, {loaded, initial}});
+    const auto result = probes::emit(f, 0, Type::i64, 0, {loaded, initial});
     f.emit(0, {Kind::store, Type::unit, 0, {global, result}});
-    f.emit(0, {Kind::system, Type::unit, 1, {result}});
+    probes::emit(f, 0, Type::unit, 1, {result});
     const auto old = f.emit(0, {Kind::load, Type::i64, 0, {first}});
     f.ret(0, f.compute(0, Op::ADD, Type::i64, {old, result}));
     auto& g = m.functions.emplace_back("bump");
@@ -542,19 +548,21 @@ void memory(bool optimize) {
     Word traced{};
     vm::Machine machine(lower(m, optimize), {},
                         {
-                            {2, 1, 5,
-                             [](auto a, auto b) {
-                                 b[0] = a[0] + a[1];
-                                 return true;
-                             }},
-                            {1, 0, 1,
-                             [&](auto a, auto) {
-                                 traced = a[0];
-                                 return true;
-                             }},
+                            probes::handler(2, 5,
+                                            [](auto a, auto b) {
+                                                b[0] = a[0] + a[1];
+                                                return true;
+                                            }),
+                            probes::handler(1, 1,
+                                            [&](auto a, auto) {
+                                                traced = a[0];
+                                                return true;
+                                            }),
                         });
-    CHECK(machine.execute() && machine.entryFrame()[0] == 61 && traced == 52 && machine.memory()[1] == 52);
-    CHECK(machine.execute() && machine.entryFrame()[0] == 147 && traced == 95 && machine.memory()[1] == 95);
+    CHECK(machine.execute() && machine.entryFrame()[0] == 61 && traced == 52 &&
+          machine.memory()[adventure::vm::globalBase] == 52);
+    CHECK(machine.execute() && machine.entryFrame()[0] == 147 && traced == 95 &&
+          machine.memory()[adventure::vm::globalBase] == 95);
 }
 
 void extensions(bool optimize) {
@@ -639,11 +647,15 @@ void rotatedLoop() {
             vm::Machine machine(*program);
             auto frame = machine.entryFrame();
             Word extra = test == Test::copy;
-            CHECK(machine.execute() && frame[0] == extra && machine.memory()[1] == 999);
+            CHECK(machine.execute() && frame[0] == extra &&
+                  machine.memory()[adventure::vm::globalBase] == 999);
             frame[1] = 6;
-            CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 6);
+            vm::Machine fault(*program);
+            fault.entryFrame()[1] = 6;
+            CHECK(fault.execute().fault == vm::Fault::divideByZero && fault.memory()[vm::globalBase] == 6);
             frame[2] = 2;
-            CHECK(machine.execute() && frame[0] == 9 + extra && machine.memory()[1] == 1);
+            CHECK(machine.execute() && frame[0] == 9 + extra &&
+                  machine.memory()[adventure::vm::globalBase] == 1);
         }
     }
 }
@@ -685,7 +697,7 @@ void initialTest() {
                 CHECK(result.fault == vm::Fault::divideByZero);
                 continue;
             }
-            CHECK(result && machine.memory()[1] == (test == Test::effect ? 5u : 0u));
+            CHECK(result && machine.memory()[adventure::vm::globalBase] == (test == Test::effect ? 5u : 0u));
             CHECK(machine.entryFrame()[0] == (test == Test::skip      ? 0
                                               : test == Test::visible ? Word(-4)
                                                                       : 10));
@@ -755,16 +767,21 @@ void fusedAccesses() {
                 CHECK(program.code.front().mode(1) == vm::Mode::indirect);
                 CHECK(program.code.size() == (target == Target::other ? 3u : 2u));
             }
+            CHECK(vm::Machine(program).execute().fault == vm::Fault::address);
+            vm::Machine zero(program);
+            zero.entryFrame()[0] = addr(1);
+            CHECK(zero.execute().fault == vm::Fault::divideByZero && zero.memory()[addr(1)] == 77);
+            if (target == Target::other) {
+                vm::Machine bad(program);
+                bad.entryFrame()[0] = addr(1);
+                bad.entryFrame()[1] = 7;
+                CHECK(bad.execute().fault == vm::Fault::address && bad.memory()[addr(1)] == 77);
+            }
             vm::Machine machine(program);
             auto frame = machine.entryFrame();
-            CHECK(machine.execute().fault == vm::Fault::address);
-            frame[0] = 1;
-            CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 77);
+            frame[0] = frame[2] = addr(1);
             frame[1] = 7;
-            if (target == Target::other)
-                CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 77);
-            frame[2] = 1;
-            CHECK(machine.execute() && machine.memory()[1] == 11);
+            CHECK(machine.execute() && machine.memory()[adventure::vm::globalBase] == 11);
         }
     }
 
@@ -805,9 +822,9 @@ void operandReads() {
                     for (Word c : addresses) {
                         vm::Machine machine(p);
                         auto frame = machine.entryFrame();
-                        frame[0] = a;
-                        frame[1] = b;
-                        frame[2] = c;
+                        frame[0] = addr(a);
+                        frame[1] = addr(b);
+                        frame[2] = addr(c);
                         auto expected = m.globals;
                         auto valid = [](Word w) { return w && w <= 3; };
                         if (!valid(a) || (!copy && (!valid(b) || !valid(c)))) {
@@ -816,7 +833,7 @@ void operandReads() {
                             CHECK(machine.execute());
                             if (!copy) expected[a - 1] = expected[a - 1] * expected[b - 1] + expected[c - 1];
                         }
-                        CHECK(std::ranges::equal(expected, machine.memory().subspan(1, 3)));
+                        CHECK(std::ranges::equal(expected, machine.memory().subspan(vm::globalBase, 3)));
                     }
         }
     }
@@ -851,13 +868,13 @@ void referenceInputs() {
                 CHECK(it != p.code.end() && it->mode(1) == vm::Mode::indirectAbsolute &&
                       it->mode(3) == vm::Mode::indirectAbsolute);
             }
-            vm::Machine machine(p);
             const std::array<Word, 6> addresses{0, 1, 2, 3, 4, ~Word{}};
             for (Word i : addresses)
                 for (Word j : addresses) {
-                    machine.entryFrame()[1] = i;
-                    machine.entryFrame()[2] = j;
-                    std::array<Word, 5> memory{0, i, j, 7, 13};
+                    vm::Machine machine(p);
+                    machine.entryFrame()[1] = addr(i);
+                    machine.entryFrame()[2] = addr(j);
+                    std::array<Word, 5> memory{0, addr(i), addr(j), 7, 13};
                     const auto result = machine.execute();
                     if (i && i <= 4) {
                         Word first = memory[i];
@@ -869,7 +886,8 @@ void referenceInputs() {
                     } else {
                         CHECK(result.fault == vm::Fault::address);
                     }
-                    CHECK(machine.memory()[1] == memory[1] && machine.memory()[2] == memory[2]);
+                    CHECK(machine.memory()[adventure::vm::globalBase] == memory[1] &&
+                          machine.memory()[adventure::vm::globalBase + 1] == memory[2]);
                 }
         }
     }
@@ -907,7 +925,7 @@ void indexedStores() {
                         for (Word divisor : {0, 3}) {
                             vm::Machine machine(p);
                             auto frame = machine.entryFrame();
-                            frame[0] = dst - indexed;
+                            frame[0] = addr(dst) - indexed;
                             frame[1] = 100;
                             frame[2] = divisor;
                             auto expected = m.globals;
@@ -921,7 +939,7 @@ void indexedStores() {
                                 expected[dst - 1] = divide ? lhs / rhs : lhs ^ rhs;
                                 CHECK(result);
                             }
-                            CHECK(std::ranges::equal(expected, machine.memory().subspan(1, 2)));
+                            CHECK(std::ranges::equal(expected, machine.memory().subspan(vm::globalBase, 2)));
                         }
                 }
             }
@@ -955,9 +973,10 @@ void fixedInputs() {
         }
         for (Word address : {0, 1, 2, 5}) {
             vm::Machine machine(p);
-            machine.entryFrame()[1] = address;
+            machine.entryFrame()[1] = addr(address);
             if (!address) {
-                CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 11);
+                CHECK(machine.execute().fault == vm::Fault::address &&
+                      machine.memory()[adventure::vm::globalBase] == 11);
                 continue;
             }
             const auto expected =
@@ -997,21 +1016,21 @@ void pointerCells() {
                     CHECK(p.code[1].op == Op::ADD && p.code[1].mode(1) == mode);
                     CHECK(p.code[1].mode(0) == mode);
                 }
-                const Word home = global ? 1 : 6;
-                for (Word target : std::array<Word, 4>{0, ~Word{}, 2, home}) {
+                const Word home = addr(global ? 1 : 6);
+                for (Word target : std::array<Word, 4>{0, ~Word{}, addr(2), home}) {
                     vm::Machine machine(p);
                     machine.entryFrame()[0] = target;
                     machine.entryFrame()[1] = home;
                     const auto result = machine.execute();
-                    if (target == 2) {
-                        CHECK(result && machine.memory()[2] == 26);
-                        CHECK(machine.memory()[home] == (overwrite ? 3 : 2));
+                    if (target == addr(2)) {
+                        CHECK(result && machine.memory()[adventure::vm::globalBase + 1] == 26);
+                        CHECK(machine.memory()[home] == (overwrite ? 3 : addr(2)));
                     } else if (target == home) {
                         CHECK(result && machine.memory()[home] == home + 3);
                     } else {
                         CHECK(result.fault == vm::Fault::address && machine.memory()[home] == target);
                     }
-                    CHECK(machine.memory()[3] == 47);
+                    CHECK(machine.memory()[adventure::vm::globalBase + 2] == 47);
                 }
             }
         }
@@ -1062,7 +1081,7 @@ void callbackTable() {
             vm::Machine machine(p);
             CHECK(machine.execute() && machine.entryFrame()[0] == 14);
             CHECK(machine.execute() && machine.entryFrame()[0] == 22);
-            machine.entryFrame()[1] = ~Word{};
+            machine.entryFrame()[1] = bounded || mode == Guard::loose ? ~Word{} : Word(0) - vm::globalBase;
             const auto result = machine.execute();
             if (bounded) {
                 CHECK(result && machine.entryFrame()[0] == (mode == Guard::upper ? 0u : 22u));
@@ -1075,9 +1094,10 @@ void callbackTable() {
                 // Point at the outgoing argument itself. This raw IR
                 // target must be read before the value 3 overwrites it.
                 const auto slot = call->value[1] + 1;
-                machine.entryFrame()[slot] = 2;
-                machine.entryFrame()[1] = p.globals.size() + slot;
-                CHECK(machine.execute() && machine.entryFrame()[0] == 14);
+                vm::Machine fresh(p);
+                fresh.entryFrame()[slot] = 2;
+                fresh.entryFrame()[1] = p.globals.size() + slot;
+                CHECK(fresh.execute() && fresh.entryFrame()[0] == 14);
             }
             p.globals[0] = 0;
             CHECK(vm::Machine(p).execute().fault == vm::Fault::functionPointer);
@@ -1137,7 +1157,7 @@ void maskedCallbacks() {
                 frame[2] = p.globals.size() + slot;
             }
             CHECK(machine.execute() && frame[0] == 4 + 11 * (bounded ? p.globals.size() : 1));
-            CHECK(machine.memory()[2] == 2);
+            CHECK(machine.memory()[adventure::vm::globalBase + 1] == 2);
             p.globals[0] = 0;
             vm::Machine broken(p);
             broken.entryFrame()[1] = 1;
@@ -1208,7 +1228,7 @@ void stagedArguments() {
             // see the original contents, before staging the first argument.
             vm::Machine machine(p);
             machine.entryFrame()[1] = 5;
-            machine.entryFrame()[2] = slot + 1;
+            machine.entryFrame()[2] = slot + vm::globalBase;
             machine.entryFrame()[slot] = 31;
             CHECK(machine.execute() && machine.entryFrame()[0] == (alias ? 41u : 35u));
         }
@@ -1234,20 +1254,19 @@ void stagedArguments() {
     for (bool optimize : {false, true}) {
         vm::Machine machine(lower(m, optimize));
         machine.entryFrame()[0] = 3;
-        CHECK(machine.execute() && machine.memory()[1] == 33);
+        CHECK(machine.execute() && machine.memory()[adventure::vm::globalBase] == 33);
     }
 }
 
 void callResults() {
     Module m;
     m.globals = {5, 7};
-    m.systems = {{"test", {Type::u64}, Type::u64}};
     auto& f = m.functions.emplace_back("call and commit");
     Id callback = f.parameter(0, Type::pointer), x = f.parameter(0, Type::u64);
     Id a = f.emit(0, {Kind::callIndirect, Type::u64, 0, {callback, x}});
     Id first = f.emit(0, {Kind::global, Type::pointer, 1});
     f.emit(0, {Kind::store, Type::unit, 0, {first, a}});
-    Id b = f.emit(0, {Kind::system, Type::u64, 0, {x}});
+    Id b = probes::emit(f, 0, Type::u64, 0, {x});
     Id second = f.emit(0, {Kind::global, Type::pointer, 2});
     f.emit(0, {Kind::store, Type::unit, 0, {second, b}});
     f.ret(0);
@@ -1256,20 +1275,25 @@ void callResults() {
     g.ret(0, g.compute(0, Op::ADD, Type::u64, {y, y}));
     for (bool optimize : {false, true}) {
         unsigned calls = 0;
-        vm::Machine machine(lower(m, optimize), {}, {{1, 1, 11, [&](auto in, auto out) {
-                                                          ++calls;
-                                                          out[0] = in[0] + 3;
-                                                          return in[0] != 0;
-                                                      }}});
-        auto frame = machine.entryFrame();
+        auto handler = probes::handler(1, 11, [&](auto in, auto out) {
+            ++calls;
+            out[0] = in[0] + 3;
+            return in[0] != 0;
+        });
+        auto program = lower(m, optimize);
+        vm::Machine machine(program, {}, {handler});
         CHECK(machine.execute().fault == vm::Fault::functionPointer && !calls);
-        CHECK(machine.memory()[1] == 5 && machine.memory()[2] == 7);
-        frame[0] = 2;
-        CHECK(machine.execute().fault == vm::Fault::system && calls == 1);
-        CHECK(machine.memory()[1] == 0 && machine.memory()[2] == 7);
-        frame[1] = 8;
-        CHECK(machine.execute() && calls == 2);
-        CHECK(machine.memory()[1] == 16 && machine.memory()[2] == 11);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 5 &&
+              machine.memory()[adventure::vm::globalBase + 1] == 7);
+        vm::Machine rejected(program, {}, {handler});
+        rejected.entryFrame()[0] = 2;
+        CHECK(rejected.execute().fault == vm::Fault::system && calls == 1);
+        CHECK(rejected.memory()[addr(1)] == 0 && rejected.memory()[addr(2)] == 7);
+        vm::Machine valid(program, {}, {handler});
+        valid.entryFrame()[0] = 2;
+        valid.entryFrame()[1] = 8;
+        CHECK(valid.execute() && calls == 2);
+        CHECK(valid.memory()[addr(1)] == 16 && valid.memory()[addr(2)] == 11);
     }
 }
 
@@ -1279,12 +1303,11 @@ void discardedResults() {
     using enum Type;
     Module m;
     m.globals = {0};
-    m.systems = {{"submit", {u64}, u64}};
     auto& f = m.functions.emplace_back("discard");
     const Id x = f.parameter(0, u64), cb = f.parameter(0, pointer);
     f.emit(0, {Kind::call, u64, 1, {x}});
     f.emit(0, {Kind::callIndirect, u64, 0, {cb, x}});
-    f.emit(0, {Kind::system, u64, 0, {x}});
+    probes::emit(f, 0, u64, 0, {x});
     f.ret(0);
     auto& g = m.functions.emplace_back("add", u64);
     const Id arg = g.parameter(0, u64), dest = g.emit(0, {Kind::global, pointer, 1});
@@ -1295,27 +1318,30 @@ void discardedResults() {
     for (bool optimize : {false, true}) {
         const auto p = lower(m, optimize);
         if (optimize) {
-            // Two parameters plus the outgoing result and argument.
-            CHECK(p.functions.front().slots == 4);
+            // Two parameters, probe buffer, SYS status and two outgoing cells.
+            CHECK(p.functions.front().slots == 6);
             const auto code = std::span(p.code).first(p.functions.at(1).entry);
             CHECK(std::ranges::count(code, Op::MOV, &vm::Instruction::op) == 3);
         }
         Word log = 0;
-        vm::Machine machine(p, {}, {{1, 1, 5, [&](auto in, auto out) {
-                                         log = log * 10 + in[0];
-                                         out[0] = 99;
-                                         return in[0] != 7;
-                                     }}});
-        auto frame = machine.entryFrame();
-        frame[0] = 3;
+        auto handler = probes::handler(1, 5, [&](auto in, auto out) {
+            log = log * 10 + in[0];
+            out[0] = 99;
+            return in[0] != 7;
+        });
+        vm::Machine machine(p, {}, {handler});
+        machine.entryFrame()[0] = 3;
         CHECK(machine.execute().fault == vm::Fault::functionPointer);
-        CHECK(machine.memory()[1] == 3 && log == 0);
-        frame[1] = 2;
-        frame[0] = 7;
-        CHECK(machine.execute().fault == vm::Fault::system);
-        CHECK(machine.memory()[1] == 17 && log == 7);
-        frame[0] = 5;
-        CHECK(machine.execute() && machine.memory()[1] == 27 && log == 75);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 3 && log == 0);
+        vm::Machine rejected(p, {}, {handler});
+        rejected.entryFrame()[1] = 2;
+        rejected.entryFrame()[0] = 7;
+        CHECK(rejected.execute().fault == vm::Fault::system);
+        CHECK(rejected.memory()[addr(1)] == 14 && log == 7);
+        vm::Machine valid(p, {}, {handler});
+        valid.entryFrame()[1] = 2;
+        valid.entryFrame()[0] = 5;
+        CHECK(valid.execute() && valid.memory()[addr(1)] == 10 && log == 75);
     }
 }
 
@@ -1333,7 +1359,7 @@ void callScratch() {
         if (use == Use::pointer || use == Use::literal) {
             // A pointer argument remains available. A literal pointer
             // requires the same scratch slot as the preceding return.
-            const auto ptr = use == Use::pointer ? address : f.constant(0, 2, pointer);
+            const auto ptr = use == Use::pointer ? address : f.constant(0, addr(2), pointer);
             extra = f.emit(0, {Kind::load, u64, 0, {ptr}});
             expected = 42;
         } else if (use == Use::call) {
@@ -1355,8 +1381,8 @@ void callScratch() {
             if (optimize && (use == Use::twice || use == Use::pointer))
                 CHECK(p.code[1].op == Op::ADD && p.code[1].value[1] == p.code[0].value[0]);
             vm::Machine machine(p);
-            const Word scratch = m.globals.size() + 1 + p.code[0].value[0];
-            machine.entryFrame()[1] = use == Use::alias ? scratch : 2;
+            const Word scratch = m.globals.size() + vm::globalBase + p.code[0].value[0];
+            machine.entryFrame()[1] = use == Use::alias ? scratch : addr(2);
             CHECK(machine.execute() && machine.entryFrame()[0] == expected);
             if (use == Use::alias) CHECK(machine.memory()[scratch] == 17);
         }
@@ -1416,18 +1442,19 @@ void randomLoops() {
         f.jump(join, header, {next, q, r, p});
         f.ret(done, f.compute(done, Op::IADD3, Type::u64, {x, y, z}));
 
-        vm::Machine plain(lower(m, false)), optimized(lower(m));
-        // Globals at 1..2, ABI at 3..6 and the two local objects at 7..8.
+        auto raw = lower(m, false), folded = lower(m);
+        // One-based offsets relative to the global region.
         constexpr Word pointers[]{0, 1, 2, 7, 8, ~Word(0)};
         for (unsigned n = 0; n < 24; ++n) {
-            std::array<Word, 3> input{rng() % 20, n % 6 ? rng() : 0, pointers[n % 6]};
+            vm::Machine plain(raw), optimized(folded);
+            std::array<Word, 3> input{rng() % 20, n % 6 ? rng() : 0, addr(pointers[n % 6])};
             for (auto* machine : {&plain, &optimized})
                 std::ranges::copy(input, machine->entryFrame().begin() + 1);
             auto before = plain.execute(), after = optimized.execute();
             CHECK(before.fault == after.fault && before.fault != vm::Fault::budget);
             if (before) CHECK(plain.entryFrame()[0] == optimized.entryFrame()[0]);
             for (Index cell : {1, 2, 7, 8})
-                CHECK(plain.memory()[cell] == optimized.memory()[cell]);
+                CHECK(plain.memory()[addr(cell)] == optimized.memory()[addr(cell)]);
         }
     }
 }

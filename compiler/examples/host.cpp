@@ -21,11 +21,18 @@ using Number = std::int64_t;
 
 constexpr std::string_view sdk = R"cpp(
 using Action = int;
-int first_enemy();
-int weakest_enemy();
-Action wait();
-Action attack(int id);
-void inspect(int last, int changes);
+int query(unsigned id, int value=0) {
+    __builtin_sys(id,&value,1);
+    return value;
+}
+int first_enemy(){return query(0);}
+int weakest_enemy(){return query(1);}
+Action wait(){return query(2);}
+Action attack(int id){return query(3,id);}
+void inspect(int last,int changes){
+    int values[2]={last,changes};
+    __builtin_sys(4,values,2);
+}
 )cpp";
 
 // inspect is a test hook. It observes the script without assuming global addresses or field offsets.
@@ -63,14 +70,6 @@ Action decide() {
 }
 )cpp";
 
-// Keep stable=false. These calls are traced and can fail the phase check.
-// The optimizer may eliminate stable calls, which must be pure and infallible.
-const ir::System firstEnemy{"first_enemy", {}, Type::i64};
-const ir::System weakestEnemy{"weakest_enemy", {}, Type::i64};
-const ir::System waitAction{"wait", {}, Type::i64};
-const ir::System attackAction{"attack", {Type::i64}, Type::i64};
-const ir::System inspect{"inspect", {Type::i64, Type::i64}};
-
 void require(bool ok, std::string_view message) {
     if (!ok) throw std::runtime_error(std::string(message));
 }
@@ -79,7 +78,6 @@ Image makeImage(std::string_view source, unsigned level) {
     CompileOptions options;
     options.optimization = level;
     options.entry = "decide";
-    options.systems = {firstEnemy, weakestEnemy, waitAction, attackAction, inspect};
     options.include = [](auto name, auto, bool angled) -> std::optional<Source> {
         if (angled && name == "test_sdk") return Source{"test_sdk", std::string(sdk)};
         return std::nullopt;
@@ -113,34 +111,31 @@ struct Team {
 
     // Host inputs are fixed for one invocation. Actions encode intent only:
     // a nonnegative enemy ID means attack, -1 means wait.
-    bool answer(Phase phase, const ir::System& query, Number value, std::span<Word> out) {
-        if (script.phase() != phase) return false;
-        out[0] = Word(value);
-        trace.push_back({query.name, value});
-        return true;
+    Word answer(Phase phase, std::string_view query, Number value, std::span<Word> buffer) {
+        if (script.phase() != phase || buffer.size() != 1) throw vm::RejectCall{};
+        buffer[0] = Word(value);
+        trace.push_back({query, value});
+        return 0;
     }
 
     std::vector<Binding> bindings() {
-        // Each callback declares its argument count, result count and VM cost.
+        auto queryCost = [](auto) { return 4; };
+        auto actionCost = [](auto) { return 1; };
         return {
-            {firstEnemy, {0, 1, 4, [this](auto, auto out) {
-                return answer(Phase::initialization, firstEnemy, first, out);
-            }}},
-            {weakestEnemy, {0, 1, 4, [this](auto, auto out) {
-                return answer(Phase::decision, weakestEnemy, weakest, out);
-            }}},
-            {waitAction, {0, 1, 1, [this](auto, auto out) {
-                return answer(Phase::decision, waitAction, -1, out);
-            }}},
-            {attackAction, {1, 1, 1, [this](auto in, auto out) {
-                auto id = std::bit_cast<Number>(in[0]);
-                return id >= 0 && answer(Phase::decision, attackAction, id, out);
-            }}},
-            {inspect, {2, 0, 2, [this](auto in, auto) {
-                trace.push_back({inspect.name, std::bit_cast<Number>(in[0]), std::bit_cast<Number>(in[1])});
-                return true;
-            }}},
-        };
+            {queryCost, [this](auto b) { return answer(Phase::initialization, "first_enemy", first, b); }},
+            {queryCost, [this](auto b) { return answer(Phase::decision, "weakest_enemy", weakest, b); }},
+            {actionCost, [this](auto b) { return answer(Phase::decision, "wait", -1, b); }},
+            {actionCost,
+             [this](auto b) {
+                 if (b.size() != 1 || std::bit_cast<Number>(b[0]) < 0) throw vm::RejectCall{};
+                 return answer(Phase::decision, "attack", std::bit_cast<Number>(b[0]), b);
+             }},
+            {[](auto b) { return 1 + b.size(); },
+             [this](auto b) {
+                 if (b.size() != 2) throw vm::RejectCall{};
+                 trace.push_back({"inspect", std::bit_cast<Number>(b[0]), std::bit_cast<Number>(b[1])});
+                 return 0;
+             }}};
     }
 
     void verify(std::initializer_list<Event> expected) {
@@ -149,11 +144,11 @@ struct Team {
         if (!label.empty()) {
             std::cout << "  " << label;
             for (const auto& e : trace) {
-                if (e.name == inspect.name)
+                if (e.name == "inspect")
                     std::cout << "  [last=" << e.value << " changes=" << e.changes << ']';
-                else if (e.name == waitAction.name)
+                else if (e.name == "wait")
                     std::cout << "  wait";
-                else if (e.name == attackAction.name)
+                else if (e.name == "attack")
                     std::cout << "  attack(" << e.value << ')';
                 else
                     std::cout << "  " << e.name << '=' << e.value;
@@ -174,8 +169,8 @@ struct Team {
         require(script.run() && script.result(), "decision failed");
         Number action = std::bit_cast<Number>(*script.result());
         require(action == (enemy < 0 ? -1 : enemy), "wrong action");
-        verify({{"weakest_enemy", enemy}, {"inspect", last, changes},
-                {enemy < 0 ? "wait" : "attack", action}});
+        verify(
+            {{"weakest_enemy", enemy}, {"inspect", last, changes}, {enemy < 0 ? "wait" : "attack", action}});
     }
 };
 
@@ -184,7 +179,8 @@ void checkPhases(unsigned level) {
         #include <test_sdk>
         void init() { weakest_enemy(); }
         Action decide() { return wait(); }
-    )cpp", level);
+    )cpp",
+                             level);
     Team a(badInit, 3);
     require(a.script.initialize().fault == vm::Fault::system && a.script.run().fault == vm::Fault::system,
             "initializer must reject decision-only queries and block later decisions");
@@ -220,7 +216,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     try {
-        for (auto level : {0u, 1u, 2u}) run(level, quiet);
+        for (auto level : {0u, 1u, 2u})
+            run(level, quiet);
         return 0;
     } catch (const advcc::Error& error) {
         const auto& at = error.location;

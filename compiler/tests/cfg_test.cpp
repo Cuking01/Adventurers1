@@ -161,7 +161,7 @@ void conditionalEffects() {
         vm::Machine machine(program);
         machine.entryFrame()[1] = 1;
         CHECK(machine.execute().fault == vm::Fault::divideByZero);
-        CHECK(machine.memory()[1] == 99);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 99);
     });
 }
 
@@ -196,7 +196,7 @@ void shortCircuit() {
                     frame[1] = value;
                     frame[2] = d;
                     auto result = machine.execute();
-                    CHECK(machine.memory()[1] == (skipped ? 17u : 5u));
+                    CHECK(machine.memory()[adventure::vm::globalBase] == (skipped ? 17u : 5u));
                     if (!skipped && !d)
                         CHECK(result.fault == vm::Fault::divideByZero);
                     else {
@@ -444,21 +444,23 @@ void returnedFields() {
         for (Word target : {0, 1, 31}) {
             for (Word flag : {0, 1, 23}) {
                 for (const auto* program : {&original, &selected}) {
-                    vm::Machine machine(*program, {.words = 32});
+                    vm::Machine machine(*program, {.words = vm::globalBase + 31});
                     auto frame = machine.entryFrame();
                     frame[0] = flag;
-                    frame[1] = target;
+                    frame[1] = target ? vm::globalBase + target - 1 : 0;
                     frame[2] = 41;
                     frame[3] = 73;
                     const auto result = machine.execute();
                     const Word chosen = flag ? 41 : 73;
                     if (target == 1) {
-                        CHECK(result && machine.memory()[1] == chosen);
-                        CHECK(machine.memory()[2] == (mode == Test::sharedField ? 73 : chosen));
+                        CHECK(result && machine.memory()[adventure::vm::globalBase] == chosen);
+                        CHECK(machine.memory()[adventure::vm::globalBase + 1] ==
+                              (mode == Test::sharedField ? 73 : chosen));
                     } else {
-                        CHECK(result.fault == vm::Fault::address && machine.memory()[1] == 5);
+                        CHECK(result.fault == vm::Fault::address &&
+                              machine.memory()[adventure::vm::globalBase] == 5);
                         // The second write may run off the end of memory.
-                        if (target == 31) CHECK(machine.memory()[31] == chosen);
+                        if (target == 31) CHECK(machine.memory()[adventure::vm::globalBase + 30] == chosen);
                     }
                 }
             }
@@ -532,7 +534,8 @@ void longChains() {
         tail = next;
     }
     f.ret(tail, value);
-    compare(m, 1, [](const auto& program) {
+    compare(m, 1, [](auto program) {
+        program.stackWords = 49000;
         vm::Machine machine(program, {.words = 50000, .maxInstructions = 50000});
         machine.entryFrame()[1] = 17;
         CHECK(machine.execute() && machine.entryFrame()[0] == length + 17);

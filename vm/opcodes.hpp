@@ -60,7 +60,12 @@ constexpr Signature signature(Op op) {
     case JNZ: return {"JNZ", 1, 0, false};
     case CALL: return {"CALL", 1, 0, false};
     case RET: return {"RET", 0, 0, false};
-    case SYS: return {"SYS", 1, 0, false};
+    case SYS:
+        return {"SYS", 4};
+    case GETSP:
+        return {"GETSP", 1};
+    case GETBUDGET:
+        return {"GETBUDGET", 1};
     case NOP: return {"NOP", 0, 0, false};
     case TRAP: return {"TRAP", 1, 0, false};
     case CMOV: return {"CMOV", 3, compound};

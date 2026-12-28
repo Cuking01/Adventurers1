@@ -8,10 +8,7 @@
 
 namespace advcc {
 
-struct Binding {
-    ir::System signature;
-    adventure::vm::SystemCall callback;
-};
+using Binding = adventure::vm::SystemCall;
 
 enum class Phase { idle, initialization, decision };
 
@@ -21,7 +18,7 @@ class Instance {
   public:
     explicit Instance(Image image, adventure::vm::Options options = {}, std::vector<Binding> bindings = {});
 
-    // Idempotent. An initializer fault is permanent and blocks later runs.
+    // Idempotent. Any execution fault is permanent and blocks later runs.
     [[nodiscard]] adventure::vm::Result initialize(std::optional<ir::Index> budget = {});
     [[nodiscard]] adventure::vm::Result run(std::span<const ir::Word> args = {});
 

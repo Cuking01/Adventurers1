@@ -194,8 +194,9 @@ void effects() {
         for (auto p : {&before, &after}) {
             vm::Machine vm(*p);
             CHECK(vm.execute().fault == (pointer ? vm::Fault::address : vm::Fault::divideByZero));
-            CHECK(vm.memory()[1] == 23);
-            CHECK(execute(vm, 1) == 7);
+            CHECK(vm.memory()[adventure::vm::globalBase] == 23);
+            vm::Machine fresh(*p);
+            CHECK(execute(fresh, vm::globalBase) == 7);
         }
     }
 
@@ -216,8 +217,8 @@ void effects() {
     f.ret(clear, f.constant(clear, 0, Type::u64));
     CHECK(!simplifyRanges(f));
     vm::Machine vm(finish(m));
-    CHECK(execute(vm, 2) == 0);
-    CHECK(execute(vm, 1) == 1);
+    CHECK(execute(vm, vm::globalBase + 1) == 0);
+    CHECK(execute(vm, vm::globalBase) == 1);
 }
 
 void differential() {

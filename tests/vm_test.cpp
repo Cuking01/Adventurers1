@@ -80,19 +80,19 @@ void addressing() {
                       {MOV, d, imm(5)},
                       {ADD, indirect(0), indirect(0), imm(7)},
                       {ADD, a, indirect(0), imm(2)},
-                      {MOV, indirectAbsolute(1), a},
+                      {MOV, indirectAbsolute(globalBase), a},
                       {LEA, b, b},
                       {ADD, indirect(1), indirect(1), imm(7)},
-                      {MOV, c, absolute(2)},
+                      {MOV, c, absolute(globalBase + 1)},
                       {CMOV, c, imm(0), imm(88)},
                       {CMOV, d, imm(2), imm(42)},
                       RET});
-    p.globals = {2, 0};
+    p.globals = {globalBase + 1, 0};
     Machine vm(p);
     CHECK(vm.execute());
-    CHECK(vm.entryFrame()[0] == 14 && vm.entryFrame()[1] == 11);
+    CHECK(vm.entryFrame()[0] == 14 && vm.entryFrame()[1] == globalBase + 10);
     CHECK(vm.entryFrame()[2] == 14 && vm.entryFrame()[3] == 42);
-    CHECK(vm.memory()[2] == 14);
+    CHECK(vm.memory()[globalBase + 1] == 14);
     for (Word invalid : {Word(0), Word(8192), ones}) {
         for (I ins : {I{SEL, a, imm(1), imm(7), indirect(1)}, I{CMOV, a, imm(0), indirect(1)},
                       I{CMOV, indirect(1), imm(0), a}, I{LEA, a, indirect(1)}}) {
@@ -109,13 +109,13 @@ void calls() {
         {{MOV, d, imm(10)}, {MOV, local(4), imm(20)}, I::call(1, 2), {MOV, a, c}, RET, {ADD, a, b, c}, RET},
         {{0, 5}, {5, 3}},
         {}};
-    Machine vm(p, {.words = 6});
+    Machine vm(p, {.words = globalBase + 5});
     CHECK(vm.execute() && vm.entryFrame()[0] == 30);
     p.functions[1].slots = 4;
-    Machine overflow(p, {.words = 6});
+    Machine overflow(p, {.words = globalBase + 5});
     CHECK(overflow.execute().fault == Fault::stack);
 
-    Machine recur(make({I::call(0, 0), RET}, 0), {.words = 1, .budget = 100000, .debug = true});
+    Machine recur(make({I::call(0, 0), RET}, 0), {.words = globalBase, .budget = 100000, .debug = true});
     for (int k = 0; k < 2; ++k) {
         auto r = recur.execute();
         CHECK(r.fault == Fault::budget && r.pc == 0 && !r.remaining);
@@ -132,95 +132,127 @@ void calls() {
 void indirectControl() {
     // A function pointer from a global table, with a nonzero frame offset.
     // Both callee and caller branch dynamically after changing frames.
-    Program p{{I::callIndirect(absolute(1), 1), {JMPR, b}, {TRAP, imm(1)}, RET,
-               {GETPC, a}, {ADD, a, a, imm(3)}, {JMPR, a}, {MOV, a, imm(3)}, RET},
-              {{0, 2}, {4, 1}}, {2}};
-    Machine vm(p, {.words = 4, .budget = 8});
+    Program p{{I::callIndirect(absolute(globalBase), 1),
+               {JMPR, b},
+               {TRAP, imm(1)},
+               RET,
+               {GETPC, a},
+               {ADD, a, a, imm(3)},
+               {JMPR, a},
+               {MOV, a, imm(3)},
+               RET},
+              {{0, 2}, {4, 1}},
+              {2}};
+    Machine vm(p, {.words = globalBase + 3, .budget = 8});
     auto r = vm.execute();
     CHECK(r && r.pc == 3 && !r.remaining && vm.entryFrame()[1] == 3);
     p.functions[1].slots = 2;
-    CHECK(Machine(p, {.words = 4}).execute().fault == Fault::stack);
+    CHECK(Machine(p, {.words = globalBase + 3}).execute().fault == Fault::stack);
 
-    Machine pointer(make({I::callIndirect(a, 0), RET}), {.budget = 3, .debug = true});
     for (Word value : {Word(0), Word(2), high + 1, ones}) {
+        Machine pointer(make({I::callIndirect(a, 0), RET}), {.budget = 3, .debug = true});
         pointer.entryFrame()[0] = value;
         r = pointer.execute();
         CHECK(r.fault == Fault::functionPointer && r.pc == 0 && r.remaining == 2 && r.returns.empty());
     }
+    Machine pointer(make({I::callIndirect(a, 0), RET}), {.budget = 3, .debug = true});
     pointer.entryFrame()[0] = 1;
     r = pointer.execute();
     CHECK(r.fault == Fault::budget && r.returns.size() == 3);
 
-    Machine branch({{{JMPR, a}, RET, {JMPR, a}}, {{0, 1}, {2, 1}}, {}}, {.budget = 2});
     for (Word target : {Word(2), Word(3), high + 1, ones}) {
+        Machine branch({{{JMPR, a}, RET, {JMPR, a}}, {{0, 1}, {2, 1}}, {}}, {.budget = 2});
         branch.entryFrame()[0] = target;
         CHECK(branch.execute().fault == Fault::jumpTarget);
     }
     CHECK(Machine({{RET, {JMPR, imm(0)}}, {{0, 0}, {1, 0}}, {}, 1}).execute().fault == Fault::jumpTarget);
     Machine loop(make({{GETPC, a}, {JMPR, indirect(1)}}), {.budget = 4});
-    loop.entryFrame()[1] = 1;
+    loop.entryFrame()[1] = globalBase;
     CHECK(loop.execute().fault == Fault::budget);
     CHECK(Machine(make({{GETPC, indirect(0)}, RET})).execute().fault == Fault::address);
     CHECK(Machine(make({I::callIndirect(indirect(0), 0), RET})).execute().fault == Fault::address);
 }
 
 void decisions() {
-    // Host stream persists across aborted decisions. The first decision traps
-    // inside a helper after writing the output, the second returns normally.
-    unsigned draws = 0;
+    unsigned costs = 0, draws = 0;
     Machine* active = nullptr;
-    SystemCall draw{1, 1, 5, [&](auto args, auto result) {
+    SystemCall draw{[&](std::span<const Word> args) {
+                        ++costs;
+                        return 4 + args.size();
+                    },
+                    [&](std::span<Word> args) {
                         CHECK(active->execute().fault == Fault::reentry);
-                        result[0] = args[0] + (++draws);
-                        return true;
+                        args[0] += ++draws;
+                        return 9;
                     }};
-    Program p{{{ADD, absolute(1), absolute(1), imm(1)},
-               {MOV, b, imm(100)},
-               I::sys(0, 0),
-               {EQ, c, absolute(1), imm(1)},
-               I::branch(JZ, c, 6),
-               I::call(1, 1),
-               RET,
-               {TRAP, absolute(1)}},
-              {{0, 3}, {7, 0}},
-              {0}};
+    Program p{{{MOV, b, imm(100)}, {LEA, c, b}, I::sys(a, d, c, imm(1)), I::call(1, 1), RET, {TRAP, b}},
+              {{0, 4}, {5, 2}},
+              {}};
     Machine vm(p, {.budget = 20, .debug = true}, {draw});
     active = &vm;
     auto r = vm.execute();
-    CHECK(r.fault == Fault::trap && r.trapCode == 1 && r.pc == 7 && r.remaining == 9);
-    CHECK(r.returns == std::vector<Index>{6} && draws == 1 && vm.memory()[1] == 1);
-    CHECK(vm.execute() && vm.entryFrame()[0] == 102 && draws == 2 && vm.memory()[1] == 2);
+    CHECK(r.fault == Fault::trap && r.pc == 5 && r.remaining == 11 && r.returns == std::vector<Index>{4});
+    CHECK(vm.entryFrame()[0] == 9 && vm.entryFrame()[1] == 101);
+    CHECK(vm.execute().pc == 5 && vm.invoke(1, 50).fault == Fault::trap && draws == 1 && costs == 1);
     Machine cheap(p, {.budget = 6}, {draw});
-    CHECK(cheap.execute().fault == Fault::budget && draws == 2);
-    for (bool throws : {false, true}) {
-        SystemCall error{0, 1, 1, [throws](auto, auto result) {
-                             result[0] = 888;
-                             if (throws) throw std::runtime_error("host error");
-                             return false;
-                         }};
-        Machine bad(make({I::sys(0, 0), RET}), {}, {error});
-        CHECK(bad.execute().fault == Fault::system && bad.entryFrame()[0] == 0);
+    CHECK(cheap.execute().fault == Fault::budget && cheap.failure()->remaining == 4 && draws == 1 &&
+          costs == 2);
+    for (Word id : {Word(1), Word(2), ones}) {
+        Machine missing(p, {}, {draw, {}});
+        missing.entryFrame()[3] = id;
+        CHECK(missing.execute().fault == Fault::system && costs == 2);
     }
-    // An unselected proposal is skipped without changing the incumbent on ties.
-    Machine team(make({{MOV, a, imm(0)},
-                       {MOV, b, imm(0)},
-                       {MOV, c, imm(1)},
-                       I::sys(0, 1),
-                       {ULT, d, a, b},
-                       I::branch(JZ, d, 8),
-                       {MOV, a, b},
-                       {MOV, local(4), c},
-                       {ADD, c, c, imm(1)},
-                       {ULE, d, c, imm(5)},
-                       I::branch(JNZ, d, 3),
-                       RET},
-                      5),
-                 {}, {{1, 1, 3, [](auto args, auto out) {
-                           constexpr Word priorities[]{1, 3, 0, 3, 2};
-                           out[0] = priorities[args[0] - 1];
-                           return true;
-                       }}});
-    CHECK(team.execute() && team.entryFrame()[4] == 2);
+    for (auto [ptr, n] :
+         {std::pair<Word, Word>{0, 1}, {8192, 1}, {8193, 0}, {8191, 2}, {1, ones}, {ones, 2}}) {
+        Machine bad(make({I::sys(a, imm(0), imm(ptr), imm(n)), RET}), {}, {draw});
+        CHECK(bad.execute().fault == Fault::address && costs == 2);
+    }
+    auto empty = make({I::sys(a, imm(0), imm(0), imm(0)), RET});
+    for (auto fee : {Word(0), Word(4), Word(5), ones}) {
+        unsigned ran = 0;
+        Machine m(empty, {.budget = 5},
+                  {{[=](auto) { return fee; },
+                    [&](auto buf) {
+                        CHECK(buf.empty());
+                        ++ran;
+                        return 77;
+                    }}});
+        auto status = m.execute();
+        CHECK(status.fault == (fee == 4 ? Fault::none : fee == 0 ? Fault::host : Fault::budget));
+        CHECK(ran == (fee == 4 || fee == 5));
+    }
+    for (bool meter : {false, true}) {
+        Machine bad(empty, {},
+                    {{[=](auto) {
+                          if (meter) throw 42;
+                          return 1;
+                      },
+                      [](auto) -> Word { throw 42; }}});
+        CHECK(bad.execute().fault == Fault::host);
+    }
+    // Buffer writes precede status writeback, even with an aliased indirect destination.
+    Machine alias(make({{LEA, a, b}, {LEA, c, a}, I::sys(indirect(0), imm(0), c, imm(2)), RET}), {},
+                  {{[](auto) { return 1; },
+                    [](auto buf) {
+                        buf[0] = 0;
+                        buf[1] = 99;
+                        return 17;
+                    }}});
+    CHECK(alias.execute() && alias.entryFrame()[1] == 17);
+}
+
+void layout() {
+    auto p = make({{GETSP, a}, {GETBUDGET, b}, {MOV, absolute(6), imm(999)}, I::call(1, 3), RET, RET});
+    p.functions.push_back({5, 2});
+    p.stackWords = 4;
+    p.globals = {42, 43};
+    Machine vm(p, {.budget = 8});
+    auto m = vm.memory();
+    CHECK(m[0] == 0 && m[1] == abiVersion && m[2] == 8192 && m[3] == 64 && m[4] == 66);
+    CHECK(m[5] == 66 && m[6] == 70 && m[7] == 70 && m[8] == 8192 && m[9] == 6);
+    CHECK(m[63] == 0 && m[64] == 42 && m[65] == 43);
+    CHECK(vm.execute().fault == Fault::stack && m[6] == 999);
+    CHECK(vm.entryFrame()[0] == 70 && vm.entryFrame()[1] == 6);
 }
 
 void validation() {
@@ -265,11 +297,16 @@ void validation() {
     reject(make({{LOP3, a, b, c, d, 256}, RET}));
     reject(make({I::call(1, 0), RET}));
     reject(make({I::call(0, 5), RET}));
-    reject(make({I::sys(0, 0), RET}));
-    reject(make({I::sys(0, 4), RET}), {}, {{0, 1, 1, [](auto, auto) { return true; }}});
+    reject(make({{SYS, imm(0), a, b, c}, RET}));
+    reject(make({{SYS, a, b}, RET}));
+    reject(make({RET}), {}, {{[](auto) { return 1; }, {}}});
+    reject(make({RET}), {.words = 63});
+    auto huge = make({RET});
+    huge.stackWords = ~Index{};
+    reject(huge);
     reject(make({I::jump(1)}));
     reject({{I::jump(1), RET}, {{0, 0}, {1, 0}}, {}});
-    reject(make({RET}), {.words = 4});
+    reject(make({RET}), {.words = globalBase + 3});
     auto p = make({{FSQRT, a, b}, RET});
     reject(p, {.enabled = compound});
     p.extensions = 0;
@@ -284,5 +321,6 @@ int main() {
     calls();
     indirectControl();
     decisions();
+    layout();
     std::cout << "VM checks passed\n";
 }

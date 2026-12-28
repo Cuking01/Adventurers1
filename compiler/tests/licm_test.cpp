@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -71,7 +72,6 @@ void nestedLoops() {
 void mutableMemory() {
     Module m;
     m.globals = {0, 7};
-    m.systems.push_back({"tick", {}, Type::u64});
     auto& f = m.functions.emplace_back("memory", Type::u64);
     f.locals = 2;
     Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
@@ -87,7 +87,7 @@ void mutableMemory() {
     Id q = f.compute(body, Op::ADD, Type::pointer, {global, one});
     Id x = f.emit(body, {Kind::load, Type::u64, 0, {p}});
     Id y = f.emit(body, {Kind::load, Type::u64, 0, {q}});
-    Id tick = f.emit(body, {Kind::system, Type::u64, 0});
+    Id tick = probes::emit(f, body, Type::u64, 0);
     Id sum = f.compute(body, Op::ADD, Type::u64, {x, y});
     Id next = f.compute(body, Op::ADD, Type::u64, {y, tick});
     f.emit(body, {Kind::store, Type::unit, 0, {p, sum}});
@@ -101,14 +101,14 @@ void mutableMemory() {
     for (auto program : {&original, &moved}) {
         for (Word n : {0, 1, 25}) {
             Word calls = 0;
-            vm::SystemCall binding{0, 1, 3, [&](auto, auto out) {
-                                       out[0] = ++calls;
-                                       return true;
-                                   }};
+            vm::SystemCall binding = probes::handler(0, 3, [&](auto, auto out) {
+                out[0] = ++calls;
+                return true;
+            });
             vm::Machine vm(*program, {}, {binding});
             vm.entryFrame()[1] = n;
             CHECK(vm.execute() && calls == n);
-            CHECK(vm.memory()[2] == 7 + n * (n + 1) / 2);
+            CHECK(vm.memory()[adventure::vm::globalBase + 1] == 7 + n * (n + 1) / 2);
             CHECK(vm.entryFrame()[0] == n * 7 + (n + 1) * n * (n - 1) / 6);
         }
     }
@@ -340,7 +340,6 @@ struct Masked {
     Masked(Word count, Op op, bool useIndex = true, bool signedIndex = false) {
         using enum Type;
         m.globals = {13};
-        m.systems.push_back({"observe", {u64}, u64});
         auto& f = m.functions.emplace_back("mask", u64);
         head = f.addBlock();
         guard = f.addBlock();
@@ -362,7 +361,7 @@ struct Masked {
         f.branch(guard, bit, {body}, {latch, {sum}});
         recorded = f.compute(body, Op::IMAD, u64, {sum, f.constant(body, 17), useIndex ? i : one});
         f.emit(body, {Kind::store, unit, 0, {address, recorded}});
-        Id tick = f.emit(body, {Kind::system, u64, 0, {recorded}});
+        Id tick = probes::emit(f, body, u64, 0, {recorded});
         f.jump(body, latch, {f.compute(body, Op::UDIV, u64, {tick, divisor})});
         Id result = f.parameter(latch, u64);
         step = f.compute(latch, Op::ADD, type, {i, f.constant(latch, 1, type)});
@@ -393,17 +392,18 @@ void checkMaskLoop(Word n, Op op, bool indexed, bool sign, std::mt19937_64& rng)
             }
         for (const auto* p : {&before, &after}) {
             std::vector<Word> calls;
-            vm::SystemCall binding{1, 1, 3, [&](auto in, auto out) {
-                                       calls.push_back(in[0]);
-                                       out[0] = in[0];
-                                       return true;
-                                   }};
+            vm::SystemCall binding = probes::handler(1, 3, [&](auto in, auto out) {
+                calls.push_back(in[0]);
+                out[0] = in[0];
+                return true;
+            });
             vm::Machine machine(*p, {}, {binding});
             auto frame = machine.entryFrame();
             frame[1] = bits;
             frame[2] = divisor;
             const auto result = machine.execute();
-            CHECK(calls == expected && machine.memory()[1] == (calls.empty() ? 13 : sum));
+            CHECK(calls == expected &&
+                  machine.memory()[adventure::vm::globalBase] == (calls.empty() ? 13 : sum));
             if (divisor || calls.empty()) {
                 CHECK(result && frame[0] == sum);
                 (p == &before ? oldCost : newCost) += vm::Options{}.budget - result.remaining;
@@ -455,7 +455,6 @@ void retainedMaskLoops() {
 void counterFaults() {
     Module m;
     m.globals = {10, 20, 0, 40, 50};
-    m.systems.push_back({"tick", {}, Type::u64});
     auto& f = m.functions.emplace_back("partial");
     Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
     Id base = f.parameter(0, Type::pointer);
@@ -464,7 +463,7 @@ void counterFaults() {
     f.branch(head, f.compute(head, Op::SLT, Type::mask, {i, f.constant(head, 5)}), {body}, {done});
     Id addr = f.compute(body, Op::ADD, Type::pointer, {base, i});
     Id value = f.emit(body, {Kind::load, Type::u64, 0, {addr}});
-    Id tick = f.emit(body, {Kind::system, Type::u64});
+    Id tick = probes::emit(f, body, Type::u64, 0);
     Id ratio = f.compute(body, Op::UDIV, Type::u64, {f.constant(body, 100), value});
     Id result = f.compute(body, Op::ADD, Type::u64, {ratio, tick});
     f.emit(body, {Kind::store, Type::unit, 0, {addr, result}});
@@ -476,15 +475,15 @@ void counterFaults() {
     for (const auto* p : {&a, &b}) {
         for (Word arg : {0, 1}) {
             Word calls = 0;
-            vm::SystemCall binding{0, 1, 3, [&](auto, auto out) {
-                                       out[0] = ++calls;
-                                       return true;
-                                   }};
+            vm::SystemCall binding = probes::handler(0, 3, [&](auto, auto out) {
+                out[0] = ++calls;
+                return true;
+            });
             vm::Machine machine(*p, {}, {binding});
-            machine.entryFrame()[0] = arg;
+            machine.entryFrame()[0] = arg ? vm::globalBase : 0;
             CHECK(machine.execute().fault == (arg ? vm::Fault::divideByZero : vm::Fault::address));
             CHECK(calls == (arg ? 3u : 0u));
-            auto memory = machine.memory();
+            auto memory = machine.memory().subspan(vm::globalBase - 1);
             CHECK(memory[1] == (arg ? 11u : 10u) && memory[2] == (arg ? 7u : 20u));
             CHECK(memory[3] == 0 && memory[4] == 40 && memory[5] == 50);
         }

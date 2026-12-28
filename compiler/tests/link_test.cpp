@@ -1,5 +1,6 @@
 #include "advcc/image.hpp"
 #include "advcc/link.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -90,7 +91,8 @@ void relocations() {
         CHECK(m.functions[m.entry].name == "run");
         CHECK(compiled.functionCells == (std::vector<Index>{0, 3})); // removed imports, retained null
         CHECK(m.functions.at(m.globals[0] - 1).name == "scale");
-        CHECK(m.globals == (std::vector<Word>{m.globals[0], 11, 3, 0, 2, 0, 3, 12, 99, 5, 7}));
+        CHECK(m.globals == (std::vector<Word>{m.globals[0], vm::globalBase + 10, 3, 0, 2, 0,
+                                              vm::globalBase + 2, vm::globalBase + 11, 99, 5, 7}));
         if (level < 2)
             CHECK(m.functions.size() == 4 && m.entry == 1 && m.globals[0] == 4);
         else
@@ -128,31 +130,13 @@ void systems() {
     Object caller, data;
     auto& f = caller.module.functions.emplace_back("run", Type::i64);
     auto value = f.constant(0, 17);
-    f.ret(0, f.emit(0, {Kind::system, Type::i64, 0, {value}}));
+    f.ret(0, probes::emit(f, 0, Type::i64, 0, {value}));
     caller.symbols = {{"run", SymbolKind::function, 0, 0, "int()"}};
-    caller.module.systems = {{"double", {Type::i64}, Type::i64, true}};
-    auto compile = [&] { return advcc::link(std::array{data, caller}, {"run", 2}); };
-    rejects("SYS table", compile);
-    data.module.systems = caller.module.systems;
-    auto& sys = data.module.systems.front();
-    sys.stable = false;
-    rejects("SYS table", compile);
-    sys = caller.module.systems.front();
-    sys.name = "other";
-    rejects("SYS table", compile);
-    sys = caller.module.systems.front();
-    sys.result = Type::mask;
-    rejects("SYS table", compile);
-    sys = caller.module.systems.front();
-    sys.arguments = {Type::unit};
-    rejects("invalid SYS argument", compile);
-    sys = caller.module.systems.front();
-    const auto linked = compile();
-    CHECK(linked.module.systems.size() == 1 && linked.module.systems[0].stable);
-    vm::SystemCall host{1, 1, 2, [](std::span<const Word> in, std::span<Word> out) {
-                            out[0] = in[0] * 2;
-                            return true;
-                        }};
+    const auto linked = advcc::link(std::array{data, caller}, {"run", 2});
+    vm::SystemCall host = probes::handler(1, 2, [](std::span<const Word> in, std::span<Word> out) {
+        out[0] = in[0] * 2;
+        return true;
+    });
     vm::Machine machine(lower(linked.module), {}, {host});
     CHECK(machine.execute() && machine.entryFrame()[0] == 34);
 }

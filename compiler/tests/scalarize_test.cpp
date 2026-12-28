@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -95,7 +96,8 @@ void nestedFields() {
             last += 2 * arg + (flag ? 6 : 5) + 7;
             CHECK(execute(before, {arg, flag}) == last);
             CHECK(execute(after, {arg, flag}) == last);
-            CHECK(before.memory()[1] == last && after.memory()[1] == last);
+            CHECK(before.memory()[adventure::vm::globalBase] == last &&
+                  after.memory()[adventure::vm::globalBase] == last);
         }
     }
 }
@@ -298,9 +300,10 @@ void selectorEffects() {
         constexpr Word nan = 0x7ff8000000002345ULL, negativeZero = Word(1) << 63;
         CHECK(execute(machine, {20, 5, nan, negativeZero}) == nan);
         CHECK(execute(machine, {15, 5, nan, negativeZero}) == negativeZero);
-        CHECK(machine.memory()[1] == 5);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 5);
         machine.entryFrame()[2] = 0;
-        CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 15);
+        CHECK(machine.execute().fault == vm::Fault::divideByZero &&
+              machine.memory()[adventure::vm::globalBase] == 15);
     }
 }
 
@@ -342,10 +345,10 @@ void globalIndices() {
             machine.entryFrame()[1] = x;
             machine.entryFrame()[2] = payload;
             CHECK(machine.execute().fault == fault);
-            CHECK(machine.memory()[1] == x);
+            CHECK(machine.memory()[adventure::vm::globalBase] == x);
             if (fault == vm::Fault::none) {
                 CHECK(machine.entryFrame()[0] == (aliases ? 37 ^ payload : 0));
-                if (safe) CHECK(machine.memory()[6] == 37);
+                if (safe) CHECK(machine.memory()[adventure::vm::globalBase + 5] == 37);
             }
         }
     };
@@ -357,7 +360,8 @@ void globalIndices() {
     test(Op::AND, 7, 7, false, none, true);
     test(Op::UREM, 8, 7, false, none, true);
     test(Op::AND, Word(1) << 40, Word(1) << 40, false, address);
-    test(Op::SREM, 4, Word(-3), false, address);
+    test(Op::SREM, 4, Word(-3), false, none); // aliases writable metadata
+    test(Op::SREM, 100, Word(-66), false, address);
     test(Op::UREM, 0, 7, false, divideByZero);
 }
 
@@ -440,9 +444,9 @@ void aliasing() {
         f.ret(0, load(f, local(f, 1)));
         unchanged(m);
         vm::Machine machine(lower(m));
-        // Entry frame starts at 1 with a return slot and one argument.
-        CHECK(execute(machine, {indirect ? 3u : 0u}) == 7);
-        CHECK(execute(machine, {indirect ? 4u : 1u}) == 42);
+        // Entry frame starts at globalBase with a return slot and one argument.
+        CHECK(execute(machine, {indirect ? vm::globalBase + 2 : 0u}) == 7);
+        CHECK(execute(machine, {indirect ? vm::globalBase + 3 : 1u}) == 42);
         if (indirect) {
             machine.entryFrame()[1] = 0;
             CHECK(machine.execute().fault == vm::Fault::address);
@@ -480,11 +484,11 @@ void calleeAliases() {
             vm::Machine plain(lower(m));
             optimize(m, 2);
             vm::Machine optimized(lower(m));
-            // Address 4 points to the first local in the entry frame.
+            // Address globalBase+3 points to the first local in the entry frame.
             for (Word index : {0, 1}) {
                 const Word expected = indexed || !index ? 42 : 11;
-                CHECK(execute(plain, {4 + index, index}) == expected);
-                CHECK(execute(optimized, {4 + index, index}) == expected);
+                CHECK(execute(plain, {vm::globalBase + 3 + index, index}) == expected);
+                CHECK(execute(optimized, {vm::globalBase + 3 + index, index}) == expected);
             }
         }
     }
@@ -492,22 +496,21 @@ void calleeAliases() {
 
 void systemObservesMemory() {
     Module m;
-    m.systems.push_back({"observe", {}});
     auto& f = m.functions.emplace_back("observer", Type::i64);
     f.locals = 2;
     const Id x = f.parameter(0, Type::i64), base = local(f, 0);
     store(f, base, f.constant(0, 13));
     store(f, offset(f, base, 1), f.constant(0, 21));
-    f.emit(0, {Kind::system, Type::unit, 0, {}});
+    probes::emit(f, 0, Type::unit, 0, {});
     const Id index = f.compute(0, Op::AND, Type::i64, {x, f.constant(0, 1)});
     f.ret(0, load(f, f.compute(0, Op::ADD, Type::pointer, {base, index})));
     unchanged(m);
     optimize(m, 2);
     Word observed = 0;
-    vm::Machine machine(lower(m), {}, {{0, 0, 1, [&](auto, auto) {
-                                            observed = machine.memory()[3];
-                                            return true;
-                                        }}});
+    vm::Machine machine(lower(m), {}, {probes::handler(0, 1, [&](auto, auto) {
+                            observed = machine.memory()[adventure::vm::globalBase + 2];
+                            return true;
+                        })});
     CHECK(execute(machine, {1}) == 21 && observed == 13);
 }
 
@@ -557,7 +560,6 @@ void systemReceivesAddress() {
     using enum Type;
     Module m;
     m.globals = {0};
-    m.systems.push_back({"observe", {pointer}});
     auto& f = m.functions.emplace_back("observer", i64);
     f.locals = 3;
     f.scalars = {0};
@@ -567,27 +569,28 @@ void systemReceivesAddress() {
     store(f, base, f.constant(0, 13));
     store(f, offset(f, base, 1), f.constant(0, 21));
     store(f, global, f.constant(0, 7));
-    f.emit(0, {Kind::system, unit, 0, {base}});
+    probes::emit(f, 0, unit, 0, {base});
     store(f, global, f.constant(0, 9));
     const Id index = f.compute(0, Op::AND, i64, {load(f, tmp), f.constant(0, 1)});
     f.ret(0, load(f, f.compute(0, Op::ADD, pointer, {base, index})));
     for (unsigned level : {0, 1, 2}) {
         auto copy = m;
         optimize(copy, level);
-        CHECK(copy.functions[0].locals == (level ? 2u : 3u));
+        CHECK(copy.functions[0].locals == (level ? 3u : 4u));
         bool accept = true;
         unsigned calls = 0;
-        vm::Machine machine(lower(copy, level != 0), {},
-                            {{1, 0, 1, [&](auto input, auto) {
-                                  // Read through the supplied address, even after packing the frame.
-                                  CHECK(input[0] && input[0] < machine.memory().size());
-                                  CHECK(machine.memory()[input[0]] == 13 && machine.memory()[1] == 7);
-                                  ++calls;
-                                  return accept;
-                              }}});
-        CHECK(execute(machine, {1}) == 21 && machine.memory()[1] == 9);
+        vm::Machine machine(lower(copy, level != 0), {}, {probes::handler(1, 1, [&](auto input, auto) {
+                                // Read through the supplied address, even after packing the frame.
+                                CHECK(input[0] && input[0] < machine.memory().size());
+                                CHECK(machine.memory()[input[0]] == 13 &&
+                                      machine.memory()[adventure::vm::globalBase] == 7);
+                                ++calls;
+                                return accept;
+                            })});
+        CHECK(execute(machine, {1}) == 21 && machine.memory()[adventure::vm::globalBase] == 9);
         accept = false;
-        CHECK(machine.execute().fault == vm::Fault::system && machine.memory()[1] == 7);
+        CHECK(machine.execute().fault == vm::Fault::system &&
+              machine.memory()[adventure::vm::globalBase] == 7);
         CHECK(calls == 2);
     }
 }
@@ -596,12 +599,11 @@ void systemReceivesAddress() {
 // its leaf. All variants produce the same value for these valid inputs.
 void callGraph() {
     using enum Type;
-    enum class Leaf { directGlobal, pointerArgument, stableQuery, unknownQuery, field, overflow };
-    for (auto kind : {Leaf::directGlobal, Leaf::pointerArgument, Leaf::stableQuery, Leaf::unknownQuery,
-                      Leaf::field, Leaf::overflow}) {
+    enum class Leaf { directGlobal, pointerArgument, unknownQuery, field, overflow };
+    for (auto kind :
+         {Leaf::directGlobal, Leaf::pointerArgument, Leaf::unknownQuery, Leaf::field, Leaf::overflow}) {
         Module m;
         m.globals = {5};
-        m.systems.push_back({"query", {}, i64, kind == Leaf::stableQuery});
         auto& f = m.functions.emplace_back("caller", i64);
         f.locals = 2;
         Id arg = f.parameter(0, pointer), index = f.parameter(0, i64);
@@ -636,22 +638,22 @@ void callGraph() {
             store(leaf, field, leaf.constant(0, 5));
             leaf.ret(0, load(leaf, field));
         } else {
-            leaf.ret(0, leaf.emit(0, {Kind::system, i64, 0}));
+            leaf.ret(0, probes::emit(leaf, 0, i64, 0));
         }
         unchanged(m); // No information about callees when run in isolation.
         optimize(m, 2);
-        bool safe = kind == Leaf::directGlobal || kind == Leaf::stableQuery || kind == Leaf::field;
+        bool safe = kind == Leaf::directGlobal || kind == Leaf::field;
         CHECK(m.functions[0].locals == (safe ? 0u : 2u));
-        vm::Machine machine(lower(m), {}, {{0, 1, 1, [](auto, auto output) {
-                                                output[0] = 5;
-                                                return true;
-                                            }}});
+        vm::Machine machine(lower(m), {}, {probes::handler(0, 1, [](auto, auto output) {
+                                output[0] = 5;
+                                return true;
+                            })});
         if (kind == Leaf::overflow) {
             CHECK(machine.execute().fault == vm::Fault::address);
             continue;
         }
-        CHECK(execute(machine, {1, 0}) == 20);
-        CHECK(execute(machine, {1, 1}) == 40);
+        CHECK(execute(machine, {vm::globalBase, 0}) == 20);
+        CHECK(execute(machine, {vm::globalBase, 1}) == 40);
     }
 }
 
@@ -671,10 +673,7 @@ void escapes() {
     reject([](Module&, Function& f, Id b) { f.ret(0, b); });
     reject([](Module&, Function& f, Id b) { store(f, f.emit(0, {Kind::global, Type::pointer, 1}), b); });
     reject([](Module&, Function& f, Id b) { f.compute(0, Op::MOV, Type::u64, {b}); });
-    reject([](Module& m, Function& f, Id b) {
-        m.systems.push_back({"observe", {Type::pointer}});
-        f.emit(0, {Kind::system, Type::unit, 0, {b}});
-    });
+    reject([](Module&, Function& f, Id b) { probes::emit(f, 0, Type::unit, 0, {b}); });
     reject([](Module&, Function& f, Id b) {
         auto join = f.addBlock();
         f.jump(0, join, {b});

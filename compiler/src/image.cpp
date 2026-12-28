@@ -21,24 +21,23 @@ using ir::Word;
 using vm::Mode;
 
 constexpr Index magic = 0x4d564441; // ADVM
-constexpr Index version = 1;
+constexpr Index version = 2;
 constexpr Word maxBytes = 64 * 1024 * 1024;
 constexpr Index maxName = 65535;
-constexpr Index maxSystems = 65535;
 constexpr Word maxArguments = 1 << 20; // aggregate across all signatures
 
-// Wire tags are positions in the v1 tables, never host enum values.
+// Wire tags are positions in the v2 tables, never host enum values.
 constexpr std::array types{Type::unit, Type::i64, Type::u64, Type::f64, Type::pointer, Type::mask};
 constexpr std::array modes{Mode::unused,           Mode::local,    Mode::indirect, Mode::absolute,
                            Mode::indirectAbsolute, Mode::immediate};
 constexpr std::array opcodes{
-    Op::MOV,   Op::LEA,  Op::ADD,   Op::SUB,   Op::MUL,   Op::NEG,  Op::UDIV, Op::SDIV, Op::UREM,
-    Op::SREM,  Op::AND,  Op::OR,    Op::XOR,   Op::NOT,   Op::SHL,  Op::SHR,  Op::SAR,  Op::FADD,
-    Op::FSUB,  Op::FMUL, Op::FDIV,  Op::FNEG,  Op::I2F,   Op::U2F,  Op::F2I,  Op::F2U,  Op::EQ,
-    Op::NE,    Op::SLT,  Op::ULT,   Op::SLE,   Op::ULE,   Op::FEQ,  Op::FLT,  Op::FLE,  Op::JMP,
-    Op::JZ,    Op::JNZ,  Op::CALL,  Op::RET,   Op::SYS,   Op::NOP,  Op::TRAP, Op::CMOV, Op::SEL,
-    Op::IADD3, Op::IMAD, Op::LOP3,  Op::FMAD,  Op::SMIN,  Op::SMAX, Op::UMIN, Op::UMAX, Op::FMIN,
-    Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR};
+    Op::MOV,   Op::LEA,  Op::ADD,   Op::SUB,   Op::MUL,   Op::NEG,  Op::UDIV,  Op::SDIV,  Op::UREM,
+    Op::SREM,  Op::AND,  Op::OR,    Op::XOR,   Op::NOT,   Op::SHL,  Op::SHR,   Op::SAR,   Op::FADD,
+    Op::FSUB,  Op::FMUL, Op::FDIV,  Op::FNEG,  Op::I2F,   Op::U2F,  Op::F2I,   Op::F2U,   Op::EQ,
+    Op::NE,    Op::SLT,  Op::ULT,   Op::SLE,   Op::ULE,   Op::FEQ,  Op::FLT,   Op::FLE,   Op::JMP,
+    Op::JZ,    Op::JNZ,  Op::CALL,  Op::RET,   Op::SYS,   Op::NOP,  Op::TRAP,  Op::CMOV,  Op::SEL,
+    Op::IADD3, Op::IMAD, Op::LOP3,  Op::FMAD,  Op::SMIN,  Op::SMAX, Op::UMIN,  Op::UMAX,  Op::FMIN,
+    Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR, Op::GETSP, Op::GETBUDGET};
 
 void require(bool condition, const char* why) {
     if (!condition) throw std::invalid_argument(std::string("ADVM image: ") + why);
@@ -69,7 +68,6 @@ void checkShape(const Image& image, const vm::Options& limits) {
     if (image.initializer == p.entry)
         require(image.result == Type::unit && image.arguments.empty(),
                 "initializer must take and return void");
-    require(image.systems.size() <= maxSystems, "too many system calls");
     Word remaining = maxArguments;
     auto signature = [&](Type result, const std::vector<Type>& args, Index slots) {
         tag(types, result);
@@ -80,18 +78,9 @@ void checkShape(const Image& image, const vm::Options& limits) {
             require(tag(types, t) != 0, "void argument");
     };
     signature(image.result, image.arguments, p.functions[p.entry].slots);
-    // VM validation checks SYS frame windows. Image metadata never grants
-    // permission to perform a call or chooses its cost on the receiving host.
-    std::vector<vm::SystemCall> stubs;
-    for (const auto& sys : image.systems) {
-        checkName(sys.name);
-        signature(sys.result, sys.arguments, limits.words);
-        stubs.push_back({Index(sys.arguments.size()), Index(sys.result != Type::unit), 1,
-                         [](auto, auto) { return false; }});
-    }
     for (const auto& name : image.names)
         checkName(name);
-    vm::validate(p, limits, stubs);
+    vm::validate(p, limits, {});
 }
 
 constexpr vm::Options formatLimits{.words = ir::none, .maxInstructions = ir::none};
@@ -196,10 +185,11 @@ void operand(std::ostream& out, const vm::Instruction& ins, unsigned i) {
 }
 } // namespace
 
-Image buildImage(const Compilation& compilation, bool optimized) {
+Image buildImage(const Compilation& compilation, bool optimized, ir::Index stackWords) {
     Image image;
     const auto& m = compilation.module;
     image.program = ir::lower(m, optimized);
+    image.program.stackWords = stackWords;
     image.initializer = compilation.initializer;
     if (image.initializer != ir::none) {
         require(image.initializer < m.functions.size(), "invalid initializer");
@@ -211,7 +201,6 @@ Image buildImage(const Compilation& compilation, bool optimized) {
     image.result = entry.result;
     for (auto param : entry.blocks.front().parameters)
         image.arguments.push_back(entry.nodes[param].type);
-    image.systems = m.systems;
     for (const auto& f : m.functions)
         image.names.push_back(f.name);
     checkShape(image, formatLimits);
@@ -230,13 +219,8 @@ void writeImage(std::ostream& out, const Image& image) {
     w.u32(p.code.size());
     w.u32(p.functions.size());
     w.u32(p.globals.size());
-    w.u32(image.systems.size());
+    w.u32(p.stackWords);
     w.signature(image.result, image.arguments);
-    for (const auto& sys : image.systems) {
-        w.text(sys.name);
-        w.integer(sys.stable, 1);
-        w.signature(sys.result, sys.arguments);
-    }
     for (std::size_t i = 0; i < p.functions.size(); ++i) {
         w.u32(p.functions[i].entry);
         w.u32(p.functions[i].slots);
@@ -264,23 +248,16 @@ Image readImage(std::istream& in, const vm::Options& limits) {
     p.entry = r.u32();
     image.initializer = r.u32();
     p.extensions = r.u32();
-    const Word code = r.u32(), functions = r.u32(), globals = r.u32(), systems = r.u32();
+    const Word code = r.u32(), functions = r.u32(), globals = r.u32();
+    p.stackWords = r.u32();
     require(code <= limits.maxInstructions && functions <= code && p.entry < functions,
             "bad code size or entry");
-    require(globals < limits.words && systems <= maxSystems, "bad data or SYS size");
-    require(code * 40 + functions * 12 + globals * 8 + systems * 10 <= r.left, "excessive counts");
+    require(globals + vm::globalBase <= limits.words, "bad data size");
+    require(code * 40 + functions * 12 + globals * 8 <= r.left, "excessive counts");
 
     // Consume records as they arrive. A truncated stream cannot force
     // reservations for large record counts in its header.
     r.signature(image.result, image.arguments, limits.words);
-    for (Word i = 0; i < systems; ++i) {
-        auto& sys = image.systems.emplace_back();
-        sys.name = r.text();
-        const auto stable = r.u8();
-        require(stable <= 1, "invalid stable flag");
-        sys.stable = stable != 0;
-        r.signature(sys.result, sys.arguments, limits.words);
-    }
     for (Word i = 0; i < functions; ++i) {
         p.functions.push_back({r.u32(), r.u32()});
         image.names.push_back(r.text());
@@ -314,10 +291,8 @@ std::string disassemble(const Image& image) {
     out << "entry f" << p.entry;
     if (image.initializer != ir::none) out << ", initializer f" << image.initializer;
     out << ", globals " << p.globals.size() << ", instructions " << p.code.size() << '\n';
-    for (std::size_t i = 0; i < image.systems.size(); ++i)
-        out << "sys " << i << ' ' << image.systems[i].name << '\n';
     for (std::size_t i = 0; i < p.globals.size(); ++i)
-        out << '@' << i + 1 << " = 0x" << std::hex << p.globals[i] << std::dec << '\n';
+        out << '@' << i + vm::globalBase << " = 0x" << std::hex << p.globals[i] << std::dec << '\n';
     std::size_t f = 0;
     for (Index pc = 0; pc < p.code.size(); ++pc) {
         if (f < p.functions.size() && pc == p.functions[f].entry) {
@@ -329,9 +304,9 @@ std::string disassemble(const Image& image) {
         out << std::setw(6) << pc << "  " << sig.name;
         bool first = true;
         auto sep = [&] { out << (std::exchange(first, false) ? " " : ", "); };
-        if (ins.op == Op::CALL || ins.op == Op::SYS) {
+        if (ins.op == Op::CALL) {
             sep();
-            if (ins.op == Op::CALL) out << 'f';
+            out << 'f';
             out << ins.extra;
         }
         for (unsigned i = 0; i < sig.count; ++i) {

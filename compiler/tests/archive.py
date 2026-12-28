@@ -19,7 +19,7 @@ def call(*args, error=None):
 
 def check_binary(cc, ar, file, magic):
     data = Path(file).read_bytes()
-    version = 2 if magic == b"ADVO" else 1
+    version = 3 if magic == b"ADVO" else 1
     assert struct.unpack('<4sIQII', data[:24]) == (magic, version, len(data)-24, zlib.crc32(data[24:]), 0)
     corrupt = Path('bad' + Path(file).suffix)
     command = [cc, '--check', corrupt] if magic == b'ADVO' else [ar, 't', corrupt]

@@ -24,19 +24,7 @@ vm::Machine makeMachine(Image& image, vm::Options options, std::vector<Binding>&
         (image.initializer >= p.functions.size() ||
          (image.initializer == p.entry && (!image.arguments.empty() || image.result != ir::Type::unit))))
         throw std::invalid_argument("invalid initializer");
-    if (bindings.size() != image.systems.size()) throw std::invalid_argument("SYS binding count mismatch");
-    std::vector<vm::SystemCall> calls;
-    for (std::size_t i = 0; i < bindings.size(); ++i) {
-        const auto& required = image.systems[i];
-        auto& [signature, callback] = bindings[i];
-        if (required.name != signature.name || required.arguments != signature.arguments ||
-            required.result != signature.result || !valid(required.result, required.arguments) ||
-            (required.stable && !signature.stable) || callback.arguments != required.arguments.size() ||
-            callback.results != unsigned(required.result != ir::Type::unit))
-            throw std::invalid_argument("SYS binding mismatch at index " + std::to_string(i));
-        calls.push_back(std::move(callback));
-    }
-    return vm::Machine(std::move(p), options, std::move(calls));
+    return vm::Machine(std::move(p), options, std::move(bindings));
 }
 
 struct Active {
@@ -52,18 +40,20 @@ Instance::Instance(Image image, vm::Options options, std::vector<Binding> bindin
       hasResult_(image.result != ir::Type::unit), machine_(makeMachine(image, options, bindings)) {}
 
 vm::Result Instance::initialize(std::optional<ir::Index> budget) {
+    if (machine_.failure()) return *machine_.failure();
     if (phase_ != Phase::idle) return {vm::Fault::reentry, 0, 0};
     if (initialization_) return *initialization_;
     Active guard(phase_, Phase::initialization);
     const auto limit = budget.value_or(budget_);
     // If the host throws after a partial initialization, never retry it.
-    initialization_ = vm::Result{vm::Fault::system, 0, 0};
+    initialization_ = vm::Result{vm::Fault::host, 0, 0};
     initialization_ = initializer_ == ir::none ? vm::Result{vm::Fault::none, 0, limit}
                                                : machine_.invoke(initializer_, limit);
     return *initialization_;
 }
 
 vm::Result Instance::run(std::span<const ir::Word> args) {
+    if (machine_.failure()) return *machine_.failure();
     if (phase_ != Phase::idle) return {vm::Fault::reentry, 0, 0};
     if (!initialization_) throw std::logic_error("initialize the script before calling run");
     if (!*initialization_) return *initialization_;

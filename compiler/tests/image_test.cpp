@@ -1,4 +1,5 @@
 #include "advcc/image.hpp"
+#include "sys_probe.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -36,7 +37,7 @@ void golden() {
     // A single void function containing RET, with name "entry". No compiler
     // internals are used to produce the wire fixture.
     constexpr char bytes[] = "ADVM"
-                             "\x01\0\0\0"
+                             "\x02\0\0\0"
                              "\0\0\0\0"
                              "\xff\xff\xff\xff"
                              "\0\0\0\0"
@@ -95,7 +96,6 @@ void golden() {
 void roundTrip() {
     Compilation c;
     c.module.globals = {0x0123456789abcdefULL, ~Word(0)};
-    c.module.systems = {{"sample", {Type::u64}, Type::u64, true}};
     auto& init = c.module.functions.emplace_back("init");
     init.ret(0);
     auto& entry = c.module.functions.emplace_back("dispatch", Type::u64);
@@ -103,29 +103,28 @@ void roundTrip() {
     const auto ptr = entry.emit(0, {Kind::global, Type::pointer, 1});
     const auto val = entry.emit(0, {Kind::load, Type::u64, 0, {ptr}});
     const auto bits = entry.compute(0, Op::LOP3, Type::u64, {param, val, val}, 0x96);
-    const auto result = entry.emit(0, {Kind::system, Type::u64, 0, {bits}});
+    const auto result = probes::emit(entry, 0, Type::u64, 0, {bits});
     entry.ret(0, result);
     c.module.entry = 1;
     c.initializer = 0;
-    const Image image = buildImage(c);
+    Image image = buildImage(c);
+    image.program.stackWords = 99;
     const auto data = encode(image);
     const Image restored = decode(data);
     CHECK(restored.initializer == 0 && restored.program.entry == 1);
     CHECK(restored.program.extensions == vm::compound);
     CHECK(restored.result == Type::u64 && restored.arguments == std::vector<Type>{Type::u64});
     CHECK(restored.names == image.names);
-    CHECK(restored.systems.size() == 1 && restored.systems[0].stable);
-    CHECK(restored.systems[0].name == "sample" && restored.systems[0].result == Type::u64);
-    CHECK(restored.systems[0].arguments == std::vector<Type>{Type::u64});
+    CHECK(restored.program.stackWords == 99);
     CHECK(restored.program.globals == c.module.globals);
     CHECK(encode(restored) == data);
     const auto text = disassemble(restored);
     CHECK(text == disassemble(image));
-    CHECK(text.find("LOP3") != std::string::npos && text.find("SYS 0, #") != std::string::npos);
-    vm::Machine machine(restored.program, {}, {{1, 1, 1, [](auto args, auto out) {
-                                                    out[0] = args[0] * 7;
-                                                    return true;
-                                                }}});
+    CHECK(text.find("LOP3") != std::string::npos && text.find("SYS %") != std::string::npos);
+    vm::Machine machine(restored.program, {}, {probes::handler(1, 1, [](auto args, auto out) {
+                            out[0] = args[0] * 7;
+                            return true;
+                        })});
     machine.entryFrame()[1] = 17;
     CHECK(machine.execute() && machine.entryFrame()[0] == 119);
     reject([&] { decode(data, {.enabled = 0}); });
@@ -134,7 +133,7 @@ void roundTrip() {
     broken[41] = 0; // void entry argument
     reject([&] { decode(broken); });
     broken = data;
-    broken[52] = 2; // stable flag
+    broken[35] = 1; // stack is larger than available memory
     reject([&] { decode(broken); });
     c.initializer = 1;
     reject([&] { buildImage(c); });

@@ -432,10 +432,8 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
                 replace[id] = algebra(m, f, id);
                 if (n.kind == Kind::constant || n.op != op) changed = true;
             }
-            const bool reusable =
-                n.kind == Kind::constant || n.kind == Kind::compute || n.kind == Kind::global ||
-                n.kind == Kind::local || n.kind == Kind::function ||
-                (n.kind == Kind::system && m.systems[n.data].stable && n.type != Type::unit);
+            const bool reusable = n.kind == Kind::constant || n.kind == Kind::compute ||
+                                  n.kind == Kind::global || n.kind == Kind::local || n.kind == Kind::function;
             if (reusable && replace[id] == id) {
                 auto [it, fresh] = available.insert(id);
                 if (fresh)
@@ -460,7 +458,7 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
     return changed;
 }
 
-bool necessary(const Module& m, const Function& f, const Node& n) {
+bool necessary(const Module&, const Function& f, const Node& n) {
     switch (n.kind) {
     case Kind::call:
     case Kind::callIndirect:
@@ -471,7 +469,7 @@ bool necessary(const Module& m, const Function& f, const Node& n) {
         return kind != Kind::local && kind != Kind::global;
     }
     case Kind::system:
-        return !m.systems[n.data].stable;
+        return true;
     case Kind::compute:
         if (integerDivision(n.op)) {
             const auto& rhs = f.nodes[n.inputs[1]];

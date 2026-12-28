@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -72,7 +73,9 @@ enum class Op : std::uint8_t {
     FSQRT,
     GETPC,
     JMPR,
-    CALLR
+    CALLR,
+    GETSP,
+    GETBUDGET
 };
 
 enum Extension : Index { compound = 1, numeric = 2, squareRoot = 4 };
@@ -90,8 +93,8 @@ constexpr Operand indirectAbsolute(Word address) { return {Mode::indirectAbsolut
 constexpr Operand imm(Word value) { return {Mode::immediate, value}; }
 constexpr Operand fp(double value) { return imm(std::bit_cast<Word>(value)); }
 
-// In-memory representation only. extra holds a PC, function/SYS index or LOP3 table.
-// CALL and SYS take a static frame offset in operand 0.
+// In-memory representation only. extra holds a PC, function index or LOP3 table.
+// CALL takes a static frame offset in operand 0.
 struct Instruction {
     // Preserve invalid mode tags for rejection instead of silently truncating them.
     static constexpr unsigned tag(Mode m) { return unsigned(m) <= 15 ? unsigned(m) : 15; }
@@ -116,8 +119,8 @@ struct Instruction {
     static constexpr Instruction callIndirect(Operand pointer, Index offset) {
         return {Op::CALLR, pointer, imm(offset)};
     }
-    static constexpr Instruction sys(Index id, Index offset) {
-        return {Op::SYS, imm(offset), {}, {}, {}, id};
+    static constexpr Instruction sys(Operand status, Operand id, Operand buffer, Operand count) {
+        return {Op::SYS, status, id, buffer, count};
     }
 };
 
@@ -128,12 +131,26 @@ struct Function {
     Index slots;
 };
 
+inline constexpr Index abiVersion = 2, globalBase = 64;
+enum class Metadata : Index {
+    version = 1,
+    memorySize,
+    globalBegin,
+    globalEnd,
+    stackBegin,
+    stackEnd,
+    heapBegin,
+    heapEnd,
+    codeSize
+};
+
 struct Program {
     std::vector<Instruction> code;
     std::vector<Function> functions; // Ordered by PC, starting at 0.
-    std::vector<Word> globals;       // Loaded at address 1.
+    std::vector<Word> globals;       // Loaded at globalBase.
     Index entry = 0;                 // Function index.
     Index extensions = 0;
+    Index stackWords = 0; // Zero uses the default fixed stack, up to 6144 cells.
 };
 
 struct Options {
@@ -144,15 +161,35 @@ struct Options {
     bool debug = false;
 };
 
+// A handler may reject a script contract violation explicitly. Other
+// exceptions are host failures and must never award a win to the opponent.
+struct RejectCall {};
 struct SystemCall {
-    Index arguments;
-    Index results;
-    Index cost; // Total instruction cost, at least one.
-    // Trusted host code. Return false to reject. Only successful calls commit output.
-    std::function<bool(std::span<const Word>, std::span<Word>)> invoke;
+    // The vector index is the SYS number. Empty entries are unregistered.
+    std::function<Word(std::span<const Word>)> cost;
+    std::function<Word(std::span<Word>)> invoke;
 };
 
-enum class Fault { none, budget, address, stack, divideByZero, conversion, trap, system, reentry, jumpTarget, functionPointer };
+// Called only after validating the global region.
+inline Index stackCapacity(const Program& program, const Options& options) {
+    Index available = options.words - globalBase - Index(program.globals.size());
+    return program.stackWords ? program.stackWords : (available < 6144 ? available : 6144);
+}
+
+enum class Fault {
+    none,
+    budget,
+    address,
+    stack,
+    divideByZero,
+    conversion,
+    trap,
+    system,
+    reentry,
+    jumpTarget,
+    functionPointer,
+    host
+};
 
 struct Result {
     Fault fault;
@@ -176,6 +213,7 @@ class Machine {
     // Entry inputs/outputs follow the host's ABI. Ignore outputs on failure.
     std::span<Word> entryFrame();
     std::span<const Word> memory() const { return memory_; }
+    const std::optional<Result>& failure() const { return failure_; }
     [[nodiscard]] Result execute();
     // A host may run a separate initializer over the same memory. The caller
     // owns phase policy and ABI, including setting up any arguments.
@@ -188,9 +226,11 @@ class Machine {
     Program program_;
     Options options_;
     std::vector<SystemCall> calls_;
-    std::vector<Word> memory_, output_;
+    std::vector<Word> memory_;
+    Index stackEnd_{};
+    std::optional<Result> failure_;
     std::vector<Return> stack_;
     bool running_ = false;
-    Index base() const { return Index(program_.globals.size() + 1); }
+    Index base() const { return Index(program_.globals.size() + globalBase); }
 };
 } // namespace adventure::vm

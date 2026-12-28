@@ -1,6 +1,7 @@
 #include "advcc/analysis.hpp"
 #include "advcc/image.hpp"
 #include "advcc/link.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,10 +20,9 @@ namespace vm = adventure::vm;
     } while (false)
 
 namespace {
-Compilation script(std::string body, bool closed = true, std::vector<System> systems = {}) {
+Compilation script(std::string body, bool closed = true) {
     CompileOptions options;
     options.optimization = closed ? 2 : 0;
-    options.systems = std::move(systems);
     auto result = compile({"strategy.cpp", "using U=unsigned long long;\n" + body}, options);
     if (!closed) {
         result.passes = optimize(result.module, 2);
@@ -150,16 +150,19 @@ void callbackLoads() {
         return sum;
     };
     for (const auto* c : {&open, &closed}) {
-        vm::Machine machine(lower(c->module));
-        auto frame = machine.entryFrame();
+        auto program = lower(c->module);
         for (Word x : {Word(0), Word(31), Word(1) << 63, ~Word(0)}) {
+            vm::Machine machine(program);
+            auto frame = machine.entryFrame();
             Word trace = 0;
             Word a = pick(x, trace), b = pick(x + 1, trace);
-            frame[1] = 1;
+            frame[1] = vm::globalBase;
             frame[2] = x;
-            CHECK(machine.execute() && frame[0] == a + b + trace && machine.memory()[1] == trace);
+            CHECK(machine.execute() && frame[0] == a + b + trace &&
+                  machine.memory()[adventure::vm::globalBase] == trace);
             frame[1] = ~Word(0);
-            CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == x);
+            CHECK(machine.execute().fault == vm::Fault::address &&
+                  machine.memory()[adventure::vm::globalBase] == x);
         }
     }
 }
@@ -298,7 +301,7 @@ void closedTail() {
         auto open = script(*source, false), fixed = script(*source);
         CHECK(!reports(open, "tail") && reports(fixed, "tail"));
         if (dispatch) CHECK(indirect(open, "walk") && !indirect(fixed, "walk"));
-        vm::Machine a(lower(open.module)), b(lower(fixed.module), {.words = 32});
+        vm::Machine a(lower(open.module)), b(lower(fixed.module), {.words = vm::globalBase + 31});
         if (open.initializer != none) CHECK(a.invoke(open.initializer, 100000));
         if (fixed.initializer != none) CHECK(b.invoke(fixed.initializer, 100000));
         Word gain = 7;
@@ -400,7 +403,7 @@ void mutableData() {
 
 void sideEffects() {
     const std::string source = R"(
-        extern U signal(U*);
+        U signal(U* p){return __builtin_sys(0,&p,1);}
         U observed;
         U audit(U tag,U* ptr,U value){
             for(U i=0;i<7;++i)value=value*7+i;
@@ -415,25 +418,25 @@ void sideEffects() {
         }
     )";
     for (bool closed : {false, true}) {
-        auto c = script(source, closed, {{"signal", {Type::pointer}, Type::u64}});
+        auto c = script(source, closed);
         CHECK(arity(c, "audit") == (closed ? 1u : 3u));
         for (bool ok : {false, true}) {
             Word count = 0, address = 0, seen = 0;
             vm::Machine* running = nullptr;
-            vm::SystemCall call{1, 1, 1, [&](auto in, auto out) {
-                                    ++count;
-                                    address = in[0];
-                                    seen = running->memory()[1];
-                                    out[0] = 13;
-                                    return ok;
-                                }};
+            vm::SystemCall call = probes::handler(1, 1, [&](auto in, auto out) {
+                ++count;
+                address = in[0];
+                seen = running->memory()[adventure::vm::globalBase];
+                out[0] = 13;
+                return ok;
+            });
             vm::Machine m(lower(c.module), {}, {call});
             running = &m;
             m.entryFrame()[1] = 0;
             auto r = m.execute();
             CHECK(r.fault == (ok ? vm::Fault::divideByZero : vm::Fault::system));
-            CHECK(count == 1 && address == 1 && seen == 22875);
-            CHECK(m.memory()[1] == seen + (ok ? 13 : 0));
+            CHECK(count == 1 && address == vm::globalBase && seen == 22875);
+            CHECK(m.memory()[adventure::vm::globalBase] == seen + (ok ? 13 : 0));
         }
     }
 }

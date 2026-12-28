@@ -96,9 +96,18 @@ Machine::Machine(Program program, Options options, std::vector<SystemCall> calls
     : program_(std::move(program)), options_(options), calls_(std::move(calls)) {
     validate(program_, options_, calls_);
     memory_.resize(options_.words);
-    std::copy(program_.globals.begin(), program_.globals.end(), memory_.begin() + 1);
-    for (const auto& sys : calls_)
-        if (sys.results > output_.size()) output_.resize(sys.results);
+    stackEnd_ = base() + stackCapacity(program_, options_);
+    auto set = [&](Metadata key, Word value) { memory_[Index(key)] = value; };
+    set(Metadata::version, abiVersion);
+    set(Metadata::memorySize, options_.words);
+    set(Metadata::globalBegin, globalBase);
+    set(Metadata::globalEnd, base());
+    set(Metadata::stackBegin, base());
+    set(Metadata::stackEnd, stackEnd_);
+    set(Metadata::heapBegin, stackEnd_);
+    set(Metadata::heapEnd, options_.words);
+    set(Metadata::codeSize, program_.code.size());
+    std::copy(program_.globals.begin(), program_.globals.end(), memory_.begin() + globalBase);
 }
 
 std::span<Word> Machine::entryFrame() {
@@ -111,6 +120,7 @@ Result Machine::execute() {
 
 Result Machine::invoke(Index function, Index budget) {
     using enum Op;
+    if (failure_) return *failure_;
     if (running_) return {Fault::reentry, 0, 0};
     running_ = true;
     struct Reset {
@@ -143,9 +153,8 @@ Result Machine::invoke(Index function, Index budget) {
             const auto& ins = program_.code[pc];
             const auto& v = ins.value;
             const auto id = ins.extra;
-            const auto fee = ins.op == SYS ? calls_[id].cost : 1u;
-            if (remaining < fee) throw Fault::budget;
-            remaining -= fee;
+            if (!remaining) throw Fault::budget;
+            if (ins.op != SYS) --remaining;
             auto read = [&](unsigned i) -> Word {
                 const auto m = ins.mode(i);
                 if (m == Mode::immediate) return v[i];
@@ -155,6 +164,14 @@ Result Machine::invoke(Index function, Index budget) {
             switch (ins.op) {
             case NOP: ++pc; break;
             case TRAP: trapCode = read(0); throw Fault::trap;
+            case GETSP:
+                data[address(ins.mode(0), v[0])] = frame + functions[function].slots;
+                ++pc;
+                break;
+            case GETBUDGET:
+                data[address(ins.mode(0), v[0])] = remaining;
+                ++pc;
+                break;
             case GETPC: data[address(ins.mode(0), v[0])] = pc; ++pc; break;
             case JMP: pc = id; break;
             case JMPR: {
@@ -177,7 +194,7 @@ Result Machine::invoke(Index function, Index budget) {
                 }
                 const auto& fn = functions[callee];
                 const auto next = frame + v[ins.op == CALLR ? 1 : 0];
-                if (next + fn.slots > options_.words) throw Fault::stack;
+                if (next + fn.slots > stackEnd_) throw Fault::stack;
                 stack_.push_back({pc + 1, frame, function});
                 function = callee;
                 frame = Index(next);
@@ -192,19 +209,33 @@ Result Machine::invoke(Index function, Index budget) {
                 stack_.pop_back();
                 break;
             case SYS: {
-                const auto& sys = calls_[id];
-                auto* dest = data + frame + v[0];
-                auto out = std::span(output_).first(sys.results);
-                std::fill(out.begin(), out.end(), 0);
-                bool ok = false;
+                // Capture the destination and inputs before the callback can
+                // change memory, including an indirect destination pointer.
+                const Word dest = address(ins.mode(0), v[0]);
+                const Word number = read(1), start = read(2), count = read(3);
+                if (number >= calls_.size() || !calls_[number].invoke) throw Fault::system;
+                if ((!start && count) || start > options_.words || count > options_.words - start)
+                    throw Fault::address;
+                auto buffer = std::span(memory_).subspan(start, count);
+                const auto& sys = calls_[number];
+                Word fee;
                 try {
                     detail::Environment guard;
-                    ok = sys.invoke({dest + sys.results, sys.arguments}, out);
+                    fee = sys.cost(buffer);
                 } catch (...) {
-                    throw Fault::system;
+                    throw Fault::host;
                 }
-                if (!ok) throw Fault::system;
-                std::copy(out.begin(), out.end(), dest);
+                if (!fee) throw Fault::host;
+                if (fee > remaining) throw Fault::budget;
+                remaining -= Index(fee);
+                try {
+                    detail::Environment guard;
+                    data[dest] = sys.invoke(buffer);
+                } catch (RejectCall) {
+                    throw Fault::system;
+                } catch (...) {
+                    throw Fault::host;
+                }
                 ++pc;
                 break;
             }
@@ -226,7 +257,8 @@ Result Machine::invoke(Index function, Index budget) {
         if (options_.debug)
             for (auto frame : stack_)
                 r.returns.push_back(frame.pc);
-        return r;
+        failure_ = std::move(r);
+        return *failure_;
     }
 }
 } // namespace adventure::vm

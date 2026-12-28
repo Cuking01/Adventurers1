@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -129,7 +130,6 @@ void nestedCalls() {
 void voidAndTrap() {
     Module m;
     m.globals = {10};
-    m.systems = {{"draw", {}, i64}};
     auto& f = m.functions.emplace_back("run", i64);
     Id x = f.parameter(0, i64);
     f.emit(0, {Kind::call, unit, 1, {x}});
@@ -142,7 +142,7 @@ void voidAndTrap() {
     Id arg = g.parameter(0, i64), yes = g.addBlock(), no = g.addBlock();
     Id base = g.emit(0, {Kind::global, pointer, 1});
     g.branch(0, arg, {yes}, {no});
-    Id draw = g.emit(yes, {Kind::system, i64, 0});
+    Id draw = probes::emit(g, yes, i64, 0);
     g.emit(yes, {Kind::store, unit, 0, {base, draw}});
     g.ret(yes);
     g.emit(no, {Kind::store, unit, 0, {base, g.constant(no, 0)}});
@@ -156,17 +156,17 @@ void voidAndTrap() {
 
     auto check = [](vm::Program p) {
         Word draws = 0;
-        vm::Machine machine(std::move(p), {}, {{0, 1, 2, [&](auto, auto output) {
-                                                    output[0] = ++draws;
-                                                    return true;
-                                                }}});
+        vm::Machine machine(std::move(p), {}, {probes::handler(0, 2, [&](auto, auto output) {
+                                output[0] = ++draws;
+                                return true;
+                            })});
         machine.entryFrame()[1] = 1;
         CHECK(machine.execute() && machine.entryFrame()[0] == 2 && draws == 1);
         machine.entryFrame()[1] = 0;
         auto r = machine.execute();
-        CHECK(r.fault == vm::Fault::trap && r.trapCode == 42 && draws == 1 && machine.memory()[1] == 0);
-        machine.entryFrame()[1] = 1;
-        CHECK(machine.execute() && machine.entryFrame()[0] == 4 && draws == 2);
+        CHECK(r.fault == vm::Fault::trap && r.trapCode == 42 && draws == 1 &&
+              machine.memory()[adventure::vm::globalBase] == 0);
+        CHECK(machine.execute().fault == vm::Fault::trap && draws == 1);
     };
     check(lower(m, false));
     checkInline(m);
@@ -273,7 +273,7 @@ void keepIndirect() {
             vm::Machine machine(*program);
             machine.entryFrame()[1] = 47;
             auto r = machine.execute();
-            CHECK(machine.memory()[1] == 47);
+            CHECK(machine.memory()[adventure::vm::globalBase] == 47);
             if (scenario == null || scenario == invalid)
                 CHECK(r.fault == vm::Fault::functionPointer);
             else
@@ -304,11 +304,12 @@ void storedCallbacks() {
         auto reports = optimize(m, 2);
         CHECK(ran(reports, "direct") != clobber);
         auto program = lower(m);
-        CHECK(run(program, 1) == (clobber ? 22 : 11));
-        CHECK(run(program, 2) == 11);
+        CHECK(run(program, vm::globalBase) == (clobber ? 22 : 11));
+        CHECK(run(program, vm::globalBase + 1) == 11);
         if (clobber) {
             vm::Machine machine(program);
-            CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 2);
+            CHECK(machine.execute().fault == vm::Fault::address &&
+                  machine.memory()[adventure::vm::globalBase] == 2);
         }
     }
 }
@@ -454,7 +455,7 @@ void tailArguments() {
         }
         CHECK(machine.execute() && frame[0] == a - b);
     };
-    vm::Machine plain(original), tight(optimized, {.words = 32});
+    vm::Machine plain(original), tight(optimized, {.words = vm::globalBase + 31});
     for (Word n = 0; n < 128; ++n) {
         check(plain, n);
         check(tight, n);
@@ -470,7 +471,6 @@ void forwardedTail() {
          {Extra::none, Extra::raw, Extra::store, Extra::system, Extra::divide, Extra::convert, Extra::trap}) {
         Module m;
         m.globals = {0};
-        m.systems = {{"observe", {u64}, unit}};
         auto& f = m.functions.emplace_back("forward", u64);
         Id n = f.parameter(0, u64), a = f.parameter(0, u64), b = f.parameter(0, u64);
         Id step = f.addBlock(), done = f.addBlock();
@@ -488,7 +488,7 @@ void forwardedTail() {
             break;
         }
         case Extra::system:
-            f.emit(step, {Kind::system, unit, 0, {n}});
+            probes::emit(f, step, unit, 0, {n});
             break;
         case Extra::divide:
             f.compute(step, Op::UDIV, u64, {n, b});
@@ -515,16 +515,18 @@ void forwardedTail() {
         auto optimized = lower(m);
         for (auto* program : {&original, &optimized}) {
             std::vector<Word> trace;
-            vm::Machine machine(*program, {.words = loop && program == &optimized ? 32u : 8192u},
-                                {{1, 0, 1, [&](auto in, auto) {
-                                      trace.push_back(in[0]);
-                                      return in[0] != 2;
-                                  }}});
+            vm::Machine machine(*program,
+                                {.words = loop && program == &optimized ? vm::globalBase + 31 : 8192u},
+                                {probes::handler(1, 1, [&](auto in, auto) {
+                                    trace.push_back(in[0]);
+                                    return in[0] != 2;
+                                })});
             auto frame = machine.entryFrame();
             frame[1] = 0;
             frame[2] = ~Word(0);
             frame[3] = 0;
-            CHECK(machine.execute() && frame[0] == ~Word(0) && trace.empty() && !machine.memory()[1]);
+            CHECK(machine.execute() && frame[0] == ~Word(0) && trace.empty() &&
+                  !machine.memory()[adventure::vm::globalBase]);
             frame[1] = 5;
             auto result = machine.execute();
             switch (extra) {
@@ -537,7 +539,7 @@ void forwardedTail() {
                 CHECK(result.fault == vm::Fault::address);
                 break;
             case Extra::store:
-                CHECK(result && frame[0] == 0 && machine.memory()[1] == 1);
+                CHECK(result && frame[0] == 0 && machine.memory()[adventure::vm::globalBase] == 1);
                 break;
             case Extra::system:
                 CHECK(result.fault == vm::Fault::system && (trace == std::vector<Word>{5, 4, 3, 2}));
@@ -559,13 +561,12 @@ void forwardedTail() {
 void voidTail() {
     Module m;
     m.globals = {0};
-    m.systems = {{"trace", {u64}, unit}};
     auto& f = m.functions.emplace_back("write sequence");
     Id n = f.parameter(0, u64), step = f.addBlock(), done = f.addBlock();
     f.branch(0, n, {step}, {done});
     Id addr = f.emit(step, {Kind::global, pointer, 1});
     f.emit(step, {Kind::store, unit, 0, {addr, n}});
-    f.emit(step, {Kind::system, unit, 0, {n}});
+    f.emit(step, {Kind::system, u64, 0, {f.constant(step, 0, u64), addr, f.constant(step, 1, u64)}});
     Id dec = f.compute(step, Op::SUB, u64, {n, f.constant(step, 1)});
     f.emit(step, {Kind::call, unit, 0, {dec}});
     f.ret(step);
@@ -575,15 +576,15 @@ void voidTail() {
     auto optimized = lower(m);
     for (auto* program : {&original, &optimized}) {
         std::vector<Word> trace;
-        vm::Machine machine(*program, {}, {{1, 0, 2, [&](auto in, auto) {
-                                                trace.push_back(in[0]);
-                                                return in[0] != 2;
-                                            }}});
+        vm::Machine machine(*program, {}, {probes::handler(1, 2, [&](auto in, auto) {
+            trace.push_back(in[0]);
+            return in[0] != 2;
+        })});
         machine.entryFrame()[0] = 5;
-        CHECK(machine.execute().fault == vm::Fault::system && machine.memory()[1] == 2);
+        CHECK(machine.execute().fault == vm::Fault::system &&
+              machine.memory()[adventure::vm::globalBase] == 2);
         CHECK(trace == (std::vector<Word>{5, 4, 3, 2}));
-        machine.entryFrame()[0] = 1;
-        CHECK(machine.execute() && machine.memory()[1] == 1 && trace.back() == 1);
+        CHECK(machine.execute().fault == vm::Fault::system && trace.size() == 4);
     }
 }
 
@@ -625,7 +626,7 @@ void rejectTail() {
     auto& g = infinite.functions.emplace_back("no exit", u64);
     g.ret(0, g.emit(0, {Kind::call, u64, 0}));
     CHECK(!ran(optimize(infinite, 2), "tail") && count(g) == 1);
-    CHECK(vm::Machine(lower(infinite), {.words = 32}).execute().fault == vm::Fault::stack);
+    CHECK(vm::Machine(lower(infinite), {.words = vm::globalBase + 31}).execute().fault == vm::Fault::stack);
 }
 
 void wrapperLimits() {
@@ -676,7 +677,7 @@ void wrapperLimits() {
     auto pressure = setup(15, true);
     checkInline(pressure, false);
     auto program = lower(pressure);
-    vm::Machine tight(program, {.words = 60});
+    vm::Machine tight(program, {.words = vm::globalBase + 59});
     tight.entryFrame()[1] = 33;
     CHECK(tight.execute() && tight.entryFrame()[0] == run(program, 33));
 }

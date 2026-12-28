@@ -19,8 +19,7 @@ struct CompileOptions {
     unsigned optimization = 1; // 0: plain lowering, 1: scalar SSA, 2: additional transforms
     Include include;
     SourceLimits limits;
-    std::vector<ir::System> systems; // visible only via matching prototypes in source
-    std::string preamble{};          // preprocessing directives before the main source
+    std::string preamble{}; // preprocessing directives before the main source
     std::function<void(const Warning&)> onWarning{};
     bool extraWarnings{}; // unused bindings and switch fallthrough
 };

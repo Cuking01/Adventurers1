@@ -23,7 +23,7 @@
 | iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、reverse_iterator 和正反向位置查询 | 支持内建数组、initializer_list 和提供对应成员的容器或视图。指针及其反向迭代器可直接偏移，普通前向迭代器可逐项前进，见 docs/advcc-views.md |
 | limits | numeric_limits 的类型属性、精度、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型 |
 | memory | addressof | 取对象实际地址，可绕过重载的取址运算符 |
-| new | 普通与数组分配、释放、容量查询 | 默认用 -lnew 链接脚本库实现，在固定数据区预留 512 格，见 docs/advcc-allocator.md |
+| new | 普通与数组分配、释放、容量查询 | 默认用 -lnew 链接脚本库实现，使用固定栈之后的堆区，见 docs/advcc-allocator.md |
 | numeric | iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
 | ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 算法，可按成员投影查询或重排目标，见 docs/advcc-range-queries.md |

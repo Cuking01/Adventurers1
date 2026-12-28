@@ -289,7 +289,7 @@ bool detail::AggregatePass::barrier(const Node& n) {
         if (mayAccessCaller.empty()) analyzeCalls();
         return mayAccessCaller[n.data];
     }
-    if (n.kind == Kind::system) return !module || !module->systems[n.data].stable;
+    if (n.kind == Kind::system) return true;
     return n.kind == Kind::callIndirect;
 }
 

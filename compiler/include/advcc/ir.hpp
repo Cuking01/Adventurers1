@@ -24,14 +24,14 @@ enum class Kind {
     parameter,    // index in the current block's parameters (entry = ABI arguments)
     constant,     // raw cell bits
     local,        // address of cell at index within the function's locals
-    global,       // absolute VM address, starts at 1
+    global,       // one-based global index, rebased during lowering
     function,     // zero-based function index; becomes a one-based pointer
     compute,      // VM arithmetic/logic opcode, data holds the LOP3 table
     load,         // address
     store,        // address, value
     call,         // data is function index, inputs are arguments
     callIndirect, // inputs are function pointer, arguments
-    system,       // data is host call index, inputs are arguments
+    system,       // inputs: u64 id, pointer buffer, u64 count. Returns u64 status.
 };
 
 struct Node {
@@ -80,19 +80,9 @@ struct Function {
     void ret(Id block, Id result = none);
 };
 
-struct System {
-    std::string name;
-    std::vector<Type> arguments;
-    Type result = Type::unit;
-    // A stable query has no effects, cannot fail, reads no script memory
-    // and returns the same value for the same inputs throughout an execution.
-    bool stable = false;
-};
-
 struct Module {
     std::vector<Function> functions;
     std::vector<Word> globals;
-    std::vector<System> systems;
     Id entry = 0;
 };
 

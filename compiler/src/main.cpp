@@ -63,6 +63,7 @@ constexpr auto usage = R"(Usage: advcc [options] sources.cpp... objects.o... [li
   --budget N         maximum VM cost per decision
   --init-budget N    separate initialization budget (default --budget)
   --max-instructions N  limit static VM instructions
+  --stack-words N    fixed stack size in cells for a new image
   --words N          limit VM memory in 64-bit cells
   --stats            print compiler and execution statistics to stderr
   -h, --help         show this help
@@ -83,6 +84,7 @@ struct Command {
         fs::path path;
         bool search;
     };
+    Index stackWords{};
     std::vector<Library> libraries;
     bool noStdLib = false;
     std::vector<fs::path> includes;
@@ -208,7 +210,9 @@ Command parse(const std::vector<std::string>& argv) {
             cmd.limits.budget = quantity();
         else if (arg == "--init-budget")
             cmd.initBudget = quantity();
-        else if (arg == "--words")
+        else if (arg == "--stack-words") {
+            if (!(cmd.stackWords = quantity())) throw std::invalid_argument("--stack-words must be positive");
+        } else if (arg == "--words")
             cmd.limits.words = quantity();
         else if (arg == "--max-instructions")
             cmd.limits.maxInstructions = quantity();
@@ -230,7 +234,7 @@ Command parse(const std::vector<std::string>& argv) {
     if (cmd.action == Action::preprocess && (cmd.inputs.size() != 1 || !cmd.libraries.empty()))
         throw std::invalid_argument("-E requires a single source");
     if (cmd.action == Action::object &&
-        (!cmd.libraries.empty() || !cmd.compile.entry.empty() ||
+        (cmd.stackWords || !cmd.libraries.empty() || !cmd.compile.entry.empty() ||
          (!cmd.output.empty() && (cmd.inputs.size() != 1 || cmd.output.extension() != ".o"))))
         throw std::invalid_argument("-c requires sources and optionally -o file.o for one source");
     if (!cmd.repeat) throw std::invalid_argument("--repeat must be positive");
@@ -240,7 +244,7 @@ Command parse(const std::vector<std::string>& argv) {
         (cmd.output.extension() != ".advm" || cmd.action == Action::preprocess))
         throw std::invalid_argument("-o requires a binary .advm output and compilation");
     if (cmd.input.extension() == ".advm" &&
-        (!cmd.compile.entry.empty() || !cmd.includes.empty() || cmd.noStdInc ||
+        (cmd.stackWords || !cmd.compile.entry.empty() || !cmd.includes.empty() || cmd.noStdInc ||
          !cmd.compile.preamble.empty() || !cmd.output.empty() || cmd.action == Action::preprocess ||
          cmd.action == Action::ir))
         throw std::invalid_argument("this option requires C++ source input");
@@ -337,6 +341,8 @@ const char* faultName(vm::Fault fault) {
         return "numeric conversion";
     case vm::Fault::trap:
         return "trap";
+    case vm::Fault::host:
+        return "host callback";
     case vm::Fault::system:
         return "system call";
     case vm::Fault::reentry:
@@ -493,7 +499,7 @@ int mainImpl(const std::vector<std::string>& argv) {
                           << pass.after << '\n';
         }
         if (cmd.action == Action::ir) std::cout << ir::dump(compilation.module);
-        image = buildImage(compilation, cmd.compile.optimization != 0);
+        image = buildImage(compilation, cmd.compile.optimization != 0, cmd.stackWords);
         vm::validate(image.program, cmd.limits, {});
         if (!cmd.output.empty()) save(cmd.output, "ADVM", [&](auto& out) { writeImage(out, image); });
     }

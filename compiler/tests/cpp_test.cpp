@@ -1,4 +1,5 @@
 #include "advcc/image.hpp"
+#include "sys_probe.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -1389,18 +1390,17 @@ void stateful(unsigned level) {
     options.optimization = level;
     options.include = [](auto file, auto from, bool angled) -> std::optional<Source> {
         CHECK(angled && file == "mock" && from == "decisions.cpp");
-        return Source{"mock", "int step(int);"};
+        return Source{"mock", "int step(int x){return __builtin_sys(0,&x,1);}"};
     };
-    options.systems = {{"step", {Type::i64}, Type::i64}};
     auto image = buildImage(compile({"decisions.cpp", src}, options), level != 0);
     CHECK(image.initializer != ir::none);
     CHECK(image.arguments == std::vector<Type>{Type::i64} && image.result == Type::i64);
     for (int i = 0; i < 2; ++i) {
         Word count = 0;
-        vm::SystemCall step{1, 1, 3, [&](auto args, auto result) {
-                                result[0] = args[0] + ++count;
-                                return true;
-                            }};
+        vm::SystemCall step = probes::handler(1, 3, [&](auto args, auto result) {
+            result[0] = args[0] + ++count;
+            return true;
+        });
         vm::Machine vm(image.program, {}, {step});
         CHECK(vm.invoke(image.initializer, 100));
         CHECK(count == 2);
@@ -1414,6 +1414,38 @@ void stateful(unsigned level) {
 } // namespace
 
 int main() {
+    reject("unsigned __builtin_sys(unsigned,void*,unsigned){return 0;} int main(){}", "__builtin_sys");
+    reject("int __builtin_sys(int); int main(){}", "__builtin_sys");
+    reject("auto p=&__builtin_sys; int main(){}", "cannot take address");
+    for (unsigned level : {0u, 1u, 2u}) {
+        CompileOptions options;
+        options.optimization = level;
+        auto compilation = compile({"sys.cpp", R"cpp(
+            unsigned __builtin_sys(unsigned, void*, unsigned);
+            unsigned main(unsigned id) {
+                unsigned data[2] = {7, 8};
+                __builtin_sys(id, data, 2);
+                unsigned status = __builtin_sys(id, data + 1, 1);
+                return data[0]*100 + data[1]*10 + status;
+            }
+        )cpp"},
+                                   options);
+        auto image = buildImage(compilation, level != 0);
+        unsigned calls = 0;
+        vm::SystemCall sys{[](auto data) { return data.size(); },
+                           [&](auto data) {
+                               ++calls;
+                               data[0] += 1;
+                               return 3;
+                           }};
+        vm::Machine machine(std::move(image.program), {}, {{}, sys});
+        for (int i = 0; i < 2; ++i) {
+            machine.entryFrame()[1] = 1;
+            CHECK(machine.execute() && machine.entryFrame()[0] == 893);
+        }
+        machine.entryFrame()[1] = 0;
+        CHECK(machine.execute().fault == vm::Fault::system && calls == 4);
+    }
     sequencing();
     conditions();
     captures();

@@ -40,7 +40,7 @@ struct Case {
 Program make(const Case& test, unsigned seed) {
     std::mt19937 gen(seed);
     Program p{{}, {{0, 2}}, {}, 0, compound};
-    p.globals.resize(words - 3);
+    p.globals.resize(words - globalBase - 2);
     const bool chase = test.pattern == Pattern::sequential || test.pattern == Pattern::chase;
     const bool jumps = test.pattern == Pattern::jumps || test.pattern == Pattern::combined;
     const Index blockSize = test.width();
@@ -50,17 +50,17 @@ Program make(const Case& test, unsigned seed) {
     if (chase) {
         // A single cycle: no short cycles, and each next address depends on the previous read.
         std::vector<Index> order(p.globals.size());
-        std::iota(order.begin(), order.end(), 1);
+        std::iota(order.begin(), order.end(), globalBase);
         if (test.pattern == Pattern::chase) std::shuffle(order.begin(), order.end(), gen);
         for (Index i = 0; i < order.size(); ++i)
-            p.globals[order[i] - 1] = order[(i + 1) % order.size()];
+            p.globals[order[i] - globalBase] = order[(i + 1) % order.size()];
     } else {
-        // Odd addresses contain immutable pointers to even data cells on
+        // Even addresses contain immutable pointers to odd data cells on
         // unrelated cache lines. Writes never damage pointers.
         for (Index i = 0; i < p.globals.size(); i += 2)
-            p.globals[i] = 2 * (1 + gen() % (p.globals.size() / 2));
+            p.globals[i] = globalBase + 1 + 2 * (gen() % (p.globals.size() / 2));
     }
-    auto ptr = [&] { return indirectAbsolute(1 + 2 * (gen() % ((p.globals.size() + 1) / 2))); };
+    auto ptr = [&] { return indirectAbsolute(globalBase + 2 * (gen() % ((p.globals.size() + 1) / 2))); };
     std::vector<Index> order(test.blocks);
     for (Index i = 0; i < test.blocks; ++i)
         order[i] = 3 + (i * test.spacing + gen() % test.spacing) * blockSize;
@@ -68,7 +68,7 @@ Program make(const Case& test, unsigned seed) {
     const Index tail = 3 + test.blocks * test.spacing * blockSize;
     p.code.reserve(tail + 3);
     p.code.assign(tail, NOP);
-    p.code[0] = {MOV, local(0), imm(1)};
+    p.code[0] = {MOV, local(0), imm(globalBase)};
     p.code[1] = {MOV, local(1), imm(passes)};
     p.code[2] = I::jump(order.front());
     for (Index i = 0; i < test.blocks; ++i) {

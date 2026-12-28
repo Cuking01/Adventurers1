@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -109,7 +110,7 @@ void memoryAndTraps() {
     f.emit(0, {Kind::load, Type::i64, 0, {f.compute(0, Op::MOV, Type::pointer, {divisor})}});
     f.ret(0, f.compute(0, Op::SUB, Type::i64, {after, before}));
     auto check = [](const vm::Program& p) {
-        CHECK(run(p, {1, 1, 0}) == 9);
+        CHECK(run(p, {1, vm::globalBase, 0}) == 9);
         run(p, {0, 1, 0}, vm::Fault::divideByZero);
         run(p, {1, 1, 0x7ff0000000000000}, vm::Fault::conversion);
         run(p, {~Word(0), 1, 0}, vm::Fault::address);
@@ -135,7 +136,7 @@ void memoryAndTraps() {
 void globalFields() {
     using enum Type;
     for (bool reverse : {false, true}) {
-        for (Word delta : {Word(1), Word(2), (Word(1) << 40) + 1, ~Word(0)}) {
+        for (Word delta : {Word(1), Word(2), (Word(1) << 40) + 1, Word(0) - vm::globalBase}) {
             Module m;
             m.globals = {17, 31};
             auto& f = m.functions.emplace_back("record", u64);
@@ -165,32 +166,31 @@ void globalFields() {
     }
 }
 
-void stableQueries() {
+void opaqueQueries() {
     Module m;
     auto& f = m.functions.emplace_back("sys", Type::i64);
-    m.systems = {{"query", {Type::i64}, Type::i64, true}, {"draw", {}, Type::i64}};
     Id x = f.parameter(0, Type::i64);
-    Id query = f.emit(0, {Kind::system, Type::i64, 0, {x}});
-    f.emit(0, {Kind::system, Type::i64, 1});
+    Id query = probes::emit(f, 0, Type::i64, 0, {x});
+    probes::emit(f, 0, Type::i64, 1);
     Id next = f.addBlock();
     f.jump(0, next);
-    Id duplicate = f.emit(next, {Kind::system, Type::i64, 0, {x}});
-    f.emit(next, {Kind::system, Type::i64, 0, {f.constant(next, 3)}});
-    f.emit(next, {Kind::system, Type::i64, 1});
+    Id duplicate = probes::emit(f, next, Type::i64, 0, {x});
+    probes::emit(f, next, Type::i64, 0, {f.constant(next, 3)});
+    probes::emit(f, next, Type::i64, 1);
     f.ret(next, f.compute(next, Op::ADD, Type::i64, {query, duplicate}));
     auto check = [&](unsigned expected) {
         unsigned queries = 0, draws = 0;
         vm::Machine machine(lower(m), {},
-                            {{1, 1, 5,
-                              [&](auto args, auto result) {
-                                  ++queries;
-                                  result[0] = args[0] + 2;
-                                  return true;
-                              }},
-                             {0, 1, 1, [&](auto, auto result) {
-                                  result[0] = ++draws;
-                                  return true;
-                              }}});
+                            {probes::handler(1, 5,
+                                             [&](auto args, auto result) {
+                                                 ++queries;
+                                                 result[0] = args[0] + 2;
+                                                 return true;
+                                             }),
+                             probes::handler(0, 1, [&](auto, auto result) {
+                                 result[0] = ++draws;
+                                 return true;
+                             })});
         machine.entryFrame()[1] = 5;
         CHECK(machine.execute());
         CHECK(machine.entryFrame()[0] == 14);
@@ -198,7 +198,7 @@ void stableQueries() {
     };
     check(3);
     simplifyChecked(m);
-    check(1);
+    check(3);
 }
 
 void valueScopes() {
@@ -318,7 +318,7 @@ int main() {
     loopFacts();
     memoryAndTraps();
     globalFields();
-    stableQueries();
+    opaqueQueries();
     valueScopes();
     floating();
     symmetricFloats();

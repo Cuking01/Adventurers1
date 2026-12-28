@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "sys_probe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -68,7 +69,7 @@ void forward() {
             machine.entryFrame()[2] = v;
             CHECK(machine.execute());
             CHECK(machine.entryFrame()[0] == (v ? 34 : 17));
-            CHECK(machine.memory()[1] == v && machine.entryFrame()[4] == 17);
+            CHECK(machine.memory()[adventure::vm::globalBase] == v && machine.entryFrame()[4] == 17);
         }
     }
 }
@@ -91,7 +92,7 @@ void mixedTypes() {
         for (Word value : {0x8000000000000000ull, 0x7ff800000000abcdull, 0x7ff0000000000001ull}) {
             machine.entryFrame()[1] = value;
             CHECK(machine.execute() && machine.entryFrame()[0] == value);
-            CHECK(machine.memory()[1] == 9);
+            CHECK(machine.memory()[adventure::vm::globalBase] == 9);
         }
     }
 }
@@ -113,7 +114,7 @@ void barriers() {
         f.ret(0);
         vm::Machine machine(optimized(m, false));
         CHECK(machine.execute().fault == (conversion ? vm::Fault::conversion : vm::Fault::divideByZero));
-        CHECK(machine.memory()[1] == 42);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 42);
     }
 
     // The writes in opposite branches cannot cancel one another. Neither
@@ -148,11 +149,12 @@ void unknownAddresses() {
         store(f, g, f.constant(0, 17, Type::u64));
         f.ret(0, observed);
         vm::Machine machine(optimized(m, false));
-        machine.entryFrame()[1] = 1; // aliases the direct global
+        machine.entryFrame()[1] = vm::globalBase; // aliases the direct global
         CHECK(machine.execute() && machine.entryFrame()[0] == (write ? 83 : 42));
-        CHECK(machine.memory()[1] == 17);
+        CHECK(machine.memory()[adventure::vm::globalBase] == 17);
         machine.entryFrame()[1] = 0; // trap before the final store
-        CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 42);
+        CHECK(machine.execute().fault == vm::Fault::address &&
+              machine.memory()[adventure::vm::globalBase] == 42);
     }
 }
 
@@ -186,7 +188,7 @@ void joins() {
         machine.entryFrame()[1] = n;
         machine.entryFrame()[2] = 42;
         CHECK(machine.execute() && machine.entryFrame()[0] == 42 - n);
-        CHECK(machine.memory()[1] == n && machine.entryFrame()[4] == 42);
+        CHECK(machine.memory()[adventure::vm::globalBase] == n && machine.entryFrame()[4] == 42);
     }
 
     Module sideExit;
@@ -202,7 +204,7 @@ void joins() {
     vm::Machine observer(optimized(sideExit, false));
     for (Word n : {1, 0}) {
         observer.entryFrame()[0] = n;
-        CHECK(observer.execute() && observer.memory()[1] == (n ? 7 : 3));
+        CHECK(observer.execute() && observer.memory()[adventure::vm::globalBase] == (n ? 7 : 3));
     }
 }
 
@@ -222,17 +224,23 @@ void indirect() {
         if (clobber) f.emit(change, {Kind::store, Type::unit, 0, {g, f.constant(change, 19)}});
         f.jump(change, join);
         f.ret(join, f.emit(join, {Kind::load, Type::u64, 0, {p}}));
-        vm::Machine machine(optimized(m, !clobber));
+        auto program = optimized(m, !clobber);
         if (!clobber) CHECK(f.blocks[join].end.value == x);
+        for (Word target : {0u, vm::globalBase}) {
+            vm::Machine bad(program);
+            bad.entryFrame()[1] = target;
+            bad.entryFrame()[2] = 29;
+            CHECK(bad.execute().fault == (target ? vm::Fault::divideByZero : vm::Fault::address));
+            CHECK(bad.memory()[vm::globalBase] == (target ? 29u : 3u));
+        }
+        vm::Machine machine(program);
         auto frame = machine.entryFrame();
+        frame[1] = vm::globalBase;
         frame[2] = 29;
-        CHECK(machine.execute().fault == vm::Fault::address && machine.memory()[1] == 3);
-        frame[1] = 1;
-        CHECK(machine.execute().fault == vm::Fault::divideByZero && machine.memory()[1] == 29);
         frame[3] = 2;
         CHECK(machine.execute() && frame[0] == (clobber ? 19 : 29));
-        frame[1] = 2;
-        CHECK(machine.execute() && frame[0] == 29 && machine.memory()[2] == 29);
+        frame[1] = vm::globalBase + 1;
+        CHECK(machine.execute() && frame[0] == 29 && machine.memory()[adventure::vm::globalBase + 1] == 29);
     }
     Module invalid;
     auto& f = invalid.functions.emplace_back("large offset", Type::u64);
@@ -260,7 +268,7 @@ void loopHeader() {
     f.ret(done, n);
     vm::Machine machine(optimized(m, false));
     machine.entryFrame()[1] = 71;
-    CHECK(machine.execute() && !machine.entryFrame()[0] && !machine.memory()[1]);
+    CHECK(machine.execute() && !machine.entryFrame()[0] && !machine.memory()[adventure::vm::globalBase]);
 }
 
 enum class Fill {
@@ -343,10 +351,10 @@ Module fill(Fill mode) {
 void overwritten() {
     for (auto mode : {Fill::field, Fill::signedIndex, Fill::boundary, Fill::overlap}) {
         auto m = fill(mode);
-        vm::Machine before(lower(m, false));
+        auto plain = lower(m, false);
         CHECK(simplifyFills(m.functions[0]));
         verify(m);
-        vm::Machine after(lower(m));
+        auto optimizedProgram = lower(m);
         auto& f = m.functions[0];
         auto stores =
             std::ranges::count_if(f.blocks[0].code, [&](Id id) { return f.nodes[id].kind == Kind::store; });
@@ -356,7 +364,9 @@ void overwritten() {
         if (mode == Fill::overlap) --expected; // The second column also fills offset 1.
         CHECK(stores == expected);
         for (Index i = 0; i < f.locals; ++i) {
-            for (auto* p : {&before, &after}) {
+            for (auto* program : {&plain, &optimizedProgram}) {
+                vm::Machine instance(*program);
+                auto* p = &instance;
                 p->entryFrame()[1] = 103;
                 p->entryFrame()[2] = i;
                 auto result = p->execute();
@@ -412,7 +422,8 @@ void knownCallback() {
     vm::Machine machine(program);
     for (Word value : {0, 21}) {
         machine.entryFrame()[1] = value;
-        CHECK(machine.execute() && machine.entryFrame()[0] == value * 2 && machine.memory()[1] == 2);
+        CHECK(machine.execute() && machine.entryFrame()[0] == value * 2 &&
+              machine.memory()[adventure::vm::globalBase] == 2);
     }
 }
 
@@ -431,13 +442,13 @@ void keepFoldedStore() {
     CHECK(program.code.front().mode(0) == vm::Mode::absolute);
     vm::Machine machine(program);
     machine.entryFrame()[1] = 18;
-    CHECK(machine.execute() && machine.entryFrame()[0] == 19 && machine.memory()[1] == 19);
+    CHECK(machine.execute() && machine.entryFrame()[0] == 19 &&
+          machine.memory()[adventure::vm::globalBase] == 19);
 }
 
 Module generate(std::mt19937_64& rng) {
     Module m;
     m.globals = {rng(), rng(), rng()};
-    m.systems.push_back({"observe", {Type::u64}, Type::u64});
     auto& f = m.functions.emplace_back("random", Type::u64);
     f.locals = 2;
     Id x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64), p = f.parameter(0, Type::pointer);
@@ -475,7 +486,7 @@ Module generate(std::mt19937_64& rng) {
             break;
         case 5:
             store(f, q, x);
-            acc = f.emit(0, {Kind::system, Type::u64, 0, {acc}});
+            acc = probes::emit(f, 0, Type::u64, 0, {acc});
             store(f, q, y);
             break;
         default: {
@@ -526,7 +537,7 @@ void addBranches(Function& f, std::mt19937_64& rng) {
                     f.emit(side, {Kind::store, Type::unit, 0, {p, v}});
                     break;
                 case 3:
-                    f.emit(side, {Kind::system, Type::u64, 0, {v}});
+                    probes::emit(f, side, Type::u64, 0, {v});
                     break;
                 case 4:
                     f.emit(side, {Kind::call, Type::u64, 1, {v}});
@@ -557,16 +568,17 @@ struct Observer {
     Snapshot snapshot() const {
         auto mem = machine->memory();
         auto frame = machine->entryFrame();
-        return {mem[1], mem[2], mem[3], frame[4], frame[5]};
+        return {mem[adventure::vm::globalBase], mem[adventure::vm::globalBase + 1],
+                mem[adventure::vm::globalBase + 2], frame[4], frame[5]};
     }
 
     vm::SystemCall binding() {
-        return {1, 1, 5, [this](auto input, auto output) {
-                    auto values = snapshot();
-                    calls.emplace_back(values, input[0]);
-                    output[0] = input[0] ^ values[0] ^ values[4];
-                    return !reject;
-                }};
+        return probes::handler(1, 5, [this](auto input, auto output) {
+            auto values = snapshot();
+            calls.emplace_back(values, input[0]);
+            output[0] = input[0] ^ values[0] ^ values[4];
+            return !reject;
+        });
     }
 };
 
@@ -577,17 +589,16 @@ void differential() {
         if (i % 2) addBranches(m.functions[0], rng);
         // Lower the same IR without VM operand folding too. Comparing
         // only the two optimized backends could hide a shared mistake.
-        Observer reference, a, b;
-        vm::Machine raw(lower(m, false), {}, {reference.binding()});
-        vm::Machine before(lower(m), {}, {a.binding()}), after(optimized(m), {}, {b.binding()});
-        reference.machine = &raw;
-        a.machine = &before;
-        b.machine = &after;
-        // The entry frame starts at absolute address 4. Addresses 8/9 alias
-        // local cells, 1/2/3 alias globals, zero and one-past can fault.
-        // Reject the last run's first SYS, observing the state before failure.
-        constexpr std::array<Word, 8> addresses{1, 2, 3, 8, 9, 0, vm::Options{}.words, 1};
+        auto direct = lower(m, false), folded = lower(m), optimizedProgram = optimized(m);
+        constexpr auto g = vm::globalBase;
+        constexpr std::array<Word, 8> addresses{g, g + 1, g + 2, g + 7, g + 8, 0, vm::Options{}.words, g};
         for (std::size_t j = 0; j < addresses.size(); ++j) {
+            Observer reference, a, b;
+            vm::Machine raw(direct, {}, {reference.binding()});
+            vm::Machine before(folded, {}, {a.binding()}), after(optimizedProgram, {}, {b.binding()});
+            reference.machine = &raw;
+            a.machine = &before;
+            b.machine = &after;
             raw.entryFrame()[1] = before.entryFrame()[1] = after.entryFrame()[1] = rng();
             raw.entryFrame()[2] = before.entryFrame()[2] = after.entryFrame()[2] = rng();
             raw.entryFrame()[3] = before.entryFrame()[3] = after.entryFrame()[3] = addresses[j];

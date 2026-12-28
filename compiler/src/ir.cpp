@@ -232,8 +232,7 @@ void verifyFunction(const Module& m, const Function& f) {
                 use(input);
             if (n.kind != Kind::compute) require(n.op == Op::NOP, "unexpected compute opcode");
             if (n.type == Type::unit)
-                require(n.kind == Kind::store || n.kind == Kind::call || n.kind == Kind::callIndirect ||
-                            n.kind == Kind::system,
+                require(n.kind == Kind::store || n.kind == Kind::call || n.kind == Kind::callIndirect,
                         "expected value");
             switch (n.kind) {
             case Kind::parameter:
@@ -255,7 +254,8 @@ void verifyFunction(const Module& m, const Function& f) {
                 break;
             case Kind::compute: {
                 auto sig = adventure::vm::signature(n.op);
-                require(sig.writes && n.op != Op::GETPC && n.op != Op::LEA && n.op != Op::CMOV &&
+                require(sig.writes && n.op != Op::SYS && n.op != Op::GETSP && n.op != Op::GETBUDGET &&
+                            n.op != Op::GETPC && n.op != Op::LEA && n.op != Op::CMOV &&
                             sig.count == count + 1,
                         "invalid computation");
                 require(n.data <= (n.op == Op::LOP3 ? 255u : 0u), "invalid compute control");
@@ -283,11 +283,9 @@ void verifyFunction(const Module& m, const Function& f) {
                 require(count && use(n.inputs[0]) == Type::pointer, "expected function pointer");
                 break;
             case Kind::system: {
-                require(n.data < m.systems.size(), "unknown system call");
-                const auto& sys = m.systems[n.data];
-                require(sys.result == n.type && count == sys.arguments.size(), "SYS signature mismatch");
-                for (std::size_t i = 0; i < count; ++i)
-                    require(sys.arguments[i] == use(n.inputs[i]), "SYS argument type mismatch");
+                require(!n.data && n.type == Type::u64 && count == 3 && use(n.inputs[0]) == Type::u64 &&
+                            use(n.inputs[1]) == Type::pointer && use(n.inputs[2]) == Type::u64,
+                        "SYS signature mismatch");
                 break;
             }
             default:
@@ -336,12 +334,6 @@ void verifyFunction(const Module& m, const Function& f) {
 
 void verify(const Module& module) {
     if (module.entry >= module.functions.size()) throw std::invalid_argument("invalid IR entry");
-    for (const auto& sys : module.systems) {
-        if (!validType(sys.result)) throw std::invalid_argument("invalid SYS return type");
-        for (const auto type : sys.arguments)
-            if (!validType(type) || type == Type::unit)
-                throw std::invalid_argument("invalid SYS argument type");
-    }
     for (const auto& f : module.functions)
         if (f.blocks.empty() || !validType(f.result)) invalid(f, "invalid function signature");
     for (const auto& f : module.functions)

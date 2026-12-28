@@ -272,6 +272,7 @@ public:
     double heal(UnitId id, double amount);
     Damage makeDamage(DamageInfo info);
     DamageResult deal(DamageInfo damage, std::function<void(const DamageResult&)> onHit = {});
+    void forfeit(Side loser);
     Outcome step(const Strategy& strategy);
     Outcome run(const Strategy& red, const Strategy& blue);
 };

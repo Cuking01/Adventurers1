@@ -98,7 +98,6 @@ void Translation::define(Callable target) {
 }
 
 void Translation::build(Object& object) {
-    result.module.systems = options.systems;
     result.module.entry = none;
     synchronize();
     // An inline variable must keep its own initializer so the linker
@@ -152,6 +151,8 @@ void parseSource(cpp::Unit& unit, Source source, const CompileOptions& options) 
     unit.options = &options;
     auto tokens = preprocess(std::move(source), options.include, options.limits, options.preamble);
     concatenateStrings(tokens);
+    // Parse the reserved prototype independently of user preprocessor state.
+    cpp::parse(unit, preprocess({"<builtin>", "unsigned __builtin_sys(unsigned, void*, unsigned);"}));
     cpp::parse(unit, std::move(tokens));
 }
 } // namespace

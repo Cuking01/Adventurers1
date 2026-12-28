@@ -293,6 +293,11 @@ bool Battle::finishPhase() {
     return true;
 }
 
+void Battle::forfeit(Side loser) {
+    if (outcome_ != Outcome::running) throw std::logic_error("battle already finished");
+    finish(loser == Side::red ? Outcome::blue : Outcome::red);
+}
+
 Outcome Battle::step(const Strategy& strategy) {
     if (stepping_ || depth_) throw std::logic_error("recursive battle step");
     if (outcome_ != Outcome::running) return outcome_;
@@ -306,8 +311,11 @@ Outcome Battle::step(const Strategy& strategy) {
     // Each side's first opportunity uses its exact starting resources.
     if (tick_ >= 2) regen(side);
     if (finishPhase()) return outcome_;
-    if (strategy)
-        if (auto action = strategy(*this, side)) act(side, *action);
+    if (strategy) {
+        auto action = strategy(*this, side);
+        if (outcome_ != Outcome::running) return outcome_;
+        if (action) act(side, *action);
+    }
     if (!finishPhase() && ++tick_ >= options_.limit) finish(Outcome::draw);
     return outcome_;
 }

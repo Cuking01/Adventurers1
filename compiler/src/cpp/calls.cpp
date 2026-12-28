@@ -12,14 +12,6 @@ void addParameters(ir::Function& f, Ty type) {
         f.parameter(0, wordType(param));
 }
 
-bool matches(const ir::System& host, Ty fn) {
-    if (fn->parameters.size() != host.arguments.size() || fn->sub->object() ||
-        wordType(fn->sub) != host.result)
-        return false;
-    for (std::size_t i = 0; i < host.arguments.size(); ++i)
-        if (wordType(fn->parameters[i]) != host.arguments[i]) return false;
-    return true;
-}
 } // namespace
 
 void Translation::declare(Function& f) {
@@ -27,7 +19,12 @@ void Translation::declare(Function& f) {
         Generator probe(*this, "$signature", unit.types.unit);
         probe.resolveSignature(f);
     }
-    auto& m = result.module;
+    if (f.name.text == "__builtin_sys") {
+        auto& t = unit.types;
+        if (f.body || f.flags.internal || f.templateInstance ||
+            f.type != t.function(t.natural, {t.natural, t.pointer(t.unit), t.natural}))
+            fail(f.name, "invalid declaration or definition of __builtin_sys");
+    }
     auto& group = functions[f.name.text];
     Callable* symbol = nullptr;
     for (auto& c : group) {
@@ -101,10 +98,8 @@ void Translation::declare(Function& f) {
             fail(f.name, "return type deduction requires a nonvirtual definition");
     }
     symbol->syntax = &f;
-    for (Id i = 0; i < m.systems.size(); ++i) {
-        if (m.systems[i].name != f.name.text) continue;
-        if (f.body || !matches(m.systems[i], f.type)) fail(f.name, "conflicting host function declaration");
-        symbol->id = i;
+    if (f.name.text == "__builtin_sys") {
+        symbol->id = 0;
         symbol->system = true;
         return;
     }

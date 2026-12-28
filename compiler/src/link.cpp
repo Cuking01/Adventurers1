@@ -27,26 +27,19 @@ Id checked(std::size_t count) {
 }
 
 // Object files do not have an entry point. Verify even their unexported
-// functions and SYS declarations before references can cross object boundaries.
+// functions before references can cross object boundaries.
 void verifyObject(const Module& m) {
     checked(m.functions.size());
     checked(m.globals.size());
     if (m.entry < m.functions.size()) return verify(m);
     Module check;
     if (m.functions.empty()) {
-        check.systems = m.systems;
         check.functions.emplace_back().ret(0);
     } else {
         check = m;
         check.entry = 0;
     }
     verify(check);
-}
-
-bool sameSystems(const Module& a, const Module& b) {
-    return std::ranges::equal(a.systems, b.systems, [](const System& x, const System& y) {
-        return x.name == y.name && x.result == y.result && x.arguments == y.arguments && x.stable == y.stable;
-    });
 }
 
 bool sameSignature(const Function& a, const Function& b) {
@@ -161,7 +154,6 @@ struct Layout {
 
     Layout(const Object& obj, Module& out, const Definitions& defs) : source(obj) {
         const auto& m = obj.module;
-        if (!sameSystems(out, m)) fail("SYS table mismatch");
         functions.resize(m.functions.size());
         globals.resize(m.globals.size());
         cells.resize(m.globals.size());
@@ -226,7 +218,8 @@ struct Layout {
             const auto number = function ? functionNumber(value) : value - end;
             if (!number || number > map.size()) fail("invalid pointer at cell " + std::to_string(i));
             const auto target = map[number - 1];
-            value = function ? withFunctionNumber(value, target + 1) : Word(target) + end;
+            value = function ? withFunctionNumber(value, target + 1)
+                             : Word(target) + adventure::vm::globalBase - 1 + end;
         }
         for (Id i = first; i < last; ++i) {
             auto& f = out.functions[i];
@@ -336,7 +329,6 @@ Compilation link(std::span<const Object> objects, const LinkOptions& options,
     auto defs = resolve(inputs);
     Compilation result;
     auto& m = result.module;
-    m.systems = objects.front().module.systems;
     std::vector<Layout> layouts;
     for (auto file : inputs.files)
         layouts.emplace_back(*file, m, defs);

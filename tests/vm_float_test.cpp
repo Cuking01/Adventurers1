@@ -24,7 +24,7 @@ constexpr auto d = local(0);
 
 void vectors() {
     auto check = [](Word expected, Op op, Operand a, Operand b = {}, Operand c = {}) {
-        Machine vm({{{op, d, a, b, c}, RET}, {{0, 1}}, {}, 0, allExtensions}, {.words = 2});
+        Machine vm({{{op, d, a, b, c}, RET}, {{0, 1}}, {}, 0, allExtensions}, {.words = globalBase + 1});
         CHECK(vm.execute());
         if (vm.entryFrame()[0] != expected) {
             std::cerr << "op " << unsigned(op) << std::hex << " expected " << expected << " actual "
@@ -88,7 +88,7 @@ void vectors() {
     for (auto op : {F2I, F2U}) {
         for (auto value : {inf, negInf, snan, payload, fp(op == F2I ? 0x1p63 : 0x1p64).value,
                            fp(op == F2I ? -0x1.0000000000001p63 : -1.).value}) {
-            Machine vm({{{op, d, imm(value)}, RET}, {{0, 1}}, {}}, {.words = 2});
+            Machine vm({{{op, d, imm(value)}, RET}, {{0, 1}}, {}}, {.words = globalBase + 1});
             vm.entryFrame()[0] = 55;
             CHECK(vm.execute().fault == Fault::conversion && vm.entryFrame()[0] == 55);
         }
@@ -111,15 +111,17 @@ void environment() {
 #endif
     };
     for (auto op : {RET, TRAP}) {
-        SystemCall poll{0, 0, 1, [](auto, auto) {
+        SystemCall poll{[](auto) { return 1; },
+                        [](auto) {
                             CHECK(std::fegetround() == FE_TONEAREST);
                             return std::fesetround(FE_DOWNWARD) == 0;
                         }};
-        Machine vm(
-            {{Instruction::sys(0, 0), {FADD, d, fp(1), fp(0x1.8p-53)}, {op, op == RET ? Operand{} : d}},
-             {{0, 1}},
-             {}},
-            {}, {poll});
+        Machine vm({{Instruction::sys(d, imm(0), imm(0), imm(0)),
+                     {FADD, d, fp(1), fp(0x1.8p-53)},
+                     {op, op == RET ? Operand{} : d}},
+                    {{0, 1}},
+                    {}},
+                   {}, {poll});
         CHECK(vm.execute().fault == (op == RET ? Fault::none : Fault::trap));
         CHECK(vm.entryFrame()[0] == 0x3ff0000000000001);
         restored();

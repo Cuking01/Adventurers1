@@ -11,11 +11,10 @@ struct Image {
     ir::Id initializer = ir::none;
     std::vector<ir::Type> arguments;
     ir::Type result = ir::Type::unit;
-    std::vector<ir::System> systems;
     std::vector<std::string> names; // function labels for diagnostics
 };
 
-Image buildImage(const Compilation& compilation, bool optimized = true);
+Image buildImage(const Compilation& compilation, bool optimized = true, ir::Index stackWords = 0);
 std::string disassemble(const Image& image);
 void writeImage(std::ostream& out, const Image& image);
 Image readImage(std::istream& in, const adventure::vm::Options& limits = {});

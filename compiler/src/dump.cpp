@@ -56,7 +56,7 @@ void printNode(std::ostream& out, const Node& n) {
         out << "call.indirect";
         break;
     case Kind::system:
-        out << "sys " << n.data;
+        out << "sys";
         break;
     case Kind::parameter:
         out << "param " << n.data;
