@@ -184,6 +184,12 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
             if (first->tag == Tag::Void && second->tag != Tag::Void) return 1;
             if (second->tag == Tag::Void && first->tag != Tag::Void) return -1;
         }
+        // Comparing conversions to the same base still distinguishes
+        // B& from const B& and B* from const B*. Qualification must not
+        // impose a preference between unrelated base classes.
+        if (first->tag == Tag::Record && unit.types.plain(first) == unit.types.plain(second) &&
+            a.reference == b.reference && a.addsConst != b.addsConst)
+            return a.addsConst ? 1 : -1;
         if (first->tag == Tag::Record && second->tag == Tag::Record && first->name != second->name) {
             if (unit.base(first, second)) return -1;
             if (unit.base(second, first)) return 1;

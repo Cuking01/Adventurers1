@@ -678,6 +678,30 @@ constexpr Invalid cases[] = {
      "R<char> result; int main(){}",
      "incomplete type"},
     {"template<class T> struct S; S item{4}; int main(){}", "cannot deduce an incomplete class template"},
+    {"template<class T> struct Box{};struct D:Box<int>,Box<double>{};"
+     "template<class T> int f(Box<T>&){return 1;}int main(){D d;return f(d);}",
+     "no matching function"},
+    {"template<class T> struct Box{};struct A:Box<int>{};struct B:Box<int>{};struct D:A,B{};"
+     "template<class T> int f(Box<T>&){return 1;}int main(){D d;return f(d);}",
+     "ambiguous base class"},
+    {"template<class T> struct Box{};class D:Box<int>{};"
+     "template<class T>int f(Box<T>&){return 1;}int main(){D d;return f(d);}",
+     "inaccessible base class"},
+    {"template<class T> struct Box{};struct D:Box<int>{};"
+     "template<class T>int f(Box<T>&){return 1;}int main(){const D d{};return f(d);}",
+     "no matching call"},
+    {"template<class T> struct Box{};struct D:Box<int>{};"
+     "template<class T>int f(Box<T>**){return 1;}int main(){D*p=nullptr;return f(&p);}",
+     "no matching function"},
+    {"template<class...Ts>struct Box{};struct D:Box<int>,Box<int,bool>{};"
+     "template<class...Ts>int f(Box<Ts...>&){return 1;}int main(){D d;return f(d);}",
+     "no matching function"},
+    {"template<class T> struct Box{};struct D:Box<int>{};struct E:Box<double>{};"
+     "template<class T> int f(Box<T>&,Box<T>&){return 1;}int main(){D d;E e;return f(d,e);}",
+     "no matching function"},
+    {"template<class T> struct Box{};struct D:Box<int>{};"
+     "template<class T>int f(Box<Box<T>>&){return 1;}int main(){Box<D>d;return f(d);}",
+     "no matching function"},
     {"struct A{}; struct B : A, A {}; int main(){}", "duplicate direct base"},
     {"struct A{A items[2];}; int main(){}", "incomplete"},
     {"struct A{int x; A():x(0),x(1){}}; int main(){}", "duplicate member initializer"},

@@ -51,10 +51,7 @@ Parser::Tokens Parser::listPattern(Unit& unit, const Pattern& decl, Tokens patte
     return {};
 }
 
-namespace {
-using Tokens = std::span<const Token>;
-
-struct Deduction {
+struct Parser::Deduction {
     Unit& unit;
     const Pattern& decl;
     std::vector<TemplateArgument> bindings;
@@ -93,12 +90,13 @@ struct Deduction {
     // Deduce through a direct alias or a class specialization. Replace
     // the alias formals by the patterns from the caller, not by concrete
     // types, so reordered arguments and trailing packs keep their identity.
-    bool throughAlias(const std::string& name, const std::vector<Tokens>& nested, Ty actual) {
+    bool throughAlias(const std::string& name, const std::vector<Tokens>& nested, Ty actual, bool direct) {
         auto it = unit.classTemplates.find(decl.space + name);
         if (it == unit.classTemplates.end()) it = unit.classTemplates.find(name);
         if (it == unit.classTemplates.end() || !it->second.alias) return false;
         auto& alias = it->second;
         auto& tokens = alias.tokens;
+        if (tokens.size() < 2) return false;
         // A constant alias (void_t) or a dependent nested type is a
         // non-deduced context. Validate its argument list once the other
         // formals have supplied the bindings.
@@ -120,16 +118,24 @@ struct Deduction {
                 return match(expanded, actual, false, false);
             }
         }
-        if (actual->tag != Tag::Record) return false;
-        auto primary = tokens.front();
-        std::size_t start = 1;
+        // A direct alias can denote const Box<T> or Box<T>*. Only
+        // expand a known class primary, never recursively expand an alias.
+        bool pointer = direct && actual->pointer() && tokens[tokens.size() - 2].text == "*";
+        auto object = pointer ? actual->sub : actual;
+        if (object->tag != Tag::Record) return false;
+        std::size_t start = tokens.front().text == "const";
+        auto primary = tokens[start++];
         while (start + 1 < tokens.size() && tokens[start].text == "::") {
             primary.text += "::" + tokens[start + 1].text;
             start += 2;
         }
         if (start + 2 >= tokens.size() || tokens[start].text != "<") return false;
         primary.text = Parser::patternName(unit, alias, primary.text);
-        if (primary.text != unit.declaration(actual).primary) return false;
+        if (pointer) {
+            auto type = unit.classTemplates.find(primary.text);
+            if (type == unit.classTemplates.end() || type->second.alias) return false;
+        } else if (primary.text != unit.declaration(object).primary)
+            return false;
         std::vector<Token> pattern{primary};
         for (std::size_t i = start; i + 1 < tokens.size(); ++i) {
             const auto& token = tokens[i];
@@ -148,7 +154,7 @@ struct Deduction {
                 if (pattern.size() > 65536) fail(token, "alias deduction token limit exceeded");
             }
         }
-        return match(pattern, actual, false, false);
+        return match(pattern, actual, false, pointer);
     }
 
     // Braced arguments are non-deduced except for array references and
@@ -225,6 +231,7 @@ struct Deduction {
             else
                 actual = t.plain(actual);
         }
+        auto argumentType = actual;
         std::size_t pos = 0;
         bool cv = false;
         while (pos < pattern.size() && (pattern[pos].text == "const" || pattern[pos].text == "typename")) {
@@ -232,6 +239,7 @@ struct Deduction {
             ++pos;
         }
         if (pos >= pattern.size()) return false;
+        auto idStart = pos;
         auto head = pattern[pos++].text;
         while (pos + 1 < pattern.size() && pattern[pos].text == "::") {
             head += "::" + pattern[pos + 1].text;
@@ -304,6 +312,9 @@ struct Deduction {
         }
         if (depth || !peel()) return false;
         if (cv && (actual->reference() || (!top && actual->tag == Tag::Function))) return false;
+        bool allowBases =
+            top && actual->tag == Tag::Record &&
+            (actual == argumentType || (argumentType->pointer() && actual == argumentType->sub));
         if (cv) actual = t.plain(actual);
         if (nested.empty()) {
             // A constructor's T&& does not forward when T belongs to
@@ -311,6 +322,80 @@ struct Deduction {
             if (forwarding && place && !cv && !pointer && !decl.implicitGuide) actual = t.reference(actual);
             return bind(head, {actual});
         }
+        // The derived-class alternative is only for a top-level class
+        // template-id or a single pointer to one. It does not apply inside
+        // other template arguments, partial specializations or T**.
+        if (!allowBases || (!unit.declaration(actual).pending && unit.declaration(actual).bases.empty()))
+            return classId(head, nested, actual, top && actual == argumentType);
+        return withBases(head, nested, actual, pattern.subspan(idStart, pos - idStart));
+    }
+
+    // On ordinary calls conversion ranking checks fixed type components.
+    // Here they can disambiguate bases before any specialization is formed.
+    // For example Pair<int,T> matches only one of Pair<int,Y>, Pair<X,Y>.
+    bool confirms(Tokens id, Ty type) {
+        for (std::size_t i = 0; i < decl.fixed(); ++i)
+            if (!bindings[i].bound() && std::ranges::any_of(id, [&](const auto& token) {
+                    return token.text == decl.parameters[i].name.text;
+                }))
+                return true; // a non-deduced context depends on another argument
+        Parser parser(unit, {decl.name});
+        parser.substituting = true;
+        Instance values{bindings, "$base" + std::to_string(unit.uniqueName++)};
+        parser.bindParameters(decl, values);
+        try {
+            auto substituted = parser.substitute(id, packIndex);
+            return unit.types.plain(substituted.typeId()) == type && substituted.end();
+        } catch (const SubstitutionFailure&) {
+            return false;
+        }
+    }
+
+    bool withBases(const std::string& head, const std::vector<Tokens>& nested, Ty actual, Tokens id) {
+        auto selected = [&](Deduction& result) {
+            bindings = std::move(result.bindings);
+            extent = result.extent;
+            return true;
+        };
+        auto direct = *this;
+        if (direct.classId(head, nested, actual)) {
+            const auto& rec = unit.declaration(actual);
+            if (rec.pending || rec.primary != Parser::patternName(unit, decl, head) ||
+                direct.confirms(id, unit.types.plain(actual)))
+                return selected(direct);
+        }
+
+        // Only try bases when ordinary deduction fails. Process each class
+        // before its own bases, even in a non-virtual diamond. A matching
+        // class hides all its ancestors. Access and unique base subobjects
+        // are checked by the usual conversion after deduction.
+        std::set<Ty> visited;
+        std::vector<Ty> order;
+        auto append = [&](auto&& self, Ty type) -> void {
+            if (!visited.insert(type).second) return;
+            for (auto edge : unit.record(type).bases)
+                self(self, edge.type);
+            order.push_back(type);
+        };
+        for (auto edge : unit.record(actual).bases)
+            append(append, edge.type);
+        std::set<Ty> hidden;
+        std::optional<Deduction> match;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            Ty base = *it;
+            if (!hidden.contains(base)) {
+                auto trial = *this;
+                if (!trial.classId(head, nested, base) || !trial.confirms(id, base)) continue;
+                if (match) return false;
+                match.emplace(std::move(trial));
+            }
+            for (auto edge : unit.record(base).bases)
+                hidden.insert(edge.type);
+        }
+        return match && selected(*match);
+    }
+
+    bool classId(std::string head, const std::vector<Tokens>& nested, Ty actual, bool direct = false) {
         // In C<T>, C can be a parameter of this function or one already
         // bound by an enclosing class. Deduce the primary independently
         // from the arguments, preserving the identity of explicitly
@@ -330,9 +415,9 @@ struct Deduction {
             }
         } else
             head = Parser::patternName(unit, decl, head);
-        if (actual->tag != Tag::Record) return throughAlias(head, nested, actual);
+        if (actual->tag != Tag::Record) return throughAlias(head, nested, actual, direct);
         auto& rec = unit.declaration(actual);
-        if (rec.primary != head) return throughAlias(head, nested, actual);
+        if (rec.primary != head) return throughAlias(head, nested, actual, direct);
         if (nested.size() == 1 && nested.front().empty()) return true;
         bool tail = !nested.back().empty() && nested.back().back().text == "...";
         auto fixed = nested.size() - tail;
@@ -355,7 +440,6 @@ struct Deduction {
         return true;
     }
 };
-} // namespace
 
 // Unlike calls, partial specializations match exact types. Deduce a
 // candidate substitution, then parse its argument patterns with those

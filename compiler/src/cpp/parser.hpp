@@ -91,6 +91,7 @@ class Parser {
     void templateHead(Pattern& decl);
     std::vector<Token> dependentValueType(const Pattern& decl);
     void explicitFunction(const Token& start);
+    struct Deduction;
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
                    const std::vector<ArgumentType>& actual);

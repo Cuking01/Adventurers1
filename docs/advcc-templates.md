@@ -204,3 +204,9 @@ Clang 18 和 GCC 13 对先取址、后定义再经该地址常量调用的结果
 ## 条件 explicit
 
 构造函数和类型转换函数可写成 `explicit(常量表达式)`。普通成员在解析声明时检查条件，模板按当前实例计算。条件为假时允许隐式转换，条件为真时保留直接初始化和显式转换。类模板推导收集构造签名时跳过条件内的括号，确定模板参数后再判断条件。这一轮没有扩展用户自定义推导指引的 explicit 语法。验证见 compiler/tests/corpus/modern/conditional_explicit.cpp 和 compiler/tests/corpus/modern/conditional_template.cpp。
+
+## 从派生类推导基类模板参数
+
+若函数形参直接写作 `Base<T>`、其引用或单层指针，普通匹配失败后，编译器沿实参的基类查找可用的类模板实例。直接匹配优先。每条继承路径中较近的匹配遮住更远的同类候选。固定模板实参参与筛选，例如 `Pair<int,T>` 可以从多个 Pair 基类中选出首项为 int 的一个。匹配路径不唯一时不能任意选择一个基类。
+
+得到具体签名后仍要检查访问、基类子对象的唯一性和 const 限定。相同基类的可写与只读重载并存时，可写派生对象优先绑定可写的基类引用或指针。不同基类之间没有这项优先关系。额外的基类查找不递归应用到双层指针、内嵌模板实参或偏特化匹配。对应测试在 compiler/tests/corpus/function_templates/base_*.cpp 和 compiler/tests/corpus/template_template/base_*.cpp。
