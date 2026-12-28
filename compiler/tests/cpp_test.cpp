@@ -881,6 +881,19 @@ void constantMove() {
     )cpp",
            "unsupported constexpr copy of a move-only object");
     reject(R"cpp(
+        struct Leaf {
+            int n;
+            constexpr Leaf(int x) : n(x) {}
+            template<class R, class = typename R::unknown>
+            constexpr Leaf(R&) : n(42) {}
+            Leaf(const Leaf&) = delete;
+        };
+        constexpr int read() { Leaf x{1}; Leaf copy = x; return copy.n; }
+        constexpr int bad = read();
+        int main(){}
+    )cpp",
+           "unsupported constexpr copy operation");
+    reject(R"cpp(
         struct Item {
             int n;
             constexpr Item& operator=(Item&& other) { n = other.n + 1; return *this; }

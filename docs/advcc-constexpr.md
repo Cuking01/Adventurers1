@@ -321,6 +321,8 @@ std::move 本身只改变值类别。例中的 alias 仍引用 draft，修改会
 
 必须实际传递记录时，求值器逐层检查成员类型、特殊成员函数和访问权限。支持隐式逐成员复制或移动，也支持公开的常规 `= default` 操作。允许删除复制并保留默认移动，按值返回具名局部记录时可隐式移动。只有复制函数时，右值也可使用匹配的 const 引用复制。若选中自定义、删除或不可访问的操作，或存在可能胜出的成员模板，求值器会保守报错。匹配的构造模板都只接受同类型 const 左值引用时，普通复制优先，这允许按值捕获 std::span 等视图。嵌套字段同样适用。
 
+构造模板或赋值模板因实参推导、替换失败而全部退出候选时，仍按正常规则检查复制、移动或赋值操作。这允许视图通过 `enable_if_t` 排除同类型的范围构造，同时保留被删除的复制构造函数的诊断。示例见 compiler/tests/corpus/constant_copies。
+
 编译期排序可以显式提供带 constexpr 调用运算符的比较器，写成 `std::sort(items.begin(), items.end(), Better{})`。只支持移动的记录示例见 compiler/tests/corpus/modern/constexpr_move_noncopyable_sort.cpp。
 
 ## 边界与诊断

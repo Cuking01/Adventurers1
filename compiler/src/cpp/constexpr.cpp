@@ -1463,7 +1463,9 @@ void Evaluator::checkCopy(Ty type, const Token& at, bool assign, bool expiring, 
             return fn->method() && fn->parameters.size() == 2 &&
                    fn->parameters[1].type == t.reference(t.qualified(rec.type));
         };
-        if (candidates.empty() || !std::ranges::all_of(candidates, same))
+        // Substitution can remove every template, leaving only the usual
+        // implicitly generated or declared special members to check below.
+        if (!std::ranges::all_of(candidates, same))
             fail(at, "unsupported constexpr copy with a competing member template");
     }
     const Function* copy = nullptr;
