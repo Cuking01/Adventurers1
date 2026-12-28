@@ -215,6 +215,7 @@ S(   a  b/**/ c "d" )
 )") == "\"a b c \\\"d\\\"\"");
     CHECK(run("#define CONCAT(a,b) a##b\n#define N 7\nCONCAT(x,N)") == "xN");
     CHECK(run("#define F(x) x\n#define F(x) x\nF(1)") == "1");
+    CHECK(run("#ifdef __cpp_range_based_for\n__cpp_range_based_for\n#endif") == "202211L");
     CHECK(run("#define L __LINE__\nL __FILE__ __ADVCC__") == "2 \"root\" 1");
     fails("#define X 1\n#define X 2", "redefinition", 2);
     fails("#define F(a,a) a", "duplicate");

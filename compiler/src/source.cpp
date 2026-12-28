@@ -446,7 +446,8 @@ void escape(std::string& buffer, std::string_view value) {
 }
 
 bool builtin(std::string_view name) {
-    return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__" || name == "__has_include";
+    return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__" || name == "__has_include" ||
+           name == "__cpp_range_based_for";
 }
 
 bool variadicName(std::string_view name) {
@@ -461,7 +462,12 @@ Lexeme predefined(Lexeme token) {
         token.text += '"';
     } else {
         token.kind = TokenKind::number;
-        token.text = token.text == "__LINE__" ? std::to_string(token.location.line) : "1";
+        if (token.text == "__LINE__")
+            token.text = std::to_string(token.location.line);
+        else if (token.text == "__cpp_range_based_for")
+            token.text = "202211L";
+        else
+            token.text = "1";
     }
     return token;
 }

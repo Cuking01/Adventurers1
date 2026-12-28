@@ -232,11 +232,12 @@ class Evaluator {
         }
     };
 
-    void own(Frame& frame, Place place) {
-        if (place.lifetime == none || lives[place.lifetime].bound) return;
-        lives[place.lifetime].bound = true;
-        frame.owned.push_back(place.lifetime);
+    void own(Frame& frame, Index lifetime) {
+        if (lifetime == none || lives[lifetime].bound) return;
+        lives[lifetime].bound = true;
+        frame.owned.push_back(lifetime);
     }
+    void own(Frame& frame, Place place) { own(frame, place.lifetime); }
 
     // Charge storage as well as expressions. In particular a loop declaring
     // large arrays cannot exceed the budget even if it never reads them.
@@ -3060,10 +3061,14 @@ Flow Evaluator::range(S s, Frame& frame) {
             initialize(object, expr, frame, expr->token);
         } else {
             object = address(expr, frame, true);
-            if (object.temporaryReference && object.lifetime >= frame.firstLocal)
+            if (object.lifetime != none && !lives[object.lifetime].alive)
                 fail(expr->token, "dangling constexpr range reference");
         }
-        if (object.lifetime >= frame.firstLocal) own(frame, object);
+        // Retain each live temporary created by this full expression. An
+        // expired function local or value parameter never becomes live again.
+        for (auto i = init.start; i < temporaries.size(); ++i)
+            if (lives[temporaries[i]].alive) own(frame, temporaries[i]);
+        object.temporaryReference = false;
         object.category = Category::lvalue;
         return object;
     }();

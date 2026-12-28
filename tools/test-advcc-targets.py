@@ -56,6 +56,7 @@ SCRIPT_CASES = {
     "templates": ("templates.cpp", "4\n1\n-1\n"),
     "rotation": ("rotation.cpp", "2181\n4122\n3183\n"),
     "selection": ("selection.cpp", "-1\n43\n32\n"),
+    "orders": ("orders.cpp", "109\n210\n407\n"),
 }
 CASES = {
     "check": ("check.cpp", "-222\n-217\n-212\n"),

@@ -30,6 +30,18 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"struct T{int a[2];constexpr const int* begin()const{return a;}"
+     "constexpr const int* end()const{return a+2;}};"
+     "constexpr const T& get(const T& t){return t;}"
+     "constexpr int f(){const int* p=nullptr;for(const int& n:get(T{{1,2}})){p=&n;break;}return *p;}"
+     "static_assert(f()==1);int main(){}",
+     "dangling pointer in constant expression"},
+    {"struct T{int a[2];constexpr const int* begin()const{return a;}"
+     "constexpr const int* end()const{return a+2;}};"
+     "constexpr const T& get(T t){return t;}"
+     "constexpr int f(){for(int n:get(T{{1,2}}))return n;return 0;}"
+     "static_assert(f()==1);int main(){}",
+     "dangling constexpr reference return"},
     {"struct A{int n;int& r;};int f(A);int f(int*);int main(){return f({2});}", "no matching call"},
     {"struct A{int n;int* p;};int f(A);int f(int*);int main(){return f({1,2});}", "no matching call"},
     {"struct A{A(int);};int f(A);int f(int*);int main(){return f({1,2});}", "no matching call"},

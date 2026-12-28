@@ -103,6 +103,8 @@ void Generator::range(S statement) {
         return unit.make(form, token(name), std::move(args));
     };
     E init = statement->expr;
+    auto mark = temporaries.size();
+    auto firstNode = Id(f.nodes.size());
     Value source;
     if (init->form == Form::list) {
         if (init->args.empty()) fail(init->token, "cannot infer empty range type");
@@ -112,8 +114,14 @@ void Generator::range(S statement) {
         source = materialize(t.array(t.qualified(element), Index(init->args.size())), init, init->token);
     } else
         source = eval(init);
-    extend(source, statement->token);
-    endExpression();
+    // C++23 retains the temporaries of the whole range initializer,
+    // including intermediate reference arguments and discarded values.
+    // By-value parameters already belong to the callee. Preserve the
+    // construction order and the guards for unexecuted conditional arms.
+    for (auto i = mark; i < temporaries.size(); ++i)
+        automatic.push_back(std::move(temporaries[i]));
+    temporaries.resize(mark);
+    listStorage.erase(listStorage.lower_bound(firstNode), listStorage.end());
     // The hidden auto&& range variable is a named lvalue, including when
     // its initializer was a temporary or an xvalue.
     source.place = true;
