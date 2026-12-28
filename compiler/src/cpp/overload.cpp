@@ -836,6 +836,21 @@ bool hides(Unit& unit, const Function& derived, const Function& inherited) {
 }
 } // namespace
 
+bool freeOperatorCandidate(Unit& unit, const Function& fn, ArgumentType first, ArgumentType second) {
+    if (first.type->tag == Tag::Record || (second.type && second.type->tag == Tag::Record)) return true;
+    if (fn.parameters.size() != (second.type ? 2 : 1)) return false;
+    bool exact = false;
+    for (std::size_t i = 0; i < fn.parameters.size(); ++i) {
+        auto actual = i ? second : first;
+        auto parameter = fn.parameters[i].type;
+        auto type = parameter->reference() ? parameter->sub : parameter;
+        if (actual.type->tag == Tag::Enum && unit.types.plain(actual.type) == unit.types.plain(type))
+            exact = true;
+    }
+    return exact && rank(unit, first, fn.parameters[0].type) &&
+           (!second.type || rank(unit, second, fn.parameters[1].type));
+}
+
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                          std::span<const ArgumentType> args, ArgumentType receiver, bool substituting) {
     return resolveOverload(unit, name, candidates, args, receiver, substituting);

@@ -2446,7 +2446,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     // Scalar assignment operators are ordinary member calls. A class
     // copy/move still goes through the checked special-member path below.
     if ((at.text != "=" || value.type()->tag != Tag::Record) &&
-        (left.type()->tag == Tag::Record || value.type()->tag == Tag::Record)) {
+        (left.type()->operatorOperand() || value.type()->operatorOperand())) {
         std::vector<Argument> rest;
         if (!increment) rest.push_back(value);
         if (e->form == Form::postfix) rest.push_back({{t.integer, 0}});
@@ -2713,7 +2713,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return {{t.boolean, truth(e->args[1], frame, execute)}};
     }
     auto second = argument(e->args[1], frame, execute);
-    if (first.type()->tag == Tag::Record || second.type()->tag == Tag::Record) {
+    if (first.type()->operatorOperand() || second.type()->operatorOperand()) {
         if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
         if (op == "!=")
             if (auto result = overloaded(at, "==", first, {second}, frame, execute))
@@ -2863,8 +2863,8 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
 
 std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
                                               std::vector<Argument> rest, Frame& frame, bool execute) {
-    if (first.type()->tag != Tag::Record &&
-        std::ranges::none_of(rest, [](const Argument& x) { return x.type()->tag == Tag::Record; }))
+    if (!first.type()->operatorOperand() &&
+        std::ranges::none_of(rest, [](const Argument& x) { return x.type()->operatorOperand(); }))
         return {};
     Token name = at;
     name.text = "operator" + symbol;
@@ -2872,6 +2872,10 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
         unit.names.contains(name.text)) {
         rest.insert(rest.begin(), first);
         auto candidates = freeFunctions(name, rest);
+        std::erase_if(candidates, [&](const Function* fn) {
+            return !freeOperatorCandidate(unit, *fn, argumentType(first),
+                                          rest.size() > 1 ? argumentType(rest[1]) : ArgumentType{});
+        });
         if (!candidates.empty()) {
             // Lookup does not require the path to be accessible. Check
             // base and member access only if a member wins.

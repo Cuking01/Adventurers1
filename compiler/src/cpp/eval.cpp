@@ -73,12 +73,8 @@ Value Generator::logical(E e) {
     if ((unit.adlNames.contains(key) && !unit.associated(key, {first.type, typeOf(e->args[1])}).empty()) ||
         (first.type->tag == Tag::Record && hasMethod(first.type, key)) ||
         ((tx.functions.contains(key) || unit.functionTemplates.contains(key)) &&
-         (first.type->tag == Tag::Record || typeOf(e->args[1])->tag == Tag::Record))) {
-        // An overloaded logical operator is an ordinary call. Both operands
-        // are evaluated in source order, with no built-in short circuit.
-        auto second = eval(e->args[1]);
-        if (auto result = overloaded(at, at.text, first, {second})) return *result;
-        fail(at, "no matching overloaded logical operator");
+         (first.type->operatorOperand() || typeOf(e->args[1])->operatorOperand()))) {
+        if (auto result = overloaded(at, at.text, first, {inspect(e->args[1])}, nullptr, e)) return *result;
     }
     auto lhs = asBool(first, at);
     auto next = f.addBlock(), join = f.addBlock();
@@ -199,7 +195,7 @@ Value Generator::unary(E e, Value v) {
                 return {m->type, constant(m->bits, m->type)};
     }
     if (!v.type) v = eval(e->args.front());
-    if (v.type->tag == Tag::Record) {
+    if (v.type->operatorOperand()) {
         std::vector<Value> rest;
         if (e->form == Form::postfix) rest.push_back({t.integer, constant(0, t.integer)});
         if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;

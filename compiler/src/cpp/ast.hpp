@@ -89,6 +89,7 @@ struct Type {
         return false;
     }
     bool reference() const { return tag == Tag::Reference || tag == Tag::RReference; }
+    bool operatorOperand() const { return tag == Tag::Record || tag == Tag::Enum; }
     bool integral() const {
         return tag == Tag::Int || tag == Tag::UInt || tag == Tag::Bool || tag == Tag::Char ||
                (tag == Tag::Enum && !count);

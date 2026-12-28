@@ -82,6 +82,9 @@ Function& namedConversion(Unit& unit, ArgumentType from, Ty to, const Token& at,
 Function& chooseOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
                          std::span<const ArgumentType> args, ArgumentType receiver = {},
                          bool substituting = false);
+// If neither operand is a class, a free operator must use the actual
+// enumeration as a parameter. Unrelated overloads leave built-ins visible.
+bool freeOperatorCandidate(Unit& unit, const Function& fn, ArgumentType first, ArgumentType second);
 struct MemberChoice {
     Function* fn;
     Base receiver; // subobject offset and access through the using-declaration

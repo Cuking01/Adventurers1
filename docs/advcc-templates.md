@@ -315,3 +315,9 @@ static_assert(weight.value == 7.0);
 可以直接写 `value.operator int()`、`ptr->operator int&()`，或者在成员函数内写 `operator int()`。点名调用要匹配完整类型。直接绑定引用优先保留原对象，`T(expr)` 的 T 如果是引用别名，要求恰好一个表达式。常量求值仍检查原始存储是否可写。转换函数模板可在类外定义，外层是类模板时写两层模板头。不能带普通形参，不能是 static 或 virtual。取转换模板的成员函数地址需要目标签名，见 docs/advcc-conversion-definitions.md。显式实例化和显式特化仍未支持。
 
 双宿主对照含 2944 组构造与隐式转换检查。GCC 13 与 Clang 18 在 2793 组上意见一致，advcc 通过这部分。其余组合涉及按值与按引用转换竞争、显式转换到临时对象及引用限定。特别是代理同时有 `operator T()` 和 `operator T&()` 时，直接构造目标类可能有两个不同结果。advcc 和 GCC 13 可通过复制构造函数的常量引用参数绑定引用，Clang 18 可选择按值转换。建议通过点名调用写出意图。日常回归选取其中 2080 组稳定判据，另见 compiler/tests/corpus/constant_conversions 和 compiler/tests/corpus/conversions。
+
+## 枚举的运算符
+
+例如状态位可以用枚举类表示。在枚举所在的命名空间中定义 `operator|`、`operator|=` 和 `operator~`，即可通过关联查找使用，无需在每个调用点转换成整数。前后置步进可以分别返回原对象的引用和旧值。常量求值与生成代码时采用相同的枚举候选筛选规则。
+
+没有类操作数时，自由函数的至少一个形参必须匹配对应的枚举类型，允许经引用和顶层限定匹配。只有不相关的枚举重载时仍可使用内建运算。逻辑运算先按类型探测，只有选中重载才像普通调用一样求值两侧。回归用例位于 compiler/tests/corpus/constant_operators/enum_*.cpp。

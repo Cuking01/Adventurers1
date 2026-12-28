@@ -467,10 +467,13 @@ std::vector<Callable> Generator::associated(const Token& name, std::span<const V
 }
 
 std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, Value lhs,
-                                           std::vector<Value> rest, const Value* snapshot, E compound) {
-    if (lhs.type->tag != Tag::Record &&
-        std::ranges::none_of(rest, [](const Value& v) { return v.type->tag == Tag::Record; }))
+                                           std::vector<Value> rest, const Value* snapshot, E delayed) {
+    if (!lhs.type->operatorOperand() &&
+        std::ranges::none_of(rest, [](const Value& v) { return v.type->operatorOperand(); }))
         return {};
+    // Logical operators keep their RHS unevaluated until a call wins.
+    // Compound assignments defer both operands, then evaluate right first.
+    bool compound = delayed && symbol != "&&" && symbol != "||";
     auto name = at;
     name.text = "operator" + symbol;
     auto owner = lhs.type->tag == Tag::Record ? memberOwner(lhs.type, name.text, true) : std::nullopt;
@@ -478,12 +481,17 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
         tx.functions.contains(name.text)) {
         rest.insert(rest.begin(), lhs);
         auto group = associated(name, rest);
+        std::erase_if(group, [&](const Callable& item) {
+            return !freeOperatorCandidate(unit, *item.syntax, lhs.argumentType(),
+                                          rest.size() > 1 ? rest[1].argumentType() : ArgumentType{});
+        });
         if (!group.empty()) {
             auto invokeFree = [&](Callable target) {
-                if (compound) {
+                if (delayed) {
                     const auto& params = target.syntax->parameters;
-                    rest[1] = argument(compound->args[1], params[1].type);
-                    rest[0] = argument(compound->args[0], params[0].type);
+                    if (!compound && !params[0].type->reference()) rest[0] = read(lhs, at);
+                    rest[1] = argument(delayed->args[1], params[1].type);
+                    if (compound) rest[0] = argument(delayed->args[0], params[0].type);
                 } else if (snapshot && !target.syntax->parameters.front().type->reference())
                     rest.front() = *snapshot;
                 return invokeSelected(target, name, std::move(rest), {}, false);
@@ -501,9 +509,9 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
                 return invokeFree(requireSelected(name, *entry, fn->owner, fn->flags.access));
             }
             auto target = memberTarget(name, owner->type, fn, part);
-            if (compound) {
-                rest[1] = argument(compound->args[1], fn->parameters[1].type);
-                lhs = eval(compound->args[0]);
+            if (delayed) {
+                rest[1] = argument(delayed->args[1], fn->parameters[1].type);
+                if (compound) lhs = eval(delayed->args[0]);
             }
             auto base = adjust(lhs, *owner, name);
             if (part.type != owner->type) base = adjust(base, part, name);
@@ -515,7 +523,10 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     // A delayed compound assignment still has its original expressions.
     // Leave a member-only set to callNamed, which also handles braced arguments.
     if (compound) return {};
-    if (owner) return method(lhs, name, std::move(rest));
+    if (owner) {
+        if (delayed) rest.front() = eval(delayed->args[1]);
+        return method(lhs, name, std::move(rest));
+    }
     if (symbol == "!=")
         if (auto eq = overloaded(at, "==", lhs, std::move(rest), snapshot)) return asBool(*eq, at, true);
     return {};
