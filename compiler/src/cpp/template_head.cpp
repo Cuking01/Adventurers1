@@ -231,10 +231,32 @@ std::vector<Token> functionSuffix(const Pattern& fn) {
     return result;
 }
 
-bool sameFunctionHead(const Pattern& a, const Pattern& b) {
+// A member type is often written Key in the declaration and Table::Key
+// on the out-of-class return type. Only elide the declaring owner's
+// qualification on known types, without hiding a template parameter.
+std::vector<Token> memberTypes(const Unit& unit, const Pattern& fn, Span tokens) {
+    const auto& owner = unit.declaration(fn.owner);
+    std::vector<Token> result;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (i + 2 < tokens.size() && tokens[i].text == owner.name.text && tokens[i + 1].text == "::" &&
+            (!i || tokens[i - 1].text != "::") &&
+            unit.aliases.contains(fn.owner->name + "::" + tokens[i + 2].text) &&
+            std::ranges::none_of(fn.parameters, [&](auto& p) {
+                return p.name.text == tokens[i].text || p.name.text == tokens[i + 2].text;
+            }))
+            i += 2;
+        result.push_back(tokens[i]);
+    }
+    return result;
+}
+
+bool sameFunctionHead(const Unit& unit, const Pattern& a, const Pattern& b, bool constructor) {
     auto equal = [&](Span x, Span y) {
         auto renamed = rename({x.begin(), x.end()}, a, b);
-        return std::ranges::equal(renamed, y, {}, &Token::text, &Token::text);
+        if (std::ranges::equal(renamed, y, {}, &Token::text, &Token::text)) return true;
+        if (!a.owner) return false;
+        return std::ranges::equal(rename(memberTypes(unit, a, x), a, b), memberTypes(unit, b, y), {},
+                                  &Token::text, &Token::text);
     };
     if (!sameTemplateParameters(a, b)) {
         if (!sameHead(a, b, false)) return false;
@@ -253,7 +275,7 @@ bool sameFunctionHead(const Pattern& a, const Pattern& b) {
             part = part.subspan(1);
         return part;
     };
-    return equal(result(a), result(b)) && equal(functionSuffix(a), functionSuffix(b));
+    return (constructor || equal(result(a), result(b))) && equal(functionSuffix(a), functionSuffix(b));
 }
 
 struct ParameterRange {
@@ -301,12 +323,74 @@ void mergeFunctionDefaults(Pattern& to, const Pattern& from) {
 }
 } // namespace
 
-void Parser::functionTemplate(Pattern decl) {
+// Locate the owner immediately before a function name, independently
+// of the return type. Ignore nested template-ids inside its argument list.
+std::size_t Parser::memberQualifier(std::size_t first, std::size_t member) const {
+    if (member <= first || tokens[member - 1].text != "::") return member;
+    auto end = member - 1;
+    if (end > first && (tokens[end - 1].text == ">" || tokens[end - 1].text == ">>")) {
+        TemplateNesting nesting;
+        auto angle = end;
+        for (auto i = first; i < end; ++i) {
+            if (nesting.at(0) && tokens[i].text == "<") angle = i;
+            nesting.accept(tokens[i].text);
+        }
+        if (!nesting.at(0) || angle == end) fail(tokens[member], "invalid enclosing template-id");
+        end = angle;
+    }
+    if (end == first || tokens[end - 1].kind != TokenKind::identifier)
+        fail(tokens[member], "expected an enclosing class name");
+    auto start = end - 1;
+    while (start >= first + 2 && tokens[start - 1].text == "::" &&
+           tokens[start - 2].kind == TokenKind::identifier)
+        start -= 2;
+    return start;
+}
+
+Record& Parser::functionTemplateOwner(Pattern& decl, std::size_t qualifier, std::size_t member) {
+    if (std::ranges::any_of(decl.parameters, [&](auto& p) { return p.name.text == tokens[qualifier].text; }))
+        fail(tokens[qualifier], "member qualifier is shadowed by a template parameter");
+    std::vector<Token> path(tokens.begin() + qualifier, tokens.begin() + member - 1);
+    path.push_back({TokenKind::end, {}, decl.name.location});
+    Parser prefix(unit, std::move(path));
+    prefix.space = space;
+    prefix.names = names;
+    prefix.depth = depth;
+    auto id = prefix.qualifiedName();
+    auto type = prefix.at("<") ? prefix.specializeClass(id) : findType(id.text);
+    if (!type || type->tag != Tag::Record || !prefix.end()) fail(id, "expected an enclosing class");
+    if (!type->name.starts_with(space)) fail(id, "definition outside the enclosing namespace");
+    unit.requireDefinition(type, id);
+    auto& owner = unit.record(type);
+    if (owner.templatedBody()) fail(id, "member of a class template requires a separate template head");
+    decl.owner = type;
+    auto& scope = decl.context.emplace_back();
+    scope.owner = type;
+    if (!owner.primary.empty()) scope.aliases[owner.name.text] = type;
+    return owner;
+}
+
+void Parser::functionTemplate(Pattern decl, bool outOfClass) {
+    bool constructor =
+        decl.owner && decl.name.text == decl.owner->name + "::" + unit.declaration(decl.owner).name.text;
+    if (outOfClass) {
+        if (decl.head.prototype) fail(decl.name, "out-of-class declaration requires a definition");
+        auto prefix = functionPrefix(decl);
+        for (auto& token : prefix) {
+            if (token.text == "static" || token.text == "explicit" || token.text == "virtual")
+                fail(token, "invalid out-of-class specifier");
+            if (constructor && &token != &prefix.back() && token.text != "constexpr" &&
+                token.text != "inline" && token.text != "consteval")
+                fail(token, "constructor cannot have a return type");
+        }
+    }
     auto& group = unit.functionTemplates[decl.name.text];
     for (auto& primary : group) {
         if (decl.owner && primary.refQualified != decl.refQualified && sameTemplateParameters(primary, decl))
             fail(decl.name, "cannot mix ref-qualified and unqualified member overloads");
-        if (!primary.head.open || !sameFunctionHead(primary, decl)) continue;
+        if (!primary.head.open || primary.owner != decl.owner ||
+            !sameFunctionHead(unit, primary, decl, constructor))
+            continue;
         if (!primary.head.prototype && !decl.head.prototype)
             fail(decl.name, "duplicate function template definition");
         if (decl.required + decl.parameterPack < decl.formals.size())
@@ -325,6 +409,25 @@ void Parser::functionTemplate(Pattern decl) {
         if (decl.tokens[decl.head.end].text == "=")
             fail(decl.name, "deleted definition must be the first declaration");
         mergeFunctionDefaults(decl, primary);
+        if (outOfClass) {
+            // static and explicit are written only on the declaration.
+            // Keep the defining parameter names and any constructor
+            // initializers, but restore the original member specifiers.
+            auto prefix = functionPrefix(primary);
+            auto marker = std::ranges::find(prefix, "static", &Token::text);
+            if (constructor || marker != prefix.end()) {
+                std::vector<Token> saved;
+                if (constructor)
+                    saved = rename({prefix.begin(), prefix.end()}, primary, decl);
+                else
+                    saved.push_back(*marker);
+                auto removed = constructor ? decl.head.open : 0;
+                decl.tokens.erase(decl.tokens.begin(), decl.tokens.begin() + removed);
+                decl.tokens.insert(decl.tokens.begin(), saved.begin(), saved.end());
+                for (auto index : {&decl.head.open, &decl.head.close, &decl.head.end})
+                    *index = *index - removed + saved.size();
+            }
+        }
         primary.head = decl.head;
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);
@@ -351,6 +454,7 @@ void Parser::functionTemplate(Pattern decl) {
         }
         return;
     }
+    if (outOfClass) fail(decl.name, "no matching member function template declaration");
     group.push_back(std::move(decl));
 }
 

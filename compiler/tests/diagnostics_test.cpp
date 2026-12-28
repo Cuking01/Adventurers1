@@ -430,6 +430,49 @@ constexpr Invalid cases[] = {
     {"template<class T> T f(T x){return x;} template<class U> U f(U y){return y;} int main(){}",
      "duplicate function template definition"},
     {"template<> int missing(int x){ return x; } int main(){}", "unknown primary function template"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::missing(U v)const{return 3;}int main(){}",
+     "no matching member function template declaration"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U v){return 3;}int main(){}",
+     "no matching member function template declaration"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U* v)const{return 3;}int main(){}",
+     "no matching member function template declaration"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>double Outline::read(U v)const{return 3;}int main(){}",
+     "no matching member function template declaration"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U v)const;int main(){}",
+     "out-of-class declaration requires a definition"},
+    {"struct Outline{template<class T>static int read(T);};"
+     "template<class U>static int Outline::read(U v){return 3;}int main(){}",
+     "invalid out-of-class specifier"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U v=7)const{return 3;}int main(){}",
+     "default argument on function template redeclaration"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U v)const{return 3;}"
+     "template<class V>int Outline::read(V v)const{return 4;}int main(){}",
+     "duplicate function template definition"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "namespace wrong{template<class U>int Outline::read(U v)const{return 3;}}int main(){}",
+     "definition outside the enclosing namespace"},
+    {"class Outline{template<class T>int read(T)const;};"
+     "template<class U>int Outline::read(U v)const{return 3;}int main(){return Outline{}.read(5);}",
+     "inaccessible function"},
+    {"struct Base{template<class T>int read(T)const;};struct Outline:Base{};"
+     "template<class U>int Outline::read(U v)const{return 3;}int main(){}",
+     "no matching member function template declaration"},
+    {"struct Outline{template<class T>explicit Outline(T n);};"
+     "template<class U>Outline::Outline(U n){}int main(){Outline a=4;}",
+     "explicit constructor in copy initialization"},
+    {"struct Outline{template<class T>int read(T)const;};"
+     "template<class Outline>int Outline::read(Outline n)const{return int(n);}int main(){}",
+     "member qualifier is shadowed by a template parameter"},
+    {"struct Outline{template<class T>Outline(T n);};"
+     "template<class U>int Outline::Outline(U n){}int main(){}",
+     "constructor cannot have a return type"},
     {"template<class T>struct Rated{int read(T n)const{return n;}};"
      "template<>int Rated<int>::read(int n){return 2;}int main(){}",
      "no matching member declaration"},

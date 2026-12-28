@@ -347,6 +347,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             prefix.accept(take().text);
             if (!prefix.valid()) fail(start, "unbalanced function template header");
         }
+        auto memberStart = at("operator") ? pos : pos - 1;
         if (at("operator")) {
             if (peek(1).kind == TokenKind::string)
                 fail(peek(), "literal operator templates are not supported");
@@ -355,6 +356,15 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (pos == first || tokens[pos - 1].kind != TokenKind::identifier)
                 fail(start, "expected a function template name");
             decl.name = tokens[pos - 1];
+        }
+        auto qualifier = memberQualifier(first, memberStart);
+        if (qualifier != memberStart) {
+            if (owner) fail(decl.name, "qualified member template requires namespace scope");
+            owner = &functionTemplateOwner(decl, qualifier, memberStart);
+            // Replay the definition in the declaring class, so omit only
+            // the qualifier from the otherwise unchanged declarator.
+            headEnd = qualifier;
+            body = memberStart;
         }
         if (owner) {
             if (decl.name.text == owner->name.text) owner->constructors = true;
@@ -375,8 +385,10 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
                 fail(where, "ref-qualifier requires a non-static member function");
         }
         // A constructor's braced member initializers precede the body.
+        std::optional<std::size_t> constructorInit;
         if (owner && decl.name.text == owner->name.text) {
             eat("noexcept");
+            if (at(":")) constructorInit = pos;
             if (eat(":")) do {
                     qualifiedName();
                     if (!at("(") && !at("{")) fail(peek(), "expected member initializer");
@@ -401,7 +413,13 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             if (!suffix.valid()) fail(start, "unbalanced trailing return type");
         }
         decl.head.prototype = forward;
-        decl.head.end = pos - first;
+        decl.head.end = constructorInit.value_or(pos) - first;
+        if (body) {
+            auto omitted = body - headEnd;
+            decl.head.open -= omitted;
+            decl.head.close -= omitted;
+            decl.head.end -= omitted;
+        }
     }
     if (forward) {
         expect(";");
@@ -428,7 +446,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         classTemplate(std::move(decl), start, special, std::move(keyArguments));
     } else {
         if (!owner && !space.empty()) unit.adlNames.insert(key.substr(space.size()));
-        functionTemplate(std::move(decl));
+        functionTemplate(std::move(decl), body != 0);
     }
 }
 
