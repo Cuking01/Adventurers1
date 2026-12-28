@@ -436,11 +436,9 @@ E Parser::nameExpression(Token name, bool global, bool templateKeyword) {
         auto& pattern = unit.variableTemplates.at(value->token.text);
         auto args = templateArguments();
         if (discarded) return value;
-        if (pendingTypes(args)) {
-            value->pendingTemplate = &pattern;
-            value->arguments = std::move(args);
-        } else
-            value->token.text = instantiate(unit, pattern, std::move(args)).name;
+        value->pendingTemplate = &pattern;
+        value->arguments = std::move(args);
+        if (!pendingTypes(value->arguments)) resolveValueTemplate(unit, *value);
     }
     return value;
 }

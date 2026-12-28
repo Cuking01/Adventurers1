@@ -59,6 +59,19 @@ void Generator::resolveTemplate(E e) {
         typeContext().resolve(*e);
 }
 
+void Parser::resolveValueTemplate(Unit& unit, Expr& e) {
+    auto& pattern = *e.pendingTemplate;
+    auto& result = instantiate(unit, pattern, std::move(e.arguments));
+    if (pattern.concept_) {
+        if (!result.type) fail(e.token, "recursive concept definition");
+        e.form = Form::literal;
+        e.token.text = result.satisfied ? "true" : "false";
+    } else
+        e.token.text = result.name;
+    e.arguments.clear();
+    e.pendingTemplate = nullptr;
+}
+
 // Queries in explicit template arguments refer to the caller's scope. A
 // declaration such as auto t = make_tuple(...) need not have a type at parse
 // time. Never enter the query itself into the specialization cache.
@@ -66,10 +79,7 @@ void TypeContext::resolve(Expr& e) const {
     for (auto& arg : e.arguments)
         arg.type = resolve(arg.type, e.token);
     if (e.pendingTemplate) {
-        auto& object = Parser::instantiate(unit, *e.pendingTemplate, std::move(e.arguments));
-        e.token.text = object.name;
-        e.arguments.clear();
-        e.pendingTemplate = nullptr;
+        Parser::resolveValueTemplate(unit, e);
         if (synchronize) synchronize();
     }
     if (e.form == Form::name && e.type && e.type->needsLookup()) {

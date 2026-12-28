@@ -1,5 +1,22 @@
 # advcc 的模板约束
 
+## 具名概念
+
+```cpp
+#include <concepts>
+
+template<class T> concept MutableRank = requires(T& x) {
+    { x.rank } -> std::same_as<int&>;
+    { x.rank + 1 } -> std::integral;
+};
+```
+
+命名空间中的 concept 定义接受类型参数、非类型参数、默认实参和参数包。概念标识的结果是 bool 纯右值，没有变量存储。复合要求将 decltype((表达式)) 插到概念实参的第一位，所以上例能区分可修改的 int 字段和临时计算结果。
+
+约束中的 &&、|| 在替换前分解，左边已确定结果时，右边的类型和表达式不会实例化。折叠表达式仍按脚本现有的包展开规则处理。不能特化概念，直接递归也会报错。
+
+脚本头 concepts 提供 same_as、integral、signed_integral、unsigned_integral、floating_point、derived_from、convertible_to、invocable 和 regular_invocable。继承转换只检查脚本类型系统支持的 const 修饰。regular_invocable 和 convertible_to 的语义约定需要调用方保证，编译器只验证表达式与类型。
+
 ## requires 表达式
 
 区间迭代、选择评分器和访问可选的对象成员都需要检测表达式是否合法。原有类型替换和未求值检查可以复用，因而先在这些场景引入 C++20 的 requires 表达式。闭包、重载和库代码仍走同一前端和 VM 后端。

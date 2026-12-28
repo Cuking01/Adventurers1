@@ -484,7 +484,8 @@ struct Instance {
     std::string name;
     Ty type{};
     Function* function{};
-    bool rejected{}; // cached failure of a dependent signature or alias
+    bool rejected{};  // cached failure of a dependent signature or alias
+    bool satisfied{}; // value of a completed concept-id
 };
 // Function templates can participate in overload resolution even when
 // their bodies are ill-formed for the deduced arguments. Keep the lexical
@@ -531,6 +532,7 @@ struct Pattern : TemplateEnvironment {
     bool record = false;
     bool union_ = false;
     bool alias = false;
+    bool concept_ = false;
     bool parameterPack = false; // final formal parameter or specialization argument expands
     // A member's default arguments can refer to the outer template's
     // original parameters even if the definition renames both heads.

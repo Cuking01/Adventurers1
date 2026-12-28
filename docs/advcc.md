@@ -308,3 +308,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，链接器比较回调模板实参时使用绑定后的实例和符号，诊断缺少公开身份的接口。独立 35 项测试、1598 个三档程序通过。见 docs/advcc-link.md。
 - 2026-12-28，__has_include 区分直接头名与来自宏展开的头名。独立 35 项测试、1599 个三档程序、116 个双宿主专项程序通过。见 docs/advcc-preprocessor.md。
 - 2026-12-28，预处理器支持替代标点和原始拼写，独立 35 项测试、1600 个三档程序和 20210 条双宿主一致的预处理样本通过。见 docs/advcc-preprocessor.md。
+- 2026-12-28，C++20 具名概念、复合返回要求和 concepts 脚本头，独立 35 项测试、1603 个三档程序及 47 个双宿主专项程序通过。见 docs/advcc-constraints.md。

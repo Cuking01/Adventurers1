@@ -137,7 +137,7 @@ void Parser::valueTemplate(Pattern decl, std::size_t first) {
     }
     decl.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     auto terminator = expect(";");
-    if (!decl.alias) decl.tokens.push_back(terminator);
+    if (!decl.alias && !decl.concept_) decl.tokens.push_back(terminator);
     decl.tokens.push_back(eof(terminator));
     unit.names.insert(key);
     auto& table = decl.alias ? unit.classTemplates : unit.variableTemplates;
@@ -310,6 +310,14 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         expect("<");
         if (!eat(">")) fail(peek(), "specializing only the enclosing class is not supported");
         explicitOwner = true;
+    }
+    if (eat("concept")) {
+        if (owner || explicitOwner || outer) fail(start, "a concept requires namespace scope");
+        if (special) fail(start, "a concept cannot be specialized");
+        decl.concept_ = true;
+        decl.name = identifier();
+        expect("=");
+        return valueTemplate(std::move(decl), pos);
     }
     if (!special && !owner && guideStart()) return guideDeclaration(std::move(decl));
     auto first = pos;
@@ -883,7 +891,13 @@ Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArg
     try {
         if (!decl.deductionTarget.empty())
             parser.instantiateGuide();
-        else if (decl.alias)
+        else if (decl.concept_) {
+            // A concept-id is a bool prvalue with no storage or address.
+            bool value = parser.constraint(Tokens(definition).first(definition.size() - 1), true);
+            result.type = unit.types.boolean;
+            result.satisfied = value;
+            parser.pos = definition.size() - 1;
+        } else if (decl.alias)
             result.type = parser.typeId();
         else if (decl.owner && decl.record)
             parser.record(decl.owner);

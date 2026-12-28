@@ -232,6 +232,9 @@ class Parser {
     E allocation();
     E primary();
     E typeTrait();
+    Parser constraintContext(Tokens sequence, bool dependent);
+    bool constraint(Tokens sequence, bool dependent);
+    bool returnConstraint(Ty type);
     E requiresExpression();
     bool requirements();
     E userLiteral(Token value, std::string suffix);
@@ -252,6 +255,7 @@ class Parser {
         : unit(unit), types(unit.types), tokens(std::move(tokens)) {}
     void run();
     static bool completeBody(Unit& unit, const Function& fn);
+    static void resolveValueTemplate(Unit& unit, Expr& expression);
     static Instance& instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                                  bool substituting = false, bool deferRecord = false);
     static std::string memberKey(Unit& unit, Ty owner, const Token& name);

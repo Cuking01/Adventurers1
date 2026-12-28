@@ -14,6 +14,7 @@
 | bitset | 定长位集合、单个位访问、计数、移位、逻辑运算和整数转换 | 支持跨字操作，见 docs/advcc-bitset.md |
 | charconv | from_chars、to_chars 和结果类型 | 在指定字符区间读写整数，见 docs/advcc-charconv.md |
 | cmath | sqrt、fabs、浮点分类、signbit、copysign、trunc、floor、ceil、round | 使用 binary64，见 docs/advcc-bit.md |
+| concepts | 类型关系、算术类别、派生、转换和调用约束 | 覆盖脚本类型和表达式可以检查的部分，见 docs/advcc-constraints.md |
 | cstddef | size_t、ptrdiff_t、nullptr_t | 描述单元数、元素间距和 nullptr 的类型 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |

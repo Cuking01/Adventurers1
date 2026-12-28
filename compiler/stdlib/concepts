@@ -1,0 +1,26 @@
+#pragma once
+#include <type_traits>
+
+namespace std {
+template<class T, class U>
+concept __adv_same = is_same_v<T, U>;
+template<class T, class U>
+concept same_as = __adv_same<T, U> && __adv_same<U, T>;
+
+template<class T> concept integral = is_integral_v<T>;
+template<class T> concept signed_integral = integral<T> && is_signed_v<T>;
+template<class T> concept unsigned_integral = integral<T> && !signed_integral<T>;
+template<class T> concept floating_point = is_floating_point_v<T>;
+
+template<class Derived, class Base>
+concept derived_from = is_base_of_v<Base, Derived> && is_convertible_v<const Derived*, const Base*>;
+
+template<class From, class To>
+concept convertible_to = is_convertible_v<From, To> &&
+                         requires { static_cast<To>(std::declval<From>()); };
+
+template<class F, class... Args>
+concept invocable = is_invocable_v<F, Args...>;
+template<class F, class... Args>
+concept regular_invocable = invocable<F, Args...>;
+} // namespace std
