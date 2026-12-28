@@ -200,7 +200,7 @@ void Generator::list(Id dest, const Record& rec, E init, const Token& at, Id own
         // A named list extends the backing array's lifetime, but copying
         // the view or passing it by value must never duplicate the array.
         schedule(data, at);
-        if (owner != none) listStorage[owner].push_back(data);
+        if (owner != none) ownedTemporaries[owner].push_back(data);
     }
     store(dest, data.id);
     auto count = constant(size, t.natural);

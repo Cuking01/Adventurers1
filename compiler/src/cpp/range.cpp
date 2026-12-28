@@ -152,7 +152,7 @@ void Generator::range(S statement) {
     for (auto i = mark; i < temporaries.size(); ++i)
         automatic.push_back(std::move(temporaries[i]));
     temporaries.resize(mark);
-    listStorage.erase(listStorage.lower_bound(firstNode), listStorage.end());
+    ownedTemporaries.erase(ownedTemporaries.lower_bound(firstNode), ownedTemporaries.end());
     // The hidden auto&& range variable is a named lvalue, including when
     // its initializer was a temporary or an xvalue.
     source.place = true;

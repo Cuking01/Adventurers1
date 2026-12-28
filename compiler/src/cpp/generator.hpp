@@ -156,7 +156,11 @@ class Generator {
     std::vector<Cleanup> automatic, temporaries;
     std::map<Id, Value> enclosingTemporary;
     void subobject(Value base, Id address);
-    Id staticReference(E initializer, Ty ref, const Token& at);
+    Id initializeReference(E initializer, Ty ref, const Token& at, Id owner, bool permanent = false);
+    Id staticReference(E initializer, Ty ref, const Token& at) {
+        return initializeReference(initializer, ref, at, none, true);
+    }
+    void persist(Value storage, const Token& at);
     std::vector<Index> guards;
     unsigned conditionalDepth{};
     void cleanup(Cleanup item);
@@ -229,12 +233,12 @@ class Generator {
     // Direct brace initialization passes the complete object's address
     // through its subobjects. A call or copy starts a new lifetime instead.
     void initialize(Id dest, Ty type, E init, const Token& at) { initialize(dest, type, init, at, dest); }
-    void initialize(Id dest, Ty type, E init, const Token& at, Id listOwner);
+    void initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner);
     bool staticArray(Index index, Ty type, E init, const Token& at);
     Id element(Id base, Id index, Index stride);
     void arrayLoop(Id count, bool reverse, const std::function<void(Id)>& emit);
     static bool largeArray(Index count, Index stride);
-    void initializeArray(Id dest, Ty type, E init, const Token& at, Id listOwner);
+    void initializeArray(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner);
     void local(const Variable& var);
     void staticLocal(const Variable& var, Ty type);
     Ty storageType(const Variable& var, Ty pattern);
@@ -252,13 +256,14 @@ class Generator {
     void constructFromOperator(Id dest, Ty type, Value from, Function& fn, const Token& at);
     Value convertObject(Value from, Ty target, const Token& at, Id destination = none,
                         bool explicitCast = false);
-    void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id listOwner = none);
+    void construct(Id dest, Ty type, E init, const Token& at, bool subobject, Id lifetimeOwner = none);
     void members(const Function& fn);
     void defaultOperation(const Function& fn, const std::vector<Id>& params);
-    void defaultMember(Id dest, const Variable& var, Value parent, Id listOwner = none);
+    void defaultMember(Id dest, const Variable& var, Value parent, Id lifetimeOwner = none);
     Value materialize(Ty type, E init, const Token& at);
-    // Backing arrays, in construction order, keyed by complete object.
-    std::map<Id, std::vector<Value>> listStorage;
+    // Directly bound temporaries and list backing arrays in construction
+    // order. Copying a reference or view never duplicates this ownership.
+    std::map<Id, std::vector<Value>> ownedTemporaries;
     bool listType(Ty type) const;
     Ty deduceList(E expr);
     void list(Id dest, const Record& rec, E init, const Token& at, Id owner);

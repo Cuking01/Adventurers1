@@ -365,20 +365,19 @@ Ty arrayBound(Types& t, const Variable& var) {
 }
 } // namespace
 
-void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id listOwner) {
-    if (type->tag == Tag::Record) return construct(dest, type, init, at, false, listOwner);
-    if (type->tag == Tag::Array) return initializeArray(dest, type, init, at, listOwner);
+void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner) {
+    if (type->tag == Tag::Record) return construct(dest, type, init, at, false, lifetimeOwner);
+    if (type->tag == Tag::Array) return initializeArray(dest, type, init, at, lifetimeOwner);
+    if (type->reference()) {
+        store(dest, initializeReference(init, type, at, lifetimeOwner));
+        return;
+    }
     bool direct = init && init->form == Form::list && !init->copyList;
     bool directEnum = direct && init->token.text == "{" && type->tag == Tag::Enum &&
                       unit.fixedEnums.contains(t.plain(type));
     while (init && init->form == Form::list) {
         if (init->args.size() > 1) fail(at, "too many scalar initializers");
         init = init->args.empty() ? nullptr : init->args[0];
-    }
-    if (type->reference()) {
-        if (!init) fail(at, "reference requires an initializer");
-        store(dest, bind(contextual(init, type), type, at));
-        return;
     }
     if (!init) return store(dest, constant(0, type));
     auto value = contextual(init, type);
@@ -528,7 +527,7 @@ void Generator::local(const Variable& var) {
         initialize(slot, type, var.init, var.name);
     else if (type->readOnly)
         fail(var.name, "const object requires an initializer");
-    if (listStorage.contains(slot)) extend({type, slot}, var.name);
+    if (ownedTemporaries.contains(slot)) extend({type, slot}, var.name);
     remember({type, slot}, var.name);
 }
 

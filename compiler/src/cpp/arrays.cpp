@@ -81,7 +81,7 @@ bool Generator::largeArray(Index count, Index stride) {
     return count > 16 || (count > 1 && Word(count) * stride > 32);
 }
 
-void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id listOwner) {
+void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner) {
     const auto stride = unit.cells(type->sub, at.location);
     Index first = 0;
     if (auto literal = characterInitializer(t, type, init)) {
@@ -96,7 +96,7 @@ void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id li
         if (init->form != Form::list || init->args.size() > type->count)
             fail(at, "invalid array initializer");
         for (auto child : init->args) {
-            initialize(offset(dest, first * stride), type->sub, child, at, listOwner);
+            initialize(offset(dest, first * stride), type->sub, child, at, lifetimeOwner);
             ++first;
         }
     }

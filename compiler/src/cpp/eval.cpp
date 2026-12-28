@@ -243,7 +243,7 @@ Value Generator::inspect(E e) {
     auto type = eval(e);
     type.id = none;
     f.nodes.resize(nodes);
-    listStorage.erase(listStorage.lower_bound(Id(nodes)), listStorage.end());
+    ownedTemporaries.erase(ownedTemporaries.lower_bound(Id(nodes)), ownedTemporaries.end());
     enclosingTemporary.erase(enclosingTemporary.lower_bound(Id(nodes)), enclosingTemporary.end());
     f.scalars.resize(slots);
     f.locals = locals;
