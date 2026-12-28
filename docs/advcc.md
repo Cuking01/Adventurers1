@@ -252,3 +252,4 @@ ctest --test-dir build/advcc --output-on-failure
 - 2026-12-28，主模板与偏特化的普通方法按需解析函数体。保留非模板方法的重载优先级，并对延迟定义限制递归深度与令牌数。独立 34 项 CTest、1254 个三档程序通过。见 docs/advcc-templates.md。
 - 2026-12-28，条件表达式支持类与标量之间的双向候选比较、可写引用、直接构造及标量公共类型。独立 34 项测试、1257 个三档程序、272 个双宿主 UBSan 专项程序和 140 个分支对照通过。见 docs/advcc-initialization.md。
 - 2026-12-28，嵌套类模板支持类模板实参推导，沿用成员模板的访问检查。34 项独立 CTest、1263 个三档程序通过。见 docs/advcc-templates.md。
+- 2026-12-28，optional 和 variant 的原位构造、emplace 及 make_optional<T> 接受带额外参数的列表输入，保留显式列表的转发。独立 34 项测试、1268 个三档程序通过。见 docs/advcc-optional.md 和 docs/advcc-variant.md。

@@ -16,6 +16,11 @@ struct Mixed : std::variant<int>, std::variant<bool> {};
 struct Left : std::variant<int> {};
 struct Right : std::variant<int> {};
 struct Diamond : Left, Right {};
+#elif REJECT_CASE == 20 || REJECT_CASE == 21
+struct Count {
+    int size;
+    explicit Count(std::initializer_list<int> values) : size(values.size()) {}
+};
 #endif
 
 // The CLI also calls inspect with the wrong active alternative.
@@ -86,6 +91,12 @@ int main() {
 #elif REJECT_CASE == 19
     Diamond value;
     return std::visit([](int n) { return n; }, value);
+#elif REJECT_CASE == 20
+    std::variant<Count> value(std::in_place_index<0>, {1, 2.0});
+    return std::get<0>(value).size;
+#elif REJECT_CASE == 21
+    std::variant<int, Count> value;
+    return value.emplace<Count>({}).size;
 #else
     return inspect(0);
 #endif

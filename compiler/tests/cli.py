@@ -198,8 +198,12 @@ int decide(int n) {
         "invoke_r requires a compatible reference result",
         "no matching conversion", "no matching call", "no matching call",
         "inaccessible base class", "no matching function", "ambiguous base class",
+        "no matching call", "no matching function",
     ), 1):
         run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
+    optional = Path(__file__).resolve().parent / "corpus" / "optional" / "list_inputs.cpp"
+    for case, message in enumerate(("no matching function", "no matching function", "no matching call"), 1):
+        run("--check", f"-DREJECT_CASE={case}", optional, fails=True, contains=message)
     results = Path(__file__).resolve().parent / "corpus" / "expected" / "requirements.cpp"
     for case, message in enumerate((
         "and_then must return an optional", "or_else must return the same optional type",

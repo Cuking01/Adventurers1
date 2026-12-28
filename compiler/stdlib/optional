@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <initializer_list>
 
 #ifndef __ADVCC__
 // For native -nostdinc++ checks. This private tag leaves the standard
@@ -18,6 +19,21 @@ struct in_place_t {
     explicit constexpr in_place_t() = default;
 };
 inline constexpr in_place_t in_place{};
+
+// The list overload takes a fresh view and passes it as an lvalue. An
+// explicitly typed list can also reach the ordinary forwarding overload.
+// Keep the latter when the alternative accepts only an rvalue list.
+template<class T, class First, class... Rest> struct __adv_list_target : false_type {};
+template<class T, class U, class... Rest>
+struct __adv_list_target<T, initializer_list<U>, Rest...>
+    : is_constructible<T, initializer_list<U>&, Rest...> {};
+template<class T, class First = void, class... Rest>
+struct __adv_in_place_list : __adv_list_target<T, remove_cvref_t<First>, Rest...> {};
+
+template<class T, class Slot, class U, class... Args>
+T* __adv_place_list(Slot storage, initializer_list<U> items, Args&&... args) {
+    return new (storage) T(items, std::forward<Args>(args)...);
+}
 
 template<class T> struct __adv_is_optional : false_type {};
 struct __adv_transform_t {};
@@ -198,7 +214,18 @@ public:
     template<class... Args>
     T& emplace(Args&&... args) {
         reset();
-        T* object = new (slot()) T(std::forward<Args>(args)...);
+        T* object;
+        if constexpr (__adv_in_place_list<T, Args...>::value)
+            object = std::__adv_place_list<T>(slot(), std::forward<Args>(args)...);
+        else
+            object = new (slot()) T(std::forward<Args>(args)...);
+        engaged_ = true;
+        return *object;
+    }
+    template<class U, class... Args>
+    T& emplace(const initializer_list<U>& items, Args&&... args) {
+        reset();
+        auto* object = std::__adv_place_list<T>(slot(), items, std::forward<Args>(args)...);
         engaged_ = true;
         return *object;
     }
@@ -232,6 +259,10 @@ public:
     explicit optional(in_place_t, Args&&... args) {
         emplace(std::forward<Args>(args)...);
     }
+    template<class U, class... Args>
+    explicit optional(in_place_t, const initializer_list<U>& items, Args&&... args) {
+        emplace(items, std::forward<Args>(args)...);
+    }
 };
 
 template<class T> struct __adv_is_optional<optional<T>> : true_type {};
@@ -259,6 +290,10 @@ template<class T = void, class... Args>
 auto make_optional(Args&&... args) {
     using U = typename __adv_optional_type<T, Args...>::type;
     return optional<U>(in_place, std::forward<Args>(args)...);
+}
+template<class T, class U, class... Args>
+optional<T> make_optional(const initializer_list<U>& items, Args&&... args) {
+    return optional<T>(in_place, items, std::forward<Args>(args)...);
 }
 }
 

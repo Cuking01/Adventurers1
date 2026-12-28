@@ -81,7 +81,11 @@ class variant {
     template<size_t I, class... Args>
     auto& create(Args&&... args) {
         using T = typename __adv_variant_choice<I, Ts...>::type;
-        T* value = new (slot()) T(std::forward<Args>(args)...);
+        T* value;
+        if constexpr (__adv_in_place_list<T, Args...>::value)
+            value = std::__adv_place_list<T>(slot(), std::forward<Args>(args)...);
+        else
+            value = new (slot()) T(std::forward<Args>(args)...);
         index_ = I;
         return *value;
     }
@@ -146,6 +150,15 @@ public:
         using Index = __adv_unique_index<T, Ts...>;
         create<Index::find()>(std::forward<Args>(args)...);
     }
+    template<size_t I, class U, class... Args>
+    explicit variant(in_place_index_t<I>, const initializer_list<U>& items, Args&&... args) {
+        create<I>(items, std::forward<Args>(args)...);
+    }
+    template<class T, class U, class... Args>
+    explicit variant(in_place_type_t<T>, const initializer_list<U>& items, Args&&... args) {
+        using Index = __adv_unique_index<T, Ts...>;
+        create<Index::find()>(items, std::forward<Args>(args)...);
+    }
     // Exact decayed alternatives only. Leave copies, moves and in-place
     // tags to their own overloads.
     template<class U, class = enable_if_t<(is_same_v<decay_t<U>, Ts> || ...)>>
@@ -193,6 +206,17 @@ public:
     T& emplace(Args&&... args) {
         using Index = __adv_unique_index<T, Ts...>;
         return emplace<Index::find()>(std::forward<Args>(args)...);
+    }
+
+    template<size_t I, class U, class... Args>
+    auto& emplace(const initializer_list<U>& items, Args&&... args) {
+        destroy<0>();
+        return create<I>(items, std::forward<Args>(args)...);
+    }
+    template<class T, class U, class... Args>
+    T& emplace(const initializer_list<U>& items, Args&&... args) {
+        using Index = __adv_unique_index<T, Ts...>;
+        return emplace<Index::find()>(items, std::forward<Args>(args)...);
     }
 
     template<size_t I>

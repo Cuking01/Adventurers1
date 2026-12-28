@@ -24,6 +24,7 @@ int choose(int slot) {
 - 默认构造对第 0 个类型做值初始化。可以把 `std::monostate` 放在开头表示空状态。它是一个真实候选，索引为 0，也需要访问器处理。
 - 直接传值构造或赋值时，`std::decay_t<U>` 必须精确匹配一个候选。脚本不实现标准库完整的转换排序。需要数值转换时显式转换，或用 `std::in_place_type<T>`、`std::in_place_index<I>` 传构造实参。类型是否重复按脚本类型判定，例如脚本中的 `long long` 和 `int` 为同一类型。
 - `emplace<T>(args...)` 和 `emplace<I>(args...)` 先销毁旧值，再原地构造并返回新值的引用。实参应当在旧对象销毁后依然有效。赋值到相同索引时调用该候选的赋值操作。复制或移动整个 variant 时按活跃索引分派，移动不重置来源的索引。
+- 按类型或索引原位构造时可以直接传入非空同类型列表，例如 `action.emplace<Area>({1, 2, 4}, 3)`。列表元素支持不可复制对象。构造函数需要在调用期间读取列表，不能把临时列表中的指针留到后续帧使用。空列表写成有类型的 `std::initializer_list<int>{}`。见 compiler/tests/corpus/variant/areas.cpp 和 compiler/tests/corpus/variant/list_lifetime.cpp。
 - 只构造和销毁当前活跃的对象。候选无需全部可默认构造。使用复制或移动操作时，所有候选都应具备对应的操作。访问器、析构和原地构造依赖候选的实际代码，前端无法提前模拟完整的标准类型特征。
 
 ## 读取与访问
