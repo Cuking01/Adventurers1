@@ -61,6 +61,7 @@ int main() {
 | next_permutation、prev_permutation | 原地生成字典序的下一种、上一种排列，越过端点时复位并返回 false | 每次 O(n) |
 | is_permutation | 检查两段序列的元素与重复次数是否都相同 | 顺序一致时 O(n)，最坏 O(n²) |
 | merge | 按比较规则保序合并两个有序区间，等价项中左侧在前 | O(n+m) |
+| inplace_merge | 在原区间内稳定合并相邻的两段有序记录 | 最坏 O(n log n)，调用栈深度 O(log n) |
 | includes | 检查右侧的每种元素在左侧是否都有足够数量 | O(n+m) |
 | set_union、set_intersection、set_difference、set_symmetric_difference | 按等价项的重复次数生成并集、交集、差集或对称差集，返回输出终点 | O(n+m) |
 | partial_sum | 依次输出前缀累积值，默认相加。累积量使用输入元素类型 | O(n) |
@@ -172,6 +173,10 @@ int main() {
 
 同一时刻的行动需要全部保留时用 `merge`。若要从队伍记录中扣除已失效的站位编号，可以用 `set_difference`。两侧可以使用不同类型，比较器需要支持这两个类型之间的双向比较。见 compiler/tests/corpus/algorithms/ordered_merge.cpp 和 compiler/tests/corpus/algorithms/set_records.cpp。
 
+两支队伍的记录已相邻存放时，可用 `inplace_merge(first, middle, last, earlier)` 合并。左右两段 `[first, middle)` 和 `[middle, last)` 都要按 `earlier` 排序。合并后同一时刻左段行动仍在右段之前，每段内部的相对次序也保持不变。见 compiler/tests/corpus/algorithms/inplace_merge.cpp。
+
+脚本库在两段已衔接有序时直接返回。其他情况下，按较长一段的中点分割，在另一段二分查找切口，旋转中间两块后分别归并。单项可直接插入。整个过程不分配堆内存，也不需要另备输出数组。
+
 ## 过滤、分组与累积
 
 remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不变。后续操作应使用返回的终点。尾部对象可能被移走，不要读取其值。按值移除时，如果值来自待处理数组，先复制到独立变量，避免重排期间比较基准被覆盖。unique 只比较相邻的等价项，需要全局去重时可先按同一规则排序。
@@ -182,7 +187,7 @@ remove 和 unique 只压缩有效前缀，数组实际长度和对象寿命不�
 
 ## 方言边界
 
-- 排序、旋转、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
+- 排序、旋转、原地合并、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
 - 调用者保证输出缓冲区足够长，二元 transform 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略或 ranges 接口。模板声明中的 constexpr 对常量求值的支持仍受前端限制。

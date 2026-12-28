@@ -905,4 +905,49 @@ template<class It, class T>
 constexpr bool binary_search(It first, It last, const T& value) {
     return std::binary_search(first, last, value, [](const auto& a, const auto& b) { return a < b; });
 }
+
+// Split the longer run so each recursive step reduces the larger part.
+// Equal keys from the left must stay before equal keys from the right:
+// use lower_bound for a left pivot and upper_bound for a right pivot.
+template<class It, class Less>
+constexpr void __adv_inplace_merge(It first, It middle, It last, Less& less) {
+    if (first == middle || middle == last || !less(*middle, *(middle - 1))) return;
+    ptrdiff_t left = middle - first;
+    ptrdiff_t right = last - middle;
+    if (left == 1) {
+        if (right == 1) std::swap(*first, *middle);
+        else std::rotate(first, middle, std::lower_bound(middle, last, *first, less));
+        return;
+    }
+    if (right == 1) {
+        std::rotate(std::upper_bound(first, middle, *middle, less), middle, last);
+        return;
+    }
+    if (less(*(last - 1), *first)) {
+        std::rotate(first, middle, last);
+        return;
+    }
+    It a = first, b = middle;
+    if (left > right) {
+        a = first + left / 2;
+        b = std::lower_bound(middle, last, *a, less);
+    } else {
+        b = middle + right / 2;
+        a = std::upper_bound(first, middle, *b, less);
+    }
+    // A1 A2 B1 B2 becomes A1 B1 A2 B2.
+    It cut = std::rotate(a, middle, b);
+    std::__adv_inplace_merge(first, a, cut, less);
+    std::__adv_inplace_merge(cut, b, last, less);
+}
+
+template<class It, class Less>
+constexpr void inplace_merge(It first, It middle, It last, Less less) {
+    std::__adv_inplace_merge(first, middle, last, less);
+}
+
+template<class It>
+constexpr void inplace_merge(It first, It middle, It last) {
+    std::inplace_merge(first, middle, last, __adv_less{});
+}
 }
