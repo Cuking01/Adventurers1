@@ -399,7 +399,10 @@ class Evaluator {
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
                                     const Function*& selected, Select select);
     void bind(Frame& frame, const Variable& param, Argument arg, const Frame& caller);
-    void decompose(Frame& frame, const Variable& var, Argument source);
+    void decompose(Frame& frame, const Variable& var, Argument source, bool execute = true);
+    Argument iteratorValue(Place source, const RangeAccess& access, Frame& frame, const Token& name,
+                           bool first, bool execute);
+    Argument probeRange(S stmt, Frame& frame);
     Argument returnedReference(const Frame& frame, Ty type, const Token& name);
     // Expression mismatches in an immediate context discard a candidate.
     // Keep syntax errors, compiler limits and nested definitions as errors.
@@ -2678,7 +2681,7 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     if (!param.name.text.empty()) frame.locals.push_back({param.name.text, slot});
 }
 
-void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
+void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bool execute) {
     const auto& at = var.name;
     if (!source.place.type || !source.type()->object())
         fail(at, "expected an array or record for structured binding");
@@ -2688,7 +2691,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         fail(at, "cannot bind non-const reference to temporary");
     if (var.type->tag == Tag::RReference && source.lvalue() && immutable)
         fail(at, "cannot bind const rvalue reference to lvalue");
-    if (ref && source.place.temporaryReference && source.place.lifetime >= frame.firstLocal)
+    if (execute && ref && source.place.temporaryReference && source.place.lifetime >= frame.firstLocal)
         fail(at, "dangling constexpr reference to a temporary");
 
     // A structured declaration creates one hidden object or reference.
@@ -2699,10 +2702,10 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         type = t.qualified(type);
     else if (!ref && type->tag == Tag::Record)
         type = t.plain(type);
-    auto object = ref ? source.place : byValue(type, source, at, frame);
+    auto object = !execute || ref ? source.place : byValue(type, source, at, frame);
     object.type = type;
     object.category = Category::lvalue;
-    if (!ref || object.lifetime >= frame.firstLocal) own(frame, object);
+    if (execute && (!ref || object.lifetime >= frame.firstLocal)) own(frame, object);
     std::set<std::string_view> names;
     auto expose = [&](const Token& name, Place member) {
         if (!member.type) fail(name, "missing constexpr binding element");
@@ -2712,14 +2715,14 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         frame.locals.push_back({name.text, member});
     };
     if (type->tag == Tag::Record && unit.record(type).primary == "std::array") {
-        object = field(object, "storage", frame, at, true);
+        object = field(object, "storage", frame, at, execute);
         if (!object.type || object.type->tag != Tag::Array) fail(at, "invalid std::array storage");
         type = object.type;
     }
     if (type->tag == Tag::Array) {
         if (var.bindings.size() != type->count) fail(at, "array binding count mismatch");
         for (Index i = 0; i < type->count; ++i)
-            expose(var.bindings[i], element(object, i, at, true));
+            expose(var.bindings[i], element(object, i, at, execute));
         return;
     }
     auto& record = unit.record(type);
@@ -2730,8 +2733,8 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         // Follow the script header's head and tail once, just as the VM
         // generator does. No get<I>() template instantiations are required.
         for (auto& name : var.bindings) {
-            auto head = field(object, "head", frame, name, true);
-            auto tail = field(object, "tail", frame, name, true);
+            auto head = field(object, "head", frame, name, execute);
+            auto tail = field(object, "tail", frame, name, execute);
             if (!head.type || !tail.type || tail.type->tag != Tag::Record ||
                 unit.record(tail.type).primary != "std::tuple")
                 fail(name, "invalid std::tuple storage");
@@ -2746,8 +2749,14 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
         object.category = lvalue ? Category::lvalue : Category::xvalue;
         for (std::size_t i = 0; i < accessors.size(); ++i) {
             auto& name = var.bindings[i];
-            if (!names.insert(name.text).second) fail(name, "duplicate structured binding name");
             auto [element, fn, delta, member] = accessors[i];
+            if (!execute) {
+                Place slot{element->reference() ? element->sub : element};
+                slot.declared = element;
+                expose(name, slot);
+                continue;
+            }
+            if (!names.insert(name.text).second) fail(name, "duplicate structured binding name");
             Target target{fn, {}, true};
             std::vector<Argument> args;
             if (!member)
@@ -2771,7 +2780,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source) {
     auto& fields = unit.record(object.type).fields;
     if (fields.size() != var.bindings.size()) fail(at, "member binding count mismatch");
     for (std::size_t i = 0; i < fields.size(); ++i)
-        expose(var.bindings[i], field(object, fields[i].var.name.text, frame, at, true));
+        expose(var.bindings[i], field(object, fields[i].var.name.text, frame, at, execute));
 }
 
 Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) {
@@ -3243,7 +3252,7 @@ Target Evaluator::select(E callee, const std::vector<Argument>& args, Place self
     }
     if (record.lambda && name.text == "operator()") {
         if (record.lambda->mutable_ && self.type->readOnly)
-            fail(name, "mutable lambda requires a non-const closure");
+            mismatch(name, "mutable lambda requires a non-const closure");
         if (!record.lambda->generic) {
             if (callee->templateId()) fail(name, "expected a template lambda");
             auto& fn = ordinaryClosureCall(unit, record, name);
@@ -3583,19 +3592,25 @@ Ty Evaluator::probeResult(const Function& fn) {
         ~Finish() { active.erase(fn); }
     } finish{probing, &fn};
     auto& deduced = where->second;
-    auto declareType = [&](const Variable& var) {
-        if (!var.bindings.empty() || (var.local && var.local->integer)) return;
+    auto declareType = [&](const Variable& var, Argument item = {}) {
+        if (var.local && var.local->integer) return;
+        if (!var.bindings.empty()) {
+            if (!item.type()) item = argument(var.init, frame, false);
+            return decompose(frame, var, item, false);
+        }
         auto type = typeContext(frame).resolve(var.type, var.name);
         if (type->tag == Tag::Array && !type->count && var.init)
             type = arrayBound(unit, var, type, [&](E e) { return argumentType(argument(e, frame, false)); });
         type = listDeduction(type, var.init, frame);
         if (type->undeduced()) {
             auto source = var.init;
-            if (!source) return;
-            if (source->form == Form::list && source->args.size() == 1) source = source->args.front();
-            auto arg = argument(source, frame, false);
-            type = type == t.exact ? expressionType(source, arg)
-                                   : deduceAutoType(t, type, arg.type(), arg.lvalue(), var.name);
+            if (!item.type()) {
+                if (!source) return;
+                if (source->form == Form::list && source->args.size() == 1) source = source->args.front();
+                item = argument(source, frame, false);
+            }
+            type = source && type == t.exact ? expressionType(source, item)
+                                             : deduceAutoType(t, type, item.type(), item.lvalue(), var.name);
         }
         Place slot{type->reference() ? type->sub : type};
         slot.declared = type;
@@ -3623,8 +3638,11 @@ Ty Evaluator::probeResult(const Function& fn) {
         if (stmt->body.empty()) return;
         Frame::Scope scope{frame, lives};
         if (stmt->init) self(self, stmt->init);
-        for (const auto& var : stmt->variables)
-            declareType(var);
+        if (stmt->kind == Stmt::range)
+            declareType(stmt->variables.front(), probeRange(stmt, frame));
+        else
+            for (const auto& var : stmt->variables)
+                declareType(var);
         if (stmt->kind == Stmt::test && stmt->compileTime) {
             Expression condition{*this};
             auto branch =
@@ -3996,6 +4014,46 @@ Flow Evaluator::statement(S s, Frame& frame) {
     return Flow::normal;
 }
 
+Argument Evaluator::iteratorValue(Place source, const RangeAccess& access, Frame& frame, const Token& name,
+                                  bool first, bool execute) {
+    if (access.members) {
+        auto loc = name.location;
+        Expr base{Form::name, {TokenKind::identifier, "$range", loc}};
+        Expr member{Form::member, {TokenKind::symbol, ".", loc}, {&base}};
+        member.member = name.text;
+        Expr invokeMember{Form::call, {TokenKind::symbol, "(", loc}, {&member}};
+        return call(&invokeMember, frame, execute);
+    }
+    Expr call{Form::name, name};
+    call.lookup = first ? &access.begin : &access.end;
+    std::vector<Argument> args{{{}, source}};
+    auto& fn = choose(name, freeFunctions(name, args, &call), args, {});
+    return invoke({&fn}, frame, name, args, execute);
+}
+
+// The range variable is deduced from *begin. Neither begin nor an iterator
+// operation may run when we are inspecting a function's return type.
+Argument Evaluator::probeRange(S stmt, Frame& frame) {
+    auto expr = stmt->expr;
+    if (expr->form == Form::list) {
+        if (expr->args.empty()) fail(expr->token, "invalid range length");
+        return {{}, {t.qualified(argument(expr->args.front(), frame, false).type())}};
+    }
+    auto source = argument(expr, frame, false).place;
+    if (!source.type) mismatch(expr->token, "expected an array or class range");
+    if (source.type->tag == Tag::Array) return {{}, {source.type->sub}};
+    source.category = Category::lvalue;
+    auto access = rangeAccess(unit, source.type, stmt->token, frame.active, frame.context());
+    if (access.members) frame.locals.push_back({"$range", source});
+    auto loc = stmt->token.location;
+    Token at{TokenKind::identifier, "begin", loc};
+    auto begin = iteratorValue(source, access, frame, at, true, false);
+    frame.locals.push_back({"$begin", {t.plain(begin.type())}});
+    Expr first{Form::name, {TokenKind::identifier, "$begin", loc}};
+    Expr item{Form::unary, {TokenKind::symbol, "*", loc}, {&first}};
+    return argument(&item, frame, false);
+}
+
 Flow Evaluator::range(S s, Frame& frame) {
     Frame::Scope outer{frame, lives};
     if (s->init) statement(s->init, frame);
@@ -4059,20 +4117,7 @@ Flow Evaluator::range(S s, Frame& frame) {
     auto iterator = [&](bool first, const Token& hidden) {
         Expression init{*this};
         Token at{TokenKind::identifier, first ? "begin" : "end", loc};
-        Argument value;
-        if (access.members) {
-            Expr base{Form::name, {TokenKind::identifier, "$range", loc}};
-            Expr member{Form::member, {TokenKind::symbol, ".", loc}, {&base}};
-            member.member = at.text;
-            Expr invokeMember{Form::call, {TokenKind::symbol, "(", loc}, {&member}};
-            value = call(&invokeMember, frame, true);
-        } else {
-            Expr call{Form::name, at};
-            call.lookup = first ? &access.begin : &access.end;
-            std::vector<Argument> args{{{}, source}};
-            auto& fn = choose(at, freeFunctions(at, args, &call), args, {});
-            value = invoke({&fn}, frame, at, args, true);
-        }
+        auto value = iteratorValue(source, access, frame, at, first, true);
         // auto begin = ... and auto end = ... are independent locals. This
         // copies an iterator returned by reference and keeps prvalues alive.
         Variable local{hidden, t.plain(value.type())};
