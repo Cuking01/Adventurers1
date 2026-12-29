@@ -8,8 +8,7 @@ class Checker {
     Module& module;
     Function* fn;
     std::vector<std::map<std::string, Binding*>> scopes;
-    unsigned loops{};
-    unsigned switches{};
+    std::vector<const Statement*> controls;
     bool callingBase{};
     bool initializingField{};
     std::size_t depth;
@@ -221,6 +220,8 @@ class Checker {
     bool block(const S& s);
     bool switchStatement(const S& s);
     bool statement(const S& s);
+    bool checkStatement(const S& s);
+    const Statement* destination(const Statement& transfer) const;
     bool nested(const S& s) {
         scopes.emplace_back();
         bool result = statement(s);

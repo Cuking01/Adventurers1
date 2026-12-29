@@ -1069,6 +1069,25 @@ def union_types():
 
 def switches():
     expect("""
+        function take<T>(list:T[]) {
+            let count=0;
+            first:second:for(const item of list) {
+                for(let k=0;k<3;k++) {
+                    count++;
+                    if(k===0)continue first;
+                    break second;
+                }
+            }
+            return count;
+        }
+        function score():number {
+            a:do{
+                for(;;){if(take([1,2])===2)return 40;continue a;}
+            }while(true);
+        }
+        function main(){return score()+take([false,true]);}
+    """, "42")
+    expect("""
         let calls=0;
         function read(n:number){++calls;return n;}
         function main() {

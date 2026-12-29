@@ -9,6 +9,13 @@ https://github.com/microsoft/TypeScript/tree/v5.9.3/tests/cases/compiler.
 
 | Adaptation | Source | Git blob |
 | --- | --- | --- |
+| loops.ts | capturedLetConstInLoop1.ts | 4919429eec706027ec12a3f4dcdb713755be94e2 |
+| loops.ts | capturedLetConstInLoop7.ts | 12805411f969f4224dc59cc4663c1d01750ff8ca |
+| loops.ts | capturedLetConstInLoop10.ts | 47eee6d6a7d479c5095e8bbad70f8a8867bd388f |
+| loops.ts | continueInLoopsWithCapturedBlockScopedBindings1.ts | 8a17435edd648c008ca9c520ba376b7787b3733c |
+| loops.ts | nestedLoopWithOnlyInnerLetCaptured.ts | 210465b13dadf1948940a074ea35467e09a2a8e4 |
+| loops.ts | parameterPropertyInitializerInInitializers.ts | 70ab7c0a3a8b1b6786c8c07d9f0141f052de6e17 |
+| rejected.py | controlFlowForStatementContinueIntoIncrementor1.ts | 2b791d271d0860c3c27f348d87e704e16e4f04f8 |
 | instance.ts | narrowTypeByInstanceof.ts | 6fe6693dd96d817ab6cd3c6fb928836564c92530 |
 | instance.ts | controlFlowInstanceof.ts | b032fb708dc584db9b4d05a23ccad7569a0f7369 |
 | flow.ts | controlFlowNullTypeAndLiteral.ts | ee66f441f14271d36c19351878cebf15a76d5daa |
@@ -56,13 +63,18 @@ source files.
 - keys.ts tests keyof contextual array literals, writable copies of
   read-only fields and a read-only array view of subclass instances.
   It omits array subclassing, strings with arbitrary keys and ambient data.
+- loops.ts combines loop variable captures, nested iteration, labeled
+  transfers and a parameter property default. It keeps executable dense
+  for-of and counting loops, checks escaped functions after collection,
+  and omits property enumeration, generators and infinite loops.
 - defaults.ts tests omission and explicit undefined, destructuring defaults,
   nullable optional values, typed callbacks, and forwarding a constructor
   through a generic class. A length read replaces unary numeric coercion.
 - ../../rejected.py holds separately named negative cases for inconsistent
   generic arguments, an incompatible derived property, accessing a field
   after testing for null, omitted required arguments, fields excluded by
-  Pick and reversing a read-only array conversion. These run through the
+  Pick, reversing a read-only array conversion and a continue path with a
+  nonnumeric loop update. These run through the
   two frontends only.
 
 Run compiler/tests/ts/check.py for the fixed VM results. The independent

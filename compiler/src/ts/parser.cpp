@@ -836,6 +836,7 @@ S Parser::forOf(S loop) {
     loop->body = std::make_shared<Statement>(Stmt::block, loop->token);
     loop->body->list = {iterator, single()};
     auto result = std::make_shared<Statement>(Stmt::block, loop->token);
+    result->forOfWrapper = true;
     result->list = {iterable, loop};
     return result;
 }
@@ -850,6 +851,18 @@ S Parser::block() {
 
 S Parser::statement() {
     Guard guard(*this);
+    if (peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":") {
+        auto label = bindingName();
+        take();
+        auto body = single();
+        // A for-of becomes a cached iterable followed by a checked loop.
+        // Continue targets the loop; it must not reevaluate the iterable.
+        auto& target = body->forOfWrapper ? body->list.back() : body;
+        if (std::ranges::find(target->labels, label.text, &Token::text) != target->labels.end())
+            fail(label, "duplicate label");
+        target->labels.push_back(std::move(label));
+        return body;
+    }
     if (at("function")) fail(peek(), "local function declarations require a const binding");
     if (at("{")) return block();
     auto s = std::make_shared<Statement>(Stmt::empty, peek());
@@ -918,6 +931,7 @@ S Parser::statement() {
         if (!eof() && !at("}") && !at(";") && !newline()) s->expr = expression();
     } else if (accept("break") || accept("continue")) {
         s->form = s->token.text == "break" ? Stmt::break_ : Stmt::continue_;
+        if (!newline() && peek().kind == TokenKind::identifier) s->destination = bindingName();
     } else {
         s->form = Stmt::expression;
         s->expr = expression();

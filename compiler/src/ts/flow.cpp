@@ -144,53 +144,74 @@ void Checker::assume(const E& e, bool yes) {
 }
 
 namespace {
-// A break in a conditional branch can bypass an otherwise unconditional
-// return at the end of a case. Track the ways to leave each statement;
-// only normal completion continues to its successor.
-enum Exit : unsigned { normal = 1, breaksLoop = 2, continuesLoop = 4 };
-unsigned exits(const S& s) {
-    if (!s) return normal;
-    auto sequence = [](unsigned first, unsigned then) {
-        return first & normal ? (first & ~normal) | then : first;
-    };
+// A transfer to an outer label bypasses intermediate loops and switches.
+// Consume it only at its actual destination. Normal paths fall through
+// to the next statement, while returns and diverging paths never do.
+struct Completion {
+    bool normal = true;
+    std::set<const Statement*> breaks, continues;
+    void merge(const Completion& other) {
+        normal |= other.normal;
+        breaks.insert(other.breaks.begin(), other.breaks.end());
+        continues.insert(other.continues.begin(), other.continues.end());
+    }
+    void then(const Completion& other) {
+        if (!normal) return;
+        normal = false;
+        merge(other);
+    }
+};
+Completion exits(const S& s) {
+    Completion result;
+    if (!s) return result;
     switch (s->form) {
     case Stmt::return_:
-        return 0;
+        result.normal = false;
+        break;
     case Stmt::break_:
-        return breaksLoop;
     case Stmt::continue_:
-        return continuesLoop;
+        result.normal = false;
+        (s->form == Stmt::break_ ? result.breaks : result.continues).insert(s->target);
+        break;
     case Stmt::if_:
-        return exits(s->body) | exits(s->alternate);
+        result = exits(s->body);
+        result.merge(exits(s->alternate));
+        break;
     case Stmt::block: {
-        unsigned paths = normal;
-        for (auto& item : s->list)
-            paths = sequence(paths, exits(item));
-        return paths;
+        for (auto& item : s->list) {
+            if (!result.normal) break;
+            result.then(exits(item));
+        }
+        break;
     }
     case Stmt::switch_: {
-        unsigned result = 0, tail = normal;
+        result.normal = false;
+        Completion tail;
         bool otherwise = false;
         for (auto it = s->list.rbegin(); it != s->list.rend(); ++it) {
             otherwise |= !(*it)->expr;
-            tail = sequence(exits(*it), tail);
-            result |= tail;
+            auto arm = exits(*it);
+            arm.then(tail);
+            tail = std::move(arm);
+            result.merge(tail);
         }
-        if (!otherwise || result & breaksLoop) result |= normal;
-        return result & ~breaksLoop;
+        if (!otherwise) result.normal = true;
+        break;
     }
     case Stmt::for_:
     case Stmt::while_:
     case Stmt::do_: {
-        auto body = exits(s->body);
-        if (body & breaksLoop) return normal;
-        if (s->form == Stmt::do_ && !body) return 0;
-        if (!s->expr || (s->expr->form == Form::boolean && s->expr->bits)) return 0;
-        return normal;
+        result = exits(s->body);
+        auto resumed = result.continues.erase(s.get());
+        bool test = s->form != Stmt::do_ || result.normal || resumed;
+        result.normal = test && s->expr && !(s->expr->form == Form::boolean && s->expr->bits);
+        break;
     }
     default:
-        return normal;
+        break;
     }
+    if (result.breaks.erase(s.get())) result.normal = true;
+    return result;
 }
 
 } // namespace
@@ -215,7 +236,6 @@ bool Checker::switchStatement(const S& s) {
     for (auto& arm : s->list)
         for (auto& item : arm->list)
             reserve(item);
-    ++switches;
     for (auto& arm : s->list) {
         auto previous = flow;
         flow = remaining;
@@ -235,16 +255,45 @@ bool Checker::switchStatement(const S& s) {
         }
         if (fallThrough) merge(previous, arm->token);
         statement(arm);
-        fallThrough = exits(arm) & normal;
+        fallThrough = exits(arm).normal;
     }
-    --switches;
     scopes.pop_back();
     flow.clear();
-    return !(exits(s) & normal);
+    return !exits(s).normal;
+}
+
+const Statement* Checker::destination(const Statement& transfer) const {
+    auto& label = transfer.destination;
+    for (auto it = controls.rbegin(); it != controls.rend(); ++it) {
+        auto target = *it;
+        if (!label.text.empty()) {
+            if (std::ranges::find(target->labels, label.text, &Token::text) == target->labels.end()) continue;
+            if (transfer.form == Stmt::continue_ && !target->loop())
+                fail(label, "continue requires a loop label");
+            return target;
+        }
+        if (target->loop() || (target->form == Stmt::switch_ && transfer.form == Stmt::break_)) return target;
+    }
+    if (!label.text.empty()) fail(label, "unknown label '" + label.text + "'");
+    fail(transfer.token, "loop control outside loop");
 }
 
 bool Checker::statement(const S& s) {
     if (!s) return false;
+    if (!s->control()) return checkStatement(s);
+    for (auto& label : s->labels)
+        for (auto outer : controls)
+            if (std::ranges::find(outer->labels, label.text, &Token::text) != outer->labels.end())
+                fail(label, "duplicate label");
+    controls.push_back(s.get());
+    bool abrupt = checkStatement(s);
+    controls.pop_back();
+    if (s->labels.empty()) return abrupt;
+    flow.clear();
+    return !exits(s).normal;
+}
+
+bool Checker::checkStatement(const S& s) {
     switch (s->form) {
     case Stmt::block: {
         scopes.emplace_back();
@@ -293,11 +342,9 @@ bool Checker::statement(const S& s) {
     case Stmt::switch_:
         return switchStatement(s);
     case Stmt::break_:
-        if (switches) break;
-        [[fallthrough]];
     case Stmt::continue_:
-        if (!loops) fail(s->token, "loop control outside loop");
-        break;
+        s->target = destination(*s);
+        return true;
     case Stmt::for_:
     case Stmt::while_:
     case Stmt::do_:
@@ -311,9 +358,7 @@ bool Checker::statement(const S& s) {
             condition(s->expr);
             assume(s->expr, true);
         }
-        ++loops;
         nested(s->body);
-        --loops;
         // Neither a for-update nor a do-while condition has run on first
         // entry. A continue can also skip assignments late in the body.
         if (s->step || s->form == Stmt::do_) {
@@ -369,7 +414,7 @@ void Checker::function() {
         }
     }
     block(fn->body);
-    if (fn->result && fn->result != &unit && (exits(fn->body) & normal))
+    if (fn->result && fn->result != &unit && exits(fn->body).normal)
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
     if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");

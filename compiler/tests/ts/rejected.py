@@ -14,6 +14,14 @@ SYNTAX = {
 }
 
 TYPES = {
+    'label_missing': ('function f(){for(;;)break missing;}', 'unknown label'),
+    'label_noloop': ('function f(){outer:{for(;;)continue outer;}}', 'requires a loop label'),
+    'label_duplicate': ('function f(){a:for(;;){a:while(true)break;}}', 'duplicate label'),
+    'label_closure': ('function f(){a:for(;;){const run=()=>{break a;};}}', 'unknown label'),
+    'label_return': ('function f(n:number):number{a:for(;;){for(;;){if(n)break a;return 42;}}}',
+                     'fall through'),
+    'upstream_increment': ('function f(){let next:string|number="";for(let i=0;i<10;i=next){'
+                           'if(i===5){next="bad";continue;}next=i+1;}}', 'cannot assign'),
     'switch_duplicate': ('function f(n:number){switch(n){case 1:const x=1;break;case 2:const x=2;break;}}',
                          'duplicate binding'),
     'switch_shadow': ('function f(n:number){const x=1;switch(n){case 1:return x;case 2:const x=2;return x;}}',

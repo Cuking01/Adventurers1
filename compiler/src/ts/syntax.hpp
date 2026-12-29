@@ -226,6 +226,12 @@ struct Statement {
     std::vector<S> list;
     enum Temporary { ordinary, pattern, savedDefault } temporary = ordinary;
     bool fieldInitializer{};
+    bool forOfWrapper{};
+    std::vector<Token> labels;
+    Token destination{};
+    const Statement* target{};
+    bool loop() const { return form == Stmt::for_ || form == Stmt::while_ || form == Stmt::do_; }
+    bool control() const { return loop() || form == Stmt::switch_ || !labels.empty(); }
     Statement(Stmt form, const Token& at) : form(form), token(at) {}
 };
 

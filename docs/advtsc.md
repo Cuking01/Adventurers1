@@ -324,3 +324,9 @@ compiler/tests/ts/escape.ts 对照 Node，覆盖实参求值期间替换接口�
 compiler/examples/ts/dispatch.ts 验证异构接口数组、getter 与方法派发，以及离开方法后由箭头函数持有原接收者。super 可调用基类方法或读取 getter，不能读取实例字段。在嵌套箭头函数中，super 仍指向声明方法时的基类，调用沿用原对象。
 
 参数属性在普通字段初始化前写入，派生类先执行 super()，与本项目 tsc 对照的 ES2020 输出顺序一致。字段初始化可访问 this 上的属性，不能直接访问构造函数参数或局部变量。接口多继承中同名字段和方法冲突会被拒绝。switch 的无括号子句共享绑定名，跨子句使用可能绕过初始化的值会被拒绝。需要重用局部名时可在每个子句内使用独立代码块。
+
+## 2026-12-30　跨层控制流
+
+支持语句标签、break label 和 continue label。continue 只能指向仍在当前函数内的外层循环。条件分支、switch 和循环在检查返回路径时保留转移目标。跳出多层作用域会清除沿途的临时根，继续 for-of 时不会再次求值集合表达式。
+
+compiler/tests/ts/corpus/typescript/loops.ts 和 compiler/tests/ts/rejected.py 补充 7 个 Microsoft TypeScript v5.9.3 的上游来源，覆盖普通函数与箭头函数的循环捕获、continue 进入递增式、嵌套调用和构造参数默认值。compiler/tests/ts/retention.ts 增加跨 switch 与两层循环的真实回收计数检查。

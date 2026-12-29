@@ -291,21 +291,32 @@ void Emitter::switchStatement(const S& s) {
         block = miss;
     }
     jump(fallback);
-    auto outer = std::exchange(leave, exit);
-    auto oldBreak = std::exchange(breakRoots, roots);
+    controls.emplace(s.get(), Target{roots, exit});
     for (std::size_t i = 0; i < arms.size(); ++i) {
         block = arms[i];
         scoped(s->list[i]);
         jump(i + 1 < arms.size() ? arms[i + 1] : exit);
     }
-    leave = outer;
-    breakRoots = oldBreak;
+    controls.erase(s.get());
     block = exit;
     release(mark);
 }
 
 void Emitter::statement(const S& s) {
     if (!s || block == none) return;
+    if (!s->labels.empty() && !s->loop() && s->form != Stmt::switch_) {
+        auto exit = f.addBlock();
+        controls.emplace(s.get(), Target{roots, exit});
+        emitStatement(s);
+        controls.erase(s.get());
+        jump(exit);
+        block = exit;
+        return;
+    }
+    emitStatement(s);
+}
+
+void Emitter::emitStatement(const S& s) {
     switch (s->form) {
     case Stmt::empty:
         break;
@@ -347,11 +358,13 @@ void Emitter::statement(const S& s) {
         switchStatement(s);
         break;
     case Stmt::break_:
-    case Stmt::continue_:
-        release(s->form == Stmt::break_ ? breakRoots : loopRoots);
-        jump(s->form == Stmt::break_ ? leave : next);
+    case Stmt::continue_: {
+        auto target = controls.at(s->target);
+        release(target.roots);
+        jump(s->form == Stmt::break_ ? target.leave : target.next);
         block = none;
         break;
+    }
     case Stmt::if_: {
         auto condition = truth(completed(s->expr));
         auto yes = f.addBlock(), no = f.addBlock();
@@ -376,8 +389,6 @@ void Emitter::statement(const S& s) {
     case Stmt::for_: {
         Id mark = roots;
         statement(s->init);
-        Id oldLoopRoots = std::exchange(loopRoots, roots);
-        Id oldBreakRoots = std::exchange(breakRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
         std::vector<Binding*> counters;
         auto collect = [&](auto&& self, const S& declaration) -> void {
@@ -387,9 +398,7 @@ void Emitter::statement(const S& s) {
         };
         if (s->init && s->init->form == Stmt::declaration) collect(collect, s->init);
         auto step = s->step || !counters.empty() ? f.addBlock() : head;
-        auto [outerLeave, outerNext] = std::pair{leave, next};
-        leave = exit;
-        next = step;
+        controls.emplace(s.get(), Target{roots, exit, step});
         jump(s->form == Stmt::do_ ? body : head);
         block = head;
         if (s->expr && !(s->expr->form == Form::boolean && s->expr->bits)) {
@@ -410,10 +419,7 @@ void Emitter::statement(const S& s) {
             jump(head);
         }
         block = exit;
-        leave = outerLeave;
-        next = outerNext;
-        loopRoots = oldLoopRoots;
-        breakRoots = oldBreakRoots;
+        controls.erase(s.get());
         release(mark);
         break;
     }

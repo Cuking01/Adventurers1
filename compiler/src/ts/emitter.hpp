@@ -104,8 +104,10 @@ class Emitter {
     Layouts& layouts;
     ir::Function& f;
     Id block = 0;
-    Id leave = none, next = none, loopRoots = 0;
-    Id breakRoots = 0;
+    struct Target {
+        Id roots, leave, next = none;
+    };
+    std::map<const Statement*, Target> controls;
     Id roots = 0, high = 0;
     Id secondResult = none;
     Ty result;
@@ -219,6 +221,7 @@ class Emitter {
     Value expr(const E& expression);
     Value completed(const E& expression);
     void statement(const S& s);
+    void emitStatement(const S& s);
     void switchStatement(const S& s);
     void scoped(const S& s);
 

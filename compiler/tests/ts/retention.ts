@@ -35,5 +35,20 @@ export function decide() {
     if (gc.collect()<384) return -6;
     const {data:[v]=[1]}:{data?:number[]}={data:new Array<number>(384)};
     if (gc.collect()<384 || v!==0) return -7;
+    escaped: {
+        outer:for(const i of [0,1]) {
+            if(i===1 && gc.collect()<384)return -9;
+            for(;;) {
+                const temp=new Array<number>(384);
+                temp[0]=i;
+                gc.collect();
+                switch(temp[0]) {
+                    case 0:continue outer;
+                    default:break escaped;
+                }
+            }
+        }
+    }
+    if(gc.collect()<384)return -10;
     return unpack()+42;
 }
