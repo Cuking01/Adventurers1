@@ -221,6 +221,86 @@ void effects() {
     CHECK(execute(vm, vm::globalBase) == 1);
 }
 
+// Both evaluation orders, four ways of spelling the endpoints and both
+// short-circuit operators. Test masks as well as normalized C++ bools.
+void intervals() {
+    using enum Type;
+    struct Span {
+        bool biased;
+        Word lo, hi;
+    };
+    for (Span span : {Span{false, 65, 90}, Span{false, sign - 5, sign + 2}, Span{false, all - 9, all - 1},
+                      Span{true, -Word(7), 13}, Span{true, sign + 1, sign + 5}, Span{true, 5, 5}}) {
+        for (unsigned form = 0; form != 32; ++form) {
+            Module m;
+            const bool invert = form & 1, normalize = form & 2, reverse = form & 4;
+            const Type type = span.biased ? i64 : u64;
+            auto& f = m.functions.emplace_back("interval", normalize ? i64 : mask);
+            Id x = f.parameter(0, type), second = f.addBlock(), join = f.addBlock();
+            Id out = f.parameter(join, f.result);
+            f.ret(join, out);
+            auto compare = [&](Id b, bool lower, bool exclusive) {
+                Word k = lower ? span.lo : span.hi;
+                if (exclusive) k += lower ? all : 1;
+                const Id y = f.constant(b, k, type);
+                const bool strict = exclusive != invert;
+                Op op = span.biased ? (strict ? Op::SLT : Op::SLE) : (strict ? Op::ULT : Op::ULE);
+                return f.compute(b, op, mask,
+                                 lower != invert ? std::vector<Id>{y, x} : std::vector<Id>{x, y});
+            };
+            auto result = [&](Id b, Id cmp) { return normalize ? f.compute(b, Op::NEG, i64, {cmp}) : cmp; };
+            Id first = compare(0, !reverse, form & 8);
+            Edge skip{join, {result(0, first)}}, via{second};
+            f.branch(0, first, invert ? skip : via, invert ? via : skip);
+            f.jump(second, join, {result(second, compare(second, reverse, form & 16))});
+            const auto original = lower(m);
+            CHECK(simplifyRanges(f));
+            CHECK(f.blocks[0].end.kind == End::jump);
+            vm::Machine before(original), after(finish(m));
+            const Word bias = span.biased ? sign : 0;
+            auto check = [&](Word v) {
+                const bool in = (v ^ bias) >= (span.lo ^ bias) && (v ^ bias) <= (span.hi ^ bias);
+                const Word expected = in != invert ? (normalize ? 1 : all) : 0;
+                CHECK(execute(before, v) == expected && execute(after, v) == expected);
+            };
+            for (Word v : boundaries)
+                check(v);
+            for (Word v : {span.lo, span.hi}) {
+                check(v - 1);
+                check(v);
+                check(v + 1);
+            }
+        }
+    }
+}
+
+// A second test with observable work must remain short-circuited even
+// when both comparisons are against the same SSA value.
+void intervalEffects() {
+    using enum Type;
+    for (bool effect : {false, true}) {
+        Module m;
+        m.globals = {0};
+        auto& f = m.functions.emplace_back("guarded", i64);
+        Id x = f.parameter(0, i64), second = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        Id first = f.compute(0, Op::SLE, mask, {f.constant(0, 0), x});
+        f.branch(0, first, {second}, {no});
+        if (effect) {
+            Id g = f.emit(second, {Kind::global, pointer, 1});
+            f.emit(second, {Kind::store, unit, 0, {g, f.constant(second, 23)}});
+        }
+        Id last = f.compute(second, Op::SLE, mask, {f.constant(second, 8), x});
+        f.branch(second, last, {no}, {yes});
+        f.ret(no, f.constant(no, 0));
+        f.ret(yes, f.constant(yes, 1));
+        CHECK(simplifyRanges(f) != effect);
+        vm::Machine machine(finish(m));
+        CHECK(execute(machine, all) == 0 && machine.memory()[vm::globalBase] == 0);
+        CHECK(execute(machine, 0) == 1 && machine.memory()[vm::globalBase] == (effect ? 23 : 0));
+        CHECK(execute(machine, 7) == 1 && execute(machine, 8) == 0 && execute(machine, sign) == 0);
+    }
+}
+
 void differential() {
     // Recheck signed/unsigned comparisons inside both dominated subtrees.
     // The generated translations deliberately cross 0 and the sign boundary.
@@ -267,6 +347,8 @@ int main() {
     loop();
     rawValues();
     effects();
+    intervals();
+    intervalEffects();
     differential();
     std::cout << "Integer range and branch checks passed\n";
 }

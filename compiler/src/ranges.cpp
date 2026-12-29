@@ -71,6 +71,107 @@ Fact compare(Op op, const Fact& a, const Fact& b) {
     return {};
 }
 
+// Interpret a successful (or failed) comparison as one inclusive bound.
+// Bias signed constants to do all endpoint arithmetic in unsigned order.
+struct Limit {
+    Id input = none;
+    Word bias = 0, endpoint = 0;
+    bool lower = false;
+};
+
+Limit limit(const Function& f, Id test, bool taken) {
+    const auto& cmp = f.nodes[test];
+    if (!comparison(cmp) || cmp.op == Op::EQ || cmp.op == Op::NE) return {};
+    Id x = cmp.inputs[0], y = cmp.inputs[1];
+    if (!taken) std::swap(x, y);
+    const bool lower = f.nodes[x].kind == Kind::constant;
+    if (lower) std::swap(x, y);
+    if (!integer(f.nodes[x].type) || f.nodes[x].kind == Kind::constant || f.nodes[y].kind != Kind::constant)
+        return {};
+    const Word bias = cmp.op == Op::SLT || cmp.op == Op::SLE ? sign : 0;
+    Word end = f.nodes[y].data ^ bias;
+    if ((cmp.op == Op::SLT || cmp.op == Op::ULT) == taken) {
+        if (end == (lower ? all : 0)) return {};
+        end = lower ? end + 1 : end - 1;
+    }
+    return {x, bias, end, lower};
+}
+
+// For a && b, reaching b requires a. For a || b it requires !a, so
+// match !a && !b and negate the result. Handle both a materialized
+// boolean at a join and a shared destination of two branches.
+bool foldInterval(Function& f, const CFG& cfg, Id b, bool take) {
+    auto& block = f.blocks[b];
+    auto& t = block.end;
+    if (t.kind != End::branch) return false;
+    const Edge& via = take ? t.yes : t.no;
+    Edge& skip = take ? t.no : t.yes;
+    const Id mid = via.block;
+    if (mid == b || mid == skip.block || cfg.predecessors[mid].size() != 1 || !via.arguments.empty())
+        return false;
+    auto& second = f.blocks[mid];
+    const auto& next = second.end;
+    const bool valueJoin = next.kind == End::jump;
+    Id test;
+    bool normalize = false, nextTake = take;
+    if (valueJoin) {
+        if (next.yes.block != skip.block || skip.arguments.size() != 1) return false;
+        Id left = skip.arguments.front(), right = next.yes.arguments.front();
+        normalize = f.nodes[left].op == Op::NEG;
+        if (normalize) {
+            if (f.nodes[right].op != Op::NEG) return false;
+            left = f.nodes[left].inputs[0];
+            right = f.nodes[right].inputs[0];
+        }
+        if (left != t.value) return false;
+        test = right;
+    } else {
+        if (next.kind != End::branch) return false;
+        auto matches = [&](const Edge& e) { return e.block == skip.block && e.arguments == skip.arguments; };
+        if (matches(next.no))
+            nextTake = true;
+        else if (matches(next.yes))
+            nextTake = false;
+        else
+            return false;
+        test = next.value;
+    }
+    auto lo = limit(f, t.value, take), hi = limit(f, test, nextTake);
+    if (lo.input == none || lo.input != hi.input || lo.bias != hi.bias || lo.lower == hi.lower) return false;
+    if (hi.lower) std::swap(lo, hi);
+    const Word base = lo.endpoint ^ lo.bias;
+    const bool singleton = lo.endpoint == hi.endpoint;
+    // Two conditional jumps may already exit in one instruction.
+    // Only materialized booleans pay for a separate subtraction.
+    if (lo.endpoint > hi.endpoint || (!valueJoin && base && !singleton)) return false;
+
+    // The short-circuited arm may not read memory, call out or fault.
+    // Keep the old definitions available for any other dominated uses.
+    for (Id id : second.code) {
+        const auto& n = f.nodes[id];
+        if (n.kind != Kind::constant && id != test && !(n.op == Op::NEG && n.inputs[0] == test)) return false;
+    }
+    Edge dest = std::move(skip);
+    t = {};
+    block.code.insert(block.code.end(), second.code.begin(), second.code.end());
+    Id diff = lo.input;
+    if (base && !singleton) diff = f.compute(b, Op::SUB, Type::u64, {diff, f.constant(b, base, Type::u64)});
+    Id bound = f.constant(b, singleton ? base : hi.endpoint - lo.endpoint, Type::u64);
+    // Subtraction modulo 2^64 works even when a signed interval crosses zero.
+    const bool outside = valueJoin && !take;
+    if (outside) std::swap(diff, bound);
+    const Op op = singleton ? (outside ? Op::NE : Op::EQ) : (outside ? Op::ULT : Op::ULE);
+    const Type result = valueJoin ? f.nodes[dest.arguments.front()].type : Type::mask;
+    Id answer = f.compute(b, op, normalize ? Type::mask : result, {diff, bound});
+    if (normalize) answer = f.compute(b, Op::NEG, result, {answer});
+    if (valueJoin)
+        f.jump(b, dest.block, {answer});
+    else
+        f.branch(b, answer, nextTake ? next.yes : next.no, std::move(dest));
+    second = {};
+    return true;
+}
+
 struct Analysis {
     Function& f;
     const CFG cfg;
@@ -277,6 +378,8 @@ struct Analysis {
             for (Id child : cfg.children[b])
                 stack.emplace_back(child, enter);
         }
+        for (Id b : cfg.order)
+            changed |= foldInterval(f, cfg, b, true) || foldInterval(f, cfg, b, false);
         return changed;
     }
 };

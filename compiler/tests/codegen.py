@@ -61,6 +61,14 @@ def probes() -> list[Probe]:
     integer("c - (a < b ? 4 : 0)", "SLT IMAD", 3, [((1, 2, 3), -1, 3)], signed=True)
     integer("a * b - 3", "IMAD", 2, [((4, 5, 0), 17, 2)], signed=True)
     integer("a + b - 3", "IADD3", 2, [((4, 5, 0), 6, 2)], signed=True)
+    # Two comparisons can describe an interval. Keep the wrap across
+    # signed zero and distinguish the complement from a second &&.
+    probe("int decide(int x) {return x >= -42 && x < 57;}", "SUB ULE NEG", 4,
+          [((x,), int(-42 <= x < 57), 4) for x in (-2**63, -43, -42, 0, 56, 57, 2**63 - 1)])
+    probe("int decide(unsigned x) {return x < 65 || x > 90;}", "SUB ULT NEG", 4,
+          [((x,), int(x < 65 or x > 90), 4) for x in (0, 65, 90, 91, 2**64 - 1)])
+    probe("int decide(int x) {return 32 > x && x >= 0;}", "ULE NEG", 3,
+          [((x,), int(0 <= x < 32), 3) for x in (-1, 0, 31, 32)])
     # Simplifying a boolean subscript must preserve scalar replacement.
     probe("unsigned decide(unsigned a,unsigned b) {unsigned v[2]={a,b};return v[a<b];}",
           "UMAX", 2, [((3, 4), 4, 2), ((9, 2), 9, 2)])
