@@ -214,20 +214,21 @@ struct Counted {
     Module m;
     Id head, body, exit, i, sum, test, next, derived = none;
 
-    Counted(Op op, Word count, Word factor, Op cmp = Op::ULT, bool guarded = false) {
+    Counted(Op op, Word count, Word factor, Op cmp = Op::ULT, bool guarded = false, Word start = 0,
+            Op stop = Op::NOP) {
         auto& f = m.functions.emplace_back("counted", Type::u64);
         head = f.addBlock();
         body = f.addBlock();
         exit = f.addBlock();
         const auto type = cmp == Op::SLT ? Type::i64 : Type::u64;
         Id seed = f.parameter(0, Type::u64), base = f.parameter(0, Type::pointer);
-        Id zero = f.constant(0, 0, type);
+        Id init = f.constant(0, start, type);
         if (guarded) {
             Id skip = f.addBlock(), flag = f.parameter(0, Type::u64);
-            f.branch(0, flag, {skip}, {head, {zero, seed}});
+            f.branch(0, flag, {skip}, {head, {init, seed}});
             f.ret(skip, seed);
         } else {
-            f.jump(0, head, {zero, seed});
+            f.jump(0, head, {init, seed});
         }
         i = f.parameter(head, type);
         sum = f.parameter(head, Type::u64);
@@ -252,8 +253,15 @@ struct Counted {
         }
         Id value = f.compute(body, Op::IMAD, Type::u64,
                              {sum, f.constant(body, 31), derived == none ? seed : derived});
-        next = f.compute(body, Op::ADD, type, {f.constant(body, 1), i});
-        f.jump(body, head, {next, value});
+        Id latch = body;
+        if (stop != Op::NOP) {
+            latch = f.addBlock();
+            Id terminal = f.parameter(0, f.nodes[derived].type);
+            Id decision = f.compute(body, stop, Type::mask, {derived, terminal});
+            f.branch(body, decision, {stop == Op::EQ ? exit : latch}, {stop == Op::EQ ? latch : exit});
+        }
+        next = f.compute(latch, Op::ADD, type, {f.constant(latch, 1), i});
+        f.jump(latch, head, {next, value});
         f.ret(exit, sum);
     }
 };
@@ -311,6 +319,40 @@ void counters() {
     }
 }
 
+void sliceCounters() {
+    using enum Op;
+    constexpr Word top = ~Word{0};
+    for (Op cmp : {ULT, SLT}) {
+        for (Op op : {MUL, SHL, IMAD, ADD}) {
+            for (Op stop : {NOP, EQ, NE}) {
+                // The index and base can start near the word limit. The
+                // scaled interval wraps, but its length still fits one cell.
+                const Word start = cmp == ULT ? top - 17 : (top >> 1) - 17;
+                const Word factor = op == SHL ? 67 : op == ADD ? 1 : top / 16;
+                const Word stride = op == SHL ? 8 : factor;
+                Counted c(op, start + 16, factor, cmp, false, start, stop);
+                vm::Machine before(lower(c.m)), after(optimized(c.m));
+                CHECK(!hoistInvariants(c.m.functions[0]));
+                for (Word length = stop == NOP ? 16 : 0; length <= 16; ++length) {
+                    Word base = op == IMAD || op == ADD ? top - 5 : 0;
+                    Word expected = 37;
+                    for (Word k = 0; k < length; ++k)
+                        expected = 31 * expected + base + (k + start) * stride;
+                    for (auto* m : {&before, &after}) {
+                        m->entryFrame()[1] = 37;
+                        m->entryFrame()[2] = base;
+                        if (stop != NOP) m->entryFrame()[3] = base + (length + start) * stride;
+                    }
+                    const auto old = before.execute(), now = after.execute();
+                    CHECK(old && now);
+                    CHECK(before.entryFrame()[0] == expected && after.entryFrame()[0] == expected);
+                    if (length == 16) CHECK(now.remaining > old.remaining);
+                }
+            }
+        }
+    }
+}
+
 void skippedCounters() {
     auto skip = [](Counted c) { optimized(c.m, false); };
     using enum Op;
@@ -320,6 +362,12 @@ void skippedCounters() {
     skip(Counted(SHL, 2, 63));
     skip(Counted(IMAD, 8, 0));
     skip(Counted(ADD, 2, 1));
+    skip(Counted(ADD, 4, 1, ULT, false, 4, EQ));
+    skip(Counted(ADD, 4, 1, SLT, false, ~Word{0}, NE));
+    skip(Counted(MUL, 34, Word{1} << 63, ULT, false, 32, EQ));
+    Counted visible(ADD, 50, 1, ULT, false, 4, NE);
+    visible.m.functions[0].blocks[visible.exit].end.value = visible.i;
+    optimized(visible.m, false);
     skip(Counted(IMAD, 12, 3, ULT, true));
     for (int variant = 0; variant < 5; ++variant) {
         Counted c(NOP, 8, 0);
@@ -506,6 +554,7 @@ int main() {
     noncanonical();
     pressure();
     counters();
+    sliceCounters();
     skippedCounters();
     maskLoops();
     retainedMaskLoops();

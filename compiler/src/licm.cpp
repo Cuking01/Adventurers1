@@ -157,7 +157,7 @@ struct Motion {
     }
 };
 
-// In a straight-line counted loop, replace the counter itself rather than
+// In a simple counted loop, replace the counter itself rather than
 // introducing a second recurrence. This also avoids new backedge copies.
 struct Counters {
     const Motion& motion;
@@ -169,8 +169,8 @@ struct Counters {
     // Delay counting until the first candidate. A counter can be observable
     // through an edge argument, a terminator, or a use outside its loop.
     // Counts for each candidate's test, parameter and increment remain
-    // valid. The one-block bodies are disjoint and only use new values
-    // in their own loop and on its entry edge.
+    // valid. Each accepted body and its optional latch have no other
+    // incoming edges. New values are private to the loop and its entry.
     void countUses() {
         uses.resize(f.nodes.size());
         for (Id b : motion.cfg.order) {
@@ -226,13 +226,22 @@ struct Counters {
         const auto& cfg = motion.cfg;
         const auto& preds = cfg.predecessors[head];
         if (preds.size() != 2 || header.end.kind != End::branch || header.parameters.empty() ||
-            f.nodes.size() > none - 3)
+            f.nodes.size() > none - 5)
             return false;
-        Id pre = cfg.idom[head], body = header.end.yes.block;
+        const Id pre = cfg.idom[head], body = header.end.yes.block;
         if (pre == body || !cfg.dominates(head, body) || cfg.predecessors[body].size() != 1 ||
-            f.blocks[body].end.kind != End::jump || f.blocks[body].end.yes.block != head ||
             (preds[0] != pre && preds[1] != pre))
             return false;
+        const Id latch = preds[0] == pre ? preds[1] : preds[0];
+        if (f.blocks[latch].end.kind != End::jump || f.blocks[latch].end.yes.block != head)
+            return false;
+        if (latch != body) {
+            // Allow a search to exit early. Only the continuing edge runs
+            // the increment. No other path may enter that separate latch.
+            const auto& incoming = cfg.predecessors[latch];
+            if (f.blocks[body].end.kind != End::branch || incoming.size() != 1 || incoming[0] != body)
+                return false;
+        }
 
         const Id test = header.end.value;
         const auto& cmp = f.nodes[test];
@@ -250,17 +259,22 @@ struct Counters {
         auto& entry = f.blocks[pre].end;
         const auto pos = f.nodes[i].data;
         Id& init = (entry.yes.block == head ? entry.yes : entry.no).arguments[pos];
-        const Id next = f.blocks[body].end.yes.arguments[pos];
+        const Id next = f.blocks[latch].end.yes.arguments[pos];
         const auto& step = f.nodes[next];
-        if (f.nodes[init].kind != Kind::constant || f.nodes[init].data || motion.owner[next] != body ||
+        if (f.nodes[init].kind != Kind::constant || motion.owner[next] != latch ||
             step.kind != Kind::compute || step.op != Op::ADD)
             return false;
+        const Word start = f.nodes[init].data;
+        if (start >= n) return false; // also excludes negative signed starts
+        const Word trips = n - start;
         const Id one = other(step, i);
         if (one == none || f.nodes[one].kind != Kind::constant || f.nodes[one].data != 1) return false;
         if (uses.empty()) countUses();
         if (uses[test] != 1 || uses[next] != 1) return false;
 
         if (uses[i] == 2) {
+            // No derived address to eliminate in these new loop shapes.
+            if (start || latch != body) return false;
             // Only the test and increment see i. Count from n down to zero
             // and branch on the remaining count directly.
             init = f.nodes[bound].type == type && cfg.dominates(motion.owner[bound], pre)
@@ -274,7 +288,7 @@ struct Counters {
         }
         if (uses[i] != 3) return false;
         const auto [derived, base, stride] = match(body, i, next);
-        if (!stride || stride > std::numeric_limits<Word>::max() / n) return false;
+        if (!stride || stride > std::numeric_limits<Word>::max() / trips) return false;
 
         const auto result = f.nodes[derived].type;
         if (base == none) {
@@ -282,19 +296,24 @@ struct Counters {
         } else {
             // Computing the end pointer costs one instruction. Avoid
             // speculating it on an optional path or for a tiny loop.
-            if (n < 4 || entry.kind != End::jump || result != Type::pointer ||
+            if (trips < (start || latch != body ? 8u : 4u) || entry.kind != End::jump ||
+                result != Type::pointer ||
                 f.nodes[base].type != Type::pointer || !cfg.dominates(motion.owner[base], pre))
                 return false;
         }
 
-        // Before iteration t the new parameter is base + t*stride modulo
-        // 2^64. Even if base causes wraparound, its distance to the endpoint
-        // is in [1, UINT64_MAX] for every t < n, so NE is exact.
+        // Before iteration t the new parameter is base + (start+t)*stride
+        // modulo 2^64. Only the distance (trips-t)*stride must fit. The
+        // initial value and end may both wrap without an early equality.
         const Id delta = stride == 1 ? one : append(pre, {Kind::constant, type, stride});
-        Id limit = append(pre, {Kind::constant, type, n * stride});
+        if (start && stride != 1) init = append(pre, {Kind::constant, type, start * stride});
+        // Express the endpoint as a distance from the initial pointer.
+        // This gives the backend a known nonempty first test and avoids
+        // keeping the original base address alive just to form the limit.
+        Id limit = append(pre, {Kind::constant, type, (base == none ? n : trips) * stride});
         if (base != none) {
-            init = base;
-            limit = append(pre, {Kind::compute, Type::pointer, 0, {base, limit}, Op::ADD});
+            init = start ? append(pre, {Kind::compute, Type::pointer, 0, {base, init}, Op::ADD}) : base;
+            limit = append(pre, {Kind::compute, Type::pointer, 0, {init, limit}, Op::ADD});
         }
         f.nodes[test].op = Op::NE;
         f.nodes[test].inputs = {derived, limit};
