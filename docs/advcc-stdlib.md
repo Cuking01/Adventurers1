@@ -17,6 +17,7 @@
 | concepts | 类型关系、算术类别、派生、转换和调用约束 | 覆盖脚本类型和表达式可以检查的部分，见 docs/advcc-constraints.md |
 | cstddef | size_t、ptrdiff_t、nullptr_t | 描述单元数、元素间距和 nullptr 的类型 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
+| cstring、string.h | 内存复制、移动、填充、比较和零结尾字符串操作 | 按 64 位单元计数，见 docs/advcc-cstring.md |
 | deque | 分段存储、两端插入与移除、随机访问 | 两端扩展时元素地址保持不变，见 docs/advcc-adapters.md |
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
 | functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn、透明运算对象、hash、function_ref、function 和 move_only_function | 绑定和回调所有权见 docs/advcc-functional.md 和 docs/advcc-callables.md |

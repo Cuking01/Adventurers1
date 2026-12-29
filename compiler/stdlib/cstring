@@ -1,0 +1,193 @@
+#pragma once
+#include <cstddef>
+#ifdef __ADVCC__
+#include <type_traits>
+#endif
+
+#ifndef NULL
+#define NULL nullptr
+#endif
+
+namespace std {
+// The VM addresses whole 64-bit cells. The native header oracle operates
+// on the host object representation, where one address step is one octet.
+#ifdef __ADVCC__
+using __adv_byte = unsigned;
+#else
+using __adv_byte = unsigned char;
+#endif
+
+inline void* memcpy(void* destination, const void* source, size_t count) {
+    auto* out = static_cast<__adv_byte*>(destination);
+    auto* in = static_cast<const __adv_byte*>(source);
+    for (size_t i = 0; i < count; ++i) out[i] = in[i];
+    return destination;
+}
+inline void* memmove(void* destination, const void* source, size_t count) {
+    auto* out = static_cast<__adv_byte*>(destination);
+    auto* in = static_cast<const __adv_byte*>(source);
+    if (out < in) {
+        for (size_t i = 0; i < count; ++i) out[i] = in[i];
+    } else if (out != in) {
+        while (count) {
+            --count;
+            out[count] = in[count];
+        }
+    }
+    return destination;
+}
+inline void* memset(void* destination, int value, size_t count) {
+    auto* out = static_cast<__adv_byte*>(destination);
+    auto cell = static_cast<__adv_byte>(value);
+    for (size_t i = 0; i < count; ++i) out[i] = cell;
+    return destination;
+}
+inline int memcmp(const void* a, const void* b, size_t count) {
+    auto* x = static_cast<const __adv_byte*>(a);
+    auto* y = static_cast<const __adv_byte*>(b);
+    for (size_t i = 0; i < count; ++i) {
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    }
+    return 0;
+}
+inline const void* memchr(const void* source, int value, size_t count) {
+    auto* in = static_cast<const __adv_byte*>(source);
+    auto cell = static_cast<__adv_byte>(value);
+    for (size_t i = 0; i < count; ++i) if (in[i] == cell) return in + i;
+    return nullptr;
+}
+inline void* memchr(void* source, int value, size_t count) {
+    return const_cast<void*>(std::memchr(static_cast<const void*>(source), value, count));
+}
+
+#ifdef __ADVCC__
+// Select the writable overload before the object-to-void conversion.
+template<class T, enable_if_t<!is_const_v<T> && !is_void_v<T>, int> = 0>
+inline void* memchr(T* source, int value, size_t count) {
+    return std::memchr(static_cast<void*>(source), value, count);
+}
+#endif
+
+inline size_t strlen(const char* text) {
+    size_t n = 0;
+    while (text[n]) ++n;
+    return n;
+}
+inline int strcmp(const char* a, const char* b) {
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    if (*a == *b) return 0;
+    return static_cast<__adv_byte>(*a) < static_cast<__adv_byte>(*b) ? -1 : 1;
+}
+inline int strncmp(const char* a, const char* b, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        if (a[i] != b[i]) return static_cast<__adv_byte>(a[i]) < static_cast<__adv_byte>(b[i]) ? -1 : 1;
+        if (!a[i]) break;
+    }
+    return 0;
+}
+
+inline char* strcpy(char* destination, const char* source) {
+    size_t i = 0;
+    while (source[i]) {
+        destination[i] = source[i];
+        ++i;
+    }
+    destination[i] = 0;
+    return destination;
+}
+inline char* strncpy(char* destination, const char* source, size_t count) {
+    size_t i = 0;
+    while (i < count && source[i]) {
+        destination[i] = source[i];
+        ++i;
+    }
+    for (; i < count; ++i) destination[i] = 0;
+    return destination;
+}
+inline char* strcat(char* destination, const char* source) {
+    std::strcpy(destination + std::strlen(destination), source);
+    return destination;
+}
+inline char* strncat(char* destination, const char* source, size_t count) {
+    char* tail = destination + std::strlen(destination);
+    size_t i = 0;
+    while (i < count && source[i]) {
+        tail[i] = source[i];
+        ++i;
+    }
+    tail[i] = 0;
+    return destination;
+}
+
+inline const char* strchr(const char* text, int value) {
+    auto c = static_cast<char>(value);
+    while (*text && *text != c) ++text;
+    return *text == c ? text : nullptr;
+}
+inline char* strchr(char* text, int value) {
+    return const_cast<char*>(std::strchr(static_cast<const char*>(text), value));
+}
+inline const char* strrchr(const char* text, int value) {
+    auto c = static_cast<char>(value);
+    const char* last = nullptr;
+    for (;;) {
+        if (*text == c) last = text;
+        if (!*text) return last;
+        ++text;
+    }
+}
+inline char* strrchr(char* text, int value) {
+    return const_cast<char*>(std::strrchr(static_cast<const char*>(text), value));
+}
+inline const char* strstr(const char* text, const char* pattern) {
+    if (!*pattern) return text;
+    for (; *text; ++text) {
+        size_t i = 0;
+        while (pattern[i] && text[i] == pattern[i]) ++i;
+        if (!pattern[i]) return text;
+    }
+    return nullptr;
+}
+inline char* strstr(char* text, const char* pattern) {
+    return const_cast<char*>(std::strstr(static_cast<const char*>(text), pattern));
+}
+inline size_t strspn(const char* text, const char* accepted) {
+    size_t n = 0;
+    while (text[n] && std::strchr(accepted, text[n])) ++n;
+    return n;
+}
+inline size_t strcspn(const char* text, const char* rejected) {
+    size_t n = 0;
+    while (text[n] && !std::strchr(rejected, text[n])) ++n;
+    return n;
+}
+inline const char* strpbrk(const char* text, const char* candidates) {
+    auto n = std::strcspn(text, candidates);
+    return text[n] ? text + n : nullptr;
+}
+inline char* strpbrk(char* text, const char* candidates) {
+    return const_cast<char*>(std::strpbrk(static_cast<const char*>(text), candidates));
+}
+}
+
+using std::memcpy;
+using std::memmove;
+using std::memset;
+using std::memcmp;
+using std::memchr;
+using std::strlen;
+using std::strcmp;
+using std::strncmp;
+using std::strcpy;
+using std::strncpy;
+using std::strcat;
+using std::strncat;
+using std::strchr;
+using std::strrchr;
+using std::strstr;
+using std::strspn;
+using std::strcspn;
+using std::strpbrk;
