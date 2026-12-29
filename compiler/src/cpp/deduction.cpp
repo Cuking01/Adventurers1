@@ -401,7 +401,13 @@ struct Parser::Deduction {
         if (nested.empty()) {
             // A constructor's T&& does not forward when T belongs to
             // the class being deduced. A written guide has its own T.
-            if (forwarding && place && !cv && !pointer && !decl.implicitGuide) actual = t.reference(actual);
+            if (forwarding && place && !cv && !pointer) {
+                bool classParameter =
+                    decl.implicitGuide &&
+                    std::ranges::any_of(unit.classTemplates.at(decl.deductionTarget).parameters,
+                                        [&](const auto& parameter) { return parameter.name.text == head; });
+                if (!classParameter) actual = t.reference(actual);
+            }
             return bind(head, {actual});
         }
         // The derived-class alternative is only for a top-level class

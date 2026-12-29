@@ -67,7 +67,7 @@ int main() {
 
 外围类的模板实参已经给定时，也能推导内层类的模板实参。例如 `Team<int>::Slot entry(5, 3.5);` 可以从 `Slot(int, U)` 得到 `U = double`。内层类的可见性与显式写出模板实参时相同。外围类型依赖模板形参时，声明可以写作 `typename Team<T>::Slot entry(score);`。
 
-目前只从主模板的直接非模板构造函数、简单成员列表中收集隐式候选。带基类或复杂声明的聚合、构造函数模板、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序未覆盖。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。
+可以从主模板的直接构造函数、带独立模板头的构造函数和简单聚合成员列表收集隐式候选。构造函数模板的参数参与推导，但只有类模板自身的参数会成为结果类型的一部分。形参 T&& 中的 T 来自类模板时按右值引用处理，来自构造函数模板时支持转发引用。尚未覆盖类参数包后再带单独构造模板头、带基类或复杂声明的聚合、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。
 
 ## 依赖表达式类型的模板实参
 

@@ -68,10 +68,17 @@ void Parser::instantiateGuide() {
     expect("(");
     auto args = parameters();
     bool written = eat("->");
-    Ty result =
-        written
-            ? typeId()
-            : instantiate(unit, unit.classTemplates.at(pattern->deductionTarget), instance->arguments).type;
+    Ty result;
+    if (written) {
+        result = typeId();
+    } else {
+        // Constructor templates contribute trailing guide parameters, but
+        // only the class parameters identify the deduced specialization.
+        auto& primary = unit.classTemplates.at(pattern->deductionTarget);
+        auto arguments = instance->arguments;
+        if (!primary.variadic()) arguments.resize(primary.parameters.size());
+        result = instantiate(unit, primary, std::move(arguments)).type;
+    }
     if (!result || result->tag != Tag::Record || unit.record(result).primary != pattern->deductionTarget)
         fail(pattern->name, "invalid deduction guide result");
     std::vector<Ty> signature;
@@ -90,7 +97,7 @@ void Parser::instantiateGuide() {
 // uninstantiated body looking for possible deduction candidates.
 void Parser::implicitGuides(Pattern& primary) {
     auto& guides = unit.functionTemplates[guideKey(primary.name.text)];
-    auto add = [&](std::vector<Token> params) {
+    auto add = [&](std::vector<Token> params, Tokens head = {}) {
         Pattern guide;
         guide.name = primary.name;
         guide.name.text = guideKey(primary.name.text);
@@ -101,6 +108,20 @@ void Parser::implicitGuides(Pattern& primary) {
         guide.leadingConstraint = primary.leadingConstraint;
         guide.constraints = primary.constraints;
         guide.implicitGuide = true;
+        if (!head.empty()) {
+            // The deduction engine supports one trailing parameter pack.
+            // A class pack followed by a second head needs distinct packs.
+            if (primary.variadic()) return;
+            std::vector<Token> tokens(head.begin(), head.end());
+            tokens.push_back({TokenKind::end, {}, primary.name.location});
+            Parser ctor(unit, std::move(tokens));
+            ctor.names = guide.context;
+            ctor.space = guide.space;
+            ctor.expect("template");
+            ctor.expect("<");
+            ctor.templateHead(guide);
+            ctor.closeAngle();
+        }
         params.push_back({TokenKind::end, {}, primary.name.location});
         Parser sub(unit, std::move(params));
         sub.templateFormals(guide);
@@ -126,6 +147,18 @@ void Parser::implicitGuides(Pattern& primary) {
             continue;
         }
         auto first = pos;
+        Tokens head;
+        if (at("template") && peek(1).text == "<") {
+            // Scan the template-head first. Parse it only for a direct
+            // constructor, never for unrelated methods or nested classes.
+            TemplateNesting nesting;
+            take();
+            do {
+                nesting.accept(take().text);
+                if (!nesting.valid()) fail(peek(), "invalid constructor template-head");
+            } while (!nesting.at(0));
+            head = Tokens(tokens).subspan(first, pos - first);
+        }
         while (at("constexpr") || at("inline") || at("explicit") || at("consteval")) {
             auto spec = take();
             if (spec.text == "explicit" && at("(")) skipParentheses();
@@ -133,9 +166,9 @@ void Parser::implicitGuides(Pattern& primary) {
         bool constructor = at(className) && peek(1).text == "(";
         auto indexOfConstructor = pos + 1;
         if (constructor) aggregate = false;
-        bool field = aggregate && (!primary.union_ || fields.size() == 1) && !at("static") && !at("using") &&
-                     !at("friend") && !at("typedef") && !at("struct") && !at("class") && !at("union") &&
-                     !at("enum") && !at("static_assert") && !at("template");
+        bool field = aggregate && head.empty() && (!primary.union_ || fields.size() == 1) && !at("static") &&
+                     !at("using") && !at("friend") && !at("typedef") && !at("struct") && !at("class") &&
+                     !at("union") && !at("enum") && !at("static_assert") && !at("template");
         unsigned parens = 0, braces = 0;
         auto stop = tokens.size();
         bool signature = false;
@@ -156,7 +189,7 @@ void Parser::implicitGuides(Pattern& primary) {
             if (op == "(") ++parens;
             if (op == ")" && parens && !--parens && !braces && constructor && !signature) {
                 signature = true;
-                add({tokens.begin() + indexOfConstructor, tokens.begin() + pos});
+                add({tokens.begin() + indexOfConstructor, tokens.begin() + pos}, head);
             }
             if (op == "{") ++braces;
             if (op == "}" && braces && !--braces && !parens) break;

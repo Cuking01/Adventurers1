@@ -18,3 +18,4 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | list_packs.cpp | cxx0x-initializer-stdinitializerlist.cpp, ParameterPackNestedInitializerLists_PR23904c3 | Nested braced lists, trailing pack and partially empty rows |
 | pointer_cv.cpp | overload-call.cpp, PR7224 | Overload ranking after derived-to-base conversion with pointer qualifiers |
 | default_ctor.cpp | cxx0x-deleted-default-ctor.cpp | Implicit default constructors with const or reference members |
+| ctor_deduction.cpp | cxx1z-class-template-argument-deduction.cpp, default_args_from_ctor and PR32673 | Constructor templates with defaults, empty and nonempty parameter packs |
