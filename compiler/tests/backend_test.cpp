@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "opcodes.hpp"
 #include "sys_probe.hpp"
 
 #include <algorithm>
@@ -573,7 +574,8 @@ void extensions(bool optimize) {
     const auto root = f.compute(0, Op::FSQRT, Type::f64, {pos});
     const auto n = f.compute(0, Op::F2I, Type::i64, {root});
     const auto a = f.constant(0, 6);
-    f.ret(0, f.compute(0, Op::LOP3, Type::i64, {n, a, a}, 0xf0));
+    const auto bits = f.compute(0, Op::LOP3, Type::i64, {n, a, a}, 0xf0);
+    f.ret(0, f.compute(0, Op::BFE, Type::i64, {bits}, vm::bitField(0, 2)));
     const auto p = lower(m, optimize);
     CHECK(p.extensions == vm::allExtensions);
     vm::Machine machine(p);

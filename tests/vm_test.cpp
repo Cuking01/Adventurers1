@@ -1,4 +1,4 @@
-#include "vm.hpp"
+#include "opcodes.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -19,6 +19,28 @@ Program make(std::vector<I> code, Index slots = 4) {
 }
 constexpr auto a = local(0), b = local(1), c = local(2), d = local(3);
 constexpr Word high = Word(1) << 63, ones = ~Word(0);
+
+void fields() {
+    for (Index width = 1; width <= 64; ++width) {
+        // Construct the reference mask without a full-width shift.
+        const Word sign = Word{1} << (width - 1);
+        const Word low = sign | (sign - 1);
+        for (Index pos = 0; pos <= 64 - width; ++pos) {
+            const auto control = bitField(pos, width);
+            for (Word data : {Word{0}, ones, Word{0x123456789abcdef0ULL}}) {
+                const Word field = (data >> pos) & low;
+                CHECK(evaluate(BFE, data, 0, 0, control) == field);
+                CHECK(evaluate(SBFE, data, 0, 0, control) == ((field ^ sign) - sign));
+                CHECK(evaluate(BFI, ~data, data, 0, control) ==
+                      ((~data & ~(low << pos)) | ((data & low) << pos)));
+            }
+        }
+    }
+    // The pointer in a destination slot must be read before overwriting the field.
+    Machine vm(make({{MOV, a, imm(globalBase + 1)}, {MOV, b, imm(0x1234)},
+                     {BFI, indirect(0), indirect(0), a, {}, bitField(0, 8)}, RET}), {.budget = 4});
+    CHECK(vm.execute() && vm.entryFrame()[1] == 0x1241);
+}
 
 void integers() {
     std::vector<I> code;
@@ -47,6 +69,27 @@ void integers() {
     check(1, SHL, 1, imm(64));
     check(1, SHR, high, imm(ones));
     check(ones, SAR, -2, imm(65));
+    check(0, POPCNT, 0);
+    check(64, POPCNT, ones);
+    check(64, CLZ, 0);
+    check(64, CTZ, 0);
+    check(5, CLZ, (high >> 5) | 17);
+    check(63, CTZ, high);
+    check(high, ROTL, 1, imm(ones));
+    check(high | 1, ROTR, 3, imm(65));
+    check(123, ROTL, 123, imm(64));
+    check(high | 1, BSET, 1, imm(127));
+    check(1, BCLR, high | 1, imm(ones));
+    check(0, BTOG, 1, imm(64));
+    check(ones, BTEST, high, imm(63));
+    check(0, BTEST, 1, imm(1));
+    check(8, BLSI, 24);
+    check(16, BLSR, 24);
+    check(0, BLSI, 0);
+    check(0, BLSR, 0);
+    check(0x8000, BFE, high, {}, {}, bitField(48, 16));
+    check(Word(-32768), SBFE, high, {}, {}, bitField(48, 16));
+    check(0xffffababffffffff, BFI, ones, imm(0x100abab), {}, bitField(32, 16));
     check(ones, SMIN, ones, imm(0));
     check(0, SMAX, ones, imm(0));
     check(0, UMIN, ones, imm(0));
@@ -301,6 +344,16 @@ void validation() {
     reject(make({{ADD, a, b}, RET}));
     reject(make({{RET, a}}));
     reject(make({{LOP3, a, b, c, d, 256}, RET}));
+    for (Index bad : {0u, 1u, 65u << 8, (1u << 8) | 64, (2u << 8) | 63, (1u << 16) | 256}) {
+        reject(make({{BFE, a, b, {}, {}, bad}, RET}));
+        reject(make({{SBFE, a, b, {}, {}, bad}, RET}));
+        reject(make({{BFI, a, b, c, {}, bad}, RET}));
+    }
+    auto bitProgram = make({{CTZ, a, b}, RET});
+    bitProgram.extensions = bitOps;
+    reject(bitProgram, {.enabled = allExtensions ^ bitOps});
+    bitProgram.extensions = 0;
+    reject(bitProgram);
     reject(make({I::call(1, 0), RET}));
     reject(make({I::call(0, 5), RET}));
     reject(make({{SYS, imm(0), a, b, c}, RET}));
@@ -323,6 +376,7 @@ void validation() {
 int main() {
     validation();
     integers();
+    fields();
     addressing();
     calls();
     indirectControl();

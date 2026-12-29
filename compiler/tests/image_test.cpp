@@ -1,5 +1,6 @@
 #include "advcc/image.hpp"
 #include "sys_probe.hpp"
+#include "opcodes.hpp"
 
 #include <sstream>
 #include <stdexcept>
@@ -103,7 +104,8 @@ void roundTrip() {
     const auto ptr = entry.emit(0, {Kind::global, Type::pointer, 1});
     const auto val = entry.emit(0, {Kind::load, Type::u64, 0, {ptr}});
     const auto bits = entry.compute(0, Op::LOP3, Type::u64, {param, val, val}, 0x96);
-    const auto result = probes::emit(entry, 0, Type::u64, 0, {bits});
+    const auto byte = entry.compute(0, Op::BFE, Type::u64, {bits}, vm::bitField(0, 8));
+    const auto result = probes::emit(entry, 0, Type::u64, 0, {byte});
     entry.ret(0, result);
     c.module.entry = 1;
     c.initializer = 0;
@@ -112,7 +114,7 @@ void roundTrip() {
     const auto data = encode(image);
     const Image restored = decode(data);
     CHECK(restored.initializer == 0 && restored.program.entry == 1);
-    CHECK(restored.program.extensions == vm::compound);
+    CHECK(restored.program.extensions == (vm::compound | vm::bitOps));
     CHECK(restored.result == Type::u64 && restored.arguments == std::vector<Type>{Type::u64});
     CHECK(restored.names == image.names);
     CHECK(restored.program.stackWords == 99);
@@ -120,6 +122,7 @@ void roundTrip() {
     CHECK(encode(restored) == data);
     const auto text = disassemble(restored);
     CHECK(text == disassemble(image));
+    CHECK(text.find("BFE ") != std::string::npos && text.find(", 0, 8\n") != std::string::npos);
     CHECK(text.find("LOP3") != std::string::npos && text.find("SYS %") != std::string::npos);
     vm::Machine machine(restored.program, {}, {probes::handler(1, 1, [](auto args, auto out) {
                             out[0] = args[0] * 7;

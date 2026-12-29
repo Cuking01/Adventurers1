@@ -258,7 +258,7 @@ void verifyFunction(const Module& m, const Function& f) {
                             n.op != Op::GETPC && n.op != Op::LEA && n.op != Op::CMOV &&
                             sig.count == count + 1,
                         "invalid computation");
-                require(n.data <= (n.op == Op::LOP3 ? 255u : 0u), "invalid compute control");
+                require(adventure::vm::validComputeControl(n.op, n.data), "invalid compute control");
                 break;
             }
             case Kind::load:

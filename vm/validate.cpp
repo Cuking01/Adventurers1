@@ -73,11 +73,8 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
             case JNZ:
                 if (id < start || id >= end) reject("jump outside function");
                 break;
-            case LOP3:
-                if (id > 255) reject("invalid truth table");
-                break;
             default:
-                if (id) reject("unexpected control field");
+                if (!validComputeControl(ins.op, id)) reject("invalid instruction control field");
             }
             if (pc + 1 == end && ins.op != RET && ins.op != TRAP && ins.op != JMP && ins.op != JMPR)
                 reject("fallthrough past end of function");

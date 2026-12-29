@@ -25,6 +25,20 @@ bool total(Op op) {
     case SHL:
     case SHR:
     case SAR:
+    case POPCNT:
+    case CLZ:
+    case CTZ:
+    case ROTL:
+    case ROTR:
+    case BFE:
+    case SBFE:
+    case BFI:
+    case BSET:
+    case BCLR:
+    case BTOG:
+    case BTEST:
+    case BLSR:
+    case BLSI:
     case LOP3:
     case SMIN:
     case SMAX:

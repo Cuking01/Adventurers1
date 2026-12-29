@@ -37,7 +37,9 @@ constexpr std::array opcodes{
     Op::NE,    Op::SLT,  Op::ULT,   Op::SLE,   Op::ULE,   Op::FEQ,  Op::FLT,   Op::FLE,   Op::JMP,
     Op::JZ,    Op::JNZ,  Op::CALL,  Op::RET,   Op::SYS,   Op::NOP,  Op::TRAP,  Op::CMOV,  Op::SEL,
     Op::IADD3, Op::IMAD, Op::LOP3,  Op::FMAD,  Op::SMIN,  Op::SMAX, Op::UMIN,  Op::UMAX,  Op::FMIN,
-    Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR, Op::GETSP, Op::GETBUDGET};
+    Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR, Op::GETSP, Op::GETBUDGET,
+    Op::POPCNT, Op::CLZ, Op::CTZ, Op::ROTL, Op::ROTR, Op::BFE, Op::SBFE, Op::BFI,
+    Op::BSET, Op::BCLR, Op::BTOG, Op::BTEST, Op::BLSR, Op::BLSI};
 
 void require(bool condition, const char* why) {
     if (!condition) throw std::invalid_argument(std::string("ADVM image: ") + why);
@@ -312,6 +314,12 @@ std::string disassemble(const Image& image) {
         for (unsigned i = 0; i < sig.count; ++i) {
             sep();
             operand(out, ins, i);
+        }
+        if (vm::usesBitField(ins.op)) {
+            sep();
+            out << vm::fieldPosition(ins.extra);
+            sep();
+            out << vm::fieldWidth(ins.extra);
         }
         if (ins.op == Op::JMP || ins.op == Op::JZ || ins.op == Op::JNZ || ins.op == Op::LOP3) {
             sep();

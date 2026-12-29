@@ -180,7 +180,7 @@ void objectFields(auto& io, auto& obj) {
             type(n.type);
             io.word(n.data);
             words(n.inputs);
-            io.tag(n.op, ir::Op::GETBUDGET);
+            io.tag(n.op, ir::Op::BLSI);
         });
         io.sequence(f.blocks, [&](auto& b) {
             words(b.parameters);

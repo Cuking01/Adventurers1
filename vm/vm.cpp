@@ -17,6 +17,9 @@ Word logic(Word a, Word b, Word c, Index table) {
     return (low & ~a) | (high & a);
 }
 
+// Both the VM loader and evaluate() validate the control word first.
+constexpr Word fieldMask(Index control) { return ~Word{0} >> (64 - fieldWidth(control)); }
+
 Word calculate(Op op, Word x, Word y, Word z, Index extra) {
     using enum Op;
     switch (op) {
@@ -44,6 +47,27 @@ Word calculate(Op op, Word x, Word y, Word z, Index extra) {
     case SHL: return x << (y & 63);
     case SHR: return x >> (y & 63);
     case SAR: return Signed(x) >> (y & 63);
+    case POPCNT: return std::popcount(x);
+    case CLZ: return std::countl_zero(x);
+    case CTZ: return std::countr_zero(x);
+    case ROTL: return std::rotl(x, int(y & 63));
+    case ROTR: return std::rotr(x, int(y & 63));
+    case BFE: return (x >> fieldPosition(extra)) & fieldMask(extra);
+    case BSET: return x | (Word{1} << (y & 63));
+    case BCLR: return x & ~(Word{1} << (y & 63));
+    case BTOG: return x ^ (Word{1} << (y & 63));
+    case BTEST: return mask((x >> (y & 63)) & 1);
+    case BLSR: return x & (x - 1);
+    case BLSI: return x & -x;
+    case SBFE: {
+        const auto shift = 64 - fieldWidth(extra);
+        return Signed(x << (shift - fieldPosition(extra))) >> shift;
+    }
+    case BFI: {
+        const auto pos = fieldPosition(extra);
+        const auto bits = fieldMask(extra) << pos;
+        return (x & ~bits) | ((y << pos) & bits);
+    }
     case LOP3: return logic(x, y, z, extra);
     case SMIN: return std::min(Signed(x), Signed(y));
     case SMAX: return std::max(Signed(x), Signed(y));
@@ -84,6 +108,7 @@ Word calculate(Op op, Word x, Word y, Word z, Index extra) {
 } // namespace
 
 std::optional<Word> evaluate(Op op, Word x, Word y, Word z, Index extra) {
+    if (!validComputeControl(op, extra)) throw std::invalid_argument("invalid compute control");
     detail::Environment environment;
     try {
         return calculate(op, x, y, z, extra);

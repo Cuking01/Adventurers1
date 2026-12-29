@@ -41,6 +41,9 @@ void printNode(std::ostream& out, const Node& n) {
         break;
     case Kind::compute:
         out << adventure::vm::signature(n.op).name;
+        if (adventure::vm::usesBitField(n.op))
+            out << " #" << adventure::vm::fieldPosition(Index(n.data)) << " #"
+                << adventure::vm::fieldWidth(Index(n.data));
         if (n.op == Op::LOP3) out << " #" << n.data;
         break;
     case Kind::load:

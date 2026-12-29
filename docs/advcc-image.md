@@ -19,7 +19,7 @@
 - 函数号为函数表的零基下标。初始化函数约定为 void()，用 0xffffffff 表示没有初始化函数。函数指针值等于函数号加一。
 - 名称为 u32 字节数和相应的字节串，无末尾零，禁止 ASCII 控制字符。建议使用 UTF-8。
 - 签名含 u8 返回类型、u32 参数个数和逐个参数的 u8 类型。类型 0 至 5 依次为 void、i64、u64、f64、pointer、mask。只有返回类型允许为 void。非 void 结果和每个参数各占一单元。
-- 扩展位 0、1、2 分别表示复合指令、数值工具和平方根。其余位为零。
+- 扩展位 0、1、2、3 分别表示复合指令、数值工具、平方根和位操作。其余位为零。
 
 ## 指令
 
@@ -32,6 +32,7 @@ MOV LEA ADD SUB MUL NEG UDIV SDIV UREM SREM AND OR XOR NOT SHL SHR SAR
 FADD FSUB FMUL FDIV FNEG I2F U2F F2I F2U EQ NE SLT ULT SLE ULE FEQ FLT FLE
 JMP JZ JNZ CALL RET SYS NOP TRAP CMOV SEL IADD3 IMAD LOP3 FMAD
 SMIN SMAX UMIN UMAX FMIN FMAX FABS FTEST FSQRT GETPC JMPR CALLR GETSP GETBUDGET
+POPCNT CLZ CTZ ROTL ROTR BFE SBFE BFI BSET BCLR BTOG BTEST BLSR BLSI
 ```
 
 ## 读取和绑定
