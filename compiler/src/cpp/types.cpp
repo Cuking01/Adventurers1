@@ -2,6 +2,34 @@
 
 namespace advcc::cpp {
 
+Ty Unit::typeInfo(Ty subject, const Token& at) {
+    auto info = records.find("std::type_info");
+    if (info == records.end() || info->second.size != 1) fail(at, "typeid requires <typeinfo>");
+    if (subject->reference()) subject = subject->sub;
+    while (subject->tag == Tag::Array)
+        subject = subject->sub;
+    if (subject->tag == Tag::Record && !record(subject).size)
+        fail(at, "typeid requires a complete class type");
+    if (subject->undeduced()) fail(at, "typeid requires a concrete type");
+    return types.qualified(info->second.type);
+}
+
+Variable& Unit::descriptor(Ty subject, const Token& at) {
+    if (subject->reference()) subject = subject->sub;
+    subject = types.plain(subject);
+    if (auto it = typeDescriptors.find(subject); it != typeDescriptors.end()) return *it->second;
+    // A TU defining a virtual class needs the same nominal identity even
+    // when no expression in that TU names std::type_info. The descriptor
+    // has no observable data. Its sole cell supplies a unique address.
+    auto name = at;
+    name.text = "$typeinfo" + std::to_string(typeDescriptors.size());
+    auto& var = globals.emplace_back(name, types.qualified(types.natural));
+    var.flags.constant = true;
+    constants.emplace(name.text, Literal{types.natural, 0});
+    typeDescriptors.emplace(subject, &var);
+    return var;
+}
+
 Ty Types::reference(Ty to, bool rv) {
     if (to->reference()) {
         rv &= to->tag == Tag::RReference;

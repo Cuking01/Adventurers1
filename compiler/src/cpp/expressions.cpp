@@ -328,6 +328,28 @@ E Parser::userLiteral(Token value, std::string suffix) {
 }
 
 E Parser::primary() {
+    if (at("typeid")) {
+        auto op = take();
+        expect("(");
+        // Prefer a function type-id in typeid(int()) or typeid(int(T)).
+        // A functional cast such as int(value) remains an expression.
+        bool function =
+            peek(1).text == "(" && startsType() && (peek(2).text == ")" || startsType(2, TypeUse::typeId));
+        if (function || startsType(0, TypeUse::typeId)) {
+            auto type = typeId();
+            expect(")");
+            // A member body is a complete-class context even though
+            // the declaring class is still being laid out by the parser.
+            if (!pattern && !discarded && !enclosingClass() && !type->needsLookup()) unit.typeInfo(type, op);
+            return unit.make(Form::typeInfo, op, {}, type);
+        }
+        bool previous = std::exchange(angle, false);
+        auto operand = expr();
+        angle = previous;
+        expect(")");
+        requireOperand(operand, op);
+        return unit.make(Form::typeInfo, op, {operand});
+    }
     if (at("requires")) return requiresExpression();
     if (peek().text.starts_with("__"))
         if (auto query = typeTrait()) return query;
@@ -493,6 +515,8 @@ void Parser::requireOperand(E operand, const Token& op) {
     if (!type) return;
     if (type->reference()) type = type->sub;
     if (indirect && type->pointer()) type = type->sub;
+    if (op.text == "typeid" && !enclosingClass() && !type->undeduced() && !type->needsLookup())
+        unit.typeInfo(type, op);
     unit.requireDefinition(type, op);
 }
 

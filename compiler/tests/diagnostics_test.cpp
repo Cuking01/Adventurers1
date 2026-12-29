@@ -30,6 +30,7 @@ void reject(const CompileOptions& options, const Invalid& test) {
 
 // These inputs should fail in the front end, before IR verification or code generation.
 constexpr Invalid cases[] = {
+    {"int main(){return typeid(int)==typeid(unsigned);}", "typeid requires <typeinfo>"},
     {"struct A{A(int){}};struct B:A{using A::A;};struct C:B{using A::A;};int main(){return 0;}",
      "an inherited constructor must name a direct base"},
     {"struct B{protected:B(int){}};struct D:B{using B::B;};int main(){D a(3);return 7;}",

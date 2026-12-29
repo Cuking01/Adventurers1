@@ -78,11 +78,11 @@ Value Generator::heapCall(const Token& at, const char* function, Value argument)
 
 // No exceptions or implicit retry in this dialect. Avoid wraparound and
 // fail before touching any elements if allocation cannot be satisfied.
-void Generator::requireStorage(Id condition) {
+void Generator::requireOrTrap(Id condition, Word code) {
     auto ok = f.addBlock(), failed = f.addBlock();
     f.branch(block, condition, {ok}, {failed});
     block = failed;
-    f.blocks[block].end = {ir::End::trap, constant(2, t.integer)};
+    f.blocks[block].end = {ir::End::trap, constant(code, t.integer)};
     block = ok;
 }
 
@@ -109,9 +109,9 @@ Value Generator::allocate(E e) {
         auto n = rvalue(length);
         if (!n.type->integral()) fail(at, "new array bound must be integral");
         count = convert(n, t.natural, at).id;
-        requireStorage(op(Op::ULE, ir::Type::mask, {count, constant((none - 1) / stride, t.natural)}));
+        requireOrTrap(op(Op::ULE, ir::Type::mask, {count, constant((none - 1) / stride, t.natural)}));
         if (provided) {
-            requireStorage(op(Op::ULE, ir::Type::mask, {constant(provided, t.natural), count}));
+            requireOrTrap(op(Op::ULE, ir::Type::mask, {constant(provided, t.natural), count}));
             std::optional<Word> bound;
             try {
                 bound = evaluateConstant(unit, length).bits;
@@ -134,7 +134,7 @@ Value Generator::allocate(E e) {
     } else {
         start = heapCall(at, length ? "operator new[]" : "operator new", {t.natural, size}).id;
     }
-    requireStorage(start);
+    requireOrTrap(start);
     if (!length) {
         initialize(start, type, init, at);
     } else {

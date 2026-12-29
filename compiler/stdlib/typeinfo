@@ -1,0 +1,18 @@
+#pragma once
+#include <cstddef>
+
+namespace std {
+// Object identity is shared by the linker. No type names or host RTTI
+// structures are copied into the script.
+class type_info {
+    type_info() = delete;
+public:
+    type_info(const type_info&) = delete;
+    type_info& operator=(const type_info&) = delete;
+
+    constexpr bool operator==(const type_info& rhs) const { return this == &rhs; }
+    constexpr bool operator!=(const type_info& rhs) const { return this != &rhs; }
+    size_t hash_code() const { return reinterpret_cast<size_t>(this); }
+    bool before(const type_info& rhs) const { return hash_code() < rhs.hash_code(); }
+};
+}

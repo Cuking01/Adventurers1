@@ -19,7 +19,7 @@ def call(*args, error=None):
 
 def check_binary(cc, ar, file, magic):
     data = Path(file).read_bytes()
-    major, minor, patch = (0, 0, 5) if magic == b"ADVO" else (0, 0, 1)
+    major, minor, patch = (0, 0, 6) if magic == b"ADVO" else (0, 0, 1)
     version = (major << 24) | (minor << 16) | patch
     assert struct.unpack('<4sIQII', data[:24]) == (magic, version, len(data)-24, zlib.crc32(data[24:]), 0)
     corrupt = Path('bad' + Path(file).suffix)
@@ -124,6 +124,46 @@ def test(cc, ar):
             output = call(cc, opt, '--run', '--repeat', '2', 'a.o', 'b.o', error=error)
             if expected is not None:
                 assert output.splitlines() == expected.split(), (first, second, output)
+
+    # The defining object need not include <typeinfo>. The secondary vptr
+    # resolves to the same nominal identity as a query in the other object.
+    info = '#include <typeinfo>\n'
+    polymorphic = ('struct A { virtual int hit(){return 1;} };'
+                   'struct B { virtual int hit(){return 2;} };'
+                   'struct D : A, B { int hit() override {return 42;} };')
+    pair(info + polymorphic + 'B* make(); int decide(){auto p=make();'
+         'return typeid(*p)==typeid(D)?p->hit():0;}',
+         polymorphic + 'D instance; B* make(){return &instance;}', '42 42')
+    # A forward declaration suffices behind a pointer. Ordering template
+    # instantiations differently in each TU must not affect the symbol key.
+    tags = 'template<class T,int N> struct Tag {};'
+    pair(info + tags + 'struct A; const std::type_info& get();'
+         'constexpr auto* expected=&typeid(Tag<A*,2>);'
+         'int decide(){return typeid(A*)!=typeid(Tag<int,5>) && &get()==expected?42:0;}',
+         info + tags + 'struct A {int n;}; Tag<unsigned,7> other;'
+         'const std::type_info& get(){return typeid(const Tag<A*,2>&);}', '42 42')
+    private = info + 'namespace { struct Hidden {}; }'
+    pair(private + 'const std::type_info& get(); int decide(){return get()!=typeid(Hidden);}',
+         private + 'const std::type_info& get(){return typeid(Hidden);}', '1 1')
+    pair(info + polymorphic + 'int decide(){B* p=nullptr; return typeid(*p)==typeid(D);}',
+         '', error='(trap) code 13')
+    Path('invalid.cpp').write_text(info + 'struct A; int f(){return typeid(A)==typeid(int);}')
+    call(cc, '-c', 'invalid.cpp', error='typeid requires a complete class type')
+    Path('invalid.cpp').write_text(info + 'struct A; int f(A& a){return typeid(a)==typeid(int);} struct A{};')
+    call(cc, '-c', 'invalid.cpp', error='typeid requires a complete class type')
+    Path('invalid.cpp').write_text(info + 'int f(){auto v=typeid(int);return 0;}')
+    call(cc, '-c', 'invalid.cpp', error='deleted')
+    Path('tables.cpp').write_text(info + polymorphic + 'D instance;'
+                                  'int decide(){return typeid(instance)==typeid(D);}')
+    call(cc, '-c', 'tables.cpp')
+    call(cc, '-c', 'tables.cpp', '-o', 'again.o')
+    assert Path('tables.o').read_bytes() == Path('again.o').read_bytes()
+    Path('static.cpp').write_text(info + 'static_assert(typeid(int)==typeid(const int&));'
+                                  'static_assert(typeid(int)!=typeid(unsigned));'
+                                  'int decide(){return 42;}')
+    stats = subprocess.run([cc, '--run', '--stats', 'static.cpp'], capture_output=True, text=True,
+                           timeout=30, check=True)
+    assert stats.stdout.strip() == '42' and ', globals 0\n' in stats.stderr
 
     layout = "struct E{}; struct D:E{int n;}; "
     pair(layout + "int get(D*); int decide(){D d{}; d.n=42; return get(&d);}",

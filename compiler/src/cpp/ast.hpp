@@ -173,6 +173,7 @@ enum class Form {
     list,
     construct,
     lambda,
+    typeInfo,
     size,
     align
 };
@@ -690,6 +691,11 @@ struct Unit {
     std::deque<Lambda> lambdas;
     std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;
+    // One immutable address per type. Descriptor storage is allocated
+    // on demand, and shared across objects by a nominal type key.
+    std::map<Ty, Variable*> typeDescriptors;
+    Ty typeInfo(Ty subject, const Token& at);
+    Variable& descriptor(Ty subject, const Token& at);
     std::vector<S> assertions;
     std::map<std::string, Record> records;
     std::map<std::string, StaticMember> staticMembers;

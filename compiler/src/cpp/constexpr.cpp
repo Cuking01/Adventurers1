@@ -2436,6 +2436,19 @@ Argument Evaluator::resolvedArgument(E e, Frame& frame, bool execute, Ty callbac
 }
 
 Argument Evaluator::materializeArgument(E e, Frame& frame, bool execute, Ty callbackType) {
+    if (e->form == Form::typeInfo) {
+        Step step(*this, e->token);
+        const auto operand = e->type ? Argument{{e->type, 0}} : argument(e->args.front(), frame, false);
+        auto subject = operand.type();
+        auto info = unit.typeInfo(subject, e->token);
+        if (!execute) return {{}, {info}};
+        if ((operand.lvalue() || operand.xvalue()) && subject->tag == Tag::Record &&
+            unit.record(subject).polymorphic)
+            fail(e->token, "dynamic typeid in constant expression");
+        auto place = immutable(unit.descriptor(subject, e->token).name.text);
+        place.type = info;
+        return {{}, place};
+    }
     if (!execute && substituting && e->form == Form::construct && !e->type->deducedClass()) {
         checkConstruction(e, frame);
         if (e->type->tag == Tag::Array) return {{}, {e->type, none, {}, Category::temporary}};

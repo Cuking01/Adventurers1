@@ -445,6 +445,22 @@ Value Generator::evaluate(E e) {
         if (promotesToInt(lhs)) before = convert(before, t.integer, at);
         return binary(at, before, arithmeticValue(rhs));
     }
+    case Form::typeInfo: {
+        const auto value = e->type ? Value{e->type} : inspect(args.front());
+        auto subject = value.type;
+        auto info = unit.typeInfo(subject, at);
+        if (unevaluated) return {info, none, true};
+        if (value.place && subject->tag == Tag::Record && unit.record(subject).polymorphic) {
+            tx.synchronize();
+            auto object = eval(args.front());
+            requireOrTrap(op(Op::NE, ir::Type::mask, {object.id, constant(0, t.pointer(subject))}), 13);
+            const auto& slots = tx.tables.at(subject->name);
+            auto vptr = load(offset(object.id, slots.front().offset), t.pointer(t.unit));
+            auto header = op(Op::SUB, ir::Type::pointer, {vptr, constant(1, t.natural)});
+            return {info, load(header, t.pointer(info)), true};
+        }
+        return {info, address(tx.typeInfoAddress(subject, at), true), true};
+    }
     case Form::size:
     case Form::align: {
         auto type = e->type;

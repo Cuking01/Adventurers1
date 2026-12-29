@@ -348,10 +348,19 @@ void Translation::dispatchTables() {
     auto& data = result.module.globals;
     for (auto& [name, mostDerived] : unit.records) {
         if (!mostDerived.size || !layoutDone.insert(name).second) continue;
+        if (!mostDerived.polymorphic) continue;
+        const auto descriptor = typeInfoAddress(mostDerived.type, mostDerived.name);
         std::vector<std::pair<Record*, Index>> path;
         auto build = [&](auto& visit, Record& part, Index pos) -> void {
             path.emplace_back(&part, pos);
-            if (!part.virtuals.empty()) tables[name].push_back({pos, Index(data.size() + 1)});
+            if (!part.virtuals.empty()) {
+                // The vptr still addresses slot zero. Its preceding cell
+                // records the dynamic type of this complete object, even
+                // for secondary or repeated base subobjects.
+                dataCells.push_back(Index(data.size()));
+                data.push_back(descriptor);
+                tables[name].push_back({pos, Index(data.size() + 1)});
+            }
             for (auto slot : part.virtuals) {
                 Function* target = nullptr;
                 Index position = 0;

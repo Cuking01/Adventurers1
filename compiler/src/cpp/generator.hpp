@@ -47,6 +47,7 @@ struct Translation {
     std::map<E, StoredLiteral> literalAddresses;
     std::vector<std::pair<Index, const ConstantObject*>> constantWork;
     std::vector<Index> dataCells, pastEndCells;
+    Index typeInfoAddress(Ty subject, const Token& at);
     void dispatchTables();
     void synchronize();
     std::map<Id, unsigned> generation;
@@ -182,7 +183,7 @@ class Generator {
     Id dynamicTarget(const Function& fun, Value& receiver);
     Id destroyDynamic(Value object, const Token& at);
     Value heapCall(const Token& at, const char* function, Value argument);
-    void requireStorage(Id condition);
+    void requireOrTrap(Id condition, Word code = 2);
     Value allocate(E e);
     Value release(E e);
     void endExpression(std::size_t mark = 0);

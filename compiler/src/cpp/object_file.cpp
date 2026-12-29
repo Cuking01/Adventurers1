@@ -15,6 +15,7 @@ class InterfaceType {
     std::map<Ty, std::size_t> enums;
     std::string key = "cpp2:";
     bool local = false;
+    bool nominal = false;
     void arguments(std::span<const TemplateArgument> args) {
         key += "<";
         for (const auto& arg : args) {
@@ -41,6 +42,11 @@ class InterfaceType {
     void enumeration(Ty type) {
         type = unit.types.plain(type);
         if (type->name.starts_with("$enum") || type->name.contains("::$enum")) local = true;
+        if (nominal) {
+            local |= type->name.contains("$anonymous");
+            key += "enum{" + type->name + "}";
+            return;
+        }
         const auto [it, first] = enums.emplace(type, enums.size());
         key += "enum#" + std::to_string(it->second);
         if (!first) return;
@@ -60,6 +66,12 @@ class InterfaceType {
     void record(Ty type) {
         const auto& r = unit.declaration(type);
         local |= r.lambda != nullptr || type->name.contains("$anonymous");
+        if (nominal) {
+            key += "record{" + (r.primary.empty() ? type->name : r.primary);
+            arguments(r.arguments);
+            key += "}";
+            return;
+        }
         const auto [it, first] = records.emplace(r.type, records.size());
         key += "#" + std::to_string(it->second);
         if (!first) return;
@@ -108,7 +120,7 @@ class InterfaceType {
             key += type->tag == Tag::Pointer ? "*" : type->tag == Tag::Reference ? "&" : "&&";
             // An opaque handle can point to a forward-declared record.
             // Its ABI depends on the nominal type, not the visible fields.
-            if (type->sub->tag == Tag::Record) {
+            if (!nominal && type->sub->tag == Tag::Record) {
                 const auto& r = unit.declaration(type->sub);
                 local |= r.lambda != nullptr || type->sub->name.contains("$anonymous");
                 key += type->sub->readOnly ? "const{" : "{";
@@ -144,6 +156,11 @@ class InterfaceType {
 
   public:
     InterfaceType(Unit& unit, const Token& site) : unit(unit), site(site) {}
+    std::string descriptor(Ty type) {
+        key = "$typeinfo/";
+        nominal = true;
+        return signature(type);
+    }
     std::string signature(Ty type) {
         append(type);
         return std::move(key);
@@ -285,6 +302,18 @@ bool Translation::sharedData(const Variable& v) const {
 }
 
 void Translation::finishObject(Object& object) {
+    // Do not serialize the pointer ordering of Unit::typeDescriptors.
+    // Incomplete pointees and full definitions must agree on identity.
+    std::map<std::string, Index> descriptors;
+    for (auto [type, var] : unit.typeDescriptors) {
+        auto entry = globals.find(var->name.text);
+        if (entry == globals.end() || entry->second.address == none) continue;
+        InterfaceType identity(unit, var->name);
+        auto key = identity.descriptor(type);
+        if (!identity.internal()) descriptors.emplace(std::move(key), entry->second.address);
+    }
+    for (const auto& [name, address] : descriptors)
+        object.symbols.push_back({name, SymbolKind::data, address, 1, "type_info", false, true});
     for (const auto& [name, group] : functions) {
         for (const auto& fn : group) {
             const auto& f = *fn.syntax;

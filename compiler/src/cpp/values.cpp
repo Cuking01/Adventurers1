@@ -720,6 +720,12 @@ Index Translation::storage(Global& global) {
     return global.address;
 }
 
+Index Translation::typeInfoAddress(Ty subject, const Token& at) {
+    auto& descriptor = unit.descriptor(subject, at);
+    if (!globals.contains(descriptor.name.text)) allocate(descriptor);
+    return storage(globals.at(descriptor.name.text));
+}
+
 void Translation::allocate() {
     while (allocated < unit.globals.size()) {
         auto& v = unit.globals[allocated++];
