@@ -69,3 +69,27 @@ O2 下从空容器开始追加 32 个元素，按固定顺序访问每个下标�
 | O2 | 直接循环 | lambda | bind_front | function_ref | function | move_only_function | transform 视图 | ranges::for_each |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 总费用 | 176 | 183 | 387 | 605 | 672 | 674 | 201 | 279 |
+
+## 中长序列排序
+
+另用带 ed40f29 常量折叠、未启用 70bd3b7 比较跳转合并的同一版编译器复测了排序。旧头文件取 f1bda7c。每种输入分别通过准备、排序、校验三次调用完成。只报告排序阶段费用，检查中位位置、全序和加权和。脚本库的稳定性另由 stable_growth、stable_rotated 和 stable_swapped 三组差分用例检查。
+
+| O2 输入 | 长度 | 旧 sort | 新 sort | 新 stable_sort |
+|---|---:|---:|---:|---:|
+| 已有序 | 16 | 119 | 123 | 124 |
+| 置换 | 16 | 725 | 729 | 730 |
+| 置换 | 64 | 11222 | 7106 | 8587 |
+| 已有序 | 192 | 1178 | 1180 | 1180 |
+| 严格逆序 | 192 | 184156 | 2135 | 2135 |
+| 置换 | 192 | 92104 | 28321 | 39767 |
+| 重复键 | 192 | 75057 | 24466 | 32616 |
+| 交换远端一对元素 | 192 | 5137 | 1209 | 1209 |
+
+短序列保留插入排序，路径选择会多用数条指令。长序列的堆排序和原地稳定合并对常规无序输入更省预算。稳定排序在 O0 下的深层函数调用可能超出默认栈和单次预算，本基准显式扩大两者。`--check-sort` 仅在 O2 检查 192 项的费用上限，常规置换和重复键不超过 60000，严格逆序不超过 5500，已有序和单次交换不超过 3500。
+
+```sh
+python3 compiler/bench/stdlib/costs.py build/advcc/advcc --check-sort --case sort --case stable_sort
+mkdir -p build/sort-before
+git show f1bda7c:compiler/stdlib/algorithm > build/sort-before/algorithm
+python3 compiler/bench/stdlib/costs.py build/advcc/advcc -I build/sort-before --case sort --case stable_sort
+```

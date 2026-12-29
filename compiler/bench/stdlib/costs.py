@@ -11,7 +11,8 @@ HERE = Path(__file__).resolve().parent
 HEADERS = HERE.parents[1] / "stdlib"
 TABLES = ("set", "map", "unordered_set", "unordered_map")
 SEQUENCES = ("vector", "inplace_vector", "deque", "string")
-WORKLOADS = (*TABLES, *SEQUENCES, "callback", "links")
+SORTS = ("sort", "stable_sort")
+WORKLOADS = (*TABLES, *SEQUENCES, *SORTS, "callback", "links")
 FIELDS = ("left", "right", "parent", "red")
 TABLE_OPS = (
     ("start", 1, 0), ("insert", 32, 32), ("occupied_words", 1, None),
@@ -76,6 +77,33 @@ def container(args, image, opt, name):
             raise RuntimeError(f"unexpected compact allocation for {name}")
 
 
+def sorting(args, image, opt, name):
+    cases = []
+    for n in (16, 64, 192):
+        base = list(range(n))
+        swapped = base.copy()
+        swapped[1], swapped[-2] = swapped[-2], swapped[1]
+        cases.extend([("ascending", base), ("descending", base[::-1]),
+                      ("permuted", [(i * 59 + 7) % n for i in base]),
+                      ("repeated", [(i * 13 + 7) % 5 for i in base]), ("swapped", swapped)])
+    init, costs, values = run(args, image, opt, "sorting.cpp", f"STABLE={int(name == 'stable_sort')}",
+                              3 * len(cases), [7])
+    line(opt, name, "init", 1, init, "-")
+    for index, (pattern, data) in enumerate(cases):
+        n = len(data)
+        ordered = sorted(data)
+        want = [n, ordered[n // 2], sum(i * x for i, x in enumerate(ordered, 1))]
+        got = values[3 * index:3 * index + 3]
+        if got != want:
+            raise RuntimeError(f"{name}.{pattern}({n}) returned {got}, expected {want}")
+        cost = costs[3 * index + 1]
+        line(opt, name, pattern, n, cost, got[2])
+        if args.check_sort and opt == 2 and n == 192:
+            limit = {"ascending": 3500, "descending": 5500, "swapped": 3500}.get(pattern, 60000)
+            if cost > limit:
+                raise RuntimeError(f"{name}.{pattern}({n}) used {cost}, limit {limit}")
+
+
 def callback(args, image, opt):
     names = ("start", "plain", "lambda", "bind_front", "function_ref", "function",
              "move_only_function", "transform_view", "for_each")
@@ -126,6 +154,7 @@ def main():
     parser.add_argument("-I", dest="include", type=Path, action="append", default=[],
                         help="optional header overlay before compiler/stdlib")
     parser.add_argument("--check-links", action="store_true", help="check address field costs at O2")
+    parser.add_argument("--check-sort", action="store_true", help="check long-range sorting costs at O2")
     args = parser.parse_args()
     print("opt\tcase\toperation\tcount\tcost\tcost_each\tresult\topcodes")
     with tempfile.TemporaryDirectory() as tmp:
@@ -135,6 +164,8 @@ def main():
                 if name == "links":
                     for op in range(8):
                         packed(args, image, opt, op)
+                elif name in SORTS:
+                    sorting(args, image, opt, name)
                 elif name == "callback":
                     callback(args, image, opt)
                 else:

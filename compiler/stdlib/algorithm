@@ -637,8 +637,12 @@ constexpr bool is_sorted(It first, It last) {
 }
 
 // Extend a sorted prefix [first, current). Shift only on a strict comparison.
-template<class It, class Less>
-constexpr void __adv_insert_tail(It first, It current, It last, Less& less) {
+// Stop an adaptive attempt after a linear amount of work. The array is
+// still a permutation, and each equivalence class remains in input order.
+template<bool Limited = false, class It, class Less>
+constexpr bool __adv_insert_tail(It first, It current, It last, Less& less) {
+    [[maybe_unused]] ptrdiff_t allowance = 0;
+    if constexpr (Limited) allowance = 2 * (last - first);
     for (; current != last; ++current) {
         if (!less(*current, *(current - 1))) continue;
         auto value = std::move(*current);
@@ -648,27 +652,12 @@ constexpr void __adv_insert_tail(It first, It current, It last, Less& less) {
             --hole;
         } while (hole != first && less(value, *(hole - 1)));
         *hole = std::move(value);
+        if constexpr (Limited) {
+            allowance -= current - hole;
+            if (allowance < 0) return false;
+        }
     }
-}
-
-template<class It, class Less>
-constexpr void stable_sort(It first, It last, Less less) {
-    if (first != last) std::__adv_insert_tail(first, first + 1, last, less);
-}
-
-template<class It>
-constexpr void stable_sort(It first, It last) {
-    std::stable_sort(first, last, [](const auto& a, const auto& b) { return a < b; });
-}
-
-template<class It, class Less>
-constexpr void sort(It first, It last, Less less) {
-    std::stable_sort(first, last, less);
-}
-
-template<class It>
-constexpr void sort(It first, It last) {
-    std::stable_sort(first, last);
+    return true;
 }
 
 // The active heap ends before n. During a pop, first[n] supplies the
@@ -868,7 +857,7 @@ constexpr void nth_element(It first, It nth, It last, Less less) {
         else if (nth > high) first = high + 1;
         else return;
     }
-    std::stable_sort(first, last, less);
+    if (first != last) std::__adv_insert_tail(first, first + 1, last, less);
 }
 
 template<class It>
@@ -932,45 +921,50 @@ constexpr bool binary_search(It first, It last, const T& value) {
     return std::binary_search(first, last, value, [](const auto& a, const auto& b) { return a < b; });
 }
 
-// Split the longer run so each recursive step reduces the larger part.
-// Equal keys from the left must stay before equal keys from the right:
-// use lower_bound for a left pivot and upper_bound for a right pivot.
+// Split the longer run and visit the smaller child first. Each recursive
+// call handles at most half the parent. Iterate on the other child.
 template<class It, class Less>
 constexpr void __adv_inplace_merge(It first, It middle, It last, Less& less) {
-    if (first == middle || middle == last || !less(*middle, *(middle - 1))) return;
-    ptrdiff_t left = middle - first;
-    ptrdiff_t right = last - middle;
-    // Keep the common small projected merge within the default VM stack,
-    // even at -O0. The left run is already a sorted prefix.
-    if (left + right <= 12) {
-        std::__adv_insert_tail(first, middle, last, less);
-        return;
+    while (first != middle && middle != last && less(*middle, *(middle - 1))) {
+        ptrdiff_t left = middle - first;
+        ptrdiff_t right = last - middle;
+        if (left + right <= 24) {
+            std::__adv_insert_tail(first, middle, last, less);
+            return;
+        }
+        if (left == 1) {
+            std::rotate(first, middle, std::lower_bound(middle, last, *first, less));
+            return;
+        }
+        if (right == 1) {
+            std::rotate(std::upper_bound(first, middle, *middle, less), middle, last);
+            return;
+        }
+        if (less(*(last - 1), *first)) {
+            std::rotate(first, middle, last);
+            return;
+        }
+        // Lower bound on the right or upper bound on the left keeps
+        // equivalent elements from the left before those on the right.
+        It a = first, b = middle;
+        if (left > right) {
+            a = first + left / 2;
+            b = std::lower_bound(middle, last, *a, less);
+        } else {
+            b = middle + right / 2;
+            a = std::upper_bound(first, middle, *b, less);
+        }
+        It cut = std::rotate(a, middle, b);
+        if (cut - first < last - cut) {
+            std::__adv_inplace_merge(first, a, cut, less);
+            first = cut;
+            middle = b;
+        } else {
+            std::__adv_inplace_merge(cut, b, last, less);
+            middle = a;
+            last = cut;
+        }
     }
-    if (left == 1) {
-        if (right == 1) std::swap(*first, *middle);
-        else std::rotate(first, middle, std::lower_bound(middle, last, *first, less));
-        return;
-    }
-    if (right == 1) {
-        std::rotate(std::upper_bound(first, middle, *middle, less), middle, last);
-        return;
-    }
-    if (less(*(last - 1), *first)) {
-        std::rotate(first, middle, last);
-        return;
-    }
-    It a = first, b = middle;
-    if (left > right) {
-        a = first + left / 2;
-        b = std::lower_bound(middle, last, *a, less);
-    } else {
-        b = middle + right / 2;
-        a = std::upper_bound(first, middle, *b, less);
-    }
-    // A1 A2 B1 B2 becomes A1 B1 A2 B2.
-    It cut = std::rotate(a, middle, b);
-    std::__adv_inplace_merge(first, a, cut, less);
-    std::__adv_inplace_merge(cut, b, last, less);
 }
 
 template<class It, class Less>
@@ -981,6 +975,96 @@ constexpr void inplace_merge(It first, It middle, It last, Less less) {
 template<class It>
 constexpr void inplace_merge(It first, It middle, It last) {
     std::inplace_merge(first, middle, last, __adv_less{});
+}
+
+// Called only for long ranges. Reverse a strictly decreasing run without
+// disturbing ties. One or two descents may just mean a swapped pair, so
+// try insertion with a bounded number of moves before the general case.
+template<class It, class Less>
+constexpr bool __adv_try_ordered(It first, It last, Less& less) {
+    It current = first + 1;
+    if (less(*current, *first)) {
+        if (less(*(first + 2), *(first + 1)) && less(*(first + 3), *(first + 2))) {
+            for (It i = first + 4; i != last; ++i)
+                if (!less(*i, *(i - 1))) return false;
+            std::reverse(first, last);
+            return true;
+        }
+    } else {
+        while (++current != last)
+            if (less(*current, *(current - 1))) break;
+        if (current == last) return true;
+    }
+    It high = current - 1, low = current;
+    for (It i = current + 1; i != last; ++i) {
+        if (less(*i, *(i - 1))) {
+            if (low != current) return false;
+            low = i;
+        }
+    }
+    // The three surrounding runs are ordered. A swap must fit both
+    // outer neighbors, and may not cross a tie in the middle run.
+    if ((high == first || !less(*low, *(high - 1))) &&
+        (low + 1 == last || !less(*(low + 1), *high)) &&
+        (low == current || (less(*low, *current) && less(*(low - 1), *high)))) {
+        std::swap(*low, *high);
+        return true;
+    }
+    return std::__adv_insert_tail<true>(first, current, last, less);
+}
+
+// Sort small runs and merge in place. This path also works without a heap.
+template<class It, class Less>
+constexpr void __adv_merge_sort(It first, It last, Less& less) {
+    ptrdiff_t n = last - first;
+    for (ptrdiff_t offset = 0; offset < n; offset += 16) {
+        It start = first + offset;
+        It end = offset + 16 < n ? start + 16 : last;
+        std::__adv_insert_tail(start, start + 1, end, less);
+    }
+    for (ptrdiff_t width = 16; width < n; width *= 2) {
+        for (ptrdiff_t offset = 0; offset + width < n; offset += 2 * width) {
+            It start = first + offset;
+            It end = offset + 2 * width < n ? start + 2 * width : last;
+            std::__adv_inplace_merge(start, start + width, end, less);
+        }
+    }
+}
+
+template<bool Stable, class It, class Less>
+constexpr void __adv_sort(It first, It last, Less& less) {
+    if (first == last) return;
+    if (last - first <= 32) {
+        std::__adv_insert_tail(first, first + 1, last, less);
+        return;
+    }
+    if (std::__adv_try_ordered(first, last, less)) return;
+    if constexpr (Stable) std::__adv_merge_sort(first, last, less);
+    else {
+        ptrdiff_t n = last - first;
+        std::__adv_build_heap(first, n, less);
+        std::__adv_sort_heap(first, n, less);
+    }
+}
+
+template<class It, class Less>
+constexpr void stable_sort(It first, It last, Less less) {
+    std::__adv_sort<true>(first, last, less);
+}
+
+template<class It>
+constexpr void stable_sort(It first, It last) {
+    std::stable_sort(first, last, __adv_less{});
+}
+
+template<class It, class Less>
+constexpr void sort(It first, It last, Less less) {
+    std::__adv_sort<false>(first, last, less);
+}
+
+template<class It>
+constexpr void sort(It first, It last) {
+    std::sort(first, last, __adv_less{});
 }
 }
 
