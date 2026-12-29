@@ -501,7 +501,7 @@ bool macroIdentifier(const Token& token) {
 
 bool builtin(std::string_view name) {
     return name == "__ADVCC__" || name == "__FILE__" || name == "__LINE__" || name == "__has_include" ||
-           name == "__cpp_range_based_for";
+           name == "__cpp_range_based_for" || name == "__cpp_fold_expressions";
 }
 
 bool variadicName(std::string_view name) {
@@ -520,6 +520,8 @@ Lexeme predefined(Lexeme token) {
             token.text = std::to_string(token.location.line);
         else if (token.text == "__cpp_range_based_for")
             token.text = "202211L";
+        else if (token.text == "__cpp_fold_expressions")
+            token.text = "201603L";
         else
             token.text = "1";
     }

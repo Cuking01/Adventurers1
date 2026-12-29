@@ -238,7 +238,8 @@ E Parser::fold() {
     if (before && after && op.text != tokens[dots + 1].text) fail(op, "mismatched fold operators");
     static constexpr std::string_view supported[] = {
         "+",  "-",  "*",  "/",  "%",  "^",  "&",   "|",   "=",  "<",  ">",  "<<", ">>", "+=", "-=",
-        "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", ","};
+        "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=", "==", "!=", "<=", ">=", "&&", "||", ",",
+        ".*", "->*"};
     if (std::ranges::find(supported, op.text) == std::end(supported)) fail(op, "invalid fold operator");
     auto lhs = before ? Tokens(tokens).subspan(start, dots - 1 - start) : Tokens{};
     auto rhs = after ? Tokens(tokens).subspan(dots + 2, end - dots - 2) : Tokens{};

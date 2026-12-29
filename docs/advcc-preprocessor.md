@@ -56,7 +56,7 @@ constexpr auto label = CAPTION(scout@north);
 
 支持 `#if`、`#ifdef`、`#ifndef`、`#elif`、`#elifdef`、`#elifndef`、`#else` 和 `#endif`。宏是否已定义和宏值是否为真分开判断。`#if` 使用 64 位有符号及无符号整数语义，未定义标识符按 0 处理。支持短路、条件运算符、字符常量和整数分隔符。分隔符只能放在数字之间。被短路的表达式仍需满足语法。
 
-预定义项有 `__ADVCC__`、`__cpp_range_based_for`（202211L）、`__FILE__`、`__LINE__` 和用于条件判断的 `__has_include`。`#line` 可以调整后续诊断和位置宏的文件名、行号。相对包含和 `#pragma once` 始终依据真实源文件身份。
+预定义项有 `__ADVCC__`、`__cpp_fold_expressions`（201603L）、`__cpp_range_based_for`（202211L）、`__FILE__`、`__LINE__` 和用于条件判断的 `__has_include`。`#line` 可以调整后续诊断和位置宏的文件名、行号。相对包含和 `#pragma once` 始终依据真实源文件身份。
 
 直接写出的尖括号头名按一个完整记号读取，保留路径里的连续空格和标点，也不会把路径的一部分当作宏名。通过宏生成的头名会先展开，再组合成路径。宿主接口位于 compiler/include/advcc/source.hpp。传入的 Include 回调同时处理 `#include` 和 `__has_include`，后者只判断回调有没有返回源，不执行头文件。
 
