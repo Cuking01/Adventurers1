@@ -87,6 +87,8 @@ void mixedTypes() {
     f.ret(0, copy);
     auto before = lower(m), after = optimized(m);
     CHECK(f.blocks[0].end.value == bits && after.code.size() < before.code.size());
+    CHECK(f.nodes[bits].op == Op::MOV && f.nodes[bits].inputs == std::vector<Id>{x});
+    CHECK(!simplifyMemory(f));
     for (auto* program : {&before, &after}) {
         vm::Machine machine(*program);
         for (Word value : {0x8000000000000000ull, 0x7ff800000000abcdull, 0x7ff0000000000001ull}) {
@@ -94,6 +96,51 @@ void mixedTypes() {
             CHECK(machine.execute() && machine.entryFrame()[0] == value);
             CHECK(machine.memory()[adventure::vm::globalBase] == 9);
         }
+    }
+}
+
+void rawPointerCopy() {
+    Module m;
+    m.globals = {0, 0};
+    auto& f = m.functions.emplace_back("pointer via word", Type::u64);
+    f.locals = 1;
+    Id x = f.parameter(0, Type::u64), cell = local(f, 0);
+    Id first = global(f, 1), second = global(f, 2);
+    store(f, first, cell);
+    store(f, second, load(f, first));
+    Id restored = load(f, second, Type::pointer);
+    store(f, restored, x);
+    f.ret(0, load(f, cell));
+    auto before = lower(m), after = optimized(m);
+    // The pointer remains symbolic until lowering, so we can also prove
+    // that the write through it defines the following direct load.
+    CHECK(f.blocks[0].end.value == x);
+    for (auto* program : {&before, &after}) {
+        vm::Machine machine(*program);
+        machine.entryFrame()[1] = 42;
+        CHECK(machine.execute() && machine.entryFrame()[0] == 42);
+        CHECK(machine.memory()[vm::globalBase] == machine.memory()[vm::globalBase + 1]);
+    }
+}
+
+void rawIndirect() {
+    Module m;
+    m.globals = {17};
+    auto& f = m.functions.emplace_back("checked pointer", Type::u64);
+    Id p = f.parameter(0, Type::pointer), x = f.parameter(0, Type::f64);
+    store(f, p, x);
+    f.ret(0, load(f, p));
+    auto before = lower(m), after = optimized(m);
+    CHECK(f.nodes[f.blocks[0].end.value].op == Op::MOV);
+    for (auto* program : {&before, &after}) {
+        vm::Machine machine(*program);
+        constexpr Word snan = 0x7ff0000000000001ULL;
+        machine.entryFrame()[1] = vm::globalBase;
+        machine.entryFrame()[2] = snan;
+        CHECK(machine.execute() && machine.entryFrame()[0] == snan);
+        CHECK(machine.memory()[vm::globalBase] == snan);
+        machine.entryFrame()[1] = 0;
+        CHECK(machine.execute().fault == vm::Fault::address);
     }
 }
 
@@ -621,6 +668,8 @@ void differential() {
 int main() {
     forward();
     mixedTypes();
+    rawPointerCopy();
+    rawIndirect();
     barriers();
     unknownAddresses();
     joins();

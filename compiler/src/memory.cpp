@@ -199,7 +199,6 @@ bool simplifyMemory(Function& f) {
     const auto uses = countUses(f, cfg);
     auto forward = [&](Id value, Type type, Space space) {
         const auto& source = f.nodes[value];
-        if (source.type != type) return false;
         // A second use can force the backend to materialize a temporary
         // instead of folding a load or a direct store into an instruction.
         // A pointer can expose a new address or callback. Indirect stores
@@ -234,8 +233,23 @@ bool simplifyMemory(Function& f) {
             if (n.kind == Kind::load) {
                 auto it = cells.find(addr);
                 if (it != cells.end() && forward(it->second.value, n.type, addr.space)) {
-                    replace[id] = it->second.value;
-                    erase[id] = true;
+                    auto& cell = it->second;
+                    Id source = cell.value;
+                    // A one-word copy can have a different SSA type. MOV
+                    // preserves bits, including a NaN payload or symbolic
+                    // address. Strip an earlier cast when the type changes
+                    // back, without moving the original definition.
+                    if (f.nodes[source].type != n.type && f.nodes[source].op == Op::MOV)
+                        source = f.nodes[source].inputs[0];
+                    if (f.nodes[source].type == n.type) {
+                        replace[id] = source;
+                        erase[id] = true;
+                    } else {
+                        n = {Kind::compute, n.type, 0, {source}, Op::MOV};
+                        addresses.note(f, id);
+                        changed = true;
+                    }
+                    cell.value = replace[id];
                 } else if (addr.space == Space::indirect) {
                     // A read may observe any write or trap. It cannot change
                     // the values on the normal continuation.
