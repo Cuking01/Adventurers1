@@ -1,3 +1,4 @@
+#include "comparison.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
@@ -18,6 +19,17 @@ Value Generator::binary(const Token& token, Value a, Value b) {
     if (a.type->tag == Tag::Enum && a.type == b.type &&
         (s == "==" || s == "!=" || s == "<" || s == ">" || s == "<=" || s == ">="))
         a.type = b.type = a.type->sub;
+    if (s == "<=>") {
+        auto name = token;
+        name.text = "std::__adv_compare_scalar";
+        if (!unit.functionTemplates.contains(name.text)) fail(token, "three-way comparison requires <compare>");
+        if (!scalarThreeWay(t, a.type, b.type))
+            fail(token, "invalid three-way comparison operands");
+        if (a.type->pointer()) compositePointer(unit, token, a.argumentType(), b.argumentType());
+        std::vector<Value> args{a, b};
+        auto target = select(name, args, specialize(name, args));
+        return invokeSelected(target, name, std::move(args), {}, false);
+    }
     if (a.type->memberPointer() || b.type->memberPointer()) {
         if (s != "==" && s != "!=") fail(token, "invalid data member pointer operands");
         auto type = compositePointer(unit, token, a.argumentType(), b.argumentType());
@@ -442,6 +454,19 @@ Value Generator::evaluate(E e) {
         auto before = read(lhs, args[0]->token);
         auto rhs = eval(args[1]);
         if (auto value = overloaded(at, s, lhs, {rhs}, &before)) return *value;
+        if (lhs.type->operatorOperand() || rhs.type->operatorOperand()) {
+            auto lookup = [&](const char* op, bool reverse) {
+                return reverse ? overloaded(at, op, rhs, {lhs}) : overloaded(at, op, lhs, {rhs}, &before);
+            };
+            auto negate = [&](Value value) { return asBool(value, at, true); };
+            auto compare = [&](Value order, bool reverse) {
+                Value zero{t.integer, constant(0, t.integer), false, false, nullptr, true};
+                if (reverse) std::swap(zero, order);
+                if (auto value = overloaded(at, s, order, {zero})) return *value;
+                return binary(at, arithmeticValue(order), arithmeticValue(zero));
+            };
+            if (auto result = rewrittenComparison<Value>(s, lookup, negate, compare)) return *result;
+        }
         if (promotesToInt(lhs)) before = convert(before, t.integer, at);
         return binary(at, before, arithmeticValue(rhs));
     }

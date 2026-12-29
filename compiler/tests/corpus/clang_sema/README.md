@@ -21,3 +21,4 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | ctor_deduction.cpp | cxx1z-class-template-argument-deduction.cpp, default_args_from_ctor and PR32673 | Constructor templates with defaults, empty and nonempty parameter packs |
 | union_special.cpp | cxx0x-deleted-default-ctor.cpp, bad_union and bad_union2 | Separate availability of union default construction, destruction, copy and assignment through arrays |
 | variant_init.cpp | cxx0x-nontrivial-union.cpp, GH48416 | Select one default member initializer while other alternatives remain inactive |
+| ../modern/three_way_overload.cpp | cxx2a-three-way-comparison.cpp | C++20 free and member spaceship operators with an integer result and relational rewrites |

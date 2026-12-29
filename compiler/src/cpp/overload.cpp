@@ -1,3 +1,4 @@
+#include "comparison.hpp"
 #include "overload.hpp"
 #include "numeric.hpp"
 #include "parser.hpp"
@@ -37,10 +38,11 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
         if (!result.rvalueBinding && !readOnly(to) && (!arg.lvalue || !direct)) return {};
         if (direct && readOnly(from) && !readOnly(to)) return {};
         result.addsConst = readOnly(to) && !readOnly(from);
-    } else {
-        if (from->tag == Tag::Array) from = t.pointer(from->sub);
-        if (from->tag == Tag::Function) from = t.pointer(from);
     }
+    // A reference to an array or function binds directly. A reference
+    // to a pointer can instead bind the temporary produced by decay.
+    if (from->tag == Tag::Array && to->tag != Tag::Array) from = t.pointer(from->sub);
+    if (from->tag == Tag::Function && to->tag != Tag::Function) from = t.pointer(from);
     from = t.plain(from);
     to = t.plain(to);
     result.target = to;
@@ -208,11 +210,12 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
             if (first->tag == Tag::Void && second->tag != Tag::Void) return 1;
             if (second->tag == Tag::Void && first->tag != Tag::Void) return -1;
         }
-        // Comparing conversions to the same base still distinguishes
-        // B& from const B& and B* from const B*. Qualification must not
-        // impose a preference between unrelated base classes.
-        if (first->tag == Tag::Record && unit.types.plain(first) == unit.types.plain(second) &&
-            a.reference == b.reference && a.addsConst != b.addsConst)
+        // Prefer the less qualified destination when converting to the
+        // same base, including erasure to void* versus const void*.
+        // Unrelated bases and null-pointer conversions still tie.
+        if ((first->tag == Tag::Record || first->tag == Tag::Void) &&
+            unit.types.plain(first) == unit.types.plain(second) && a.reference == b.reference &&
+            a.addsConst != b.addsConst)
             return a.addsConst ? 1 : -1;
         if (first->tag == Tag::Record && second->tag == Tag::Record && first->name != second->name) {
             if (unit.base(first, second)) return -1;
@@ -1180,7 +1183,8 @@ MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<F
     for (auto& member : members)
         if (member.fn->method()) all.push_back(member.fn);
     auto winner =
-        resolveOverload(unit, name, all, operands, {}, substituting, owner, sequencedOperator(name.text));
+        resolveOverload(unit, name, all, operands, {}, substituting, owner,
+                        sequencedOperator(name.text) || comparisonOperator(name.text));
     if (!winner || !winner->method()) return {winner, {}};
     return *std::ranges::find(members, winner, &MemberChoice::fn);
 }

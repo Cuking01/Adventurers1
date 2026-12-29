@@ -29,7 +29,8 @@
 | P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
 | P3 | 部分支持 | 具名联合体允许用户管理非平凡成员的生命周期。暂未提供匿名联合体 | unions、constant_unions |
-| P3 | 缺失 | 三路比较及关系重写、显式对象形参 | 可改用比较函数或普通成员函数与自由函数模板 |
+| P3 | 部分支持 | 三路比较和直接、反向关系重写。暂未合并所有候选做统一排名 | modern/three_way.cpp、docs/advcc-comparisons.md |
+| P3 | 缺失 | 显式对象形参 | 可改用比较函数或普通成员函数与自由函数模板 |
 
 原计划中将用户给出的推导指引和列表初始化隐藏数组列为后续能力，现有实现均有覆盖。docs/cpp-script.md 已同步这两处。复杂指引和生命周期的具体限制仍以相应的专项文档为准。
 

@@ -1,3 +1,4 @@
+#include "comparison.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
@@ -520,11 +521,12 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     // Comma and logical operators keep the RHS unevaluated until a call wins.
     // Compound assignments defer both operands, then evaluate right first.
     bool sequenced = sequencedOperator(symbol);
+    bool fallback = sequenced || comparisonOperator(symbol);
     bool compound = delayed && !sequenced;
     auto name = at;
     name.text = "operator" + symbol;
     auto owner = lhs.type->tag == Tag::Record ? memberOwner(lhs.type, name.text, true) : std::nullopt;
-    if (sequenced || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
+    if (fallback || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
         tx.functions.contains(name.text)) {
         rest.insert(rest.begin(), lhs);
         auto group = associated(name, rest);
@@ -532,7 +534,7 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
             return !freeOperatorCandidate(unit, *item.syntax, lhs.argumentType(),
                                           rest.size() > 1 ? rest[1].argumentType() : ArgumentType{});
         });
-        if (!group.empty() || (sequenced && owner)) {
+        if (!group.empty() || (fallback && owner)) {
             auto invokeFree = [&](Callable target) {
                 if (delayed) {
                     const auto& params = target.syntax->parameters;
@@ -543,7 +545,7 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
                     rest.front() = *snapshot;
                 return invokeSelected(target, name, std::move(rest), {}, false);
             };
-            if (!owner && !sequenced) return invokeFree(select(name, rest, group));
+            if (!owner && !fallback) return invokeFree(select(name, rest, group));
             std::vector<ArgumentType> types;
             for (auto& v : rest)
                 types.push_back(v.argumentType());
@@ -573,8 +575,6 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     // Leave a member-only set to callNamed, which also handles braced arguments.
     if (compound) return {};
     if (owner) return method(lhs, name, std::move(rest));
-    if (symbol == "!=")
-        if (auto eq = overloaded(at, "==", lhs, std::move(rest), snapshot)) return asBool(*eq, at, true);
     return {};
 }
 

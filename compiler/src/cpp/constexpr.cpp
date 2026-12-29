@@ -1,3 +1,4 @@
+#include "comparison.hpp"
 #include "array_init.hpp"
 #include "bindings.hpp"
 #include "numeric.hpp"
@@ -848,7 +849,7 @@ Place Evaluator::dereference(Literal ptr, const Token& at, bool execute) {
         if (execute && !ptr.bits) fail(at, "null function pointer in constant expression");
         return functionValue(ptr).place;
     }
-    if (!ptr.type->dataPointer() || ptr.type->sub == t.unit)
+    if (!ptr.type->dataPointer() || ptr.type->sub->tag == Tag::Void)
         mismatch(at, "expected a pointer in constant expression");
     if (!execute) return {ptr.type->sub};
     auto value = cursor(ptr, at);
@@ -878,7 +879,10 @@ Literal Evaluator::cast(const Token& at, Literal value, Ty type, const Frame* fr
         auto from = value.type->sub, to = type->sub;
         auto cv = qualification(t, from, to);
         if (!cv.safe) fail(at, "invalid constexpr pointer conversion");
-        if (cv.similar) return {t.plain(type), value.bits};
+        // Erasure changes the pointer type, not the addressed object.
+        // Keep the cursor for identity comparisons and lifetime checks.
+        if (cv.similar || (to->tag == Tag::Void && from->tag != Tag::Function))
+            return {t.plain(type), value.bits};
         auto base = unit.base(from, to);
         bool reverse = !base && (at.text == "static_cast" || at.text == "(");
         if (reverse) base = unit.base(to, from);
@@ -1426,7 +1430,8 @@ Argument Evaluator::converted(Argument value, const Frame& frame, const Token& a
             return convertRecord(value, frame, at, execute, target, allowExplicit);
         }
     }
-    if (value.type()->tag == Tag::Array && (!target || !target->reference())) {
+    if (value.type()->tag == Tag::Array &&
+        (!target || !target->reference() || target->sub->pointer() || target->sub->tag == Tag::Bool)) {
         if (!value.place.type) fail(at, "expected an array object");
         return {pointer(value.place, at, execute, true)};
     }
@@ -3177,12 +3182,35 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return {{t.boolean, truth(e->args[1], frame, execute)}};
     }
     auto second = argument(e->args[1], frame, execute);
+    auto threeWay = [&](Literal a, Literal b) {
+        auto name = at;
+        name.text = "std::__adv_compare_scalar";
+        if (!unit.functionTemplates.contains(name.text)) mismatch(at, "three-way comparison requires <compare>");
+        if (!scalarThreeWay(t, a.type, b.type)) mismatch(at, "invalid three-way comparison operands");
+        if (a.type->pointer())
+            compositePointer(unit, at, {a.type}, {b.type}, substituting, frame.active, frame.context());
+        std::vector<Argument> args{{a}, {b}};
+        auto& fn = choose(name, freeFunctions(name, args), args, {});
+        return invoke({&fn}, frame, name, args, execute);
+    };
     if (first.type()->operatorOperand() || second.type()->operatorOperand()) {
         if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
-        if (op == "!=")
-            if (auto result = overloaded(at, "==", first, {second}, frame, execute))
-                return {{t.boolean, !boolean(*result)}};
+        auto lookup = [&](const char* symbol, bool reverse) {
+            return reverse ? overloaded(at, symbol, second, {first}, frame, execute)
+                           : overloaded(at, symbol, first, {second}, frame, execute);
+        };
+        auto negate = [&](Argument value) { return Argument{{t.boolean, !boolean(value)}}; };
+        auto compare = [&](Argument order, bool reverse) {
+            Argument zero{{t.integer, 0}};
+            zero.nullConstant = true;
+            if (reverse) std::swap(zero, order);
+            if (auto result = overloaded(at, op, order, {zero}, frame, execute)) return *result;
+            if (op == "<=>") return threeWay(number(order), number(zero));
+            return Argument{binary(at, number(order), number(zero), execute)};
+        };
+        if (auto result = rewrittenComparison<Argument>(op, lookup, negate, compare)) return *result;
     }
+    if (op == "<=>") return threeWay(number(first), number(second));
     auto a = number(first);
     auto b = number(second);
     auto commonAddress = [&] {
@@ -3334,7 +3362,8 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
     Token name = at;
     name.text = "operator" + symbol;
     bool sequenced = sequencedOperator(symbol);
-    if (sequenced || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
+    bool fallback = sequenced || comparisonOperator(symbol);
+    if (fallback || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
         unit.names.contains(name.text)) {
         rest.insert(rest.begin(), first);
         auto candidates = freeFunctions(name, rest);
@@ -3342,14 +3371,14 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
             return !freeOperatorCandidate(unit, *fn, argumentType(first),
                                           rest.size() > 1 ? argumentType(rest[1]) : ArgumentType{});
         });
-        if (!candidates.empty() || sequenced) {
+        if (!candidates.empty() || fallback) {
             // Lookup does not require the path to be accessible. Check
             // base and member access only if a member wins.
             std::optional<Base> owner;
             if (first.type()->tag == Tag::Record)
                 owner = unit.memberPath(first.type(), name.text, true, frame.active, frame.context(),
                                         [&] { charge(name); });
-            if (!owner && !sequenced) {
+            if (!owner && !fallback) {
                 auto& fn = choose(name, candidates, rest, {});
                 return invoke({&fn}, frame, name, rest, execute);
             }

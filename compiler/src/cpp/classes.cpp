@@ -48,6 +48,71 @@ bool needsLayout(E init, Ty owner, const std::vector<Variable*>& delayed, const 
         if (needsLayout(arg, owner, delayed, primary)) return true;
     return false;
 }
+
+// Generate ordinary calls so constant evaluation, return-type deduction and
+// IR generation see the same comparison. The helper compares only as far as
+// the first differing element, with direct bases preceding data fields.
+void defaultThreeWay(Unit& unit, Record& owner) {
+    auto& types = unit.types;
+    bool declaredEquality = std::ranges::any_of(owner.methods, [](const Function* fn) {
+        return fn->name.text.ends_with("::operator==");
+    });
+    auto limit = owner.methods.size();
+    for (std::size_t i = 0; i < limit; ++i) {
+        auto& fn = *owner.methods[i];
+        if (!fn.flags.defaulted || !fn.name.text.ends_with("::operator<=>")) continue;
+        if (owner.union_) fail(fn.name, "cannot default a union comparison");
+        if (!fn.method() || fn.parameters.size() != 2 || !fn.parameters[0].type->sub->readOnly ||
+            fn.parameters[1].type != types.reference(types.qualified(owner.type)))
+            fail(fn.name, "defaulted three-way comparison requires const operands");
+        if (!unit.functionTemplates.contains("std::__adv_compare_members"))
+            fail(fn.name, "defaulted three-way comparison requires <compare>");
+        auto token = [&](std::string text, TokenKind kind = TokenKind::symbol) {
+            return Token{kind, std::move(text), fn.name.location};
+        };
+        fn.parameters[1].name = token("$other", TokenKind::identifier);
+        auto implement = [&](Function& method, std::string helper) {
+            method.flags.defaulted = false;
+            method.flags.constant = true;
+            method.body = unit.make(Stmt::block, method.name);
+            auto lhs = unit.make(Form::name, token("this", TokenKind::identifier));
+            auto rhs = unit.make(Form::name, method.parameters[1].name);
+            std::vector<E> args{unit.make(Form::name, token(std::move(helper), TokenKind::identifier))};
+            for (auto base : owner.bases) {
+                auto type = types.reference(types.qualified(base.type));
+                auto cast = token("static_cast", TokenKind::identifier);
+                auto self = unit.make(Form::unary, token("*"), {lhs});
+                args.push_back(unit.make(Form::convert, cast, {self}, type));
+                args.push_back(unit.make(Form::convert, cast, {rhs}, type));
+            }
+            for (const auto& field : owner.fields) {
+                if (field.var.type->reference())
+                    fail(fn.name, "cannot default comparison of reference members");
+                auto add = [&](E object, std::string op) {
+                    auto value = unit.make(Form::member, token(std::move(op)), {object});
+                    value->member = field.var.name.text;
+                    args.push_back(value);
+                };
+                add(lhs, "->");
+                add(rhs, ".");
+            }
+            auto ret = unit.make(Stmt::ret, token("return", TokenKind::identifier));
+            ret->expr = unit.make(Form::call, token("("), std::move(args));
+            method.body->body.push_back(ret);
+        };
+        implement(fn, "std::__adv_compare_members");
+        if (declaredEquality) continue;
+        auto name = fn.name;
+        name.text = owner.type->name + "::operator==";
+        auto signature = types.function(types.boolean, fn.type->parameters);
+        auto& equal = unit.functions.emplace_back(name, signature, fn.parameters, nullptr, fn.flags, owner.type);
+        equal.refQualifier = fn.refQualifier;
+        equal.restriction = fn.restriction;
+        owner.methods.push_back(&equal);
+        implement(equal, "std::__adv_equal_members");
+        declaredEquality = true;
+    }
+}
 } // namespace
 
 Token Parser::operatorName(Ty* conversion) {
@@ -80,7 +145,7 @@ Token Parser::operatorName(Ty* conversion) {
         static constexpr std::string_view ops[] = {
             "+",   "-",  "*",  "/",  "%",  "^",  "&",  "|",  "~",  "!",  "=",  "<",
             ">",   "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<", ">>", "<<=",
-            ">>=", "==", "!=", "<=", ">=", "&&", "||", "++", "--", ",",  "->"};
+            ">>=", "==", "!=", "<=", ">=", "&&", "||", "++", "--", ",",  "->", "<=>"};
         if (std::ranges::find(ops, peek().text) == std::end(ops)) fail(peek(), "unsupported operator");
         name.text += take().text;
     }
@@ -268,6 +333,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     }
     instance = outerInstance;
     inheritConstructors(unit, owner);
+    defaultThreeWay(unit, owner);
     unit.layout(owner);
     // Match definitions only once every overload declared by the class is known.
     if (owner.origin == Record::Origin::primary && pattern && owner.primary == pattern->name.text)
@@ -690,6 +756,19 @@ bool Parser::skipInactiveMember(Special special) {
 }
 
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
+    if (d.name.text == "operator<=>" || d.name.text.ends_with("::operator<=>")) {
+        bool explicitObject = !d.parameters.empty() && d.parameters.front().flags.explicit_;
+        if ((owner && spec.internal && !explicitObject) ||
+            d.parameters.size() + std::size_t(owner && !explicitObject) != 2)
+            fail(d.name, "three-way comparison requires two operands");
+        if (std::ranges::any_of(d.parameters, [](auto& p) { return p.init; }))
+            fail(d.name, "three-way comparison cannot have a default argument");
+        if (!owner && std::ranges::none_of(d.parameters, [](auto& p) {
+                auto type = p.type->reference() ? p.type->sub : p.type;
+                return type->operatorOperand();
+            }))
+            rejectOperand(substituting, d.name, "operator<=> requires a class or enum operand");
+    }
     if (d.name.text.contains("operator\"\"")) {
         if (owner || enclosingClass()) fail(d.name, "literal operators must be namespace-scope functions");
         if (!instance) registerLiteral(d.name, literalKind(d.name, d.parameters));
@@ -827,7 +906,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (eat("default")) {
             if (!owner || special == Special::conversion ||
                 (special == Special::ordinary && !fn.name.text.ends_with("::operator==") &&
-                 !fn.name.text.ends_with("::operator=")))
+                 !fn.name.text.ends_with("::operator<=>") && !fn.name.text.ends_with("::operator=")))
                 fail(d.name, "unsupported defaulted function");
             fn.flags.defaulted = true;
             fn.body = unit.make(Stmt::block, d.name);

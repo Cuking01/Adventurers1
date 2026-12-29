@@ -1,0 +1,195 @@
+#pragma once
+#include <type_traits>
+
+namespace std {
+// A comparison category is compared with a literal zero. The private
+// pointer domain accepts null constants while excluding ordinary integers.
+struct __adv_comparison_zero;
+
+class partial_ordering {
+    int code;
+    explicit constexpr partial_ordering(int value) : code(value) {}
+public:
+    static const partial_ordering less;
+    static const partial_ordering equivalent;
+    static const partial_ordering greater;
+    static const partial_ordering unordered;
+    constexpr partial_ordering operator<=>(__adv_comparison_zero*) const { return *this; }
+    constexpr bool operator==(partial_ordering rhs) const { return code == rhs.code; }
+    constexpr bool operator==(__adv_comparison_zero*) const { return code == 0; }
+    constexpr bool operator<(__adv_comparison_zero*) const { return code < 0; }
+    constexpr bool operator>(__adv_comparison_zero*) const { return code == 1; }
+    constexpr bool operator<=(__adv_comparison_zero*) const { return code <= 0; }
+    constexpr bool operator>=(__adv_comparison_zero*) const { return code == 1 || code == 0; }
+};
+inline constexpr partial_ordering partial_ordering::less{-1};
+inline constexpr partial_ordering partial_ordering::equivalent{0};
+inline constexpr partial_ordering partial_ordering::greater{1};
+inline constexpr partial_ordering partial_ordering::unordered{2};
+
+class weak_ordering {
+    int code;
+    explicit constexpr weak_ordering(int value) : code(value) {}
+public:
+    static const weak_ordering less;
+    static const weak_ordering equivalent;
+    static const weak_ordering greater;
+    constexpr operator partial_ordering() const {
+        if (code < 0) return partial_ordering::less;
+        if (code > 0) return partial_ordering::greater;
+        return partial_ordering::equivalent;
+    }
+    constexpr weak_ordering operator<=>(__adv_comparison_zero*) const { return *this; }
+    constexpr bool operator==(weak_ordering rhs) const { return code == rhs.code; }
+    constexpr bool operator==(__adv_comparison_zero*) const { return code == 0; }
+    constexpr bool operator<(__adv_comparison_zero*) const { return code < 0; }
+    constexpr bool operator>(__adv_comparison_zero*) const { return code > 0; }
+    constexpr bool operator<=(__adv_comparison_zero*) const { return code <= 0; }
+    constexpr bool operator>=(__adv_comparison_zero*) const { return code >= 0; }
+};
+inline constexpr weak_ordering weak_ordering::less{-1};
+inline constexpr weak_ordering weak_ordering::equivalent{0};
+inline constexpr weak_ordering weak_ordering::greater{1};
+
+class strong_ordering {
+    int code;
+    explicit constexpr strong_ordering(int value) : code(value) {}
+public:
+    static const strong_ordering less;
+    static const strong_ordering equal;
+    static const strong_ordering equivalent;
+    static const strong_ordering greater;
+    constexpr operator partial_ordering() const {
+        if (code < 0) return partial_ordering::less;
+        if (code > 0) return partial_ordering::greater;
+        return partial_ordering::equivalent;
+    }
+    constexpr operator weak_ordering() const {
+        if (code < 0) return weak_ordering::less;
+        if (code > 0) return weak_ordering::greater;
+        return weak_ordering::equivalent;
+    }
+    constexpr strong_ordering operator<=>(__adv_comparison_zero*) const { return *this; }
+    constexpr bool operator==(strong_ordering rhs) const { return code == rhs.code; }
+    constexpr bool operator==(__adv_comparison_zero*) const { return code == 0; }
+    constexpr bool operator<(__adv_comparison_zero*) const { return code < 0; }
+    constexpr bool operator>(__adv_comparison_zero*) const { return code > 0; }
+    constexpr bool operator<=(__adv_comparison_zero*) const { return code <= 0; }
+    constexpr bool operator>=(__adv_comparison_zero*) const { return code >= 0; }
+};
+inline constexpr strong_ordering strong_ordering::less{-1};
+inline constexpr strong_ordering strong_ordering::equal{0};
+inline constexpr strong_ordering strong_ordering::equivalent{0};
+inline constexpr strong_ordering strong_ordering::greater{1};
+
+template<class... T> struct common_comparison_category {
+private:
+    static constexpr bool valid = ((is_same_v<T, strong_ordering> || is_same_v<T, weak_ordering> ||
+                                    is_same_v<T, partial_ordering>) && ...);
+    static constexpr bool partial = (is_same_v<T, partial_ordering> || ...);
+    static constexpr bool weak = (is_same_v<T, weak_ordering> || ...);
+public:
+    using type = conditional_t<!valid, void, conditional_t<partial, partial_ordering,
+                             conditional_t<weak, weak_ordering, strong_ordering>>>;
+};
+template<class... T> using common_comparison_category_t = typename common_comparison_category<T...>::type;
+
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr bool operator==(__adv_comparison_zero*, T value) { return value == 0; }
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr bool operator<(__adv_comparison_zero*, T value) { return value > 0; }
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr bool operator>(__adv_comparison_zero*, T value) { return value < 0; }
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr bool operator<=(__adv_comparison_zero*, T value) { return value >= 0; }
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr bool operator>=(__adv_comparison_zero*, T value) { return value <= 0; }
+
+template<class T, class = enable_if_t<!is_void_v<common_comparison_category_t<T>>>>
+constexpr T operator<=>(__adv_comparison_zero*, T value) {
+    if (value < 0) return T::greater;
+    if (value > 0) return T::less;
+    return value;
+}
+
+constexpr bool is_eq(partial_ordering value) { return value == 0; }
+constexpr bool is_neq(partial_ordering value) { return value != 0; }
+constexpr bool is_lt(partial_ordering value) { return value < 0; }
+constexpr bool is_lteq(partial_ordering value) { return value <= 0; }
+constexpr bool is_gt(partial_ordering value) { return value > 0; }
+constexpr bool is_gteq(partial_ordering value) { return value >= 0; }
+
+template<class T, class U> using __adv_three_way_t =
+    decltype(declval<const T&>() <=> declval<const U&>());
+template<class T, class U, class = void> struct __adv_three_way_result {};
+template<class T, class U> struct __adv_three_way_result<T, U, void_t<__adv_three_way_t<T, U>>>
+    : type_identity<__adv_three_way_t<T, U>> {};
+template<class T, class U = T> struct compare_three_way_result : __adv_three_way_result<T, U> {};
+template<class T, class U = T> using compare_three_way_result_t = typename compare_three_way_result<T, U>::type;
+
+struct compare_three_way {
+    using is_transparent = void;
+    template<class T, class U>
+    constexpr auto operator()(T&& lhs, U&& rhs) const
+        -> decltype(static_cast<T&&>(lhs) <=> static_cast<U&&>(rhs)) {
+        return static_cast<T&&>(lhs) <=> static_cast<U&&>(rhs);
+    }
+};
+
+#ifdef __ADVCC__
+// Compiler-generated comparisons call these helpers with evaluated operands.
+// Relational operators on unordered floating-point values must all be false.
+template<class T, class U>
+constexpr auto __adv_compare_scalar(T a, U b) {
+    if constexpr (is_floating_point_v<T> || is_floating_point_v<U>) {
+        if (a < b) return partial_ordering::less;
+        if (a > b) return partial_ordering::greater;
+        if (a == b) return partial_ordering::equivalent;
+        return partial_ordering::unordered;
+    } else {
+        if (a < b) return strong_ordering::less;
+        if (a > b) return strong_ordering::greater;
+        return strong_ordering::equal;
+    }
+}
+
+template<class T>
+constexpr auto __adv_compare_element(const T& a, const T& b) {
+    if constexpr (is_array_v<T>) {
+        auto order = __adv_compare_element(a[0], b[0]);
+        for (size_t i = 1; i < sizeof(a) / sizeof(a[0]) && order == 0; ++i)
+            order = __adv_compare_element(a[i], b[i]);
+        return order;
+    } else {
+        return a <=> b;
+    }
+}
+
+constexpr strong_ordering __adv_compare_members() { return strong_ordering::equal; }
+template<class T, class... Rest>
+constexpr auto __adv_compare_members(const T& a, const T& b, const Rest&... rest) {
+    auto first = __adv_compare_element(a, b);
+    using C = common_comparison_category_t<decltype(first), decltype(__adv_compare_members(rest...))>;
+    if (first != 0) return C(first);
+    return C(__adv_compare_members(rest...));
+}
+
+template<class T>
+constexpr bool __adv_equal_element(const T& a, const T& b) {
+    if constexpr (is_array_v<T>) {
+        for (size_t i = 0; i < sizeof(a) / sizeof(a[0]); ++i)
+            if (!__adv_equal_element(a[i], b[i])) return false;
+        return true;
+    } else {
+        return a == b;
+    }
+}
+
+constexpr bool __adv_equal_members() { return true; }
+template<class T, class... Rest>
+constexpr bool __adv_equal_members(const T& a, const T& b, const Rest&... rest) {
+    return __adv_equal_element(a, b) && __adv_equal_members(rest...);
+}
+#endif
+
+} // namespace std

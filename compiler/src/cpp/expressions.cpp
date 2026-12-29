@@ -18,10 +18,11 @@ int precedence(std::string_view op) {
     if (op == "&") return 8;
     if (op == "==" || op == "!=") return 9;
     if (op == "<" || op == "<=" || op == ">" || op == ">=") return 10;
-    if (op == "<<" || op == ">>") return 11;
-    if (op == "+" || op == "-") return 12;
-    if (op == "*" || op == "/" || op == "%") return 13;
-    if (op == ".*" || op == "->*") return 14;
+    if (op == "<=>") return 11;
+    if (op == "<<" || op == ">>") return 12;
+    if (op == "+" || op == "-") return 13;
+    if (op == "*" || op == "/" || op == "%") return 14;
+    if (op == ".*" || op == "->*") return 15;
     return 0;
 }
 
