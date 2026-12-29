@@ -661,6 +661,27 @@ class Emitter {
         return next->kind == Kind::compute && std::ranges::find(next->inputs, id) != next->inputs.end();
     }
 
+    // MOV checks its destination first. Combine *dst = *src only if
+    // at most one address can fault. A dominating access to either SSA
+    // value suffices: the VM address range cannot shrink during a call.
+    // Search before this load, since a self-copy can disappear entirely.
+    bool checkedCopy(Id b, std::size_t pos, Id src, Id dst) const {
+        if (!indirectCell(src) || !indirectCell(dst)) return false;
+        for (int depth = 0; depth < 4; ++depth) {
+            const auto& code = fn.blocks[b].code;
+            for (int i = 0; pos && i < 8; ++i) {
+                const auto& n = fn.nodes[code[--pos]];
+                if ((n.kind == Kind::load || n.kind == Kind::store) &&
+                    (n.inputs[0] == src || n.inputs[0] == dst))
+                    return true;
+            }
+            if (!b) break;
+            b = cfg.idom[b];
+            pos = fn.blocks[b].code.size();
+        }
+        return false;
+    }
+
     // The VM checks destinations before reading sources. A read-modify-write
     // can target a dynamic address if that very address has already been
     // read or is the first dynamic read in this instruction. A total
@@ -772,7 +793,8 @@ class Emitter {
                 }
                 if (uses == 1 && next && next->kind == Kind::store && next->inputs[1] == id) {
                     const Id address = next->inputs[0];
-                    if (checkedStore(n, address)) {
+                    if (checkedStore(n, address) ||
+                        (n.kind == Kind::load && checkedCopy(b, i, n.inputs[0], address))) {
                         dest = dereference(address);
                         i = j;
                     }

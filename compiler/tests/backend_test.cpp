@@ -1220,6 +1220,69 @@ void referenceInputs() {
 
 // Store a single-use computation through an arbitrary pointer. Computing
 // the address early must not overwrite a live operand or hide division by zero.
+void indirectCopies() {
+    using enum Type;
+    enum class Proof { none, source, destination, dominates, oneArm };
+    for (auto proof : {Proof::none, Proof::source, Proof::destination, Proof::dominates, Proof::oneArm}) {
+        for (bool self : {false, true}) {
+            Module m;
+            m.globals = {19, 23};
+            auto& f = m.functions.emplace_back("indirect copy", unit);
+            const Id src = f.parameter(0, pointer);
+            const Id other = f.parameter(0, pointer);
+            const Id guard = f.parameter(0, u64);
+            const Id dst = self ? src : other;
+            Id b = 0;
+            if (proof == Proof::source || proof == Proof::dominates)
+                f.emit(b, {Kind::load, u64, 0, {src}});
+            if (proof == Proof::destination)
+                f.emit(b, {Kind::store, unit, 0, {dst, f.constant(b, 31, u64)}});
+            if (proof == Proof::dominates || proof == Proof::oneArm) {
+                const Id arm = f.addBlock(), join = f.addBlock();
+                f.branch(b, guard, {arm}, {join});
+                if (proof == Proof::oneArm) f.emit(arm, {Kind::load, u64, 0, {src}});
+                f.jump(arm, join);
+                b = join;
+            }
+            const Id value = f.emit(b, {Kind::load, u64, 0, {src}});
+            f.emit(b, {Kind::store, unit, 0, {dst, value}});
+            f.ret(b);
+            for (bool optimize : {false, true}) {
+                const auto program = lower(m, optimize);
+                const bool combined = std::ranges::any_of(program.code, [](const vm::Instruction& op) {
+                    return op.op == Op::MOV && op.mode(0) == vm::Mode::indirect && op.mode(1) == vm::Mode::indirect;
+                });
+                CHECK(combined == (optimize && !self && proof != Proof::none && proof != Proof::oneArm));
+                const std::array<Word, 4> addresses{0, 1, 2, ~Word{}};
+                for (Word from : addresses) {
+                    for (Word to : addresses) {
+                        for (Word take : {0, 1}) {
+                            vm::Machine machine(program);
+                            auto frame = machine.entryFrame();
+                            frame[0] = addr(from);
+                            frame[1] = addr(to);
+                            frame[2] = take;
+                            const auto result = machine.execute();
+                            const Word target = self ? from : to;
+                            auto expected = m.globals;
+                            const bool valid = target && target <= 2;
+                            if (proof == Proof::destination && valid) expected[target - 1] = 31;
+                            if (valid && from && from <= 2) {
+                                CHECK(result);
+                                expected[target - 1] = expected[from - 1];
+                            } else {
+                                CHECK(result.fault == vm::Fault::address);
+                            }
+                            CHECK(machine.memory()[addr(1)] == expected[0]);
+                            CHECK(machine.memory()[addr(2)] == expected[1]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 void indexedStores() {
     using enum Type;
     for (bool indexed : {false, true}) {
@@ -1809,6 +1872,7 @@ int main() {
     fusedAccesses();
     operandReads();
     referenceInputs();
+    indirectCopies();
     indexedStores();
     fixedInputs();
     pointerCells();
