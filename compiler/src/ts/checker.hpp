@@ -19,10 +19,40 @@ class Checker {
             if (checker->fn && checker->fn->owner == owner) return;
         fail(at, "private member of '" + owner->name.text + "'");
     }
-    using Flow = std::map<Binding*, Ty>;
+    // A narrowing belongs to one resolved lexical binding and its chain
+    // of concrete storage fields. Getters and computed keys have no
+    // stable storage identity and never enter this map.
+    struct Access {
+        Binding* root;
+        std::vector<const Field*> fields;
+        Access(Binding* root) : root(root) {}
+        explicit operator bool() const { return root != nullptr; }
+        auto operator<=>(const Access&) const = default;
+        Ty declared() const { return fields.empty() ? root->type : fields.back()->type; }
+        bool immutable() const {
+            return root->immutable &&
+                   std::ranges::all_of(fields, [](const Field* f) { return f->immutable; });
+        }
+        bool covers(const Access& other) const {
+            return root == other.root && fields.size() <= other.fields.size() &&
+                   std::equal(fields.begin(), fields.end(), other.fields.begin());
+        }
+    };
+    static Access access(const Expression& e) {
+        if (e.binding) return e.binding;
+        if (!e.field || e.builtin == Builtin::commonField) return nullptr;
+        auto parent = access(*e.args[0]);
+        if (parent) parent.fields.push_back(e.field);
+        return parent;
+    }
+    using Flow = std::map<Access, Ty>;
     Flow flow;
+    Ty current(const Access& value) const {
+        auto it = flow.find(value);
+        return it == flow.end() ? value.declared() : it->second;
+    }
     void assume(const E& e, bool yes);
-    void narrow(Binding* binding, const Token& at, const std::function<bool(Ty)>& keep);
+    void narrow(const Access& binding, const Token& at, const std::function<bool(Ty)>& keep);
     void match(const E& value, const E& literal, bool yes);
     void merge(const Flow& other, const Token& at) {
         // Distinct narrowings can retain common facts. E.g. joining
@@ -81,15 +111,15 @@ class Checker {
         entry->second = binding;
         var.binding = binding;
     }
-    void assigned(Binding* binding, Ty value) {
-        flow.erase(binding);
+    void assigned(const Access& binding, Ty value) {
+        std::erase_if(flow, [&](const auto& item) { return binding.covers(item.first); });
         if (value->tag == Tag::missing) return;
-        auto target = definite(binding->type);
+        auto target = definite(binding.declared());
         if (target->tag == Tag::sum) {
             auto part = definite(value);
             if (part->tag != Tag::sum) part = alternative(part, target);
             if (part) flow[binding] = program.optional(part, value->missing);
-        } else if (binding->type->missing && !value->missing)
+        } else if (binding.declared()->missing && !value->missing)
             flow[binding] = target;
     }
     void writable(const E& lhs) {

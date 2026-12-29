@@ -154,9 +154,11 @@ Place Emitter::place(const Expression& e) {
         auto data = visit(object, &address, [&](Value part) {
             return Value{&address, fieldAddress(part, *part.type->find(e.token.text))};
         });
-        return field(e.type, data.id);
+        return field(e.field->type, data.id);
     }
-    return field(e.type, fieldAddress(object, *e.field));
+    // A branch can refine a nullable or union field. Its physical layout
+    // always remains that of its declaration, including a presence tag.
+    return field(e.field->type, fieldAddress(object, *e.field));
 }
 
 Place Emitter::resolve(Place p) {

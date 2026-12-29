@@ -1,9 +1,9 @@
 #include "checker.hpp"
 
 namespace advcc::ts {
-void Checker::narrow(Binding* binding, const Token& at, const std::function<bool(Ty)>& keep) {
+void Checker::narrow(const Access& binding, const Token& at, const std::function<bool(Ty)>& keep) {
     if (!binding) return;
-    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    auto type = current(binding);
     auto actual = definite(type);
     Ty result = nullptr;
     auto inspect = [&](Ty part) {
@@ -22,9 +22,9 @@ void Checker::narrow(Binding* binding, const Token& at, const std::function<bool
 void Checker::match(const E& value, const E& literal, bool yes) {
     auto isType = value->form == Form::typeOf;
     auto field = value->builtin == Builtin::discriminant;
-    auto* binding = (isType || field ? value->args[0] : value)->binding;
+    auto binding = access(*(isType || field ? value->args[0] : value));
     if (!binding) return;
-    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    auto type = current(binding);
     if (definite(type)->tag != Tag::sum && !isType) return;
     narrow(binding, value->token, [&](Ty part) {
         bool matches = false;
@@ -51,7 +51,7 @@ void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
     if (e->builtin == Builtin::isArray) {
-        narrow(args[1]->binding, e->token, [&](Ty part) { return arrayLike(part) == yes; });
+        narrow(access(*args[1]), e->token, [&](Ty part) { return arrayLike(part) == yes; });
         return;
     }
     if (e->form == Form::unary && op == "!") {
@@ -63,7 +63,7 @@ void Checker::assume(const E& e, bool yes) {
         assume(args[1], yes);
         return;
     }
-    auto binding = e->binding;
+    auto binding = access(*e);
     unsigned mask = both;
     bool retain = !yes;
     if (e->form == Form::binary && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
@@ -72,9 +72,9 @@ void Checker::assume(const E& e, bool yes) {
         // return guarded by e.g. items.shift()'s result !== 8.
         if (yes == (op.front() == '=')) {
             for (unsigned i = 0; i < 2; ++i) {
-                auto* candidate = args[i]->binding;
+                auto candidate = access(*args[i]);
                 if (!candidate || args[1 - i]->type->missing) continue;
-                auto type = flow.contains(candidate) ? flow.at(candidate) : candidate->type;
+                auto type = current(candidate);
                 if (type->tag == Tag::optional) flow[candidate] = definite(type);
             }
         }
@@ -83,17 +83,17 @@ void Checker::assume(const E& e, bool yes) {
             match(args[1 - i], args[i], yes == (op[0] == '='));
             return;
         }
-        auto i = args[0]->form == Form::missing ? 0 : 1;
-        if (args[i]->form != Form::missing) return;
+        auto i = args[0]->type->tag == Tag::missing ? 0 : 1;
+        if (args[i]->type->tag != Tag::missing) return;
         if (op.size() == 3) mask = args[i]->type->missing;
-        binding = args[1 - i]->binding;
+        binding = access(*args[1 - i]);
         retain = yes == (op[0] == '=');
     } else if (binding && retain) {
-        auto type = definite(binding->type);
+        auto type = definite(binding.declared());
         if (!type->managed() || stringLike(type) || type->tag == Tag::sum) return;
     }
-    if (!binding || !binding->type->missing) return;
-    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    if (!binding || !binding.declared()->missing) return;
+    auto type = current(binding);
     if (!type->missing) return;
     if (retain) {
         if (auto bits = type->missing & mask) flow[binding] = missingOnly(bits);
@@ -262,7 +262,7 @@ bool Checker::statement(const S& s) {
         statement(s->init);
         // A loop header has a second predecessor through its back edge.
         // Facts about mutable bindings from before the loop do not hold there.
-        std::erase_if(flow, [](const auto& item) { return !item.first->immutable; });
+        std::erase_if(flow, [](const auto& item) { return !item.first.immutable(); });
         if (s->expr) condition(s->expr);
         if (s->step) expr(s->step);
         if (s->expr && s->form != Stmt::do_) assume(s->expr, true);

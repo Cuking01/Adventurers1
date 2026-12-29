@@ -14,6 +14,11 @@ SYNTAX = {
 }
 
 TYPES = {
+    'changed_parent': ('function f(x:{a?:{b:string|null}}){if(x.a && x.a.b!==null){'
+                       'x.a={b:null};return x.a.b.length;}return -1;}', 'no property'),
+    'changed_field': ('function f(x:{a:string|null}){if(x.a!==null){'
+                      'x.a=null;return x.a.length;}return -1;}', 'no property'),
+    'changed_root': ('function f(x:{a?:string}){if(x.a){x={};return x.a.length;}return -1;}', 'no property'),
     'late_default': ('function main(x:number=y,y=2){return x;}', 'before initialization'),
     'self_default': ('function main(x:number=x){return x;}', 'before initialization'),
     'optional_default': ('function main(x?:number=2){return x;}', 'optional marker'),

@@ -218,3 +218,7 @@ compiler/examples/ts/immediate.ts 验证数组方法中的具名函数、返回�
 新增 Array.isArray、Object.is、Math.sign、Number.isSafeInteger 和常用 Math、Number 常量。Array.isArray 识别数组和元组，在正反分支中排除不可能的联合成员。Number.isNaN、isFinite、isInteger 和 isSafeInteger 接受不同类型的值，不把字符串或空值隐式转换为数。Object.is 区分正负零，两个 NaN 相等，引用按对象身份比较。
 
 compiler/examples/ts/predicates.ts 同时验证连续提前返回的分支。合流时保留两侧可能类型的并集，可以避免在短路求值后重新引入先前已经排除的成员。
+
+## 2026-12-30　成员访问的类型收窄
+
+类型检查按实际绑定和字段链识别同一处访问，支持常规字段、嵌套成员和常量元组索引。重新赋值会清除该位置与下级字段的收窄信息。getter 和动态下标不作这一推断。通过别名或外部函数修改后，类型判断可能过期。运行时仍按声明类型读出完整值，再检查空值标记和联合标签。失效的收窄触发 TRAP 20。循环入口对可写字段保留保守规则。

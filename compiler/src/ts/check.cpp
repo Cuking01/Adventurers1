@@ -391,6 +391,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         e.field = type->find(op);
         if (!e.field) fail(e.token, "no property '" + op + "' on '" + type->name + "'");
         visible(e.field->restricted, e.token);
+        if (auto ref = access(e)) return current(ref);
         return e.field->type;
     }
     case Form::index: {
@@ -400,6 +401,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
                 args[1]->bits >= type->fields.size())
                 fail(e.token, "expected a valid constant tuple index");
             e.field = &type->fields[args[1]->bits];
+            if (auto ref = access(e)) return current(ref);
             return e.field->type;
         }
         if (type->tag != Tag::array && !stringLike(type)) fail(e.token, "expected array or string");
@@ -487,8 +489,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return &number;
         }
         if (!e.binding) fail(e.token, "unknown binding '" + op + "'");
-        if (auto it = flow.find(e.binding); it != flow.end()) return it->second;
-        return e.binding->type;
+        return current(e.binding);
     case Form::postfix:
     case Form::unary: {
         Ty t;
@@ -507,11 +508,12 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::assign: {
         auto lhs = expr(args[0]);
         writable(args[0]);
-        if (op == "=" && args[0]->binding) lhs = args[0]->binding->type;
+        auto target = access(*args[0]);
+        if (op == "=" && target) lhs = target.declared();
         auto rhs = expr(args[1], lhs);
         if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
         assignable(rhs, lhs, e.token);
-        if (auto b = args[0]->binding; b && op == "=") assigned(b, rhs);
+        if (target && op == "=") assigned(target, rhs);
         return lhs;
     }
     case Form::binary: {

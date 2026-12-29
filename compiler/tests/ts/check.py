@@ -575,6 +575,57 @@ def readonly_arrays():
 
 def optional_values():
     expect("""
+        interface Data { entry?: { score:number|null } }
+        function update(x:Data){
+            const absent:null=null;
+            if (!x.entry || x.entry.score===absent) return -1;
+            x.entry.score++;
+            x.entry.score+=1;
+            const sum=x.entry.score;
+            x.entry.score=null;
+            if(x.entry.score!==null) return -2;
+            x.entry={score:sum};
+            return x.entry.score ?? -3;
+        }
+        function main(){return update({entry:{score:40}});}
+    """,'42')
+    expect("""
+        function update(x:[number|null,string]) {
+            if(x[0]===null) return -1;
+            const old=x[0]++;
+            if(x[0]!==42) return -2;
+            x[0]=null;
+            return old+x[1].length;
+        }
+        function main(){return update([41,'a']);}
+    """,'42')
+    expect("""
+        interface Data { entry?: { score:number|null } }
+        function update(x:Data){
+            if (x.entry && x.entry.score!==null) {
+                const y=x;
+                y.entry=undefined;
+                return x.entry.score;
+            }
+            return -1;
+        }
+        function main(){return update({});}
+    """,'-1')
+    (directory / 'stale.ts').write_text("""
+        interface Data { score:number|null }
+        function update(x:Data) {
+            if(x.score!==null) {
+                const y=x;
+                y.score=null;
+                return x.score+1;
+            }
+            return -1;
+        }
+        function main(){return update({score:41});}
+    """, encoding="utf-8")
+    for level in LEVELS:
+        invoke(level,'--run','stale.ts',error='code 20')
+    expect("""
         function main() {
             let item:number|null = 3;
             let sum = 0;
