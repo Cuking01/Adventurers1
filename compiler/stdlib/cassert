@@ -1,23 +1,9 @@
 // Each inclusion must observe the current definition of NDEBUG.
-#ifndef __ADVCC_ASSERT_HELPERS
-#define __ADVCC_ASSERT_HELPERS
-namespace std {
-inline constexpr void __adv_assert(bool ok, int line) {
-    if (!ok) {
-#ifdef __ADVCC__
-        __adv_trap(line);
-#else
-        __builtin_trap();
-#endif
-    }
-}
-inline constexpr void __adv_assert_disabled() {}
-}
-#endif
-
 #undef assert
 #ifdef NDEBUG
-#define assert(condition) (::std::__adv_assert_disabled())
+#define assert(condition) ((void)0)
+#elif defined(__ADVCC__)
+#define assert(condition) ((condition) ? (void)0 : __adv_trap(__LINE__))
 #else
-#define assert(condition) (::std::__adv_assert((condition) ? true : false, __LINE__))
+#define assert(condition) ((condition) ? (void)0 : __builtin_trap())
 #endif
