@@ -3,6 +3,7 @@
 
 Pass --gcc-source pointing at a trusted checkout of releases/gcc-14.2.0.
 No downloads or checkout changes. Native compilers run the original sources.
+Tests where the native references disagree are available through explicit --case.
 """
 from __future__ import annotations
 
@@ -19,15 +20,30 @@ import tempfile
 # Pin the exact bytes before executing any test natively. A sparse
 # checkout containing the selected files is sufficient.
 SOURCES = {
+    "cpp1z/aggr-base1.C": "4b4943a238ae7648700a453d5db97230b25ca85e1434dc4062d7986bbaf595d9",
+    "cpp1z/aggr-base4.C": "ff1af80b891da44917815dde369e04c0bda61b791b1529555ad6ec398e953d1a",
     "cpp1z/aggr-base5.C": "4521b52bac04b845541ab7346d613797b008a032d72e8273b3d2237fceed66c7",
     "cpp1z/aggr-base6.C": "a14e6c4409c26c1320653d3685cb5b4832f6745aff8add271ccf9659eb0c524d",
+    "cpp1z/decomp1.C": "07c275eba5d3e36edfb9063ab2dedc8cfd1df4fe2f43aff49b245271dedd593d",
     "cpp1z/decomp27.C": "44e156f14107757feecc0dc19abd5992bdf9200d53da47226c4420edbbf63fd6",
+    "cpp1z/decomp5.C": "2aab769cb6e3be454b7e1d90f912fd436d3d84bf62a3e484bc82ece379c359c1",
+    "cpp1z/decomp7.C": "d0a9b9418ce8875a0a41dc88706868b7704a1a066339bd8b4c0b588649aec2e4",
     "cpp1z/decomp9.C": "91a60ae689dbd2dfc0e345501aca9d846c373241e5601004df4d9eb2828c9f31",
+    "cpp1z/elide2.C": "9dddcd51568f64ea88e544c6df37c66b9c986ff60ddb9bd62b5a208e483e6701",
+    "cpp1z/eval-order10.C": "4747f42ada3e86f0698653d52df71482f5722a58839cee24ba61743d396b35d3",
     "cpp1z/eval-order2.C": "02f4f85b7521699add91a9a200c2645483c971c539275ddcad3cd0531231c411",
     "cpp1z/eval-order3.C": "14382f606b183c4ab5529691c659b8fbeae9d5f6c1dfac414f3cf526e840f5f8",
+    "cpp1z/eval-order4.C": "6e489b4e3a46da751ee52f4a26491867c340ad002327a390207cc32b21e8e4bb",
+    "cpp1z/eval-order5.C": "d39cbcc98700f04f58fa161dba5ede2f1ba89ae4722d9ff45c95957bda949c62",
+    "cpp1z/eval-order6.C": "1e1c023c86ffffa5d41dab56cc246e9beb48b698c95e4d17634d9383cc7f5a98",
+    "cpp1z/eval-order7.C": "31241361dc368fcee9b6e3bc2e410ba1afd4c0156a9fa91a44f0b38d22479f0b",
+    "cpp1z/eval-order8.C": "32f1daab5fe703aa6fc58b44f151a310fd741e78911ba555e040a5d6ff90b446",
+    "cpp1z/eval-order9.C": "069f8e67ef15234642a22a836025c4cfe0cff801367267115f8d90bcdb0e006b",
     "cpp1z/fold-lambda.C": "d1886efe49bca62eb8aaa4c240db5faf453715f2a175e91f27065a27f449649c",
+    "cpp1z/fold1.C": "091717680f5651dd3f0bce27988f25a0dc0ae6b5852edbf791a84c4ab38861ac",
     "cpp1z/init-statement3.C": "46a60276166dbee963cef796b7d9249e697e0220d7192407612a1866ea685391",
     "cpp1z/init-statement7.C": "cbdc0c1b1adcaf90f607f971397814dddd9ec8ff60e76c28ffb89f5cf0fcaadf",
+    "cpp1z/lambda-this2.C": "e1d944b1a268b7f37d5e4d9717003d1bf8c9f85cb2b03c31cc9289d511c0b5f6",
     "rtti/pr83534.C": "f95748e660baaa6967719f125e332e0bb594c9e813b264b6f274eeebb9c01a31",
     "torture/pr103040.C": "fcdfa8012585bef393dc398f2568dfb276004226d158c3d779de559e368d4bf7",
     "torture/pr105189.C": "7a83d8268378d4eea3670723a9871d18c56f1132d68a0dac014c7f03c664fc45",
@@ -58,6 +74,9 @@ EXCLUDED = {
     "torture/pr108166.C": "GNU omitted middle operand",
 }
 DYNAMIC = {"cpp1z/eval-order2.C", "torture/pr106131.C"}
+DISPUTED = {
+    "cpp1z/elide2.C": "DR 1697 lifetime, GCC 13 passes but Clang 18 aborts",
+}
 
 
 def checked_bytes(root: Path, case: str) -> bytes:
@@ -72,10 +91,13 @@ def vm_source(name: str, data: bytes) -> bytes:
     # source order and assertion locations, apart from the two prefix lines.
     prefix = (b"#define __builtin_abort() __adv_trap(__LINE__)\n"
               b"#define __attribute__(x)\n")
-    if name == "torture/pr59163.C":
-        # advcc has binary64 only. This loop multiplies integers 6..9
-        # by 6, which is exact in both formats.
+    if name in ("torture/pr59163.C", "cpp1z/decomp1.C", "cpp1z/decomp7.C"):
+        # The script ABI has a single float and integer width. All values
+        # here are small exact integers and no test depends on byte sizes.
         data = data.replace(b"float ", b"double ").replace(b".0f", b".0")
+        data = data.replace(b"signed char ", b"int ")
+    if name in ("cpp1z/eval-order5.C", "cpp1z/lambda-this2.C"):
+        data = data.replace(b'extern "C" void abort ();', b'#define abort() __builtin_abort()')
     if name in ("torture/pr71874.C", "torture/pr81365.C"):
         prefix += b"#include <cstring>\n"
         for op in (b"memmove", b"strcmp", b"memcpy", b"memset"):
@@ -138,7 +160,12 @@ def main() -> int:
     args = parser.parse_args()
     if not (args.advcc or args.cxx or args.android_dir):
         parser.error("supply --advcc, --android-dir and/or --cxx")
-    cases = list(dict.fromkeys(args.case or sorted(SOURCES)))
+    if args.case:
+        cases = list(dict.fromkeys(args.case))
+    else:
+        cases = sorted(SOURCES.keys() - DISPUTED.keys())
+        for name, reason in DISPUTED.items():
+            print(f"Separate probe (--case {name}): {reason}")
     tablet = {}
     native = vm = failed = skipped = 0
     # Resolve relative executable paths before entering the temporary directory.
