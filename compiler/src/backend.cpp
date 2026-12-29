@@ -183,10 +183,11 @@ struct Frame {
         return none;
     }
 
-    // Preserve already-free incoming copies. Scratch is reserved only
-    // if at least one actual call will write a result into it.
+    // Preserve already-free incoming copies, with one exception for loop
+    // latches. Only reserve scratch when a call can write its result there.
     bool profitableJoin(const Function& fn, const CFG& cfg, Id b, Index slot) const {
-        bool hasCall = false;
+        bool hasCall = false, movedCopy = false;
+        const auto& end = fn.blocks[b].end;
         const Index previous = Index(value[fn.blocks[b].parameters.front()].value);
         for (Id pred : cfg.predecessors[b]) {
             const auto& from = fn.blocks[pred];
@@ -201,7 +202,12 @@ struct Frame {
                     (n.kind != Kind::compute || n.op != Op::MOV)) {
                     hasCall |= isCall(n.kind);
                 } else if (occupies(id, previous)) {
-                    return false; // do not introduce a new edge copy
+                    // The latch already copies this value into the header.
+                    // Moving that copy to one unconditional predecessor
+                    // keeps other paths (e.g. continue) free of both copies.
+                    if (slot == scratch || end.kind != End::jump || from.end.kind != End::jump || movedCopy)
+                        return false;
+                    movedCopy = true;
                 }
             }
         }

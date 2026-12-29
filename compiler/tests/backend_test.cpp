@@ -298,6 +298,56 @@ void forwardLatch() {
     }
 }
 
+// The skip path keeps count in its header slot. RPO visits the latch
+// before the early return, which still needs the previous count.
+void skippedUpdate() {
+    using enum Type;
+    Module m;
+    auto& f = m.functions.emplace_back("skip or stop", u64);
+    const Id bits = f.parameter(0, u64), stop = f.parameter(0, u64);
+    const Id one = f.constant(0, 1, u64), zero = f.constant(0, 0, u64);
+    const Id head = f.addBlock(), body = f.addBlock(), latch = f.addBlock(), done = f.addBlock();
+    const Id check = f.addBlock(), stopped = f.addBlock(), add = f.addBlock(), save = f.addBlock();
+    f.jump(0, head, {zero, zero});
+    const Id count = f.parameter(head, u64), i = f.parameter(head, u64);
+    f.branch(head, f.compute(head, Op::ULT, mask, {i, f.constant(head, 8, u64)}), {body}, {done});
+    const Id word = f.compute(body, Op::SHR, u64, {bits, i});
+    f.branch(body, f.compute(body, Op::AND, u64, {word, one}), {check}, {latch, {count}});
+    f.branch(check, f.compute(check, Op::EQ, mask, {i, stop}), {stopped}, {add});
+    f.ret(stopped, f.compute(stopped, Op::ADD, u64, {count, f.constant(stopped, 16, u64)}));
+    const Id more = f.compute(add, Op::ADD, u64, {count, one});
+    f.jump(add, save);
+    f.jump(save, latch, {more});
+    const Id next = f.parameter(latch, u64);
+    f.jump(latch, head, {next, f.compute(latch, Op::ADD, u64, {i, one})});
+    f.ret(done, count);
+
+    for (bool optimize : {false, true}) {
+        const auto p = lower(m, optimize);
+        if (optimize) {
+            // Two initial values, one return and a copy only on update.
+            CHECK(std::ranges::count(p.code, Op::MOV, &vm::Instruction::op) <= 4);
+        }
+        vm::Machine machine(p);
+        for (Word input = 0; input < 256; ++input) {
+            for (Word limit = 0; limit <= 8; ++limit) {
+                Word expected = 0;
+                for (Word j = 0; j < 8; ++j) {
+                    if (!(input & (Word{1} << j))) continue;
+                    if (j == limit) {
+                        expected += 16;
+                        break;
+                    }
+                    ++expected;
+                }
+                machine.entryFrame()[1] = input;
+                machine.entryFrame()[2] = limit;
+                CHECK(machine.execute() && machine.entryFrame()[0] == expected);
+            }
+        }
+    }
+}
+
 // CALL, CALLR and SYS all return into the same scratch cell. It
 // survives a single-parameter edge, but not an intervening clobber.
 void joinedCalls() {
@@ -1857,6 +1907,7 @@ int main() {
     sharedReturn();
     accumulatorEdges();
     forwardLatch();
+    skippedUpdate();
     joinedCalls();
     loopEntrySlots();
     rawMove();
