@@ -222,7 +222,13 @@ void Parser::templateFormals(Pattern& decl) {
             std::vector<Token> restriction;
             while (!nesting.at(0) || (!at(")") && !at(","))) {
                 if (nesting.at(0) && at("=")) defaulted = true;
-                if (nesting.at(0) && !defaulted && !invented && !at("auto")) {
+                // A concept constrains a placeholder only in type-specifier
+                // position. In T&& range, the declarator may shadow a
+                // visible concept with the same name.
+                const bool typeStart = formal.empty() || (formal.size() == 1 && formal[0].text == "const");
+                if (typeStart && nesting.at(0) && !defaulted && !invented && !at("auto") &&
+                    std::ranges::none_of(decl.parameters,
+                                         [&](const auto& p) { return p.name.text == peek().text; })) {
                     auto first = pos;
                     restriction = typeConstraint();
                     if (!restriction.empty()) {
