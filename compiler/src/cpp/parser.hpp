@@ -201,6 +201,7 @@ class Parser {
         Token name;
         Ty type = nullptr;
         std::vector<Variable> parameters;
+        bool dependentResult{};
     };
     static Function* memberDeclaration(const Record& owner, const Decl& d, Special special, bool constant,
                                        RefQualifier ref);

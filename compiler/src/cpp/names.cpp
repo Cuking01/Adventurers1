@@ -565,8 +565,25 @@ bool Parser::dependent(std::size_t first, std::size_t last) const {
                 if (std::ranges::find(scope->fixedTypes, id) == scope->fixedTypes.end()) return true;
                 break;
             }
-            if (scope->packs.contains(id) || (scope->owner && known(scope->owner->name + "::" + id)))
-                return true;
+            if (scope->packs.contains(id)) return true;
+            if (scope->owner) {
+                // Non-static fields are not namespace declarations. An
+                // implicit this->field can nevertheless make a call depend
+                // on the class arguments. Keep fixed fields at definition.
+                // The declaration may be a provisional CTAD candidate.
+                // Asking for the definition here would instantiate it.
+                auto& owner = unit.declaration(scope->owner);
+                if (auto field = owner.localField(id)) {
+                    if (field->field->var.dependent) return true;
+                    break;
+                }
+                auto member = scope->owner->name + "::" + id;
+                if (known(member)) return true;
+                if (owner.templatedBody() && std::ranges::any_of(owner.methods, [&](auto fn) {
+                        return fn->name.text == member && (fn->method() || fn->dependentResult);
+                    }))
+                    return true;
+            }
         }
     }
     return false;

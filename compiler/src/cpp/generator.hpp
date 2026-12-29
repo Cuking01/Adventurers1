@@ -312,6 +312,7 @@ class Generator {
     Ty deduceList(E expr);
     void list(Id dest, const Record& rec, E init, const Token& at, Id owner);
     E functionName(E expr) const;
+    E conversionTemplateAddress(E expr) const;
     Value contextual(E expr, Ty expected);
     Value memberValue(E member, Ty expected = nullptr);
     Value callbackAddress(E source, Ty expected);

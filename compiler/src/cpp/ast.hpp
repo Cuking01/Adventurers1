@@ -405,6 +405,9 @@ struct Function {
     // A constructor inherited via using has a distinct receiver and the
     // base constructor's original parameters, access and explicitness.
     Function* inherited{};
+    // A static member can still make its enclosing expression dependent
+    // through its declared result, even with no call arguments.
+    bool dependentResult{};
     const Function& original() const {
         auto fn = this;
         while (fn->inherited)

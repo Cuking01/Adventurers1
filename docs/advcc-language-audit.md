@@ -29,6 +29,8 @@
 | 返回类型和可调用性 | 查询带多条语句的 Lambda 会分析局部变量、结构化绑定、循环变量及各返回语句。mutable 闭包不能经 const 对象调用 | compiler/tests/corpus/type_traits/invocable_statements.cpp、compiler/tests/corpus/type_traits/invocable_scopes.cpp |
 | 概念名和声明符 | 可见概念名不再占用普通形参或模板形参的名字，保留受约束的 auto 声明 | compiler/tests/corpus/constraints/shadow_parameter.cpp |
 | 函数声明顺序 | 延迟处理函数体曾让后写的重载改变先前调用。现在保存普通查找可见的声明，对依赖调用补充 ADL，区分类内完整查找、依赖基类和隐藏友元 | compiler/tests/corpus/namespaces、compiler/tests/corpus/sfinae/lookup_order.cpp、compiler/tests/corpus/constraints/lookup_order.cpp |
+| 模板成员参与查找 | 类模板中未显式写 this 的字段、成员调用和静态函数的依赖返回值都参与判断。探查推导候选时只读声明，避免实例化未选中的类 | compiler/tests/corpus/namespaces/member_dependency.cpp、compiler/tests/corpus/views/movement_forward.cpp、compiler/tests/corpus/ctad/unused_alias_candidate.cpp |
+| 转换函数模板取址 | 传给已知签名的形参时等待成员指针目标。候选中另有无关签名时可以先提取共同目标，之后正常做基类成员指针转换 | compiler/tests/corpus/conversion_addresses/template_overloaded_argument.cpp |
 
 ## 对照语言清单
 
@@ -51,6 +53,10 @@
 ## 已有行为的交叉验证
 
 名字查找专项用 GCC 13 和 Clang 18 对照了 114 个本地短例。修复前的快照有 55 个返回值不符、10 个误收和 6 个误拒。修复后这批用例的返回值和接受情况全部一致。用例刻意集中在声明顺序、依赖实参、类成员和运算符查找，不能据此估算一般程序的出错率。仓库保留了 16 个合并后的差分程序和 7 条负诊断。可从 compiler/tests/corpus/namespaces、compiler/tests/corpus/modern/operator_lookup.cpp、compiler/tests/corpus/sfinae/lookup_order.cpp、compiler/tests/corpus/constraints/lookup_order.cpp 和 compiler/tests/diagnostics_test.cpp 复查。
+
+平板全量回归发现两个转换函数模板取址和一个隐式成员访问的误拒。另一个组合 read(get()) 还能编译，但调用了较早的重载。修正后 Linux 三档与 GCC 13、Clang 18 的参考结果一致。对 26 个局部探针，两个原生编译器在 25 个上一致，advcc 的 O2 与这些结果吻合。余下一项通过 this 显式取固定类型字段，GCC 13 选择定义点重载，Clang 18 和 advcc 选择实例化点重载。
+
+直接用派生类名取得继承的转换模板地址时，GCC 13 接受的一个例子被 Clang 18 拒绝。对照用例用基类名取址，目标形参仍是派生类成员指针。无明确签名的转换模板取址、多个互异的目标签名和复杂的两阶段查找不在这组保证内。
 
 compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，收录 23 个 C++17 源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
 

@@ -431,8 +431,38 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
     };
     if (choices.size() == 1) return call(choices.front());
     std::vector<Value> shapes;
-    for (E e : expressions)
+    for (E e : expressions) {
+        // An unrelated overload (e.g. taking an integer) need not prevent
+        // contextual resolution of &C::operator T. Use a common signature
+        // only when the candidates agree, retaining the declaring class for
+        // any subsequent base-to-derived member pointer conversion.
+        if (auto source = conversionTemplateAddress(e)) {
+            Ty target = nullptr;
+            for (auto candidate : choices) {
+                auto index = shapes.size() + implicit(candidate);
+                auto& params = candidate.syntax->parameters;
+                if (index >= params.size()) continue;
+                auto type = params[index].type;
+                if (type->reference()) type = type->sub;
+                if (!type->memberFunction() || type->sub->sub != source->type) continue;
+                if (target && target->sub != type->sub) {
+                    target = nullptr;
+                    break;
+                }
+                target = type;
+            }
+            if (target) {
+                auto pointer = selectMethodAddress(unit, source, target, active,
+                                                   inDefaultMember ? self.type : staticContext,
+                                                   [](Function& fn) { return fn.type->sub; });
+                if (pointer) {
+                    shapes.emplace_back(pointer->type);
+                    continue;
+                }
+            }
+        }
         shapes.push_back(callShape(e));
+    }
     return call(select(name, shapes, choices, receiver));
 }
 
@@ -732,6 +762,7 @@ Value Generator::call(E e, Value destination) {
         // a parameter signature. Count declarations visible here, not
         // overloads introduced later in the translation unit.
         auto unresolved = [&](E arg) {
+            if (conversionTemplateAddress(arg)) return true;
             auto source = functionName(arg);
             if (!source) return false;
             if (source->templateId()) return true;

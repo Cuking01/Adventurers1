@@ -644,8 +644,11 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         return specialMember(owner, spec);
     if (explicitSpecifier) fail(peek(), "explicit requires a constructor or conversion function");
     if (at("~")) return specialMember(owner, spec);
+    auto typeStart = pos;
     auto base = specifier(false, &spec);
+    bool dependentBase = dependent(typeStart, pos);
     do {
+        auto declaratorStart = pos;
         auto d = declarator(base, at(":"));
         // A data member takes part in layout immediately. Resolve aliases
         // such as decltype(declval<T&>().begin()) in the class context,
@@ -684,6 +687,7 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         if (d.type->tag == Tag::Function) {
             if (flags.attributes && flags.attributes->noUniqueAddress)
                 fail(d.name, "no_unique_address requires a non-static data member");
+            d.dependentResult = dependentBase;
             if (function(std::move(d), flags, &owner)) return;
             continue;
         }
@@ -726,8 +730,11 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             if (std::ranges::any_of(owner.fields,
                                     [&](auto& item) { return item.var.name.text == d.name.text; }))
                 fail(d.name, "duplicate data member");
+            auto dependentField = dependentBase || dependent(declaratorStart, pos);
             owner.fields.push_back({{d.name, d.type, initializer(), flags}, 0});
-            owner.fields.back().var.bits = bits;
+            auto& field = owner.fields.back().var;
+            field.bits = bits;
+            field.dependent = dependentField;
         }
     } while (eat(","));
     expect(";");
@@ -843,7 +850,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         if (substituting)
             for (const auto& p : d.parameters)
                 declareLocal(p.name, p.type);
+        auto first = pos;
         result = trailingReturnType(&spec);
+        d.dependentResult = dependent(first, pos);
     }
     const MemberConstraint* restriction = nullptr;
     if (at("requires")) {
@@ -950,6 +959,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
                                                  owner ? owner->type : nullptr, special);
         prior->refQualifier = ref;
         prior->restriction = restriction;
+        prior->dependentResult = d.dependentResult;
         if (instance) {
             instance->function = prior;
             prior->templateInstance = true;

@@ -16,6 +16,23 @@ E Generator::functionName(E expr) const {
     return expr;
 }
 
+// A conversion template is indexed by its internal name, not the
+// spelled result of &C::operator T. It needs a member pointer target.
+E Generator::conversionTemplateAddress(E expr) const {
+    if (expr->form != Form::unary || expr->token.text != "&" ||
+        !unit.memberTemplateNames.contains(conversionTemplate))
+        return nullptr;
+    auto source = expr->args.front();
+    if (source->form != Form::name || !source->type || source->parenthesized) return nullptr;
+    auto& name = source->token.text;
+    if (!name.contains("::operator ")) return nullptr;
+    auto owner = unit.records.find(name.substr(0, memberSeparator(name)));
+    if (owner == unit.records.end()) return nullptr;
+    auto path = unit.memberPath(owner->second.type, conversionTemplate, true, active,
+                                inDefaultMember ? self.type : staticContext);
+    return path ? source : nullptr;
+}
+
 // Taking the address of an overload set uses the target signature exactly.
 // Unlike calling an overload, this cannot apply a numeric conversion or a
 // default argument. Template parameters can be deduced from that signature.
