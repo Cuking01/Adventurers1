@@ -9,32 +9,35 @@
 
 #ifdef __ADVCC__
 // The linker must be able to leave libnew.a unused. A linear pool and
-// per-block live flag distinguish leaks, double frees, and wrong node size.
+// per-block tags distinguish leaks, double frees, and mismatched delete forms.
 unsigned pool[640]{};
 unsigned next = 0;
 unsigned calls = 0;
+unsigned arrays = 0;
 unsigned live = 0;
 unsigned width = 0;
-void* operator new(unsigned n) {
+void* block(unsigned n, unsigned tag) {
     if (n >= 640 - next) return nullptr;
     auto p = pool + next;
     next += n + 1;
-    *p = 1;
+    *p = tag;
     ++calls;
     ++live;
     width = n;
     return p + 1;
 }
-void* operator new[](unsigned n) { return ::operator new(n); }
-void operator delete(void* p) {
+void* operator new(unsigned n) { return block(n, 1); }
+void* operator new[](unsigned n) { ++arrays; return block(n, 2); }
+void release_block(void* p, unsigned tag) {
     if (p) {
         auto marker = static_cast<unsigned*>(p) - 1;
-        if (*marker != 1 || !live) __adv_trap(53);
+        if (*marker != tag || !live) __adv_trap(53);
         *marker = 0;
         --live;
     }
 }
-void operator delete[](void* p) { ::operator delete(p); }
+void operator delete(void* p) { release_block(p, 1); }
+void operator delete[](void* p) { release_block(p, 2); }
 #endif
 
 struct Large {
@@ -78,6 +81,7 @@ int check_ownership() {
     }
 #ifdef __ADVCC__
     if (live) return -9;
+    if (!arrays || arrays >= calls) return -17;
 #endif
     return 0;
 }

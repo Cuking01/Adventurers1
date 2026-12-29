@@ -32,6 +32,20 @@
 - ranges::partial_sort_copy 的输入、输出可以是两种记录。新增分别投影两类记录、输出为空和临时区间的验证。fold_left_first 的额外开销和修正见 docs/advcc-stdlib-costs.md。
 - 范围构造、追加与收集验证了已有容量、空输入、移动迭代器和批量操作前已有元素的地址稳定性。支持范围和模板实参推导边界见 docs/advcc-range-containers.md。
 
+## 收尾抽查
+
+2026-12-30 的 Linux 定向测试使用含 de26020 的前端和配套 libnew.a。以下各项通过 -O0、-O1、-O2。表中的双头对照指 GCC 13、Clang 18 各自使用宿主标准库和脚本头编译运行，并启用 UBSan。
+
+| 入口 | 检查结果 |
+|---|---|
+| compiler/tests/compact_tree.py | 从同一归档只取普通成员时允许大内存。用全局函数指针引用树成员时，在 2²¹＋1 格触发一次初始化故障。2²¹ 格时自定义分配器能让节点使用最后一格，通过旋转、删除和释放检查。 |
+| compiler/tests/corpus/tree/state.cpp、compiler/tests/corpus/hash/state.cpp | 双头对照一致。非空容器交换、移动构造和赋值后，比较器、散列、等价关系、负载限制和节点地址保持配套。 |
+| compiler/tests/corpus/ownership/replaced.cpp | 双头对照一致。脚本中分别检查标量与数组分配和释放配对。另一次 -O2 验证未链接 -lnew 时也能独立执行。 |
+| compiler/tests/targets/container_bounds.cpp | 单独验证 cli.py 新增的映像重载用例。每档一个正常输入和十一个故障输入，覆盖 at、非法负载因子、字符串和散列表的容量上限。 |
+| compiler/tests/corpus/range_containers/nested_owner.cpp | 双头对照一致。修复了嵌套收集复制仅可移动视图的问题，保留了对常量引用的支持。 |
+
+该轮抽查只覆盖这些入口，跨设备全量结果另见 docs/advcc-round2.md。若未来允许 2²¹ 格以上的有序容器，可另提供宽链接实现，保留现有紧凑版的启动检查与节点费用。扩充其他接口时优先用实际策略中的用例确认需求和资源开销。
+
 ## 复测
 
 compiler/tests/differential.py 支持逐组比对本机标准库、本机编译器加载脚本头、advcc 的 -O0、-O1 和 -O2。可按需重复传入 --suite，库相关的组包括 ownership、string、tree、hash、adapters、erasure、algorithms、range_algorithms、range_reductions、range_containers、numeric_library 和 llvm。下面命令要求本机有相应编译器，advcc 及其配套库已构建并可在 PATH 中找到。

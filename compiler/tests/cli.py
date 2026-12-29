@@ -298,6 +298,7 @@ int decide(int n) {
     assertion = root / "assertion.cpp"
     assertion.write_text("#include <cassert>\nint decide(int n){\n assert(n);\n return 3;\n}\n")
     erased = Path(__file__).resolve().parent / "targets" / "erased_failure.cpp"
+    container_bounds = erased.parent / "container_bounds.cpp"
     identity = erased.parent / "erased_identity"
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
     variant = Path(__file__).resolve().parent / "corpus" / "variant" / "bounds.cpp"
@@ -330,6 +331,11 @@ int decide(int n) {
         run(opt, "--entry", "inspect", "-o", file, erased, "-lnew")
         output("42\n", "--run", "--arg", 0, file)
         for mode, code in ((1, 12), (2, 12), (3, 12), (4, 14), (5, 14), (6, 14), (7, 14)):
+            run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
+        run(opt, "--entry", "inspect", "-o", file, container_bounds, "-lnew")
+        output("42\n", "--run", "--arg", 0, file)
+        for mode in range(1, 12):
+            code = 9 if mode <= 9 else 2
             run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
         run(opt, "--entry", "checked_value", "-o", file, results)
         for mode, code in ((1, 3), (2, 4), (3, 4)):
