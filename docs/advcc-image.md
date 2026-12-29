@@ -35,9 +35,13 @@ SMIN SMAX UMIN UMAX FMIN FMAX FABS FTEST FSQRT GETPC JMPR CALLR GETSP GETBUDGET
 POPCNT CLZ CTZ ROTL ROTR BFE SBFE BFI BSET BCLR BTOG BTEST BLSR BLSI
 JEQ JNE JSLT JULT JSLE JULE
 GREV FRINT FILL
+JFEQ JFNE JFLT JFNLT JFLE JFNLE
+LDX STX
 ```
 
-整数比较跳转使用两个源操作数，u32 控制字段是同一函数内的绝对 PC。GREV、FRINT 和 FILL 各有一个源和一个目标，u32 控制字段分别允许 0 到 63、0 到 4 及 2 到 8。FILL 的操作码为 85，要求扩展位 7。新增操作码只追加到表尾。旧映像无需转换，不认识相应扩展的加载器会拒绝使用它的映像。
+比较跳转使用两个源操作数，u32 控制字段是同一函数内的绝对 PC。GREV、FRINT 和 FILL 各有一个源和一个目标，u32 控制字段分别允许 0 到 63、0 到 4 及 2 到 8。FILL 的操作码为 85，要求扩展位 7。浮点比较跳转为 86 至 91，要求扩展位 8。LDX 和 STX 为 92 和 93，要求扩展位 9，使用四个操作数且控制字段为零。LDX 第一个操作数是目标，STX 的四个操作数均为源。
+
+新增操作码只追加到表尾。旧映像无需转换，不认识相应扩展的加载器会拒绝使用它的映像。
 
 ## 读取和绑定
 

@@ -40,7 +40,9 @@ constexpr std::array opcodes{
     Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR, Op::GETSP, Op::GETBUDGET,
     Op::POPCNT, Op::CLZ, Op::CTZ, Op::ROTL, Op::ROTR, Op::BFE, Op::SBFE, Op::BFI,
     Op::BSET, Op::BCLR, Op::BTOG, Op::BTEST, Op::BLSR, Op::BLSI,
-    Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE, Op::GREV, Op::FRINT, Op::FILL};
+    Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE, Op::GREV, Op::FRINT, Op::FILL,
+    Op::JFEQ, Op::JFNE, Op::JFLT, Op::JFNLT, Op::JFLE, Op::JFNLE,
+    Op::LDX, Op::STX};
 
 void require(bool condition, const char* why) {
     if (!condition) throw std::invalid_argument(std::string("ADVM image: ") + why);

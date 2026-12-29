@@ -112,6 +112,25 @@ void fills() {
     reject([&] { decode(encode(image)); });
 }
 
+void indexedTransfers() {
+    Image image;
+    image.names = {"indexed"};
+    image.program.functions = {{0, 1}};
+    image.program.globals = {0};
+    image.program.code = {
+        {Op::STX, vm::imm(vm::globalBase), vm::imm(1), vm::imm(~Word{}), vm::imm(73)},
+        {Op::LDX, vm::local(0), vm::imm(vm::globalBase), vm::imm(0), vm::imm(0)}, Op::RET};
+    image.program.extensions = vm::indexedMemory;
+    const auto data = encode(image);
+    const auto copy = decode(data);
+    CHECK(encode(copy) == data && copy.program.extensions == vm::indexedMemory);
+    const auto text = disassemble(copy);
+    CHECK(text.find("LDX ") != std::string::npos && text.find("STX ") != std::string::npos);
+    vm::Machine machine(copy.program);
+    CHECK(machine.execute() && machine.entryFrame()[0] == 73);
+    reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::indexedMemory}); });
+}
+
 void integralRounding() {
     for (vm::Index mode = 0; mode < 5; ++mode) {
         Compilation c;
@@ -150,19 +169,20 @@ void permutation() {
 }
 
 void comparisonJumps() {
-    for (Op op : {Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE}) {
+    for (Op op : {Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE, Op::JFEQ, Op::JFNE,
+                  Op::JFLT, Op::JFNLT, Op::JFLE, Op::JFNLE}) {
         Image image;
         image.names = {"branch"};
         image.program.functions = {{0, 0}};
         image.program.code = {vm::Instruction::branch(op, vm::imm(7), vm::imm(11), 1), Op::RET};
-        image.program.extensions = vm::compareBranch;
+        image.program.extensions = vm::signature(op).feature;
         const auto data = encode(image);
         const auto copy = decode(data);
         CHECK(encode(copy) == data && copy.program.code[0].op == op);
         const auto text = disassemble(copy);
         CHECK(text.find(vm::signature(op).name) != std::string::npos);
         CHECK(text.find(", 1\n") != std::string::npos);
-        reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::compareBranch}); });
+        reject([&] { decode(data, {.enabled = vm::allExtensions ^ image.program.extensions}); });
     }
 }
 
@@ -221,6 +241,7 @@ int main() {
     golden();
     permutation();
     fills();
+    indexedTransfers();
     integralRounding();
     comparisonJumps();
     roundTrip();

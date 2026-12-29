@@ -248,6 +248,8 @@ Result Machine::invoke(Index function, Index budget) {
             };
             // Validation requires exactly these operands. Evaluate every
             // declared source (including both SEL arms) before the write.
+            // Keep updates to pc in the switch. Capturing it by reference
+            // here can force a spill and reload on every dispatch on ARM64.
             auto compute = [&]<Op op>(std::integral_constant<Op, op> tag) {
                 constexpr auto count = signature(op).count;
                 const Word dest = address(ins.mode(0), v[0]);
@@ -255,14 +257,31 @@ Result Machine::invoke(Index function, Index budget) {
                 const Word y = count >= 3 ? read(2) : 0;
                 const Word z = count == 4 ? read(3) : 0;
                 data[dest] = calculate(tag, x, y, z, id);
-                ++pc;
             };
-            auto branch = [&]<Op op>(std::integral_constant<Op, op> tag) {
+            auto test = [&read]<Op op>(std::integral_constant<Op, op> tag) {
                 const Word x = read(0), y = read(1);
-                pc = calculate(tag, x, y, 0, 0) ? id : pc + 1;
+                return bool(calculate(tag, x, y, 0, 0));
+            };
+            auto indexed = [&](unsigned first) {
+                const Word x = read(first), y = read(first + 1), z = read(first + 2);
+                const Word cell = x + y + z;
+                if (!cell || cell >= options_.words) throw Fault::address;
+                return cell;
             };
             switch (ins.op) {
             case NOP: ++pc; break;
+            case LDX: {
+                const Word dest = address(ins.mode(0), v[0]);
+                data[dest] = data[indexed(1)];
+                ++pc;
+                break;
+            }
+            case STX: {
+                const Word dest = indexed(0);
+                data[dest] = read(3);
+                ++pc;
+                break;
+            }
             case FILL: {
                 const Word dest = address(ins.mode(0), v[0]);
                 if (id > options_.words - dest) throw Fault::address;
@@ -292,12 +311,18 @@ Result Machine::invoke(Index function, Index budget) {
             }
             case JZ:
             case JNZ: pc = ((read(0) == 0) == (ins.op == JZ)) ? id : pc + 1; break;
-            case JEQ: branch(std::integral_constant<Op, EQ>{}); break;
-            case JNE: branch(std::integral_constant<Op, NE>{}); break;
-            case JSLT: branch(std::integral_constant<Op, SLT>{}); break;
-            case JULT: branch(std::integral_constant<Op, ULT>{}); break;
-            case JSLE: branch(std::integral_constant<Op, SLE>{}); break;
-            case JULE: branch(std::integral_constant<Op, ULE>{}); break;
+            case JEQ: pc = test(std::integral_constant<Op, EQ>{}) ? id : pc + 1; break;
+            case JNE: pc = test(std::integral_constant<Op, NE>{}) ? id : pc + 1; break;
+            case JSLT: pc = test(std::integral_constant<Op, SLT>{}) ? id : pc + 1; break;
+            case JULT: pc = test(std::integral_constant<Op, ULT>{}) ? id : pc + 1; break;
+            case JSLE: pc = test(std::integral_constant<Op, SLE>{}) ? id : pc + 1; break;
+            case JULE: pc = test(std::integral_constant<Op, ULE>{}) ? id : pc + 1; break;
+            case JFEQ: pc = test(std::integral_constant<Op, FEQ>{}) ? id : pc + 1; break;
+            case JFNE: pc = !test(std::integral_constant<Op, FEQ>{}) ? id : pc + 1; break;
+            case JFLT: pc = test(std::integral_constant<Op, FLT>{}) ? id : pc + 1; break;
+            case JFNLT: pc = !test(std::integral_constant<Op, FLT>{}) ? id : pc + 1; break;
+            case JFLE: pc = test(std::integral_constant<Op, FLE>{}) ? id : pc + 1; break;
+            case JFNLE: pc = !test(std::integral_constant<Op, FLE>{}) ? id : pc + 1; break;
             case CALL:
             case CALLR: {
                 Index callee = id;
@@ -366,7 +391,7 @@ Result Machine::invoke(Index function, Index budget) {
                 ++pc;
                 break;
             }
-#define ADV_VM_DATA(op, count, feature) case op: compute(std::integral_constant<Op, op>{}); break;
+#define ADV_VM_DATA(op, count, feature) case op: compute(std::integral_constant<Op, op>{}); ++pc; break;
 #include "computations.inc"
 #undef ADV_VM_DATA
             }

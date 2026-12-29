@@ -60,9 +60,10 @@ void dispatchEquivalence() {
 }
 
 void comparisonBranches() {
-    constexpr Op tests[]{EQ, NE, SLT, ULT, SLE, ULE};
-    constexpr Op jumps[]{JEQ, JNE, JSLT, JULT, JSLE, JULE};
-    constexpr Word values[]{0, 1, high - 1, high, high + 1, ones};
+    constexpr Op tests[]{EQ, NE, SLT, ULT, SLE, ULE, FEQ, FEQ, FLT, FLT, FLE, FLE};
+    constexpr Op jumps[]{JEQ, JNE, JSLT, JULT, JSLE, JULE, JFEQ, JFNE, JFLT, JFNLT, JFLE, JFNLE};
+    constexpr Word values[]{0, 1, high - 1, high, high + 1, ones, 0x3ff0000000000000ULL,
+                            0x7ff0000000000000ULL, 0xfff0000000000000ULL, 0x7ff0000000000001ULL};
     for (unsigned i = 0; i < std::size(jumps); ++i) {
         const auto op = jumps[i];
         Machine vm(make({I::branch(op, a, b, 3), {MOV, c, imm(0)}, RET, {MOV, c, imm(1)}, RET}));
@@ -74,7 +75,8 @@ void comparisonBranches() {
                 const auto result = vm.execute();
                 CHECK(result && result.remaining == Options{}.budget - 3);
                 CHECK(frame[0] == x && frame[1] == y);
-                CHECK(frame[2] == bool(*evaluate(tests[i], x, y)));
+                const bool negate = op == JFNE || op == JFNLT || op == JFNLE;
+                CHECK(frame[2] == (bool(*evaluate(tests[i], x, y)) != negate));
             }
         }
         for (bool left : {false, true}) {
@@ -268,6 +270,46 @@ void fills() {
     badSource.entryFrame()[2] = 7;
     CHECK(badSource.execute().fault == Fault::address && badSource.entryFrame()[2] == 7);
     Machine exhausted(make({{FILL, a, imm(3), {}, {}, 4}, RET}), {.budget = 0});
+    CHECK(exhausted.execute().fault == Fault::budget && exhausted.entryFrame()[0] == 0);
+}
+
+void indexedMemoryAccess() {
+    constexpr Word marker = 0x7ff80000ff000001ULL;
+    constexpr Index end = globalBase + 4;
+    // Both sums wrap to the final valid cell. The store overwrites
+    // one of its address inputs and the load overwrites its own base.
+    Machine alias(make({{STX, imm(ones), d, imm(1), imm(marker)},
+                        {LDX, a, a, imm(2), imm(ones)}, RET}), {.words = end, .budget = 3});
+    alias.entryFrame()[3] = end - 1;
+    alias.entryFrame()[0] = end - 2;
+    auto result = alias.execute();
+    CHECK(result && result.remaining == 0);
+    CHECK(alias.entryFrame()[0] == marker && alias.entryFrame()[3] == marker);
+
+    auto p = make({{STX, indirectAbsolute(globalBase), indirect(0), imm(1), indirect(1)},
+                   {LDX, indirect(2), absolute(globalBase), imm(1), imm(0)}, RET});
+    p.globals = {globalBase + 1, globalBase, 12, marker};
+    Machine indirects(p);
+    indirects.entryFrame()[0] = globalBase + 2;
+    indirects.entryFrame()[1] = globalBase + 3;
+    indirects.entryFrame()[2] = globalBase;
+    CHECK(indirects.execute());
+    CHECK(indirects.memory()[globalBase + 13] == marker && indirects.memory()[globalBase] == 12);
+
+    for (Word invalid : {Word(0), Word(end), ones}) {
+        for (I ins : {I{LDX, a, imm(invalid - 1), imm(1), imm(0)},
+                      I{STX, imm(invalid), imm(0), imm(0), b},
+                      I{LDX, indirect(1), imm(globalBase), imm(0), imm(0)},
+                      I{STX, imm(end - 4), imm(0), imm(0), indirect(1)}}) {
+            Machine vm(make({ins, RET}), {.words = end, .budget = 2});
+            vm.entryFrame()[0] = marker;
+            vm.entryFrame()[1] = invalid;
+            const auto failure = vm.execute();
+            CHECK(failure.fault == Fault::address && failure.pc == 0 && failure.remaining == 1);
+            CHECK(vm.entryFrame()[0] == marker && vm.entryFrame()[1] == invalid);
+        }
+    }
+    Machine exhausted(make({{STX, imm(globalBase), imm(0), imm(0), imm(3)}, RET}), {.budget = 0});
     CHECK(exhausted.execute().fault == Fault::budget && exhausted.entryFrame()[0] == 0);
 }
 
@@ -539,6 +581,21 @@ void validation() {
     reject(make({I::branch(JNE, a, 1), RET}));
     reject(make({I::branch(JULE, a, b, 2), RET}));
     reject(make({I::branch(JEQ, a, b, 0)}));
+    auto fpBranch = make({I::branch(JFNLT, a, b, 1), RET});
+    fpBranch.extensions = compareBranch;
+    reject(fpBranch);
+    fpBranch.extensions = floatBranch;
+    reject(fpBranch, {.enabled = allExtensions ^ floatBranch});
+    reject(make({I::branch(JFNLE, a, b, 2), RET}));
+    reject(make({I::branch(JFEQ, a, 1), RET}));
+    auto index = make({{LDX, a, a, b, c}, {STX, a, b, c, d}, RET});
+    index.extensions = 0;
+    reject(index);
+    index.extensions = indexedMemory;
+    reject(index, {.enabled = allExtensions ^ indexedMemory});
+    reject(make({{LDX, imm(1), a, b, c}, RET}));
+    reject(make({{STX, a, b, c}, RET}));
+    reject(make({{LDX, a, b, c, d, 1}, RET}));
     auto crossFunction = make({I::branch(JULT, a, b, 2), RET, RET});
     crossFunction.functions.push_back({2, 0});
     reject(crossFunction);
@@ -570,6 +627,7 @@ int main() {
     permutations();
     integralRounds();
     fills();
+    indexedMemoryAccess();
     addressing();
     calls();
     indirectControl();

@@ -56,6 +56,9 @@ def probes() -> list[Probe]:
         t = "int" if signed else "unsigned"
         probe(f"{t} decide({t} a, {t} b, {t} c) {{return {expression};}}", required, limit, runs)
 
+    # The two independently formed addresses may name the same cell.
+    probe("int row[8]; int decide(int i,int j,int v){row[i]=v;return row[j];}",
+          "STX LDX", 3, [((0, 0, 42), 42, 3), ((0, 7, 42), 0, 3), ((7, 7, -6), -6, 3)])
     # Static stores and endpoints-first stores through a variable pointer.
     probe("int row[8]; int decide(int i){row[0]=row[1]=row[2]=row[3]="
           "row[4]=row[5]=row[6]=row[7]=42; return row[i];}",
@@ -110,6 +113,10 @@ def probes() -> list[Probe]:
     integer("a < b ? c/a : 0", "JSLT SDIV", 5, [((0, 0, 2), 0, 3), ((1, 2, 3), 3, 3)], signed=True)
     integer("a != 0 ? c/a : 5", "JNZ SDIV", 5, [((0, 0, 2), 5, 3), ((2, 0, -7), -3, 3)], signed=True)
     integer("a == b ? c/a : 1", "JEQ SDIV", 5, [((0, 2, 5), 1, 3), ((2, 2, 7), 3, 3)], signed=True)
+    probe("int decide(double a,double b,int i){return a<b ? 22/i : 9;}", "JFLT SDIV", 5,
+          [(("-0", "0", 0), 9, 3), (("-0.5", "0", 2), 11, 3)])
+    probe("int decide(double a,int i){return a==0.0 ? 7 : 22/i;}", "JFEQ SDIV", 5,
+          [(("-0", 0), 7, 3), (("1", 2), 11, 3)])
 
     integer("(a >> 21) & 0x1fffffu", "BFE", 2, [((2**64-1, 0, 0), 2**21-1, 2)])
     integer("(a >> 63) != 0", "SHR", 2, [((2**63, 0, 0), 1, 2), ((5, 0, 0), 0, 2)])

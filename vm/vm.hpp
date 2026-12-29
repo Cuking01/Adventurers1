@@ -98,7 +98,15 @@ enum class Op : std::uint8_t {
     JULE,
     GREV,
     FRINT,
-    FILL
+    FILL,
+    JFEQ,
+    JFNE,
+    JFLT,
+    JFNLT,
+    JFLE,
+    JFNLE,
+    LDX,
+    STX
 };
 
 // FRINT control field. The last two modes differ only on negative ties.
@@ -106,10 +114,11 @@ enum class Rounding : Index { towardZero = 0, down = 1, up = 2, nearestAway = 3,
 
 enum Extension : Index {
     compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16, permutation = 32,
-    integralRounding = 64, blockFill = 128
+    integralRounding = 64, blockFill = 128, floatBranch = 256, indexedMemory = 512
 };
 inline constexpr Index allExtensions =
-    compound | numeric | squareRoot | bitOps | compareBranch | permutation | integralRounding | blockFill;
+    compound | numeric | squareRoot | bitOps | compareBranch | permutation | integralRounding | blockFill |
+    floatBranch | indexedMemory;
 
 enum class Mode : std::uint8_t { unused, local, indirect, absolute, indirectAbsolute, immediate };
 struct Operand {

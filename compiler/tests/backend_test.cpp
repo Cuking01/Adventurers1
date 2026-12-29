@@ -701,13 +701,11 @@ void compareJumps() {
             }
             auto plain = lower(m, false), code = lower(m);
             CHECK(plain.extensions == 0);
-            CHECK(code.extensions == (fp ? 0u : vm::compareBranch));
-            if (!fp) {
-                CHECK(vm::isConditionalJump(code.code.front().op));
-                // Only the return cell, two inputs and (if present) the
-                // join parameter. The branch itself requires no slot.
-                CHECK(code.functions[0].slots <= 3u + copies);
-            }
+            CHECK(code.extensions == (fp ? vm::floatBranch : vm::compareBranch));
+            CHECK(vm::isConditionalJump(code.code.front().op));
+            // Only the return cell, two inputs and (if present) the
+            // join parameter. The branch itself requires no slot.
+            CHECK(code.functions[0].slots <= 3u + copies);
             vm::Machine machine(code);
             for (auto a : values) {
                 for (auto b : values) {
@@ -1409,6 +1407,58 @@ void repeatedStores() {
     }
 }
 
+void indexedTransfers() {
+    using enum Type;
+    for (bool triple : {false, true}) {
+        for (bool shared : {false, true}) {
+            Module m;
+            m.globals = {4, 5};
+            auto& f = m.functions.emplace_back("transfer", u64);
+            const Id base = f.parameter(0, pointer), offset = f.parameter(0, u64);
+            const Id delta = f.parameter(0, u64);
+            auto address = [&] {
+                return triple ? f.compute(0, Op::IADD3, pointer, {base, offset, delta})
+                              : f.compute(0, Op::ADD, pointer, {base, offset});
+            };
+            const Id dst = address();
+            f.emit(0, {Kind::store, unit, 0, {dst, f.constant(0, 42, u64)}});
+            const Id src = shared ? dst : address();
+            f.ret(0, f.emit(0, {Kind::load, u64, 0, {src}}));
+            const auto plain = lower(m, false), code = lower(m);
+            const auto arithmetic = triple ? vm::Index(vm::compound) : 0u;
+            CHECK(plain.extensions == arithmetic);
+            if (shared) {
+                CHECK(code.extensions == arithmetic);
+                CHECK(code.code.front().op == (triple ? Op::IADD3 : Op::ADD));
+            } else {
+                CHECK(code.extensions == vm::indexedMemory);
+                CHECK(code.code.size() == 3 && code.code[0].op == Op::STX && code.code[1].op == Op::LDX);
+            }
+            for (Word target : {Word(0), addr(1), addr(2), Word(8191), Word(8192), ~Word{}}) {
+                for (Word step : {Word(0), Word(1) << 63, ~Word{}}) {
+                    vm::Machine a(plain), b(code);
+                    for (auto* vm : {&a, &b}) {
+                        vm->entryFrame()[1] = target - step - (triple ? 11 : 0);
+                        vm->entryFrame()[2] = step;
+                        vm->entryFrame()[3] = 11;
+                    }
+                    const auto x = a.execute(), y = b.execute();
+                    CHECK(x.fault == y.fault);
+                    CHECK(a.memory()[addr(1)] == b.memory()[addr(1)]);
+                    CHECK(a.memory()[addr(2)] == b.memory()[addr(2)]);
+                    CHECK(a.memory().back() == b.memory().back());
+                    if (target == 0 || target >= 8192)
+                        CHECK(y.fault == vm::Fault::address);
+                    else {
+                        CHECK(y && a.entryFrame()[0] == 42 && b.entryFrame()[0] == 42);
+                        CHECK(b.memory()[target] == 42);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void indexedStores() {
     using enum Type;
     for (bool indexed : {false, true}) {
@@ -2001,6 +2051,7 @@ int main() {
     referenceInputs();
     indirectCopies();
     repeatedStores();
+    indexedTransfers();
     indexedStores();
     fixedInputs();
     pointerCells();

@@ -28,8 +28,8 @@ bool isCall(Kind k) {
     return k == Kind::call || k == Kind::callIndirect;
 }
 
-// A negated inequality uses the opposite comparison with swapped inputs.
-// This identity only applies to totally ordered integers, never to NaNs.
+// A negated integer inequality swaps its inputs. Floating-point comparisons
+// keep their input order and negate the result, including unordered pairs.
 Op compareJump(Op op, bool positive) {
     switch (op) {
     case Op::EQ: return positive ? Op::JEQ : Op::JNE;
@@ -38,6 +38,9 @@ Op compareJump(Op op, bool positive) {
     case Op::ULT: return positive ? Op::JULT : Op::JULE;
     case Op::SLE: return positive ? Op::JSLE : Op::JSLT;
     case Op::ULE: return positive ? Op::JULE : Op::JULT;
+    case Op::FEQ: return positive ? Op::JFEQ : Op::JFNE;
+    case Op::FLT: return positive ? Op::JFLT : Op::JFNLT;
+    case Op::FLE: return positive ? Op::JFLE : Op::JFNLE;
     default: return Op::NOP;
     }
 }
@@ -509,7 +512,6 @@ class Emitter {
                 if (dest.mode != vm::Mode::unused) emit({Op::LEA, dest, dereference(id)});
                 break;
             }
-            p.extensions |= vm::signature(n.op).feature;
             Operand operands[3]{};
             for (std::size_t i = 0; i < n.inputs.size(); ++i)
                 operands[i] = frame.value[n.inputs[i]];
@@ -815,19 +817,41 @@ class Emitter {
         // Keep the original first write. A failed FILL then leaves
         // exactly that cell modified.
         if (!fixed) move(dest, value);
-        p.extensions |= vm::blockFill;
         emit({Op::FILL, dest, value, {}, {}, width});
         first = last;
+        return true;
+    }
+
+    // The address was just emitted into a private, single-use temporary.
+    // Fold only the memory transfer that remains after load forwarding
+    // and bulk stores. A second dynamic destination could fault before
+    // evaluating the address inputs, so keep that case separate.
+    bool indexedTransfer(Id address, const Node& n, Operand dest) {
+        if ((n.kind != Kind::store && n.kind != Kind::load) || n.inputs[0] != address) return false;
+        if (n.kind == Kind::load && dest.mode != vm::Mode::local && dest.mode != vm::Mode::absolute)
+            return false;
+        auto& sum = p.code.back();
+        if (sum.op != fn.nodes[address].op || sum.mode(0) != vm::Mode::local ||
+            sum.value[0] != frame.value[address].value)
+            return false;
+        const Operand x{sum.mode(1), sum.value[1]}, y{sum.mode(2), sum.value[2]};
+        const auto z = sum.op == Op::ADD ? vm::imm(0) : Operand{sum.mode(3), sum.value[3]};
+        if (n.kind == Kind::load)
+            sum = {Op::LDX, dest, x, y, z};
+        else
+            sum = {Op::STX, x, y, z, frame.value[n.inputs[1]]};
         return true;
     }
 
     void instructions(Id b) {
         const auto& block = fn.blocks[b];
         const auto prefix = frame.branch(fn, block).prefix;
+        Id pending = none;
         for (std::size_t i = 0; i < prefix; ++i) {
             const Id id = block.code[i];
             auto dest = frame.value[id];
             if (dest.mode == vm::Mode::immediate) continue;
+            const Id previous = std::exchange(pending, none);
             const auto& n = fn.nodes[id];
             if (optimize && n.kind == Kind::store && fill(block, prefix, i)) continue;
             const auto uses = optimize ? frame.uses[id] : 0;
@@ -886,6 +910,11 @@ class Emitter {
                         dest = frame.value[id] = vm::local(slot);
                 }
             }
+            if (previous != none && indexedTransfer(previous, n, dest)) continue;
+            if (uses == 1 && n.kind == Kind::compute && n.type == Type::pointer &&
+                (n.op == Op::ADD || n.op == Op::IADD3) && frame.local(id) == none &&
+                dest.mode == vm::Mode::local)
+                pending = id;
             instruction(id, dest);
         }
     }
@@ -1037,10 +1066,9 @@ class Emitter {
                 emit(I::branch(op == Op::JEQ ? Op::JZ : Op::JNZ, x, 0));
                 return;
             }
-        } else if (!positive) {
+        } else if (!positive && vm::signature(op).feature == vm::compareBranch) {
             std::swap(x, y);
         }
-        p.extensions |= vm::compareBranch;
         emit(I::branch(op, x, y, 0));
     }
 
@@ -1101,6 +1129,18 @@ class Emitter {
             break;
         case JULE:
             jump = I::branch(JULT, y, x, exit);
+            break;
+        case JFEQ:
+        case JFNE:
+            jump = I::branch(compareJump(FEQ, test.op == JFNE), x, y, exit);
+            break;
+        case JFLT:
+        case JFNLT:
+            jump = I::branch(compareJump(FLT, test.op == JFNLT), x, y, exit);
+            break;
+        case JFLE:
+        case JFNLE:
+            jump = I::branch(compareJump(FLE, test.op == JFNLE), x, y, exit);
             break;
         default:
             break;
@@ -1232,6 +1272,9 @@ vm::Program lower(const Module& module, bool optimize) {
     program.entry = module.entry;
     for (const auto& fn : module.functions)
         Emitter(fn, program, optimize).run();
+    // A selected memory instruction can replace a previously emitted
+    // IADD3. Declare only the extensions present in the final image.
+    for (const auto& i : program.code) program.extensions |= vm::signature(i.op).feature;
     return program;
 }
 } // namespace advcc::ir

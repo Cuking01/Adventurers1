@@ -24,6 +24,8 @@ constexpr Signature signature(Op op) {
 #include "computations.inc"
 #undef ADV_VM_DATA
     case FILL: return {"FILL", 2, blockFill};
+    case LDX: return {"LDX", 4, indexedMemory};
+    case STX: return {"STX", 4, indexedMemory, false};
     case LEA: return {"LEA", 2};
     case JMP: return {"JMP", 0, 0, false};
     case JZ: return {"JZ", 1, 0, false};
@@ -34,6 +36,12 @@ constexpr Signature signature(Op op) {
     case JULT: return {"JULT", 2, compareBranch, false};
     case JSLE: return {"JSLE", 2, compareBranch, false};
     case JULE: return {"JULE", 2, compareBranch, false};
+    case JFEQ: return {"JFEQ", 2, floatBranch, false};
+    case JFNE: return {"JFNE", 2, floatBranch, false};
+    case JFLT: return {"JFLT", 2, floatBranch, false};
+    case JFNLT: return {"JFNLT", 2, floatBranch, false};
+    case JFLE: return {"JFLE", 2, floatBranch, false};
+    case JFNLE: return {"JFNLE", 2, floatBranch, false};
     case CALL: return {"CALL", 1, 0, false};
     case RET: return {"RET", 0, 0, false};
     case SYS: return {"SYS", 4};
@@ -62,7 +70,9 @@ constexpr bool isComputation(Op op) {
 
 constexpr bool isConditionalJump(Op op) {
     return op == Op::JZ || op == Op::JNZ || op == Op::JEQ || op == Op::JNE ||
-           op == Op::JSLT || op == Op::JULT || op == Op::JSLE || op == Op::JULE;
+           op == Op::JSLT || op == Op::JULT || op == Op::JSLE || op == Op::JULE ||
+           op == Op::JFEQ || op == Op::JFNE || op == Op::JFLT || op == Op::JFNLT ||
+           op == Op::JFLE || op == Op::JFNLE;
 }
 
 // Field operands are immediate, in cells of 64 bits. Width 64 is literal,
