@@ -167,3 +167,12 @@ compiler/tests/ts/rejected.py 保存 24 个须拒绝的语法与语义样例。c
 compiler/tests/ts/corpus/test262/README.md 记录 11 份上游用例的路径、Git blob、改编范围与许可。两份独立程序分别覆盖 Map 和 Set 的插入、替换、NaN 键、重复值、链式操作以及回调内删除和重新追加。固定结果与 tsc、Node 两种检查均覆盖 O0/O1/O2。
 
 追加的回调取倒数检查发现首个键为 -0 时，旧实现虽然正确去重，遍历却返回了负零。现在在新建表项时对键执行规范化。值不受影响，联合类型的原始负零也不被原地改写。compiler/lib/ts/collections.ts 中的 __tsCanonicalKey 仅在该内建模块中可用。
+
+## 2026-12-30　数组区间操作
+
+compiler/examples/ts/arrays.ts 依次插入、删除、重叠拷贝、反向、取头、头部追加、填充、切片和查找，每次输出 42。未优化时此例建议用 --stack-words 1536，-O1 和 -O2 使用默认配置。公共子集对照增加 ES2022 的类型声明，用于 Array.at。
+
+- Array 新增 at、indexOf、lastIndexOf、includes、slice、splice、shift、unshift、reverse、copyWithin 和 fill。位置参数按数值截断，支持负索引、NaN 和无穷边界。at 越界返回 undefined，方括号越界仍故障。includes 可找到 NaN，indexOf 与 lastIndexOf 保留严格相等规则。
+- 只读视图允许查找和切片，切片按实际元素布局读出并生成可写新数组。修改类方法先求值所有参数，再取得当前长度。移动区间允许重叠。缩短后清除尾部失效引用，避免 GC 误保活。
+- compiler/tests/ts/corpus/test262/README.md 增加 21 份上游数组案例的 Git blob 和改编说明。copy.ts、lookup.ts 检查负索引、参数边界、相等规则和返回身份。显式 undefined 替代稀疏数组的空洞，尚无动态接收者或隐式对象转换。
+- 类型检查拆分至 compiler/src/ts/check.cpp、compiler/src/ts/calls.cpp 与 compiler/src/ts/flow.cpp，区分表达式、方法签名和控制流。

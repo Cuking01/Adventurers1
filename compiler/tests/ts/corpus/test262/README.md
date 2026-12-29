@@ -1,4 +1,4 @@
-# Test262 collection cases
+# Test262 array and collection cases
 
 These cases adapt the ordinary dense, synchronous Map and Set operations from
 tc39/test262. Upstream paths are relative to https://github.com/tc39/test262.
@@ -31,3 +31,36 @@ sign check uses the reciprocal of the zero delivered to a callback.
 Run compiler/tests/ts/check.py with advtsc for fixed expected results.
 compiler/tests/ts/differential.py also compiles these cases under strict tsc
 and checks all three VM optimization levels against Node.
+
+## Dense array operations
+
+copy.ts adapts return identity and source, destination, overlap and end
+boundaries. Four-element results are compared as decimal digits. lookup.ts
+checks at and includes with relative positions, signed zero, NaN, infinities,
+reference identity and empty arrays. Explicit undefined values replace holes.
+Receiver substitution, coercion hooks and implicit key conversions are outside
+the subset.
+
+| Upstream path | Git blob |
+| --- | --- |
+| test/built-ins/Array/prototype/copyWithin/return-this.js | d60fd1bbf6fa34a21a6034fc2a1876d24177e0ff |
+| test/built-ins/Array/prototype/copyWithin/negative-end.js | 98de32cd861987ce83aa380a40048c0e4413d086 |
+| test/built-ins/Array/prototype/copyWithin/negative-start.js | 8f3d862e3d2a9fe90f75362ef1da933ee2befd9c |
+| test/built-ins/Array/prototype/copyWithin/negative-target.js | 5ae4a18f035e7ba7313437b2a1f206924de62a2c |
+| test/built-ins/Array/prototype/copyWithin/negative-out-of-bounds-start.js | 4afbbcc4024d905a23341086b3c67f1bca9c6be0 |
+| test/built-ins/Array/prototype/copyWithin/negative-out-of-bounds-end.js | c832f864e32bb46d47c20e1201925fee78a2ff1b |
+| test/built-ins/Array/prototype/copyWithin/negative-out-of-bounds-target.js | 021f196f58c013d6494e0c612bbfb3b3e5741a13 |
+| test/built-ins/Array/prototype/copyWithin/non-negative-target-and-start.js | 41b3f8e4b1a6691f804d4fd1caa97fbb33937a31 |
+| test/built-ins/Array/prototype/copyWithin/non-negative-out-of-bounds-end.js | ae13ec2dd6f57218a0afd8791fdb32a4d9424f4c |
+| test/built-ins/Array/prototype/copyWithin/non-negative-target-start-and-end.js | 2d1d6aa93c141d0110e9389f0f4062f76a478f63 |
+| test/built-ins/Array/prototype/at/returns-item.js | 6c5acfb9c20b00be0ca326f49d739b30ab5f6c9b |
+| test/built-ins/Array/prototype/at/returns-item-relative-index.js | 06151ffe667bbdc75a3044a2e625fa96a8543138 |
+| test/built-ins/Array/prototype/at/returns-undefined-for-out-of-range-index.js | 983f82131bf8d9bec0ea6664057a9cf53a2de236 |
+| test/built-ins/Array/prototype/includes/samevaluezero.js | 557da5b7b1b8e864ecbba1d4766869c5977cac7e |
+| test/built-ins/Array/prototype/includes/using-fromindex.js | 472ab2ccc8921d0fee2a1ce8f3a8e5c2d856f52b |
+| test/built-ins/Array/prototype/includes/fromIndex-infinity.js | 86d0c76595ead9860f4a64aeb4894a226d8e2041 |
+| test/built-ins/Array/prototype/includes/fromIndex-minus-zero.js | 9751a40759f45a6c29d4217b6365681438acc5e8 |
+| test/built-ins/Array/prototype/includes/length-zero-returns-false.js | 098fe454771246714dcb45adc2a4d6372d946068 |
+| test/built-ins/Array/prototype/includes/search-found-returns-true.js | 8239b9076b5a41af84a024c11f07a58d8e503f0f |
+| test/built-ins/Array/prototype/includes/search-not-found-returns-false.js | 79c0ec0abe2a91a552cc46b06e4a1527a036a324 |
+| test/built-ins/Array/prototype/includes/fromIndex-equal-or-greater-length-returns-false.js | fbb10381b1bd9844f89a754b4402f9bb0c0109a7 |

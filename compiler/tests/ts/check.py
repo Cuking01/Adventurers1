@@ -598,6 +598,71 @@ def generics():
     reject('function f<T>():number{return 2;} function main(){return f();}', 'cannot infer')
 
 
+def arrays():
+    example = ROOT / 'examples/ts/arrays.ts'
+    for level in LEVELS:
+        stack = ("--stack-words", "1536") if level == "-O0" else ()
+        assert invoke(level, *stack, "--run", example) == ["42"]
+    expect("""
+        function main(){
+            const xs = [NaN, -0, 4, 3, 4];
+            if (!xs.includes(NaN) || xs.indexOf(NaN)!==-1 || xs.lastIndexOf(NaN)!==-1) return -1;
+            if (xs.indexOf(0)!==1 || xs.lastIndexOf(4,-1.5)!==4) return -2;
+            if (xs.indexOf(4,-2)!==4 || xs.lastIndexOf(4,-6)!==-1) return -3;
+            if (xs.includes(4,Infinity) || xs.at(-6)!==undefined || xs.at(Infinity)!==undefined) return -4;
+            if (!Number.isNaN(xs.at(NaN)!) || xs.at(-1.8)!==4 || xs.at(-2)!==3) return -5;
+            if (xs.slice(-Infinity,Infinity).length!==5 || xs.slice(4,2).length!==0) return -6;
+            return 42;
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        interface Cell { n:number; }
+        function trim(xs:readonly Cell[]){return xs.slice(-3,-1);}
+        function main(){
+            const concrete=[{n:1},{n:2},{n:3}];
+            const paired:Cell[]=[concrete[0],{x:1,n:7},concrete[2]];
+            const a=trim(concrete);
+            const b=trim(paired);
+            gc.collect();
+            a[0].n=10;
+            const old = b.splice(0,1,{n:15},{n:5});
+            b.reverse();
+            const head=b.shift()!;
+            gc.collect();
+            if (old[0]!==concrete[0] || !b.includes(b[0])) return -1;
+            return head.n + b[0].n + b[1].n + old[0].n + 5;
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        function main(){
+            const items:(string|number|null)[]=[8,NaN,null,'x'];
+            if(!items.includes(NaN) || items.indexOf(NaN)!==-1 || items.indexOf(null)!==2) return -1;
+            if(items.lastIndexOf('x')!==3 || items.includes('y')) return -2;
+            items.copyWithin(0,1);
+            if(items.indexOf(null)!==1||items.indexOf('x')!==2) return -3;
+            items.splice(0);
+            if(items.shift()!==undefined || items.unshift()!==0) return -4;
+            return 42;
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        function main(){
+            const a:number[] = [1];
+            seed(a);
+            const removed=a.splice(-1,1,a.push(8));
+            if(removed[0]!==8 || a.at(-1)!==4) return -1;
+            const b = a.splice(0,Infinity);
+            if(a.length!==0 || a.at(0)!==undefined) return -2;
+            return b[1] + b[2] + b[3];
+        }
+        function seed(a:number[]){a.push(18,20);}
+    """, "42", debug_stack=1536)
+    reject('function f(x:readonly number[]){x.reverse();}', 'readonly')
+    reject('function f(x:readonly number[]){x.fill(1);}', 'readonly')
+    reject('function f(x:number[]){x.splice(0,1,"s");}', 'cannot assign')
+    reject('function f(x:number[]){x.includes(true);}', 'cannot assign')
+
+
 def collections():
     corpus = Path(__file__).resolve().parent / 'corpus' / 'test262'
     for path in sorted(corpus.glob('*.ts')):
@@ -741,6 +806,7 @@ if __name__ == '__main__':
         syntax_boundaries()
         classes()
         callbacks()
+        arrays()
         collections()
         reachability()
         generics()

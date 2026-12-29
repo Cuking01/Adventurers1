@@ -138,6 +138,11 @@ class Emitter {
     Value construct(const Expression& e);
     Value builtin(const Expression& e);
     Value arrayMethod(const Expression& e);
+    Value arrayOperation(const Expression& e);
+    void indices(Id count, const std::function<void(Id)>& body);
+    Value arraySearch(Builtin op, Value array, Value needle, Id start, Id length);
+    enum class Position { start, exact, through, count };
+    Id position(Value value, Id length, Position mode);
     Value makeClosure(const Expression& e);
     Value indirect(Value closure, std::vector<Value> args);
     Value binary(std::string_view op, Value lhs, Value rhs, Ty type);

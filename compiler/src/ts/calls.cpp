@@ -1,0 +1,307 @@
+#include "checker.hpp"
+
+namespace advcc::ts {
+Ty Checker::library(Expression& e, std::string_view space) {
+    struct Method {
+        std::string_view receiver, key;
+        Builtin op;
+        Ty result;
+        std::size_t lo = 1, hi = 1;
+        Ty first = &number;
+    };
+    static constexpr Method methods[] = {
+        {"Math", "abs", Builtin::abs, &number},
+        {"Math", "sqrt", Builtin::sqrt, &number},
+        {"Math", "trunc", Builtin::trunc, &number},
+        {"Math", "ceil", Builtin::ceil, &number},
+        {"Math", "floor", Builtin::floor, &number},
+        {"Math", "round", Builtin::round, &number},
+        {"Math", "min", Builtin::min, &number, 0, none},
+        {"Math", "max", Builtin::max, &number, 0, none},
+        {"Number", "isNaN", Builtin::nan, &boolean},
+        {"Number", "isInteger", Builtin::integer, &boolean},
+        {"Number", "isFinite", Builtin::finite, &boolean},
+        {"String", "fromCodePoint", Builtin::fromCodePoint, &stringType},
+        {"string", "slice", Builtin::slice, &stringType, 0, 2},
+        {"string", "substring", Builtin::substring, &stringType, 1, 2},
+        {"string", "charAt", Builtin::charAt, &stringType, 0, 1},
+        {"string", "charCodeAt", Builtin::charCodeAt, &number, 0, 1},
+        {"string", "indexOf", Builtin::indexOf, &number, 1, 2, &stringType},
+        {"string", "includes", Builtin::includes, &boolean, 1, 2, &stringType},
+        {"string", "startsWith", Builtin::startsWith, &boolean, 1, 2, &stringType},
+        {"string", "endsWith", Builtin::endsWith, &boolean, 1, 2, &stringType},
+    };
+    auto& key = e.args[0]->token;
+    for (auto& method : methods) {
+        if (space != method.receiver || key.text != method.key) continue;
+        auto count = e.args.size() - 1;
+        if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
+        for (std::size_t i = 1; i <= count; ++i) {
+            auto expected = i == 1 ? method.first : &number;
+            assignable(expr(e.args[i], expected), expected, e.args[i]->token);
+        }
+        e.builtin = method.op;
+        return method.result;
+    }
+    fail(key, "unknown method '" + key.text + "'");
+}
+
+Ty Checker::callable(Function& target, Ty hint) {
+    std::vector<Ty> types;
+    if (target.lambda && hint && hint->tag == Tag::callable) {
+        while (target.params.size() < hint->parameters.size()) {
+            auto ignored = target.name;
+            ignored.text = "$unused#" + std::to_string(target.params.size());
+            target.params.push_back({ignored, {}, nullptr});
+        }
+        if (!target.annotation && hint->element == &unit) target.discardResult = true;
+    }
+    for (auto& param : target.params) {
+        if (!param.declared) {
+            if (!hint || hint->tag != Tag::callable || hint->parameters.size() <= types.size())
+                fail(param.name, "arrow parameter requires a type or contextual signature");
+            param.declared = hint->parameters[types.size()];
+        }
+        types.push_back(param.declared);
+    }
+    if (target.lambda) {
+        if (!target.result && hint && hint->tag == Tag::callable) target.result = hint->element;
+        Checker(program, *target.module, &target, depth + 1, this).function();
+    } else {
+        if (!target.result) Checker(program, *target.module, &target, depth + 1).function();
+    }
+    return program.functionOf(std::move(types), target.result);
+}
+
+Ty Checker::indirect(Expression& e) {
+    auto type = expr(e.args[0]);
+    if (type->tag != Tag::callable) fail(e.token, "value is not callable");
+    if (type->parameters.size() + 1 != e.args.size()) fail(e.token, "wrong number of arguments");
+    for (std::size_t i = 0; i < type->parameters.size(); ++i) {
+        auto expected = type->parameters[i];
+        auto& arg = e.args[i + 1];
+        assignable(expr(arg, expected), expected, arg->token);
+    }
+    e.builtin = Builtin::indirect;
+    return type->element;
+}
+
+Ty Checker::arrayMethod(Expression& e, Ty array) {
+    auto& at = e.args[0]->token;
+    const auto& name = at.text;
+    struct Method {
+        std::string_view name;
+        Builtin operation;
+        std::size_t min, max;
+        bool mutating;
+    };
+    static constexpr Method simple[] = {
+        {"at", Builtin::arrayAt, 1, 1, false},
+        {"indexOf", Builtin::arrayIndexOf, 1, 2, false},
+        {"lastIndexOf", Builtin::arrayLastIndexOf, 1, 2, false},
+        {"includes", Builtin::arrayIncludes, 1, 2, false},
+        {"slice", Builtin::arraySlice, 0, 2, false},
+        {"splice", Builtin::arraySplice, 1, none, true},
+        {"reverse", Builtin::arrayReverse, 0, 0, true},
+        {"shift", Builtin::arrayShift, 0, 0, true},
+        {"unshift", Builtin::arrayUnshift, 0, none, true},
+        {"fill", Builtin::arrayFill, 1, 3, true},
+        {"copyWithin", Builtin::arrayCopyWithin, 2, 3, true},
+        {"push", Builtin::arrayPush, 0, none, true},
+        {"pop", Builtin::pop, 0, 0, true},
+    };
+    for (auto& method : simple) {
+        if (method.name != name) continue;
+        if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
+        if (method.mutating && array->readOnly) fail(at, "cannot modify a readonly array");
+        e.builtin = method.operation;
+        auto count = e.args.size() - 1;
+        if (count < method.min || count > method.max) fail(at, "wrong number of arguments");
+        for (std::size_t i = 1; i <= count; ++i) {
+            auto& arg = e.args[i];
+            bool value = name == "push" || name == "unshift" || (name == "splice" && i > 2) ||
+                         (i == 1 && (name == "fill" || name == "indexOf" || name == "includes" ||
+                                     name == "lastIndexOf"));
+            Ty target = value ? array->element : &number;
+            assignable(expr(arg, target), target, arg->token);
+        }
+        if (name == "pop" || name == "shift" || name == "at")
+            return program.optional(array->element, hasUndefined);
+        if (name == "slice" || name == "splice") return program.arrayOf(array->element);
+        if (name == "reverse" || name == "fill" || name == "copyWithin") return array;
+        if (name == "includes") return &boolean;
+        return &number;
+    }
+    if (name == "map")
+        e.builtin = Builtin::map;
+    else if (name == "filter")
+        e.builtin = Builtin::filter;
+    else if (name == "some")
+        e.builtin = Builtin::some;
+    else if (name == "every")
+        e.builtin = Builtin::every;
+    else if (name == "find")
+        e.builtin = Builtin::find;
+    else if (name == "findIndex")
+        e.builtin = Builtin::findIndex;
+    else if (name == "forEach")
+        e.builtin = Builtin::forEach;
+    else if (name == "reduce")
+        e.builtin = Builtin::reduce;
+    else
+        fail(at, "unknown array method '" + name + "'");
+    bool reduce = e.builtin == Builtin::reduce;
+    if (e.args.size() != (reduce ? 3u : 2u)) fail(at, "wrong number of arguments");
+    Ty requested = nullptr;
+    if (!e.typeArguments.empty()) {
+        if (e.typeArguments.size() != 1 || (!reduce && e.builtin != Builtin::map))
+            fail(at, "unexpected type arguments");
+        requested = program.resolve(module, e.typeArguments[0]);
+        if (requested == &unit) fail(at, "expected a result type");
+    }
+    std::vector<Ty> available;
+    if (reduce) {
+        auto initial = expr(e.args[2], requested);
+        if (requested) {
+            assignable(initial, requested, e.args[2]->token);
+            initial = requested;
+        }
+        if (initial == &unit) fail(at, "reduce requires an initial value");
+        available.push_back(initial);
+    }
+    available.insert(available.end(), {array->element, &number, array});
+    auto& callback = e.args[1];
+    if (callback->form == Form::closure) {
+        if (!callback->callee->result && requested) callback->callee->result = requested;
+        auto& params = callback->callee->params;
+        for (std::size_t i = 0; i < std::min(params.size(), available.size()); ++i)
+            if (!params[i].declared) params[i].declared = available[i];
+    }
+    auto type = expr(callback);
+    if (type->tag != Tag::callable || type->parameters.size() > available.size())
+        fail(at, "invalid array callback");
+    for (std::size_t i = 0; i < type->parameters.size(); ++i)
+        assignable(available[i], type->parameters[i], at);
+    if (e.builtin == Builtin::forEach) return &unit;
+    if (type->element == &unit) fail(at, "array callback must return a value");
+    if (reduce) {
+        assignable(type->element, available[0], at);
+        return available[0];
+    }
+    if (e.builtin == Builtin::map) {
+        if (requested) assignable(type->element, requested, at);
+        return program.arrayOf(requested ? requested : type->element);
+    }
+    if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
+    if (e.builtin == Builtin::findIndex) return &number;
+    if (e.builtin == Builtin::find) return program.optional(array->element, hasUndefined);
+    return &boolean;
+}
+
+Ty Checker::invoke(Expression& e) {
+    const auto& callee = e.args[0];
+    if (!e.typeArguments.empty()) {
+        if (callee->form == Form::name) {
+            auto it = module.names.find(callee->token.text);
+            if (lookup(callee->token) || it == module.names.end() || it->second->generics.empty())
+                fail(callee->token, "not a generic function");
+        } else if (callee->form == Form::member && expr(callee->args[0])->tag == Tag::array)
+            return arrayMethod(e, callee->args[0]->type);
+        else
+            fail(callee->token, "unexpected type arguments");
+    }
+    if (callee->form == Form::member) {
+        const auto& receiver = callee->args.front();
+        if (receiver->form == Form::name && !lookup(receiver->token)) {
+            auto& name = receiver->token.text;
+            if (name == "Math" || name == "String" || name == "Number") return library(e, name);
+        }
+        if (receiver->form == Form::name && receiver->token.text == "gc" && !lookup(receiver->token) &&
+            callee->token.text == "collect") {
+            if (e.args.size() != 1) fail(callee->token, "collect takes no arguments");
+            e.builtin = Builtin::collect;
+            return &u64;
+        }
+        Ty type;
+        if (receiver->form == Form::name && receiver->token.text == "super") {
+            if (!fn || !fn->owner || !fn->owner->type->base || callingBase)
+                fail(receiver->token, "super requires a derived class");
+            type = receiver->type = fn->owner->type->base;
+            receiver->binding = fn->receiver.binding;
+            e.direct = true;
+        } else
+            type = expr(receiver);
+        if (stringLike(type)) return library(e, "string");
+        auto index = type->method(callee->token.text);
+        if (index != none) {
+            auto method = type->methods[index];
+            if (method->restricted) visible(method->owner, callee->token);
+            if (method->getter) return indirect(e);
+            e.method = index;
+            return arguments(e, *type->methods[index], 1);
+        }
+        if (type->tag == Tag::array) return arrayMethod(e, type);
+        if (type->find(callee->token.text)) return indirect(e);
+        fail(callee->token, "unknown method '" + callee->token.text + "'");
+    }
+    if (callee->form != Form::name) return indirect(e);
+    auto& token = callee->token;
+    if (token.text == "super") {
+        if (!fn || !fn->constructor || !fn->owner->type->base || fn->body->list.front()->expr.get() != &e)
+            fail(token, "super() must be the first constructor statement");
+        callee->binding = fn->receiver.binding;
+        callee->type = fn->owner->type->base;
+        e.direct = true;
+        callingBase = true;
+        auto result = arguments(e, *callee->type->declaration->constructor, 1);
+        callingBase = false;
+        return result;
+    }
+    if (lookup(token)) return indirect(e);
+    if (module.library && token.text == "__tsCanonicalKey") {
+        if (e.args.size() != 2) fail(token, "expected one collection key");
+        e.builtin = Builtin::canonicalKey;
+        return expr(e.args[1]);
+    }
+    if (Ty target = primitive(token.text); target && target != &unit) {
+        if (e.args.size() != 2) fail(token, "expected one conversion argument");
+        auto from = expr(e.args[1]);
+        if (from == &unit || target->managed() || ((from->managed() || from->missing) && target != &boolean))
+            fail(token, "unsupported conversion");
+        return target;
+    }
+    auto found = module.names.find(token.text);
+    if (found == module.names.end()) fail(token, "unknown function '" + token.text + "'");
+    auto target = found->second;
+    if (!target->generics.empty()) {
+        Types actual;
+        if (e.typeArguments.empty()) {
+            actual = program.infer(*target->module, target->generics, target->params, e.args, 1, e.token,
+                                   [&](const E& arg) { return expr(arg); });
+        } else
+            for (auto& explicitType : e.typeArguments)
+                actual.push_back(program.resolve(module, explicitType));
+        target = &program.instantiate(*target, std::move(actual), e.token);
+    }
+    return arguments(e, *target, 1);
+}
+
+Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
+    while (e.args.size() < target.params.size() + first && target.params[e.args.size() - first].optional) {
+        auto at = e.token;
+        at.text = "undefined";
+        e.args.push_back(std::make_shared<Expression>(Form::missing, at, std::vector<E>{}));
+    }
+    if (target.params.size() + first != e.args.size()) fail(e.token, "wrong number of arguments");
+    for (std::size_t i = 0; i < target.params.size(); ++i) {
+        auto type = target.params[i].declared;
+        auto arg = e.args[i + first];
+        assignable(expr(arg, type), type, arg->token);
+    }
+    e.callee = &target;
+    if (!target.annotation && !target.constructor && target.state != Function::done)
+        Checker(program, *target.module, &target, depth + 1).function();
+    return target.result;
+}
+
+} // namespace advcc::ts

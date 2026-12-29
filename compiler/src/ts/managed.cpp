@@ -280,6 +280,18 @@ Value Emitter::construct(const Expression& e) {
 
 Value Emitter::call(const Expression& e) {
     switch (e.builtin) {
+    case Builtin::arrayAt:
+    case Builtin::arrayShift:
+    case Builtin::arrayUnshift:
+    case Builtin::arrayIncludes:
+    case Builtin::arrayIndexOf:
+    case Builtin::arrayLastIndexOf:
+    case Builtin::arraySlice:
+    case Builtin::arraySplice:
+    case Builtin::arrayReverse:
+    case Builtin::arrayFill:
+    case Builtin::arrayCopyWithin:
+        return arrayOperation(e);
     case Builtin::pop:
         return pop(e);
     case Builtin::indirect: {

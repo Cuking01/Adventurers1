@@ -1,0 +1,290 @@
+#include "checker.hpp"
+
+namespace advcc::ts {
+void Checker::match(const E& value, const E& literal, bool yes) {
+    auto isType = value->form == Form::typeOf;
+    auto field = value->builtin == Builtin::discriminant;
+    auto* binding = (isType || field ? value->args[0] : value)->binding;
+    if (!binding) return;
+    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    auto actual = definite(type);
+    if (actual->tag != Tag::sum && !isType) return;
+    Ty result = nullptr;
+    auto inspect = [&](Ty part) {
+        bool matches = false;
+        if (isType)
+            matches = std::ranges::equal(typeName(part), literal->characters);
+        else {
+            Ty candidate = part;
+            if (field) {
+                auto member = part->find(value->token.text);
+                candidate = member ? member->type : nullptr;
+            }
+            if (candidate && candidate->tag == Tag::literal)
+                matches = candidate->text == literal->characters;
+            else if (candidate == &stringType)
+                matches = yes;
+        }
+        if (matches == yes) result = result ? program.combine(result, part, value->token) : part;
+    };
+    if (actual->tag == Tag::sum)
+        for (auto part : actual->arms)
+            inspect(part);
+    else if (actual->tag != Tag::missing)
+        inspect(actual);
+    if (type->missing & hasNull) inspect(&nullType);
+    if (type->missing & hasUndefined) inspect(&undefinedType);
+    if (result) flow[binding] = result;
+}
+
+// Facts belong to bindings, not source spellings. A shadowing declaration
+// cannot accidentally inherit a fact about its outer namesake.
+void Checker::assume(const E& e, bool yes) {
+    auto& op = e->token.text;
+    auto& args = e->args;
+    if (e->form == Form::unary && op == "!") {
+        assume(args[0], !yes);
+        return;
+    }
+    if (e->form == Form::binary && ((op == "&&" && yes) || (op == "||" && !yes))) {
+        assume(args[0], yes);
+        assume(args[1], yes);
+        return;
+    }
+    auto binding = e->binding;
+    unsigned mask = both;
+    bool retain = !yes;
+    if (e->form == Form::binary && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
+        // Equality with a definitely present value excludes both null and
+        // undefined. This also applies to the surviving path after an early
+        // return guarded by e.g. items.shift()'s result !== 8.
+        if (yes == (op.front() == '=')) {
+            for (unsigned i = 0; i < 2; ++i) {
+                auto* candidate = args[i]->binding;
+                if (!candidate || args[1 - i]->type->missing) continue;
+                auto type = flow.contains(candidate) ? flow.at(candidate) : candidate->type;
+                if (type->tag == Tag::optional) flow[candidate] = definite(type);
+            }
+        }
+        if (args[0]->form == Form::string || args[1]->form == Form::string) {
+            auto i = args[0]->form == Form::string ? 0 : 1;
+            match(args[1 - i], args[i], yes == (op[0] == '='));
+            return;
+        }
+        auto i = args[0]->form == Form::missing ? 0 : 1;
+        if (args[i]->form != Form::missing) return;
+        if (op.size() == 3) mask = args[i]->type->missing;
+        binding = args[1 - i]->binding;
+        retain = yes == (op[0] == '=');
+    } else if (binding && retain) {
+        auto type = definite(binding->type);
+        if (!type->managed() || stringLike(type) || type->tag == Tag::sum) return;
+    }
+    if (!binding || !binding->type->missing) return;
+    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    if (!type->missing) return;
+    if (retain) {
+        if (auto bits = type->missing & mask) flow[binding] = missingOnly(bits);
+    } else if (type->tag == Tag::optional) {
+        flow[binding] = program.optional(type->element, type->missing & ~mask);
+    }
+}
+
+namespace {
+// A break in a conditional branch can bypass an otherwise unconditional
+// return at the end of a case. Track the ways to leave each statement;
+// only normal completion continues to its successor.
+enum Exit : unsigned { normal = 1, breaksLoop = 2, continuesLoop = 4 };
+unsigned exits(const S& s) {
+    if (!s) return normal;
+    auto sequence = [](unsigned first, unsigned then) {
+        return first & normal ? (first & ~normal) | then : first;
+    };
+    switch (s->form) {
+    case Stmt::return_:
+        return 0;
+    case Stmt::break_:
+        return breaksLoop;
+    case Stmt::continue_:
+        return continuesLoop;
+    case Stmt::if_:
+        return exits(s->body) | exits(s->alternate);
+    case Stmt::block: {
+        unsigned paths = normal;
+        for (auto& item : s->list)
+            paths = sequence(paths, exits(item));
+        return paths;
+    }
+    case Stmt::switch_: {
+        unsigned result = 0, tail = normal;
+        bool otherwise = false;
+        for (auto it = s->list.rbegin(); it != s->list.rend(); ++it) {
+            otherwise |= !(*it)->expr;
+            tail = sequence(exits(*it), tail);
+            result |= tail;
+        }
+        if (!otherwise || result & breaksLoop) result |= normal;
+        return result & ~breaksLoop;
+    }
+    case Stmt::for_:
+    case Stmt::while_:
+    case Stmt::do_: {
+        auto body = exits(s->body);
+        if (body & breaksLoop) return normal;
+        if (s->form == Stmt::do_ && !body) return 0;
+        if (!s->expr || (s->expr->form == Form::boolean && s->expr->bits)) return 0;
+        return normal;
+    }
+    default:
+        return normal;
+    }
+}
+
+} // namespace
+bool Checker::block(const S& s) {
+    bool returns = false;
+    for (auto& item : s->list)
+        reserve(item);
+    for (auto& item : s->list)
+        returns |= statement(item);
+    return returns;
+}
+
+bool Checker::switchStatement(const S& s) {
+    auto subject = expr(s->expr);
+    if (subject == &unit) fail(s->token, "switch requires a value");
+    auto incoming = flow, remaining = flow;
+    bool fallThrough = false;
+    ++switches;
+    for (auto& arm : s->list) {
+        auto previous = flow;
+        flow = remaining;
+        if (arm->expr) {
+            auto at = arm->token;
+            at.text = "===";
+            auto test = std::make_shared<Expression>(Form::binary, at, std::vector<E>{s->expr, arm->expr});
+            auto value = expr(arm->expr, subject);
+            test->type = arithmetic(*test, "===", subject, value);
+            arm->expr = test;
+            auto before = flow;
+            assume(test, false);
+            remaining = std::exchange(flow, before);
+            assume(test, true);
+        } else {
+            if (arm != s->list.back()) flow = incoming;
+        }
+        if (fallThrough) merge(previous);
+        statement(arm);
+        fallThrough = exits(arm) & normal;
+    }
+    --switches;
+    flow.clear();
+    return !(exits(s) & normal);
+}
+
+bool Checker::statement(const S& s) {
+    if (!s) return false;
+    switch (s->form) {
+    case Stmt::block: {
+        scopes.emplace_back();
+        auto returns = block(s);
+        scopes.pop_back();
+        return returns;
+    }
+    case Stmt::declaration: {
+        auto& var = s->var;
+        Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
+        auto value = expr(var.value, t);
+        if (var.name.text == "$for#sequence" && value->declaration && value->declaration->module->library) {
+            auto member = var.name;
+            member.text = value->declaration->origin->name.text == "Set" ? "values" : "entries";
+            auto receiver = std::make_shared<Expression>(Form::member, member, std::vector<E>{var.value});
+            var.value = std::make_shared<Expression>(Form::call, var.name, std::vector<E>{receiver});
+            value = expr(var.value);
+        }
+        if (t) assignable(value, t, var.name);
+        declare(var, t ? t : value);
+        for (auto& item : s->list)
+            statement(item);
+        if (t && !var.binding->global) assigned(var.binding, value);
+        break;
+    }
+    case Stmt::return_: {
+        if (!fn) fail(s->token, "return outside function");
+        auto result = s->expr ? expr(s->expr, fn->result) : &unit;
+        if (fn->discardResult) return true;
+        if (!fn->result) fn->result = result;
+        assignable(result, fn->result, s->token);
+        return true;
+    }
+    case Stmt::expression:
+        expr(s->expr);
+        break;
+    case Stmt::if_: {
+        condition(s->expr);
+        auto incoming = flow;
+        assume(s->expr, true);
+        bool yes = nested(s->body);
+        auto afterYes = std::exchange(flow, incoming);
+        assume(s->expr, false);
+        bool no = s->alternate && nested(s->alternate);
+        if (!yes && no)
+            flow = std::move(afterYes);
+        else if (!yes)
+            merge(afterYes);
+        return yes && no;
+    }
+    case Stmt::switch_:
+        return switchStatement(s);
+    case Stmt::break_:
+        if (switches) break;
+        [[fallthrough]];
+    case Stmt::continue_:
+        if (!loops) fail(s->token, "loop control outside loop");
+        break;
+    case Stmt::for_:
+    case Stmt::while_:
+    case Stmt::do_:
+        scopes.emplace_back();
+        reserve(s->init);
+        statement(s->init);
+        // A loop header has a second predecessor through its back edge.
+        // Facts about mutable bindings from before the loop do not hold there.
+        std::erase_if(flow, [](const auto& item) { return !item.first->immutable; });
+        if (s->expr) condition(s->expr);
+        if (s->step) expr(s->step);
+        if (s->expr && s->form != Stmt::do_) assume(s->expr, true);
+        ++loops;
+        nested(s->body);
+        --loops;
+        scopes.pop_back();
+        flow.clear();
+        break;
+    case Stmt::empty:
+        break;
+    }
+    return false;
+}
+
+void Checker::function() {
+    if (fn->state == Function::done) return;
+    if (fn->state == Function::active) fail(fn->name, "recursive function requires a return type");
+    if (depth > 96) fail(fn->name, "return type inference limit exceeded");
+    fn->state = Function::active;
+    scopes.emplace_back();
+    if (fn->owner) {
+        fn->receiver.name = fn->name;
+        fn->receiver.name.text = "this";
+        fn->receiver.immutable = true;
+        declare(fn->receiver, fn->owner->type);
+    }
+    for (auto& param : fn->params)
+        declare(param, param.declared);
+    block(fn->body);
+    if (fn->result && fn->result != &unit && (exits(fn->body) & normal))
+        fail(fn->name, "function may fall through without returning a value");
+    if (!fn->result) fn->result = &unit;
+    if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
+    fn->state = Function::done;
+}
+} // namespace advcc::ts

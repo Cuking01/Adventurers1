@@ -1,0 +1,152 @@
+#pragma once
+#include "program.hpp"
+#include <algorithm>
+
+namespace advcc::ts {
+class Checker {
+    Program& program;
+    Module& module;
+    Function* fn;
+    std::vector<std::map<std::string, Binding*>> scopes;
+    unsigned loops{};
+    unsigned switches{};
+    bool callingBase{};
+    std::size_t depth;
+    Checker* enclosing;
+    void visible(Record* owner, const Token& at) const {
+        if (!owner) return;
+        for (auto checker = this; checker; checker = checker->enclosing)
+            if (checker->fn && checker->fn->owner == owner) return;
+        fail(at, "private member of '" + owner->name.text + "'");
+    }
+    using Flow = std::map<Binding*, Ty>;
+    Flow flow;
+    void assume(const E& e, bool yes);
+    void match(const E& value, const E& literal, bool yes);
+    void merge(const Flow& other) {
+        std::erase_if(flow, [&](const auto& entry) {
+            auto i = other.find(entry.first);
+            return i == other.end() || i->second != entry.second;
+        });
+    }
+
+    Binding* lookup(const Token& at) {
+        auto initialized = [&](Binding* binding) {
+            if (!binding) fail(at, "binding '" + at.text + "' used before initialization");
+            return binding;
+        };
+        for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
+            if (auto found = i->find(at.text); found != i->end()) return initialized(found->second);
+        if (enclosing) {
+            auto binding = enclosing->lookup(at);
+            if (binding && !binding->global) {
+                binding->captured = true;
+                auto& captures = fn->captures;
+                if (std::ranges::find(captures, binding) == captures.end()) captures.push_back(binding);
+            }
+            return binding;
+        }
+        auto found = module.globals.find(at.text);
+        return found == module.globals.end() ? nullptr : initialized(found->second);
+    }
+    void reserve(const S& stmt) {
+        if (!stmt || stmt->form != Stmt::declaration) return;
+        auto& scope = !fn && scopes.empty() ? module.globals : scopes.back();
+        auto& id = stmt->var.name;
+        if (!scope.emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
+        for (auto& child : stmt->list)
+            reserve(child);
+    }
+    void declare(Variable& var, Ty type) {
+        if (type == &unit) fail(var.name, "variable cannot have type void");
+        bool global = !fn && scopes.empty();
+        auto& scope = global ? module.globals : scopes.back();
+        auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
+        binding->owner = fn;
+        auto [entry, fresh] = scope.emplace(var.name.text, binding);
+        auto namedType = module.types.find(var.name.text);
+        bool className = namedType != module.types.end() && !namedType->second->isInterface &&
+                         !namedType->second->module->library;
+        if ((!fresh && entry->second) || (global && (module.names.contains(var.name.text) || className)))
+            fail(var.name, "duplicate binding '" + var.name.text + "'");
+        entry->second = binding;
+        var.binding = binding;
+    }
+    void assigned(Binding* binding, Ty value) {
+        flow.erase(binding);
+        if (value->tag == Tag::missing) return;
+        auto target = definite(binding->type);
+        if (target->tag == Tag::sum) {
+            auto part = definite(value);
+            if (part->tag != Tag::sum) part = alternative(part, target);
+            if (part) flow[binding] = program.optional(part, value->missing);
+        } else if (binding->type->missing && !value->missing)
+            flow[binding] = target;
+    }
+    void writable(const E& lhs) {
+        if (lhs->field) {
+            if (fn && fn->constructor && lhs->args[0]->binding == fn->receiver.binding &&
+                lhs->field->offset >= (fn->owner->type->base ? fn->owner->type->base->cells : 1))
+                return;
+            if (lhs->field->immutable) fail(lhs->token, "cannot assign to readonly field");
+            return;
+        }
+        if (lhs->form == Form::index) {
+            if (lhs->args[0]->type->readOnly) fail(lhs->token, "cannot assign through a readonly array");
+            if (stringLike(lhs->args[0]->type)) fail(lhs->token, "strings are immutable");
+            return;
+        }
+        if (!lhs->binding) fail(lhs->token, "expected assignable expression");
+        if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
+    }
+
+    Ty expr(const E& e, Ty hint = nullptr) {
+        if (!e->type) e->type = infer(*e, hint);
+        hint = definite(hint);
+        if (hint && hint->tag == Tag::shape) {
+            for (auto method : hint->methods) {
+                auto slot = e->type->method(method->name.text);
+                if (slot == none) continue;
+                auto* actual = e->type->methods[slot];
+                if (!actual->result) Checker(program, *actual->module, actual, depth + 1).function();
+            }
+        }
+        return e->type;
+    }
+    Ty condition(const E& e) {
+        if (e->form == Form::binary && (e->token.text == "&&" || e->token.text == "||")) e->predicate = true;
+        auto t = expr(e);
+        if (t == &unit) fail(e->token, "expected condition");
+        return t;
+    }
+    Ty infer(Expression& e, Ty hint);
+    Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
+    Ty invoke(Expression& e);
+    Ty indirect(Expression& e);
+    Ty callable(Function& target, Ty hint);
+    Ty arrayMethod(Expression& e, Ty array);
+    Ty library(Expression& e, std::string_view space);
+    Ty arguments(Expression& e, Function& target, std::size_t first);
+    bool block(const S& s);
+    bool switchStatement(const S& s);
+    bool statement(const S& s);
+    bool nested(const S& s) {
+        scopes.emplace_back();
+        bool result = statement(s);
+        scopes.pop_back();
+        return result;
+    }
+
+  public:
+    Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0, Checker* enclosing = nullptr)
+        : program(p), module(m), fn(f), depth(level), enclosing(enclosing) {}
+    void globals() {
+        for (auto& s : module.statements)
+            reserve(s);
+        for (auto& s : module.statements)
+            statement(s);
+    }
+    void function();
+};
+
+} // namespace advcc::ts
