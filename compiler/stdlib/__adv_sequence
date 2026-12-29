@@ -25,7 +25,7 @@ T* __adv_construct(T* p, Args&&... args) {
 #ifdef __ADVCC__
     return new (p) T(std::forward<Args>(args)...);
 #else
-    return new (__adv_sequence_slot{p}) T(std::forward<Args>(args)...);
+    return ::new (__adv_sequence_slot{p}) T(std::forward<Args>(args)...);
 #endif
 }
 

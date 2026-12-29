@@ -23,3 +23,9 @@ int decide() {
 - 仅在实际执行析构时释放。VM 故障不会展开调用栈，脚本实例结束也不执行全局析构。
 
 覆盖用例位于 compiler/tests/corpus/ownership。
+
+## 原始存储区
+
+`std::to_address` 接受普通对象指针，也能沿 `operator->` 取地址。用全局分配函数获取足够的存储空间后，可以调用 `std::construct_at` 原位构造对象，配对调用 `std::destroy_at` 析构，再将原地址交回同一个分配器。构造和析构都不会替调用方分配或释放这段空间。定长数组支持无参构造和逐元素析构。
+
+批量操作包含 `uninitialized_copy`、`uninitialized_move`、`uninitialized_fill`、`uninitialized_default_construct`、`uninitialized_value_construct`、`destroy` 和对应的 `_n` 版本。目标区间必须有足够的未初始化空间。移动后源对象仍然存活。标量的默认初始化不承诺初值，值初始化才清零。VM 故障直接结束实例，因此不尝试异常回滚。

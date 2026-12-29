@@ -170,3 +170,5 @@ enable_if_t<is_unbounded_array_v<T>, unique_ptr<T>> make_unique_for_overwrite(si
     return unique_ptr<T>(new U[n]);
 }
 }
+
+#include <__adv_uninitialized>
