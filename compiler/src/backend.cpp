@@ -236,6 +236,21 @@ struct Frame {
         return index < fn.locals ? Index(index) : none;
     }
 
+    // Global addresses become numbers only after link-time relocation.
+    // Materialize chains of constant pointer offsets as immediates. This
+    // says nothing about whether dereferencing the result is valid.
+    Operand addressLiteral(const Node& n) const {
+        if (n.kind != Kind::compute || n.type != Type::pointer ||
+            (n.op != Op::MOV && n.op != Op::ADD && n.op != Op::SUB))
+            return {};
+        const auto a = value[n.inputs[0]];
+        if (a.mode != vm::Mode::immediate) return {};
+        if (n.op == Op::MOV) return a;
+        const auto b = value[n.inputs[1]];
+        if (b.mode != vm::Mode::immediate) return {};
+        return vm::imm(n.op == Op::ADD ? a.value + b.value : a.value - b.value);
+    }
+
     void allocate(const Function& fn, const CFG& cfg, bool optimize) {
         std::vector<Position> last(fn.nodes.size()), end(fn.blocks.size());
         // A forward edge suggests using its argument's slot for the
@@ -333,6 +348,8 @@ struct Frame {
                 value[id] = vm::imm(n.kind == Kind::global ? n.data + vm::globalBase - 1 : n.data);
             } else if (n.kind == Kind::function) {
                 value[id] = vm::imm(n.data + 1);
+            } else if (auto ptr = optimize ? addressLiteral(n) : Operand{}; ptr.mode == vm::Mode::immediate) {
+                value[id] = ptr;
             } else if (local(id) == none || last[id]) {
                 Index slot;
                 if (free.empty()) {
@@ -414,11 +431,16 @@ class Emitter {
         if (to.mode != from.mode || to.value != from.value) emit({Op::MOV, to, from});
     }
 
+    bool absoluteCell(Id id) const {
+        if (!optimize) return fn.nodes[id].kind == Kind::global;
+        const auto ptr = frame.value[id];
+        return ptr.mode == vm::Mode::immediate && ptr.value && ptr.value < vm::globalBase + p.globals.size();
+    }
+
     Operand dereference(Id id) {
-        const auto& n = fn.nodes[id];
         if (frame.local(id) != none) return vm::local(frame.objects + frame.local(id));
-        if (n.kind == Kind::global) return vm::absolute(n.data + vm::globalBase - 1);
         const auto pointer = frame.value[id];
+        if (absoluteCell(id)) return vm::absolute(pointer.value);
         if (pointer.mode == vm::Mode::local) return vm::indirect(pointer.value);
         if (pointer.mode == vm::Mode::absolute) return vm::indirectAbsolute(pointer.value);
         // Even a constant address may be invalid or depend on VM options. Keep
@@ -487,9 +509,7 @@ class Emitter {
         }
     }
 
-    bool fixedCell(Id address) const {
-        return frame.local(address) != none || fn.nodes[address].kind == Kind::global;
-    }
+    bool fixedCell(Id address) const { return frame.local(address) != none || absoluteCell(address); }
 
     bool indirectCell(Id address) const {
         const auto mode = frame.value[address].mode;
@@ -687,6 +707,7 @@ class Emitter {
         for (std::size_t i = 0; i < prefix; ++i) {
             const Id id = block.code[i];
             auto dest = frame.value[id];
+            if (dest.mode == vm::Mode::immediate) continue;
             const auto& n = fn.nodes[id];
             const auto uses = optimize ? frame.uses[id] : 0;
             if (dest.mode == vm::Mode::local &&

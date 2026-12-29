@@ -119,9 +119,10 @@ def probes() -> list[Probe]:
               [((half,), positive, 2), ((half + high,), negative + high, 2),
                ((high,), high, 2), ((0x7ff0000000000042,), 0x7ff0000000000042, 2)])
     # A nonzero start and an early exit should still advance one pointer.
+    # Both the initial offset and the one-past bound are known after relocation.
     probe("int cells[64]; int decide(int target) { cells[target] = 1;"
           " for (int i = 3; i < 64; ++i) if (cells[i]) return 1; return 0; }",
-          "JNE", 11, [((0,), 0, 189), ((3,), 1, 7), ((63,), 1, 187)])
+          "JNE", 10, [((0,), 0, 188), ((3,), 1, 6), ((63,), 1, 186)])
     return cases
 
 

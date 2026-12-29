@@ -953,6 +953,63 @@ void frameOffsets() {
     CHECK(vm::Machine(lower(invalid)).execute().fault == vm::Fault::address);
 }
 
+void relocatedOffsets() {
+    using enum Type;
+    Module m;
+    m.globals = {10, 20, 30};
+    auto& f = m.functions.emplace_back("global offsets", u64);
+    const Id base = f.emit(0, {Kind::global, pointer, 1});
+    const Id one = f.constant(0, 1);
+    const Id last = f.compute(0, Op::ADD, pointer, {f.constant(0, 2), base});
+    const Id copy = f.compute(0, Op::MOV, pointer, {last});
+    const Id ptr = f.compute(0, Op::SUB, pointer, {copy, one});
+    const Id value = f.emit(0, {Kind::load, u64, 0, {ptr}});
+    const Id literal = f.constant(0, addr(2), pointer);
+    f.emit(0, {Kind::store, unit, 0, {literal, f.constant(0, 22, u64)}});
+    const Id updated = f.emit(0, {Kind::load, u64, 0, {ptr}});
+    f.ret(0, f.compute(0, Op::ADD, u64, {value, updated}));
+    for (bool optimize : {false, true}) {
+        const auto program = lower(m, optimize);
+        if (optimize) {
+            CHECK(program.code.size() == 4);
+            CHECK(program.code[0].op == Op::MOV && program.code[0].mode(1) == vm::Mode::absolute);
+            CHECK(program.code[1].op == Op::MOV && program.code[1].mode(0) == vm::Mode::absolute);
+            CHECK(program.code[2].op == Op::ADD && program.code[2].mode(2) == vm::Mode::absolute);
+        }
+        vm::Machine machine(program);
+        CHECK(machine.execute() && machine.entryFrame()[0] == 42 && machine.memory()[addr(2)] == 22);
+    }
+
+    // Only metadata and the relocated global segment are guaranteed to
+    // exist. Other literals must be checked at the original point of use.
+    for (Word target : {Word(0), Word(4096), Word(1) << 32, ~Word(0)}) {
+        Module dynamic;
+        dynamic.globals = {0};
+        auto& g = dynamic.functions.emplace_back("dynamic limit", u64);
+        const Id start = g.emit(0, {Kind::global, pointer, 1});
+        const Id offset = g.constant(0, target - addr(1), u64);
+        const Id at = g.compute(0, Op::ADD, pointer, {start, offset});
+        const Id marker = g.constant(0, 17, u64);
+        g.emit(0, {Kind::store, unit, 0, {start, marker}});
+        g.emit(0, {Kind::store, unit, 0, {at, marker}});
+        g.ret(0, g.emit(0, {Kind::load, u64, 0, {at}}));
+        for (bool optimize : {false, true}) {
+            const auto program = lower(dynamic, optimize);
+            for (unsigned words : {4096u, 8192u}) {
+                vm::Options options;
+                options.words = words;
+                vm::Machine machine(program, options);
+                auto result = machine.execute();
+                CHECK(machine.memory()[addr(1)] == 17);
+                if (target && target < words)
+                    CHECK(result && machine.entryFrame()[0] == 17 && machine.memory()[target] == 17);
+                else
+                    CHECK(result.fault == vm::Fault::address);
+            }
+        }
+    }
+}
+
 void fusedAccesses() {
     enum class Target { direct, other, same };
     for (auto target : {Target::direct, Target::other, Target::same}) {
@@ -1554,8 +1611,8 @@ void discardedResults() {
 
 void callScratch() {
     using enum Type;
-    enum class Use { twice, pointer, literal, call, alias };
-    for (auto use : {Use::twice, Use::pointer, Use::literal, Use::call, Use::alias}) {
+    enum class Use { twice, pointer, literal, heap, call, alias };
+    for (auto use : {Use::twice, Use::pointer, Use::literal, Use::heap, Use::call, Use::alias}) {
         Module m;
         m.globals = {17, 31};
         auto& f = m.functions.emplace_back("call result", u64);
@@ -1563,12 +1620,13 @@ void callScratch() {
         const Id value = f.emit(0, {Kind::call, u64, 1});
         Id extra = value;
         Word expected = 22;
-        if (use == Use::pointer || use == Use::literal) {
-            // A pointer argument remains available. A literal pointer
-            // requires the same scratch slot as the preceding return.
-            const auto ptr = use == Use::pointer ? address : f.constant(0, addr(2), pointer);
+        if (use == Use::pointer || use == Use::literal || use == Use::heap) {
+            // Only the literal outside the fixed segment needs the
+            // same scratch slot as the preceding call result.
+            const auto ptr =
+                use == Use::pointer ? address : f.constant(0, use == Use::heap ? 4096 : addr(2), pointer);
             extra = f.emit(0, {Kind::load, u64, 0, {ptr}});
-            expected = 42;
+            expected = use == Use::heap ? 11 : 42;
         } else if (use == Use::call) {
             extra = f.emit(0, {Kind::call, u64, 2});
             expected = 28;
@@ -1585,7 +1643,7 @@ void callScratch() {
         for (bool optimize : {false, true}) {
             const auto p = lower(m, optimize);
             CHECK(p.code[0].op == Op::CALL);
-            if (optimize && (use == Use::twice || use == Use::pointer))
+            if (optimize && (use == Use::twice || use == Use::pointer || use == Use::literal))
                 CHECK(p.code[1].op == Op::ADD && p.code[1].value[1] == p.code[0].value[0]);
             vm::Machine machine(p);
             const Word scratch = m.globals.size() + vm::globalBase + p.code[0].value[0];
@@ -1685,6 +1743,7 @@ int main() {
     compareJumps();
     initialTest();
     frameOffsets();
+    relocatedOffsets();
     fusedAccesses();
     operandReads();
     referenceInputs();
