@@ -338,7 +338,7 @@ constexpr Output copy_n(It first, Size n, Output out) {
 template<class It, class Other>
 constexpr Other swap_ranges(It first, It last, Other second) {
     for (; first != last; ++first) {
-        std::swap(*first, *second);
+        swap(*first, *second);
         ++second;
     }
     return second;
@@ -581,7 +581,7 @@ constexpr It partition(It first, It last, Predicate matches) {
             --last;
             if (first == last) return first;
         } while (!matches(*last));
-        std::swap(*first, *last);
+        swap(*first, *last);
         ++first;
     }
     return first;
@@ -677,7 +677,7 @@ constexpr void __adv_sift_down(It first, ptrdiff_t root, ptrdiff_t n, Less& less
     ptrdiff_t child = root * 2 + 1;
     if (child + 1 < n && less(first[child], first[child + 1])) ++child;
     if (child >= n || !less(first[source], first[child])) {
-        if constexpr (Pop) std::swap(first[root], first[n]);
+        if constexpr (Pop) swap(first[root], first[n]);
         return;
     }
     auto value = std::move(first[source]);
@@ -791,7 +791,7 @@ constexpr void partial_sort(It first, It middle, It last, Less less) {
     std::__adv_build_heap(first, k, less);
     for (It current = middle; current != last; ++current) {
         if (!less(*current, *first)) continue;
-        std::swap(*first, *current);
+        swap(*first, *current);
         std::__adv_sift_down<false>(first, 0, k, less);
     }
     std::__adv_sort_heap(first, k, less);
@@ -847,23 +847,23 @@ constexpr void nth_element(It first, It nth, It last, Less less) {
         }
         // Keep the pivot in the array, outside the three moving regions.
         It pivot = last - 1;
-        std::swap(*(first + (last - first) / 2), *pivot);
+        swap(*(first + (last - first) / 2), *pivot);
         It low = first;
         It current = first;
         It high = pivot;
         while (current != high) {
             if (less(*current, *pivot)) {
-                if (current != low) std::swap(*current, *low);
+                if (current != low) swap(*current, *low);
                 ++low;
                 ++current;
             } else if (less(*pivot, *current)) {
                 --high;
-                if (current != high) std::swap(*current, *high);
+                if (current != high) swap(*current, *high);
             } else {
                 ++current;
             }
         }
-        if (high != pivot) std::swap(*high, *pivot);
+        if (high != pivot) swap(*high, *pivot);
         // Equivalent keys now occupy the inclusive interval [low, high].
         if (nth < low) last = low;
         else if (nth > high) first = high + 1;
@@ -1019,7 +1019,7 @@ constexpr bool __adv_try_ordered(It first, It last, Less& less) {
     if ((high == first || !less(*low, *(high - 1))) &&
         (low + 1 == last || !less(*(low + 1), *high)) &&
         (low == current || (less(*low, *current) && less(*(low - 1), *high)))) {
-        std::swap(*low, *high);
+        swap(*low, *high);
         return true;
     }
     return std::__adv_insert_tail<true>(first, current, last, less);

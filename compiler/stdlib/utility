@@ -89,8 +89,8 @@ constexpr bool in_range(T value) {
 }
 
 // A member named swap would otherwise hide an element's own overload.
-template<class T>
-constexpr void __adv_swap_element(T& a, T& b) {
+template<class T, class U>
+constexpr void __adv_swap_element(T& a, U& b) {
     swap(a, b);
 }
 

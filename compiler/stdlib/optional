@@ -228,7 +228,7 @@ public:
 
     void swap(optional& other) {
         if (engaged_ && other.engaged_) {
-            std::swap(*ptr(), *other.ptr());
+            std::__adv_swap_element(*ptr(), *other.ptr());
         } else if (engaged_) {
             other.emplace(std::move(*ptr()));
             reset();
@@ -260,6 +260,13 @@ public:
         emplace(items, std::forward<Args>(args)...);
     }
 };
+
+template<class T>
+enable_if_t<is_move_constructible_v<T> && is_swappable_v<T>> swap(optional<T>& a, optional<T>& b) {
+    a.swap(b);
+}
+template<class T>
+enable_if_t<!(is_move_constructible_v<T> && is_swappable_v<T>)> swap(optional<T>&, optional<T>&) = delete;
 
 template<class T> struct __adv_is_optional<optional<T>> : true_type {};
 

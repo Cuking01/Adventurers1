@@ -209,7 +209,7 @@ struct __adv_partition {
                 ++scan;
                 for (; scan != last; ++scan) {
                     if (matches(*scan)) {
-                        std::swap(*first, *scan);
+                        std::ranges::iter_swap(first, scan);
                         ++first;
                     }
                 }

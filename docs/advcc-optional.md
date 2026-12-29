@@ -28,7 +28,8 @@ VM 内一个 optional 占用 `1 + sizeof(T)` 个单元，分别保存有值标�
 - 原位构造支持以 `std::initializer_list` 为首个参数的构造函数，例如 `std::make_optional<Hits>({1, 3}, 2)` 和 `result.emplace({2, 4}, 3)`。传入花括号时由元素推导类型，要求非空且类型一致。空列表可以写成 `std::initializer_list<int>{}`。构造时复制列表视图，不复制元素。临时列表的元素在完整表达式结束时销毁。见 compiler/tests/corpus/optional/list_inputs.cpp。
 - `std::optional<int> x` 初始为空，`std::make_optional<int>()` 则持有 0。空参数包会对 T 进行值初始化，适合直接构造不可复制、不可移动的类型。
 - `emplace` 先析构旧值，再在原位构造新值并返回引用。调用 `reset()`、赋值 `std::nullopt` 或正常离开作用域都会销毁仍然存在的值。旧值销毁后不要继续使用它的指针或引用。
-- 支持同类型 optional 的复制、移动、赋值和 `swap`。双方都有值时执行 T 的赋值，目标为空时构造新值。移动后，原 optional 仍保留有值标志，内部对象处于 T 定义的移动后状态。
+- 支持同类型 optional 的复制、移动、赋值和 `swap`。赋值时双方都有值就执行 T 的赋值，目标为空时构造新值。移动后，原 optional 仍保留有值标志，内部对象处于 T 定义的移动后状态。
+- 交换双方都有值时按实参相关查找调用元素的 swap，一方为空时移动构造并清空原位置。非成员 std::swap 要求 T 可移动构造且可交换，允许删除移动赋值。用例见 compiler/tests/corpus/optional/adl_swap.cpp。
 
 ## 访问和边界
 

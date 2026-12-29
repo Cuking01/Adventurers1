@@ -33,8 +33,11 @@ public:
     const E& error() const& { return error_; }
     E&& error() && { return std::move(error_); }
     const E&& error() const&& { return std::move(error_); }
-    void swap(unexpected& other) { std::swap(error_, other.error_); }
+    void swap(unexpected& other) { std::__adv_swap_element(error_, other.error_); }
 };
+
+template<class E>
+enable_if_t<is_swappable_v<E>> swap(unexpected<E>& a, unexpected<E>& b) { a.swap(b); }
 
 template<class E> struct __adv_is_unexpected<unexpected<E>> : true_type {};
 

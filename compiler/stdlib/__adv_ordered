@@ -27,7 +27,7 @@ constexpr void reverse(It first, It last) {
     while (first != last) {
         --last;
         if (first == last) break;
-        std::swap(*first, *last);
+        swap(*first, *last);
         ++first;
     }
 }
@@ -47,7 +47,7 @@ constexpr bool next_permutation(It first, It last, Less less) {
         do {
             --next;
         } while (!less(*pivot, *next));
-        std::swap(*pivot, *next);
+        swap(*pivot, *next);
         std::reverse(suffix, last);
         return true;
     }

@@ -275,7 +275,7 @@ int main() {
 
 ## 方言边界
 
-- 排序、旋转、原地合并、稳定分组、堆和二分查找使用随机访问。重排要求能移动构造和移动赋值元素，交换操作使用 std::swap。
+- 排序、原地合并、稳定分组和堆需要移动构造、移动赋值和相应的迭代器操作。只交换元素的 reverse、swap_ranges、next_permutation 和 partition 支持不能赋值但能交换的元素。交换时通过实参相关查找选取元素自己的 swap，并保留 std::swap 作为后备。迭代器解引用需要返回可交换的左值，尚未支持一般的代理引用和迭代器自己的 iter_swap 定制。
 - 调用者保证输出缓冲区足够长，二元 transform、二元 transform_reduce 和 inner_product 的第二个区间至少有 n 个元素。copy 的输出起点不得位于输入区间内，copy_if 使用互不重叠的区间。
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排、分组和堆接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。

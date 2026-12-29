@@ -32,6 +32,12 @@
 - ranges::partial_sort_copy 的输入、输出可以是两种记录。新增分别投影两类记录、输出为空和临时区间的验证。fold_left_first 的额外开销和修正见 docs/advcc-stdlib-costs.md。
 - 范围构造、追加与收集验证了已有容量、空输入、移动迭代器和批量操作前已有元素的地址稳定性。支持范围和模板实参推导边界见 docs/advcc-range-containers.md。
 
+## 元素交换与查找顺序
+
+复查 variant/scheduling.cpp 时发现，限定调用 std::swap 会错过定义算法后才声明的重载。改为允许实参相关查找，保留通用交换作为后备。optional 和 unexpected 的成员交换也支持元素类型自己的重载。迭代器交换允许两个不同的左值类型。用例覆盖不能移动赋值的 variant 备选项、只能交换的对象、非公共哨兵和异构区间。
+
+Linux 上 6 个新增用例与原 scheduling.cpp 已通过 advcc 三档、GCC 13 和 Clang 18 的 UBSan 对照，并分别检查了脚本头。此处 Clang 搭配的系统头没有启用 std::expected，该项仅使用 GCC 提供原生结果。
+
 ## 收尾抽查
 
 2026-12-30 的 Linux 定向测试使用含 de26020 的前端和配套 libnew.a。以下各项通过 -O0、-O1、-O2。表中的双头对照指 GCC 13、Clang 18 各自使用宿主标准库和脚本头编译运行，并启用 UBSan。
