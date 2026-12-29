@@ -66,13 +66,31 @@ struct Frame {
     void reserve(Word count) { slots = std::max(slots, checked(scratch + count)); }
     Index local(Id id) const { return offsets.empty() ? none : offsets[id]; }
 
-    // No work, writes, faulting reads or edge copies may come between
-    // the comparison and the jump. Keep shared comparison results intact.
-    bool foldBranch(const Function& fn, const Block& block) const {
-        const auto& t = block.end;
-        return !uses.empty() && t.kind == End::branch && !block.code.empty() &&
-               block.code.back() == t.value && uses[t.value] == 1 &&
-               compareJump(fn.nodes[t.value].op, true) != Op::NOP;
+    struct Branch {
+        std::size_t prefix;
+        Id condition;
+        bool compare;
+    };
+
+    // The branch only observes zero vs nonzero. Peel bitcasts and
+    // integer negations, then fold a final comparison if possible.
+    // Never cross other instructions or drop a value used elsewhere.
+    Branch branch(const Function& fn, const Block& block) const {
+        auto size = block.code.size();
+        Id id = block.end.value;
+        if (!uses.empty() && block.end.kind == End::branch) {
+            while (size && block.code[size - 1] == id && uses[id] == 1) {
+                const auto& n = fn.nodes[id];
+                // A local address can be rematerialized by this MOV.
+                // Its base need not have a physical slot at all.
+                if (n.kind != Kind::compute || local(id) != none) break;
+                if (compareJump(n.op, true) != Op::NOP) return {size - 1, id, true};
+                if (n.op != Op::MOV && n.op != Op::NEG) break;
+                id = n.inputs[0];
+                --size;
+            }
+        }
+        return {size, id, false};
     }
 
   private:
@@ -360,11 +378,12 @@ struct Frame {
                     allocateValue(id);
             }
             const auto result = returnSuffix(fn, block);
+            const auto prefix = branch(fn, block).prefix;
             for (Position i = 0; i < block.code.size(); ++i) {
                 const Id id = block.code[i];
                 position += 2;
                 expire();
-                if (id == block.end.value && foldBranch(fn, block)) continue;
+                if (i >= prefix) continue;
                 if (i >= result)
                     value[id] = vm::local(0);
                 else
@@ -664,9 +683,9 @@ class Emitter {
 
     void instructions(Id b) {
         const auto& block = fn.blocks[b];
-        for (std::size_t i = 0; i < block.code.size(); ++i) {
+        const auto prefix = frame.branch(fn, block).prefix;
+        for (std::size_t i = 0; i < prefix; ++i) {
             const Id id = block.code[i];
-            if (id == block.end.value && frame.foldBranch(fn, block)) continue;
             auto dest = frame.value[id];
             const auto& n = fn.nodes[id];
             const auto uses = optimize ? frame.uses[id] : 0;
@@ -835,25 +854,13 @@ class Emitter {
                 emit(Op::RET);
                 return;
             }
-            // A rotated loop can start with its body. If the header
-            // only tests a value, branch on the just-copied parameters
-            // instead of jumping to another branch. Bound header scans
-            // to the two incoming edges of a conventional loop.
-            auto immediate = [&](Id id) {
-                const auto k = fn.nodes[id].kind;
-                return k == Kind::constant || k == Kind::global || k == Kind::function;
-            };
+            // Only omit a known first test when its body is next.
+            // Bound header scans to the two edges of a regular loop.
             if (optimize && next != none && test.kind == End::branch &&
                 cfg.predecessors[edge.block].size() == 2 &&
                 (test.yes.block == next || test.no.block == next)) {
                 const bool yes = test.yes.block == next;
                 if (!needsCopies(yes ? test.yes : test.no) && knownEntry(edge, yes)) return;
-                if (std::ranges::all_of(header.code, immediate) && !needsCopies(test.yes) &&
-                    !needsCopies(test.no)) {
-                    fixups.emplace_back(pc(), yes ? test.no.block : test.yes.block);
-                    emit(I::branch(yes ? Op::JZ : Op::JNZ, frame.value[test.value], 0));
-                    return;
-                }
             }
             fixups.emplace_back(pc(), edge.block);
             emit(I::jump(0));
@@ -872,8 +879,9 @@ class Emitter {
     }
 
     void emitBranch(const Block& block, bool positive) {
-        const auto id = block.end.value;
-        if (!frame.foldBranch(fn, block)) {
+        const auto test = frame.branch(fn, block);
+        const auto id = test.condition;
+        if (!test.compare) {
             emit(I::branch(positive ? Op::JNZ : Op::JZ, frame.value[id], 0));
             return;
         }
@@ -914,6 +922,48 @@ class Emitter {
         jump(fall, next);
     }
 
+    // A rotated loop often begins with "jump to test" where the
+    // conditional branch jumps back to the very next instruction.
+    // Invert that branch in place of the jump. Work on actual VM code
+    // so indirect reads, address checks and edge copies are preserved.
+    void shortcut(Index at) {
+        auto& jump = p.code[at];
+        if (jump.op != Op::JMP) return;
+        const auto& test = p.code[jump.extra];
+        if (test.extra != at + 1) return;
+        const Index exit = jump.extra + 1;
+        const Operand x{test.mode(0), test.value[0]}, y{test.mode(1), test.value[1]};
+        using enum Op;
+        switch (test.op) {
+        case JZ:
+            jump = I::branch(JNZ, x, exit);
+            break;
+        case JNZ:
+            jump = I::branch(JZ, x, exit);
+            break;
+        case JEQ:
+            jump = I::branch(JNE, x, y, exit);
+            break;
+        case JNE:
+            jump = I::branch(JEQ, x, y, exit);
+            break;
+        case JSLT:
+            jump = I::branch(JSLE, y, x, exit);
+            break;
+        case JSLE:
+            jump = I::branch(JSLT, y, x, exit);
+            break;
+        case JULT:
+            jump = I::branch(JULE, y, x, exit);
+            break;
+        case JULE:
+            jump = I::branch(JULT, y, x, exit);
+            break;
+        default:
+            break;
+        }
+    }
+
     // Put a short, contiguous loop body immediately before its header.
     // The initial entry jumps to the test, subsequent iterations fall
     // through from the latch. Keep the exit adjacent to the test. Slot
@@ -944,17 +994,22 @@ class Emitter {
         std::vector<Id> order;
         order.reserve(cfg.order.size());
         std::vector<bool> moved(fn.blocks.size());
-        for (Id b : cfg.order) {
-            if (moved[b]) continue;
-            auto body = loopBody(b);
-            if (std::ranges::none_of(body, [&](Id n) { return moved[n]; })) {
-                for (Id n : body) {
-                    order.push_back(n);
-                    moved[n] = true;
+        // The inner latch can follow the outer latch in RPO. Visit
+        // the inner body at its header even then, skipping already
+        // scheduled blocks. Bound recursion independently of RPO size.
+        auto append = [&](auto&& self, std::span<const Id> region, unsigned depth) -> void {
+            for (Id b : region) {
+                if (moved[b]) continue;
+                moved[b] = true;
+                if (depth < 32) {
+                    auto body = loopBody(b);
+                    if (!body.empty() && std::ranges::none_of(body, [&](Id n) { return moved[n]; }))
+                        self(self, body, depth + 1);
                 }
+                order.push_back(b);
             }
-            order.push_back(b);
-        }
+        };
+        append(append, cfg.order, 0);
         return order;
     }
 
@@ -992,6 +1047,10 @@ class Emitter {
         }
         for (const auto& [ins, block] : fixups)
             p.code[ins].extra = labels[block];
+        if (optimize) {
+            for (const auto& fixup : fixups)
+                shortcut(fixup.first);
+        }
         if (Word(frame.slots) + p.globals.size() + vm::globalBase > none)
             throw std::length_error("VM function and globals cannot fit in address space");
         p.functions.push_back({entry, frame.slots});

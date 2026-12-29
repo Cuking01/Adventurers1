@@ -574,6 +574,48 @@ void memory(bool optimize) {
           machine.memory()[adventure::vm::globalBase] == 95);
 }
 
+void branchBits() {
+    using enum Type;
+    {
+        Module m;
+        auto& f = m.functions.emplace_back("address", u64);
+        f.locals = 1;
+        Id local = f.emit(0, {Kind::local, pointer, 0});
+        Id cast = f.compute(0, Op::MOV, pointer, {local});
+        Id hit = f.addBlock(), miss = f.addBlock();
+        f.branch(0, cast, {hit}, {miss});
+        f.ret(hit, f.constant(hit, 7, u64));
+        f.ret(miss, f.constant(miss, 0, u64));
+        vm::Machine machine(lower(m));
+        CHECK(machine.execute() && machine.entryFrame()[0] == 7);
+    }
+    for (bool shared : {false, true}) {
+        for (bool compare : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("truth", u64);
+            Id x = f.parameter(0, u64);
+            Id input = compare ? f.compute(0, Op::ULT, mask, {x, f.constant(0, 3, u64)}) : x;
+            Id negated = f.compute(0, Op::NEG, i64, {input});
+            Id copy = f.compute(0, Op::MOV, u64, {negated});
+            Id hit = f.addBlock(), miss = f.addBlock();
+            f.branch(0, copy, {hit}, {miss});
+            f.ret(hit, shared ? copy : f.constant(hit, 1, u64));
+            f.ret(miss, f.constant(miss, 3, u64));
+            auto optimized = lower(m);
+            if (!shared) {
+                CHECK(vm::isConditionalJump(optimized.code.front().op));
+                CHECK(optimized.functions[0].slots == 2);
+            }
+            vm::Machine plain(lower(m, false)), fast(optimized);
+            for (Word value : {Word{0}, Word{1}, ~Word{0}, Word{1} << 63}) {
+                plain.entryFrame()[1] = fast.entryFrame()[1] = value;
+                CHECK(plain.execute() && fast.execute());
+                CHECK(plain.entryFrame()[0] == fast.entryFrame()[0]);
+            }
+        }
+    }
+}
+
 void compareJumps() {
     using enum Type;
     constexpr Word values[]{0, 1, Word{1} << 63, ~Word{0}, 0x7ff8000000000001ULL};
@@ -708,11 +750,9 @@ void rotatedLoop() {
         else
             f.ret(done, sum);
         auto plain = lower(m, false), optimized = lower(m);
-        // An immediate global symbol emits no code. A comparison or
-        // nontrivial copy on exit must still execute in the header.
-        const bool direct = test == Test::count || test == Test::stop;
-        CHECK((std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 0) == direct);
-        auto op = direct ? (test == Test::stop ? Op::JNZ : Op::JZ) : Op::JMP;
+        // The first branch can also jump to the exit edge's copies.
+        CHECK(std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 0);
+        auto op = test == Test::stop ? Op::JNZ : Op::JZ;
         auto jump = std::ranges::find(optimized.code, op, &vm::Instruction::op);
         CHECK(jump != optimized.code.end());
         CHECK(jump->extra > std::size_t(jump - optimized.code.begin()));
@@ -730,6 +770,99 @@ void rotatedLoop() {
             frame[2] = 2;
             CHECK(machine.execute() && frame[0] == 9 + extra &&
                   machine.memory()[adventure::vm::globalBase] == 1);
+        }
+    }
+}
+
+// Branches can consume an indirect operand without a separate load.
+// Replacing a jump to this test must preserve its first address check.
+void indirectLoopTest() {
+    using enum Type;
+    for (auto op : {Op::EQ, Op::NE, Op::SLT, Op::SLE, Op::ULT, Op::ULE}) {
+        Module m;
+        m.globals = {1};
+        auto& f = m.functions.emplace_back("indirect bound", u64);
+        Id start = f.parameter(0, u64), ptr = f.parameter(0, pointer);
+        Id header = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        Id zero = f.constant(0, 0, u64), one = f.constant(0, 1, u64);
+        Id stop = f.constant(0, op == Op::NE ? 1 : 2, u64);
+        f.jump(0, header, {start, zero});
+        Id i = f.parameter(header, u64), count = f.parameter(header, u64);
+        Id limit = f.emit(header, {Kind::load, u64, 0, {ptr}});
+        f.branch(header, f.compute(header, op, mask, {i, limit}), {body}, {done});
+        f.jump(body, header, {stop, f.compute(body, Op::ADD, u64, {count, one})});
+        f.ret(done, count);
+        auto direct = lower(m, false), optimized = lower(m);
+        CHECK(std::ranges::count(optimized.code, Op::JMP, &vm::Instruction::op) == 0);
+        for (auto p : {&direct, &optimized}) {
+            vm::Machine invalid(*p);
+            invalid.entryFrame()[2] = ~Word{0};
+            CHECK(invalid.execute().fault == vm::Fault::address);
+            for (Word x : {Word{0}, Word{1}, Word{2}, ~Word{0}}) {
+                vm::Machine machine(*p);
+                machine.entryFrame()[1] = x;
+                machine.entryFrame()[2] = vm::globalBase;
+                const bool expected = op == Op::EQ    ? x == 1
+                                      : op == Op::NE  ? x != 1
+                                      : op == Op::SLT ? std::bit_cast<std::int64_t>(x) < 1
+                                      : op == Op::SLE ? std::bit_cast<std::int64_t>(x) <= 1
+                                      : op == Op::ULT ? x < 1
+                                                      : x <= 1;
+                CHECK(machine.execute() && machine.entryFrame()[0] == Word(expected));
+            }
+        }
+    }
+}
+
+// RPO can put the inner loop's latch after the outer latch. Both
+// loops should fall through from their bodies into the next test.
+void nestedLoops() {
+    using enum Type;
+    for (bool invertOuter : {false, true}) {
+        for (bool invertInner : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("nested", u64);
+            Id n = f.parameter(0, u64), offset = f.parameter(0, u64);
+            Id one = f.constant(0, 1, u64), zero = f.constant(0, 0, u64);
+            Id outer = f.addBlock(), start = f.addBlock(), inner = f.addBlock();
+            Id step = f.addBlock(), latch = f.addBlock(), done = f.addBlock();
+            f.jump(0, outer, {n, zero});
+            auto test = [&](Id b, bool invert, Id value, Id body, Id exit) {
+                if (invert)
+                    f.branch(b, f.compute(b, Op::EQ, mask, {value, zero}), {exit}, {body});
+                else
+                    f.branch(b, value, {body}, {exit});
+            };
+            Id i = f.parameter(outer, u64), acc = f.parameter(outer, u64);
+            test(outer, invertOuter, i, start, done);
+            Id bound = f.compute(start, Op::ADD, u64, {offset, i});
+            f.jump(start, inner, {bound, acc});
+            Id j = f.parameter(inner, u64), sum = f.parameter(inner, u64);
+            test(inner, invertInner, j, step, latch);
+            Id term = f.compute(step, Op::XOR, u64, {i, j});
+            Id total = f.compute(step, Op::ADD, u64, {sum, term});
+            Id next = f.compute(step, Op::SUB, u64, {j, one});
+            f.jump(step, inner, {next, total});
+            f.jump(latch, outer, {f.compute(latch, Op::SUB, u64, {i, one}), sum});
+            f.ret(done, acc);
+
+            auto p = lower(m);
+            CHECK(std::ranges::count(p.code, Op::JMP, &vm::Instruction::op) == 0);
+            vm::Machine plain(lower(m, false)), optimized(p);
+            for (Word x : {0u, 1u, 6u}) {
+                for (Word y : {~Word{0}, Word{0}, Word{1}, Word{5}}) {
+                    Word expected = 0;
+                    for (Word a = x; a; --a)
+                        for (Word b = a + y; b; --b)
+                            expected += a ^ b;
+                    for (auto machine : {&plain, &optimized}) {
+                        auto frame = machine->entryFrame();
+                        frame[1] = x;
+                        frame[2] = y;
+                        CHECK(machine->execute() && frame[0] == expected);
+                    }
+                }
+            }
         }
     }
 }
@@ -1546,6 +1679,9 @@ int main() {
     loopEntrySlots();
     rawMove();
     rotatedLoop();
+    indirectLoopTest();
+    nestedLoops();
+    branchBits();
     compareJumps();
     initialTest();
     frameOffsets();
