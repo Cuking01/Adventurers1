@@ -1,0 +1,100 @@
+#pragma once
+namespace std::ranges {
+template<class I, class J, class O> using merge_result = in_in_out_result<I, J, O>;
+template<class I, class J, class O> using set_union_result = in_in_out_result<I, J, O>;
+template<class I, class J, class O> using set_intersection_result = in_in_out_result<I, J, O>;
+template<class I, class O> using set_difference_result = in_out_result<I, O>;
+template<class I, class J, class O> using set_symmetric_difference_result = in_in_out_result<I, J, O>;
+
+struct __adv_includes {
+    template<class I, class S, class J, class T, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr bool operator()(I first, S last, J other, T stop, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        while (other != stop) {
+            if (first == last ||
+                std::invoke(comp, std::ranges::__adv_key(q, *other), std::ranges::__adv_key(p, *first))) return false;
+            if (!std::invoke(comp, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *other))) ++other;
+            ++first;
+        }
+        return true;
+    }
+    template<class R, class U, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<U>::value>>
+    constexpr bool operator()(R&& r, U&& u, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        return (*this)(std::ranges::begin(r), std::ranges::end(r), std::ranges::begin(u), std::ranges::end(u),
+                       std::move(comp), std::move(p), std::move(q));
+    }
+};
+inline constexpr __adv_includes includes{};
+
+enum class __adv_join { merge, unite, intersect, difference, symmetric };
+template<__adv_join Kind>
+struct __adv_merge_ranges {
+    template<class I, class S, class J, class T, class O, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr auto operator()(I first, S last, J other, T stop, O out, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        while (first != last && other != stop) {
+            if (std::invoke(comp, std::ranges::__adv_key(q, *other), std::ranges::__adv_key(p, *first))) {
+                if constexpr (Kind != __adv_join::intersect && Kind != __adv_join::difference) {
+                    *out = *other;
+                    ++out;
+                }
+                ++other;
+            } else {
+                // Stable merge leaves the equivalent right element for the next iteration.
+                // Set operations instead consume equal elements in pairs.
+                if constexpr (Kind == __adv_join::merge) {
+                    *out = *first;
+                    ++out;
+                } else if (std::invoke(comp, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *other))) {
+                    if constexpr (Kind != __adv_join::intersect) {
+                        *out = *first;
+                        ++out;
+                    }
+                } else {
+                    if constexpr (Kind == __adv_join::intersect || Kind == __adv_join::unite) {
+                        *out = *first;
+                        ++out;
+                    }
+                    ++other;
+                }
+                ++first;
+            }
+        }
+        // Intersection still returns both end positions for non-common ranges.
+        if constexpr (Kind == __adv_join::intersect) {
+            first = std::ranges::__adv_end_position(first, last);
+            other = std::ranges::__adv_end_position(other, stop);
+        } else {
+            for (; first != last; ++first) {
+                *out = *first;
+                ++out;
+            }
+            if constexpr (Kind != __adv_join::difference) {
+                for (; other != stop; ++other) {
+                    *out = *other;
+                    ++out;
+                }
+            }
+        }
+        if constexpr (Kind == __adv_join::difference) return in_out_result<I, O>{first, std::move(out)};
+        else return in_in_out_result<I, J, O>{first, other, std::move(out)};
+    }
+    template<class R, class U, class O, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<U>::value>>
+    constexpr auto operator()(R&& r, U&& u, O out, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::ranges::begin(u), std::ranges::end(u),
+                              std::move(out), std::move(comp), std::move(p), std::move(q));
+        if constexpr (Kind == __adv_join::difference)
+            return std::ranges::__adv_borrow_out<R>(std::move(result));
+        else return in_in_out_result<borrowed_iterator_t<R>, borrowed_iterator_t<U>, O>{
+            std::ranges::__adv_borrow_iter<R>(result.in1), std::ranges::__adv_borrow_iter<U>(result.in2),
+            std::move(result.out)};
+    }
+};
+inline constexpr __adv_merge_ranges<__adv_join::merge> merge{};
+inline constexpr __adv_merge_ranges<__adv_join::unite> set_union{};
+inline constexpr __adv_merge_ranges<__adv_join::intersect> set_intersection{};
+inline constexpr __adv_merge_ranges<__adv_join::difference> set_difference{};
+inline constexpr __adv_merge_ranges<__adv_join::symmetric> set_symmetric_difference{};
+}

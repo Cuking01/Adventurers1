@@ -99,14 +99,16 @@ struct __adv_heap_check {
 inline constexpr __adv_heap_check<false> is_heap{};
 inline constexpr __adv_heap_check<true> is_heap_until{};
 
-template<bool Nth>
+enum class __adv_middle_op { partial, nth, merge };
+template<__adv_middle_op Op>
 struct __adv_select {
     template<class I, class S, class C = less, class P = identity,
              class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_reorder<I>>
     constexpr I operator()(I first, I middle, S last, C comp = C{}, P proj = P{}) const {
         I end = std::ranges::__adv_end_position(first, last);
         auto order = std::ranges::__adv_order(comp, proj);
-        if constexpr (Nth) std::nth_element(first, middle, end, order);
+        if constexpr (Op == __adv_middle_op::nth) std::nth_element(first, middle, end, order);
+        else if constexpr (Op == __adv_middle_op::merge) std::inplace_merge(first, middle, end, order);
         else std::partial_sort(first, middle, end, order);
         return end;
     }
@@ -123,8 +125,9 @@ struct __adv_select {
     }
 };
 
-inline constexpr __adv_select<false> partial_sort{};
-inline constexpr __adv_select<true> nth_element{};
+inline constexpr __adv_select<__adv_middle_op::partial> partial_sort{};
+inline constexpr __adv_select<__adv_middle_op::nth> nth_element{};
+inline constexpr __adv_select<__adv_middle_op::merge> inplace_merge{};
 
 template<class F, class P>
 struct __adv_match {

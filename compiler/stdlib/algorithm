@@ -636,12 +636,10 @@ constexpr bool is_sorted(It first, It last) {
     return std::is_sorted_until(first, last) == last;
 }
 
-// Both entry points use stable insertion sort for short script arrays.
-// The sorted prefix [first, current) only shifts on a strict comparison.
+// Extend a sorted prefix [first, current). Shift only on a strict comparison.
 template<class It, class Less>
-constexpr void stable_sort(It first, It last, Less less) {
-    if (first == last) return;
-    for (It current = first + 1; current != last; ++current) {
+constexpr void __adv_insert_tail(It first, It current, It last, Less& less) {
+    for (; current != last; ++current) {
         if (!less(*current, *(current - 1))) continue;
         auto value = std::move(*current);
         It hole = current;
@@ -651,6 +649,11 @@ constexpr void stable_sort(It first, It last, Less less) {
         } while (hole != first && less(value, *(hole - 1)));
         *hole = std::move(value);
     }
+}
+
+template<class It, class Less>
+constexpr void stable_sort(It first, It last, Less less) {
+    if (first != last) std::__adv_insert_tail(first, first + 1, last, less);
 }
 
 template<class It>
@@ -937,6 +940,12 @@ constexpr void __adv_inplace_merge(It first, It middle, It last, Less& less) {
     if (first == middle || middle == last || !less(*middle, *(middle - 1))) return;
     ptrdiff_t left = middle - first;
     ptrdiff_t right = last - middle;
+    // Keep the common small projected merge within the default VM stack,
+    // even at -O0. The left run is already a sorted prefix.
+    if (left + right <= 12) {
+        std::__adv_insert_tail(first, middle, last, less);
+        return;
+    }
     if (left == 1) {
         if (right == 1) std::swap(*first, *middle);
         else std::rotate(first, middle, std::lower_bound(middle, last, *first, less));
@@ -983,3 +992,4 @@ constexpr void inplace_merge(It first, It middle, It last) {
 #include <__adv_range_mutation>
 #include <__adv_range_compare>
 #include <__adv_range_extrema>
+#include <__adv_range_merge>

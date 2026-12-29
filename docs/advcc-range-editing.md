@@ -43,3 +43,11 @@ remove、remove_if、unique 返回待移除尾段。它们会搬动元素，但�
 - 部分 C++23 接口也可用，包括 starts_with、ends_with、contains 和 find_last 系列。find_last 返回从最后一个匹配元素到区间末尾的子区间。
 
 用例位于 compiler/tests/corpus/range_algorithms。C++20 原生对照使用等价的较早接口复核 C++23 的搜索结果。
+
+## 合并有序区间
+
+merge 保留相同排序键的相对顺序，两端键相同时先输出左侧。inplace_merge 合并同一随机访问序列中相邻的两个有序段，返回合并后的终点。两边排序依据要与比较器和投影一致。
+
+includes、set_union、set_intersection、set_difference 和 set_symmetric_difference 对重复元素按次数配对。例如某个键在两个输入分别出现三次和两次，对应的并集、交集、左差集和对称差集会分别保留三次、两次、一次和一次。投影只影响比较，输出仍是原元素。交集对匹配项取左侧元素。
+
+区间版本可以分别投影两个输入。set_difference 返回左侧终点和输出位置，其余合并输出操作返回两个输入终点和输出位置。普通迭代器与末尾哨兵类型不同时，交集仍会把两个输入推进到各自终点。
