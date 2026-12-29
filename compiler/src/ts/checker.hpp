@@ -46,10 +46,11 @@ class Checker {
             return part->tag == Tag::sum ? std::ranges::all_of(part->arms, includes) : includes(part);
         }
     };
-    static Access access(const Expression& e) {
+    static Access access(const Expression& e, const Access* receiver = nullptr) {
+        if (e.form == Form::placeholder && receiver) return *receiver;
         if (e.binding) return e.binding;
         if (!e.field || e.builtin == Builtin::commonField) return nullptr;
-        auto parent = access(*e.args[0]);
+        auto parent = access(*e.args[0], receiver);
         if (parent) parent.fields.push_back(e.field);
         return parent;
     }
@@ -60,6 +61,20 @@ class Checker {
         return it == flow.end() ? value.declared() : it->second;
     }
     void assume(const E& e, bool yes);
+    // When a test rules out a short circuit, each ?. receiver was
+    // present. Retain the last placeholder for discriminant tests.
+    struct Chain {
+        const Expression* leaf;
+        Access receiver{nullptr};
+        Access key() const { return access(*leaf, &receiver); }
+    };
+    Chain completed(const Expression& e);
+    void present(const Access& key) {
+        if (key) {
+            auto type = current(key);
+            if (type->tag == Tag::optional) flow[key] = definite(type);
+        }
+    }
     void narrow(const Access& binding, const Token& at, const std::function<bool(Ty)>& keep);
     void match(const E& value, const E& literal, bool yes);
     void merge(const Flow& other, const Token& at) {

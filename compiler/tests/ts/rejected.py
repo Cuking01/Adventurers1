@@ -14,6 +14,15 @@ SYNTAX = {
 }
 
 TYPES = {
+    'chain_nullable': ('function f(x:{a:string|null}|null){if(x?.a!==null)return x.a;return "";}', 'no property'),
+    'chain_absent': ('function f(x:{a?:string}|undefined){if(x?.a===undefined)return x.a;return "";}',
+                     'no property'),
+    'chain_typeof': ('function f(x:{a?:string}|undefined){if(typeof x?.a==="undefined")return x.a;return "";}',
+                     'no property'),
+    'chain_skipped': ('function f(cb:((v:string|null)=>void)|undefined,x:string|null){'
+                      'cb?.(x="yes");return x.length;}', 'no property'),
+    'nullish_comparison': ('function f(x:string|null|undefined,y:null|undefined){if(x!==y)return x.length;}',
+                           'no property'),
     'rest_bad_type': ('function f(...xs:number){return xs;}', 'rest parameter requires an array'),
     'rest_not_last': ('function f(...xs:number[],n:number){return n;}', 'rest parameter must be last'),
     'rest_optional': ('function f(...xs?:number[]){return xs;}', 'rest parameter cannot be optional'),

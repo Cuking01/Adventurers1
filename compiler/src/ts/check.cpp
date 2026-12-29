@@ -223,8 +223,12 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto receiver = expr(args[0]);
         if (receiver->tag == Tag::missing) fail(e.token, "optional chain has no value type");
         args[1]->type = definite(receiver);
+        if (!receiver->missing) return expr(args[2], hint);
+        auto skipped = flow;
+        present(completed(*args[0]).key());
         auto t = expr(args[2], hint);
-        return t == &unit || !receiver->missing ? t : program.optional(t, hasUndefined);
+        merge(skipped, e.token);
+        return t == &unit ? t : program.optional(t, hasUndefined);
     }
     case Form::nonnull: {
         auto t = expr(args[0]);

@@ -19,10 +19,26 @@ void Checker::narrow(const Access& binding, const Token& at, const std::function
     if (result) flow[binding] = result;
 }
 
+Checker::Chain Checker::completed(const Expression& e) {
+    Chain chain{&e};
+    while (chain.leaf->form == Form::optional) {
+        chain.receiver = access(*chain.leaf->args[0], &chain.receiver);
+        present(chain.receiver);
+        chain.leaf = chain.leaf->args[2].get();
+    }
+    return chain;
+}
+
 void Checker::match(const E& value, const E& literal, bool yes) {
     auto isType = value->form == Form::typeOf;
-    auto field = value->builtin == Builtin::discriminant;
-    auto binding = access(*(isType || field ? value->args[0] : value));
+    auto& tested = isType ? *value->args[0] : *value;
+    if (tested.form == Form::optional) {
+        bool absent = isType && std::ranges::equal(typeName(&undefinedType), literal->characters);
+        if (absent == yes) return;
+    }
+    auto chain = completed(tested);
+    auto field = !isType && chain.leaf->builtin == Builtin::discriminant;
+    auto binding = field ? access(*chain.leaf->args[0], &chain.receiver) : chain.key();
     if (!binding) return;
     auto type = current(binding);
     if (definite(type)->tag != Tag::sum && !isType) return;
@@ -33,7 +49,7 @@ void Checker::match(const E& value, const E& literal, bool yes) {
         else {
             Ty candidate = part;
             if (field) {
-                auto member = part->find(value->token.text);
+                auto member = part->find(chain.leaf->token.text);
                 candidate = member ? member->type : nullptr;
             }
             if (candidate && candidate->tag == Tag::literal)
@@ -51,7 +67,7 @@ void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
     if (e->builtin == Builtin::instance) {
-        auto key = access(*args[0]);
+        auto key = yes ? completed(*args[0]).key() : access(*args[0]);
         if (!key) return;
         auto target = e->classTest;
         auto actual = definite(current(key));
@@ -73,7 +89,8 @@ void Checker::assume(const E& e, bool yes) {
         return;
     }
     if (e->builtin == Builtin::isArray) {
-        narrow(access(*args[1]), e->token, [&](Ty part) { return arrayLike(part) == yes; });
+        auto key = yes ? completed(*args[1]).key() : access(*args[1]);
+        narrow(key, e->token, [&](Ty part) { return arrayLike(part) == yes; });
         return;
     }
     if (e->form == Form::unary && op == "!") {
@@ -85,7 +102,7 @@ void Checker::assume(const E& e, bool yes) {
         assume(args[1], yes);
         return;
     }
-    auto binding = access(*e);
+    auto binding = yes ? completed(*e).key() : access(*e);
     unsigned mask = both;
     bool retain = !yes;
     if (e->form == Form::binary && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
@@ -94,10 +111,7 @@ void Checker::assume(const E& e, bool yes) {
         // return guarded by e.g. items.shift()'s result !== 8.
         if (yes == (op.front() == '=')) {
             for (unsigned i = 0; i < 2; ++i) {
-                auto candidate = access(*args[i]);
-                if (!candidate || args[1 - i]->type->missing) continue;
-                auto type = current(candidate);
-                if (type->tag == Tag::optional) flow[candidate] = definite(type);
+                if (!args[1 - i]->type->missing) present(completed(*args[i]).key());
             }
         }
         if (args[0]->form == Form::string || args[1]->form == Form::string) {
@@ -108,8 +122,13 @@ void Checker::assume(const E& e, bool yes) {
         auto i = args[0]->type->tag == Tag::missing ? 0 : 1;
         if (args[i]->type->tag != Tag::missing) return;
         if (op.size() == 3) mask = args[i]->type->missing;
-        binding = access(*args[1 - i]);
         retain = yes == (op[0] == '=');
+        if (op.size() == 3 && mask == both && !retain) return;
+        // A missing receiver yields undefined. For example, testing
+        // x?.field !== null does not prove that x was present.
+        auto& value = *args[1 - i];
+        if (value.form == Form::optional && bool(mask & hasUndefined) == retain) return;
+        binding = completed(value).key();
     } else if (binding && retain) {
         auto type = definite(binding.declared());
         if (!type->managed() || stringLike(type) || type->tag == Tag::sum) return;

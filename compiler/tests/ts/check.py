@@ -688,6 +688,26 @@ def readonly_arrays():
 
 
 def optional_values():
+    example = ROOT / 'examples/ts/chain.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect("""
+        function read(x:{a:string|null; value:number}|undefined) {
+            if(x?.a===null) return x.value;
+            if(x?.a!==undefined && x.a!==null)return x.value+x.a.length;
+            return 0;
+        }
+        function main(){
+            return read(undefined)+read({a:null,value:20})+read({a:'hi',value:20});
+        }
+    """, '42')
+    expect("""
+        function check(x:{v:number[]|string}|null) {
+            if(Array.isArray(x?.v))return x.v[0];
+            return 0;
+        }
+        function main(){return check({v:[42]})+check(null)+check({v:'a'});}
+    """, '42')
     example = ROOT / 'examples/ts/logical.ts'
     for level in LEVELS:
         assert invoke(level,'--run',example,'--repeat','3')==['42']*3

@@ -36,6 +36,7 @@ def cases():
         Case(examples / 'uniform.ts', [], [850, 850, 850]),
         Case(examples / 'nullable.ts', [], [35, 35, 35]),
         Case(examples / 'logical.ts', [], [42, 42, 42]),
+        Case(examples / 'chain.ts', [], [42, 42, 42]),
         Case(examples / 'union.ts', [], [9, 9, 9]),
         Case(examples / 'switch.ts', [], [26, 26, 26]),
         Case(examples / 'generics.ts', [], [46, 46, 46]),
