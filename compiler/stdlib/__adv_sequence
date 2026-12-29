@@ -1,0 +1,42 @@
+#pragma once
+#include <__adv_reverse_iterator>
+#include <initializer_list>
+#include <utility>
+
+#ifndef __ADVCC__
+// Standalone native checks use -nostdinc++. Avoid defining global placement new.
+struct __adv_sequence_slot { void* p; };
+inline void* operator new(std::size_t, __adv_sequence_slot slot) noexcept { return slot.p; }
+inline void operator delete(void*, __adv_sequence_slot) noexcept {}
+#endif
+
+namespace std {
+inline void __adv_sequence_fail(int code) {
+#ifdef __ADVCC__
+    __adv_trap(code);
+#else
+    __builtin_trap();
+#endif
+}
+
+template<class T, class... Args>
+T* __adv_construct(T* p, Args&&... args) {
+#ifdef __ADVCC__
+    return new (p) T(std::forward<Args>(args)...);
+#else
+    return new (__adv_sequence_slot{p}) T(std::forward<Args>(args)...);
+#endif
+}
+
+template<class T>
+void __adv_relocate(T* dest, T& source) {
+    if constexpr (is_move_constructible_v<T>) std::__adv_construct(dest, std::move(source));
+    else std::__adv_construct(dest, source);
+}
+
+template<class T>
+void __adv_shift(T& dest, T& source) {
+    if constexpr (is_move_assignable_v<T>) dest = std::move(source);
+    else dest = source;
+}
+}

@@ -1,0 +1,51 @@
+#pragma once
+#include <deque>
+
+namespace std {
+template<class T, class Container, bool Lifo>
+class __adv_adapter {
+    static_assert(is_same_v<T, typename Container::value_type>);
+protected:
+    Container c;
+public:
+    using value_type = T;
+    using container_type = Container;
+    using size_type = typename Container::size_type;
+    using reference = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+
+    __adv_adapter() = default;
+    explicit __adv_adapter(const Container& values) : c(values) {}
+    explicit __adv_adapter(Container&& values) : c(std::move(values)) {}
+    template<class It>
+    __adv_adapter(It first, It last) : c(first, last) {}
+
+    bool empty() const { return c.empty(); }
+    size_type size() const { return c.size(); }
+    reference top() requires Lifo { return c.back(); }
+    const_reference top() const requires Lifo { return c.back(); }
+    reference front() requires (!Lifo) { return c.front(); }
+    const_reference front() const requires (!Lifo) { return c.front(); }
+    reference back() requires (!Lifo) { return c.back(); }
+    const_reference back() const requires (!Lifo) { return c.back(); }
+    void push(const T& x) { c.push_back(x); }
+    void push(T&& x) { c.push_back(std::move(x)); }
+    template<class... Args> decltype(auto) emplace(Args&&... args) {
+        return c.emplace_back(std::forward<Args>(args)...);
+    }
+    void pop() {
+        if constexpr (Lifo) c.pop_back();
+        else c.pop_front();
+    }
+    void swap(__adv_adapter& other) { std::__adv_swap_element(c, other.c); }
+
+    bool operator==(const __adv_adapter& other) const { return c == other.c; }
+    bool operator!=(const __adv_adapter& other) const { return !(c == other.c); }
+    bool operator<(const __adv_adapter& other) const { return c < other.c; }
+    bool operator>(const __adv_adapter& other) const { return other.c < c; }
+    bool operator<=(const __adv_adapter& other) const { return !(other.c < c); }
+    bool operator>=(const __adv_adapter& other) const { return !(c < other.c); }
+};
+template<class T, class C, bool L>
+void swap(__adv_adapter<T, C, L>& a, __adv_adapter<T, C, L>& b) { a.swap(b); }
+}

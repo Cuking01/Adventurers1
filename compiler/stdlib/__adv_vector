@@ -1,45 +1,7 @@
 #pragma once
-#include <__adv_reverse_iterator>
-#include <initializer_list>
-#include <utility>
-
-#ifndef __ADVCC__
-// Standalone native checks use -nostdinc++. Avoid defining global placement new.
-struct __adv_vector_slot { void* p; };
-inline void* operator new(std::size_t, __adv_vector_slot slot) noexcept { return slot.p; }
-inline void operator delete(void*, __adv_vector_slot) noexcept {}
-#endif
+#include <__adv_sequence>
 
 namespace std {
-inline void __adv_vector_fail(int code) {
-#ifdef __ADVCC__
-    __adv_trap(code);
-#else
-    __builtin_trap();
-#endif
-}
-
-template<class T, class... Args>
-T* __adv_construct(T* p, Args&&... args) {
-#ifdef __ADVCC__
-    return new (p) T(std::forward<Args>(args)...);
-#else
-    return new (__adv_vector_slot{p}) T(std::forward<Args>(args)...);
-#endif
-}
-
-template<class T>
-void __adv_relocate(T* dest, T& source) {
-    if constexpr (is_move_constructible_v<T>) std::__adv_construct(dest, std::move(source));
-    else std::__adv_construct(dest, source);
-}
-
-template<class T>
-void __adv_shift(T& dest, T& source) {
-    if constexpr (is_move_assignable_v<T>) dest = std::move(source);
-    else dest = source;
-}
-
 template<class T, size_t N, bool Fixed>
 struct __adv_vector_storage {
     static_assert(N <= 0xffffffffu / sizeof(T), "inplace_vector capacity exceeds VM address space");
@@ -81,9 +43,9 @@ class __adv_vector {
 
     static T* allocate(size_t n) {
         if (n == 0) return nullptr;
-        if (n > max_size()) std::__adv_vector_fail(2);
+        if (n > max_size()) std::__adv_sequence_fail(2);
         void* raw = ::operator new(n * sizeof(T));
-        if (!raw) std::__adv_vector_fail(2);
+        if (!raw) std::__adv_sequence_fail(2);
         return static_cast<T*>(raw);
     }
     void release() {
@@ -107,7 +69,7 @@ class __adv_vector {
         }
     }
     size_t growth(size_t required) const {
-        if (required > max_size()) std::__adv_vector_fail(2);
+        if (required > max_size()) std::__adv_sequence_fail(2);
         // VM capacities fit in 32 bits. The multiply-add uses a 64-bit word.
         size_t next = (capacity() * 3 + 1) >> 1;
         if (next > max_size()) next = max_size();
@@ -131,7 +93,7 @@ class __adv_vector {
     void resize_impl(size_t n, Args&&... args) {
         while (size_ > n) pop_back();
         if (n > capacity()) {
-            if constexpr (Fixed) std::__adv_vector_fail(2);
+            if constexpr (Fixed) std::__adv_sequence_fail(2);
             else {
                 size_t limit = growth(n);
                 T* fresh = allocate(limit);
@@ -204,11 +166,11 @@ public:
     T& operator[](size_t i) { return data()[i]; }
     const T& operator[](size_t i) const { return data()[i]; }
     T& at(size_t i) {
-        if (i >= size_) std::__adv_vector_fail(9);
+        if (i >= size_) std::__adv_sequence_fail(9);
         return data()[i];
     }
     const T& at(size_t i) const {
-        if (i >= size_) std::__adv_vector_fail(9);
+        if (i >= size_) std::__adv_sequence_fail(9);
         return data()[i];
     }
     T& front() { return data()[0]; }
@@ -225,7 +187,7 @@ public:
 
     void reserve(size_t n) {
         if (n <= capacity()) return;
-        if constexpr (Fixed) std::__adv_vector_fail(2);
+        if constexpr (Fixed) std::__adv_sequence_fail(2);
         else replace(allocate(n), n);
     }
     void shrink_to_fit() {
@@ -244,7 +206,7 @@ public:
     template<class... Args>
     T& emplace_back(Args&&... args) {
         if (size_ == capacity()) {
-            if constexpr (Fixed) std::__adv_vector_fail(2);
+            if constexpr (Fixed) std::__adv_sequence_fail(2);
             else {
                 size_t limit = growth(size_ + 1);
                 T* fresh = allocate(limit);
@@ -325,7 +287,7 @@ public:
     T* insert(const T* pos, T&& value) { return emplace(pos, std::move(value)); }
     T* insert(const T* pos, size_t count, const T& value) {
         size_t index = position(pos);
-        if (count > max_size() - size_) std::__adv_vector_fail(2);
+        if (count > max_size() - size_) std::__adv_sequence_fail(2);
         size_t old = size_;
         resize(old + count, value);
         return finish_insert(index, old);
@@ -337,7 +299,7 @@ public:
         if constexpr (is_pointer_v<I>) {
             if (first != last) {
                 size_t n = last - first;
-                if (n > max_size() - old) std::__adv_vector_fail(2);
+                if (n > max_size() - old) std::__adv_sequence_fail(2);
                 if (old + n > capacity()) reserve(growth(old + n));
             }
         }

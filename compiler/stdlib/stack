@@ -1,0 +1,7 @@
+#pragma once
+#include <__adv_adapter>
+
+namespace std {
+template<class T, class Container = deque<T>>
+using stack = __adv_adapter<T, Container, true>;
+}

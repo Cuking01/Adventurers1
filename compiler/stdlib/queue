@@ -1,0 +1,70 @@
+#pragma once
+#include <__adv_adapter>
+#include <algorithm>
+#include <functional>
+#include <vector>
+
+namespace std {
+template<class T, class Container = deque<T>>
+using queue = __adv_adapter<T, Container, false>;
+
+template<class T, class Container = vector<T>, class Compare = less<T>>
+class priority_queue {
+    static_assert(is_same_v<T, typename Container::value_type>);
+protected:
+    Container c;
+    Compare comp;
+public:
+    using value_type = T;
+    using value_compare = Compare;
+    using container_type = Container;
+    using size_type = typename Container::size_type;
+    using reference = typename Container::reference;
+    using const_reference = typename Container::const_reference;
+
+    priority_queue() : comp() {}
+    explicit priority_queue(const Compare& compare) : comp(compare) {}
+    priority_queue(const Compare& compare, const Container& values) : c(values), comp(compare) {
+        std::make_heap(c.begin(), c.end(), comp);
+    }
+    priority_queue(const Compare& compare, Container&& values) : c(std::move(values)), comp(compare) {
+        std::make_heap(c.begin(), c.end(), comp);
+    }
+    template<class It>
+    priority_queue(It first, It last, const Compare& compare = Compare()) : c(first, last), comp(compare) {
+        std::make_heap(c.begin(), c.end(), comp);
+    }
+    template<class It>
+    priority_queue(It first, It last, const Compare& compare, const Container& values)
+        : c(values), comp(compare) {
+        for (; first != last; ++first) c.push_back(*first);
+        std::make_heap(c.begin(), c.end(), comp);
+    }
+
+    bool empty() const { return c.empty(); }
+    size_type size() const { return c.size(); }
+    const_reference top() const { return c.front(); }
+    void push(const T& x) {
+        c.push_back(x);
+        std::push_heap(c.begin(), c.end(), comp);
+    }
+    void push(T&& x) {
+        c.push_back(std::move(x));
+        std::push_heap(c.begin(), c.end(), comp);
+    }
+    template<class... Args> void emplace(Args&&... args) {
+        c.emplace_back(std::forward<Args>(args)...);
+        std::push_heap(c.begin(), c.end(), comp);
+    }
+    void pop() {
+        std::pop_heap(c.begin(), c.end(), comp);
+        c.pop_back();
+    }
+    void swap(priority_queue& other) {
+        std::__adv_swap_element(c, other.c);
+        std::__adv_swap_element(comp, other.comp);
+    }
+};
+template<class T, class C, class Compare>
+void swap(priority_queue<T, C, Compare>& a, priority_queue<T, C, Compare>& b) { a.swap(b); }
+}
