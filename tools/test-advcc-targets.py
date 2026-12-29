@@ -232,8 +232,8 @@ def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, p
                   flush=True)
 
 
-def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None = None) -> None:
-    """Batch trusted fixtures on the tablet without a native compiler or Python there."""
+def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
+    """Pack fixtures and the exact standard library used on the tablet."""
     sys.path.insert(0, str(ROOT / "compiler/tests"))
     import differential as diff
 
@@ -242,19 +242,32 @@ def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None
     if missing:
         raise RuntimeError(f"Unknown corpus suites: {sorted(missing)}")
     cases = list(diff.fixtures(suites, tmp, 0, 0))
+    if not cases:
+        raise RuntimeError("No fixed fixtures selected")
     bundle = tmp / "cases.tar"
+    binary = "advcc_corpus" if batch else "advcc"
     with tarfile.open(bundle, "w") as archive:
         archive.add(diff.LIBRARY, "stdlib")
         for suite in suites:
             archive.add(diff.CORPUS / suite, "corpus/" + suite)
         if any(suite in diff.NEW_SUITES for suite in suites):
-            archive.add(binaries(build, ["advcc"])["advcc"].parent / "lib/libnew.a", "libnew.a")
+            archive.add(binaries(build, [binary])[binary].parent / "lib/libnew.a", "libnew.a")
+        if batch:
+            listing = tmp / "cases.txt"
+            with listing.open("w", encoding="utf-8") as out:
+                for case in cases:
+                    stack, libs = diff.vm_flags(case)
+                    print(stack[-1] if stack else 0, int(bool(libs)), "corpus/" + case.name, file=out)
+            archive.add(listing, "cases.txt")
 
     # Pass quoted literal paths to sh. Group each case's levels so the failing
     # source and optimization level survive a nonzero compiler exit.
     script = tmp / "corpus.sh"
     with script.open("w", encoding="utf-8") as out:
         print("set -eu", "tar -xf cases.tar", sep="\n", file=out)
+        if batch:
+            print(f"exec timeout {max(90, len(cases))} ./advcc_corpus cases.txt", file=out)
+            return binary, [bundle, script], cases
         for case in cases:
             stack, libs = diff.vm_flags(case)
             args = shlex.join([*stack, "corpus/" + case.name, *libs])
@@ -263,19 +276,26 @@ def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None
                   ' || { echo ' + shlex.quote("failed " + case.name) + ' -O"$level" >&2; exit 1; }',
                   file=out)
             print("done", file=out)
+    return binary, [bundle, script], cases
 
-    with android(build, ["advcc"], tmp, [bundle, script]) as (invoke, _):
-        results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases))).splitlines()
+
+def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: Path | None) -> None:
     if len(results) != len(cases) * 3:
         raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
     checked = {}
     for i, case in enumerate(cases):
-        values = results[i * 3:i * 3 + 3]
+        rows = [line.split() for line in results[i * 3:i * 3 + 3]]
+        if any(len(row) != (5 if batch else 1) for row in rows):
+            raise RuntimeError(f"{case.name}: unexpected output: {rows!r}")
+        values = [row[0] for row in rows]
         if len(set(values)) != 1 or not re.fullmatch(r"-?[0-9]+", values[0]):
             raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
         if case.path.parent.name in ("chibicc", "llvm") and int(values[0]):
             raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
         checked[case.name] = {"value": int(values[0])}
+        if batch:
+            fields = ["instructions", "max_slots", "init_cost", "decision_cost"]
+            checked[case.name]["levels"] = [dict(zip(fields, map(int, row[1:]))) for row in rows]
     if output:
         # Hash the exact bytes sent to the tablet. A fixture may have been
         # edited locally during a long run. Publish only completed batches.
@@ -294,6 +314,59 @@ def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None
     print(f"android: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)")
 
 
+def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None, batch: bool) -> None:
+    """Batch trusted fixtures on the tablet without a native compiler or Python there."""
+    binary, payload, cases = prepare_corpus(build, tmp, suites, batch)
+    with android(build, [binary], tmp, payload) as (invoke, _):
+        results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases)) + 30).splitlines()
+    check_corpus(payload[0], cases, results, batch, output)
+
+
+def device_typescript(build: Path, tmp: Path) -> None:
+    """Check saved TS objects with both collector implementations on ARM64."""
+    cases = [
+        ("lineup", ["--arg", "25"], [17, 18, 19]),
+        ("combat", [], [141, 132, 123]),
+        ("inheritance", [], [66, 66]),
+        ("labels", [], [49, 49]),
+        ("callbacks", [], [22, 44, 66]),
+        ("views", [], [47, 47]),
+    ]
+    directory = ROOT / "compiler/examples/ts"
+    lib = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
+    script = tmp / "typescript.sh"
+    labels = []
+    with script.open("w", encoding="utf-8") as out:
+        print("set -eu", file=out)
+        for name, flags, expected in cases:
+            print(f"./advtsc -c ts/{name}.ts -o {name}.o", file=out)
+            for level in range(3):
+                for width in (16, 32):
+                    tag = f"{name} -O{level} gc{width}"
+                    print("echo " + shlex.quote(tag), file=out)
+                    print(f"./advtsc -O{level} {name}.o -L. -lgc{width} -o output.advm", file=out)
+                    print(f"./advtsc --run output.advm --repeat {len(expected)} {shlex.join(flags)}", file=out)
+                    labels.append((tag, expected))
+        # Run the same managed object at the two critical layout boundaries.
+        for width, words in ((16, 65536), (32, 70000)):
+            tag = f"gc{width} {words} cells"
+            print("echo " + shlex.quote(tag), file=out)
+            print(f"./advtsc --run combat.o -L. -lgc{width} --words {words}", file=out)
+            labels.append((tag, [141]))
+        print("if ./advtsc --run combat.o -L. -lgc16 --words 65537 >log 2>&1; then exit 1; fi", file=out)
+        print("grep -q 'code 16' log || { cat log >&2; exit 1; }", file=out)
+    files = [directory, script, lib / "libgc16.a", lib / "libgc32.a"]
+    with android(build, ["advtsc"], tmp, files) as (invoke, _):
+        lines = invoke("/system/bin/sh", "typescript.sh", timeout=180).splitlines()
+    for tag, expected in labels:
+        actual, lines = lines[:1 + len(expected)], lines[1 + len(expected):]
+        if actual != [tag, *map(str, expected)]:
+            raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
+    if lines:
+        raise RuntimeError(f"unexpected advtsc output: {lines!r}")
+    print(f"android: {len(cases)} TS programs at -O0/-O1/-O2 with gc16 and gc32, layout limits passed")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-dir", type=Path, default=ROOT / "build/advcc")
@@ -308,6 +381,10 @@ def main() -> None:
                         help="with --android-only, also compare corpus optimization levels (or all)")
     parser.add_argument("--device-output", type=Path,
                         help="save verified tablet outputs for differential.py --device-results")
+    parser.add_argument("--device-batch", action="store_true",
+                        help="use advcc_corpus to link all levels in one device process and collect costs")
+    parser.add_argument("--device-ts", action="store_true",
+                        help="also run managed TS examples and both GC layouts on Android")
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
@@ -317,9 +394,11 @@ def main() -> None:
         parser.error("--android-only cannot be combined with --skip-android or --peer-dir")
     if options.device_suites and not options.android_only:
         parser.error("--device-suites requires --android-only")
-    if options.device_output and not options.device_suites:
-        parser.error("--device-output requires --device-suites")
-    if not options.tests and options.skip_cli and not options.device_suites:
+    if (options.device_output or options.device_batch) and not options.device_suites:
+        parser.error("--device-output and --device-batch require --device-suites")
+    if options.device_ts and not options.android_only:
+        parser.error("--device-ts requires --android-only")
+    if not options.tests and options.skip_cli and not options.device_suites and not options.device_ts:
         parser.error("no checks selected")
 
     names = [command(name)[0] for name in options.tests]
@@ -327,10 +406,13 @@ def main() -> None:
         names.extend(("advcc", "advar"))
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
+        if options.device_ts:
+            device_typescript(options.android_dir, tmp)
         if options.device_suites:
-            device_corpus(options.android_dir, tmp, options.device_suites, options.device_output)
-            if not names:
-                return
+            device_corpus(options.android_dir, tmp, options.device_suites, options.device_output,
+                          options.device_batch)
+        if not names:
+            return
         host = None if options.android_only else linux(options.host_dir, names, tmp)
         fixtures = []
         if not options.skip_cli:

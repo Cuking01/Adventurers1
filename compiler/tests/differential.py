@@ -31,7 +31,7 @@ import native_cache
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
-              "tree", "hash", "adapters", "erasure", "llvm"}
+              "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
 SUITES = sorted(d.name for d in CORPUS.iterdir() if d.is_dir() and any(d.glob("*.cpp")))
 
@@ -119,7 +119,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
             modern = ("vector", "ownership", "string", "tree", "hash", "adapters", "erasure",
-                      "llvm", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
+                      "range_algorithms", "llvm", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23", "erasure"):

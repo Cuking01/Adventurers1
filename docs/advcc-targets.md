@@ -112,3 +112,19 @@ python3 compiler/tests/differential.py --suite chibicc --suite llvm --check-head
 设备结果保存实际传输的每个测试源文件的 SHA-256 和三档一致的数值。输出描述该次运行，设备二进制或头文件更新后需重新采样。原生对照可以选同一批中的子集。指定 --device-results 会关闭随机生成，缺失样例、主源文件内容变化和结果不同均报错。只有设备自差分时不会宣称验证过原生结果。
 
 --native-cache 也可用于普通差分或 --native-only。目录只放原生执行结果及依赖记录。键覆盖测试名和源码内容、编译器可执行文件与版本、目标、驱动代码、选项和搜索环境。每次重用均按内容检查 GCC 或 Clang 通过 -MD 列出的头文件，包括系统头文件。更换同版本系统运行库、修改工具链内部文件或改变头文件遮蔽关系后请用新的缓存目录。此机制供受信任的本地测试使用。最终验证可省略 --native-cache 强制重算。
+
+## 批量编译和托管程序
+
+可选测试目标 advcc_corpus 使用与命令行相同的编译、链接、映像和运行时接口。每个测试用例只编译一次，各优化级别分别链接并各建一个新 VM 实例。进程内只缓存不可变的头文件文本和运行库归档。各翻译单元独立预处理，头文件保护、宏及 VM 状态不会跨程序复用。只用于仓库中的可信固定输入。
+
+~~~bash
+cmake --build build/android/arm64-v8a --target advcc_corpus advtsc
+python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
+  --skip-cli --tests --device-suites all --device-batch --device-output build/arm-costs.json
+python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
+  --skip-cli --tests --device-ts
+~~~
+
+批量模式在 JSON 的 levels 中按 O0、O1、O2 顺序增加四项指标。instructions 是整份映像的静态指令数，max_slots 是所有函数里最大的单个栈帧格数，不等同于运行时最大栈顶。init_cost 和 decision_cost 分别是一次初始化和一次调用实际扣除的 VM 预算。去掉 --device-batch 可用独立 CLI 进程重测。该路径覆盖命令行解析和逐次启动，适合交叉检查批量执行器。
+
+--device-ts 使用同一份托管 .o 分别链接 gc16 和 gc32，在三个优化级别保存并重载程序。额外检查内存为 65536、65537 和 70000 格时的两种地址布局。TS 与 JS 的语义对照仍由 compiler/tests/ts/differential.py 单独执行。
