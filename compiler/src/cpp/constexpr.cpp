@@ -4,6 +4,7 @@
 #include "opcodes.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
+#include "union_members.hpp"
 
 #include <algorithm>
 #include <set>
@@ -700,6 +701,8 @@ void Evaluator::activate(Place place, E lhs, const Token& at) {
         auto it = activeMembers.find({slot, view.owner.depth});
         if (it != activeMembers.end() && it->second == &view.field) return;
         if (!named(view.access)) fail(at, "assignment through inactive union member");
+        if (!implicitUnionLifetime(unit, view.field.var.type, view.owner.type))
+            fail(at, "inactive union member requires explicit construction");
         select(slot, view.owner, &view.field, at);
     };
     visit(visit, *place.view, place.first - place.displacement);
@@ -1655,7 +1658,7 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
     } else if (choice.deleted) {
         fail(at, "unsupported constexpr copy of a move-only object");
     }
-    // Union alternatives have already been restricted to plain storage.
+    // Special-member selection has verified this particular transfer.
     if (rec.union_) {
         // The defaulted union operation copies the entire representation,
         // even when another alternative happens to be active.
@@ -1700,6 +1703,8 @@ void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Ini
         return transfer(dest, argument(init, frame, true), at, frame);
     }
     if (!supportedClass(record)) fail(at, "unsupported constexpr class");
+    if (record.union_ && !destructible(unit, dest.type, frame.active, frame.context()))
+        fail(at, "use of deleted union destructor");
     if (init && init->form != Form::list &&
         (init->form != Form::construct || t.plain(init->type) != record.type))
         return transfer(dest, converted(argument(init, frame, true), frame, at, true, record.type), at,
@@ -1861,6 +1866,9 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
     }
     const Field* selected = nullptr;
     if (record.union_) {
+        if (!count && (ctor ? ctor->flags.defaulted : !init || init->token.text != "{") &&
+            !defaultUnionAvailable(unit, record))
+            fail(at, "use of deleted default union constructor");
         selected = record.selectedField(count ? init->args.front() : nullptr, ctor);
         select(dest.first, record, selected, at);
     }

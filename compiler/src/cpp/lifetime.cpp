@@ -1,4 +1,6 @@
 #include "generator.hpp"
+#include "overload.hpp"
+#include "union_members.hpp"
 
 #include <algorithm>
 
@@ -112,11 +114,13 @@ void Generator::destroy(Value object, const Token& at) {
         return;
     }
     auto& rec = unit.record(object.type);
+    if (rec.union_ && !destructible(unit, object.type, active, staticContext))
+        fail(at, "use of deleted or inaccessible union destructor");
     if (rec.destructor) {
         Token name = at;
         name.text = rec.type->name + "::~" + rec.name.text;
         direct(name, {}, {rec.type, object.id, true});
-    } else {
+    } else if (!rec.union_) {
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
             if (needsDestruction(it->var.type)) destroy({it->var.type, offset(object.id, it->offset)}, at);
         for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)
@@ -182,6 +186,12 @@ void Generator::epilogue() {
     unwind(0);
     if (active && active->special == Special::destructor) {
         auto& rec = unit.record(active->owner);
+        // Only the author of the union knows which member is alive.
+        if (rec.union_) {
+            if (active->flags.defaulted && !trivialUnionDestructor(unit, rec))
+                fail(active->name, "use of deleted defaulted union destructor");
+            return;
+        }
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
             if (needsDestruction(it->var.type))
                 destroy({it->var.type, offset(self.id, it->offset)}, it->var.name);

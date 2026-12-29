@@ -1,6 +1,7 @@
 #include "overload.hpp"
 #include "numeric.hpp"
 #include "parser.hpp"
+#include "union_members.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -515,7 +516,11 @@ bool constCopySource(Unit& unit, const Record& root, bool assignment) {
 // competes. Probe the operation on each subobject, without instantiating
 // the selected user-defined function bodies.
 bool memberwiseAvailable(Unit& unit, const Record& rec, bool assignment, Ty parameter, const Function* active,
-                         const Token& at) {
+                         const Token& at, bool trivial = false) {
+    // Only a trivial operation can be replaced by a representation copy
+    // of a union whose active field is not known at run time.
+    trivial |= rec.union_;
+    if (trivial && rec.polymorphic) return false;
     if (rec.plainStorage && (!assignment || rec.assignableStorage)) return true;
     auto& t = unit.types;
     bool moving = parameter->tag == Tag::RReference;
@@ -539,12 +544,12 @@ bool memberwiseAvailable(Unit& unit, const Record& rec, bool assignment, Ty para
         if (auto fn = choice.fn) {
             if (!unit.accessible(fn->original().owner, fn->flags.access, active, rec.type)) return false;
             if (!fn->flags.defaulted)
-                return validArgument(unit, arg, choice.parameter, false, active, rec.type);
+                return !trivial && validArgument(unit, arg, choice.parameter, false, active, rec.type);
         }
-        // An implicit/defaulted move was already checked by its own
-        // overload selection. Only a fallback copy still needs checking.
-        return choice.parameter->tag == Tag::RReference ||
-               memberwiseAvailable(unit, nested, assignment, choice.parameter, choice.fn, at);
+        // Nested unions were checked by chooseTransfer. A move of an
+        // ordinary class was checked for availability but not triviality.
+        return nested.union_ || (!trivial && choice.parameter->tag == Tag::RReference) ||
+               memberwiseAvailable(unit, nested, assignment, choice.parameter, choice.fn, at, trivial);
     };
     for (auto b : rec.bases)
         if (!usable(b.type)) return false;
@@ -596,6 +601,12 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
         if (!converting && !standardRank(unit, arg, p)) return false;
         return !memberwiseAvailable(unit, rec, assignment, p, fn, at);
     });
+    auto finish = [&](Function* fn, Ty parameter, bool deleted) -> CopyChoice {
+        if (rec.union_ && !deleted && (!fn || fn->flags.defaulted) &&
+            !trivialUnionTransfer(unit, rec, assignment, parameter, fn, at))
+            return {nullptr, parameter, true};
+        return {fn, parameter, deleted};
+    };
     Function implicit{}, convertedMove{};
     if (!declaredCopy) {
         // For a mutable xvalue an implicit T(T&&) always beats T(const T&).
@@ -606,7 +617,7 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
         bool move = !suppressMove && !converting && !arg.lvalue && !readOnly(arg.type);
         Ty param = t.reference(t.qualified(rec.type, !move && constCopySource(unit, rec, assignment)), move);
         if (!readOnly(receiver.type) && choices.empty() && standardRank(unit, arg, param))
-            return {nullptr, param, declaredMove};
+            return finish(nullptr, param, declaredMove);
         auto add = [&](Function& fn, Ty source) {
             fn.owner = rec.type;
             fn.parameters = {{{}, t.pointer(rec.type)}, {{}, source}};
@@ -626,7 +637,7 @@ CopyChoice chooseTransfer(Unit& unit, const Record& rec, ArgumentType receiver, 
     if (fn.flags.defaulted &&
         (fn.parameters.size() != 2 || !param->reference() || t.plain(param->sub) != rec.type))
         rejectOperand(substituting, at, "invalid defaulted member signature");
-    return {&fn == &implicit || &fn == &convertedMove ? nullptr : &fn, param, fn.flags.deleted};
+    return finish(&fn == &implicit || &fn == &convertedMove ? nullptr : &fn, param, fn.flags.deleted);
 }
 } // namespace
 
@@ -842,6 +853,68 @@ struct Initialization {
 };
 } // namespace
 
+bool implicitUnionLifetime(Unit& unit, Ty type, Ty context) {
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    if (type->tag != Tag::Record) return !type->reference();
+    const auto& rec = unit.record(type);
+    if (rec.polymorphic || rec.lambda) return false;
+    if (rec.constructors && std::ranges::none_of(rec.methods, [&](const Function* fn) {
+            return fn->special == Special::constructor && fn->parameters.size() == 1 &&
+                   fn->flags.defaulted && !fn->flags.deleted &&
+                   unit.accessible(rec.type, fn->flags.access, nullptr, context);
+        }))
+        return false;
+    if (rec.union_ && !rec.fields.empty() &&
+        std::ranges::all_of(rec.fields, [](const Field& f) { return readOnly(f.var.type); }))
+        return false;
+    for (auto base : rec.bases)
+        if (!implicitUnionLifetime(unit, base.type, rec.type)) return false;
+    for (auto& field : rec.fields) {
+        auto member = field.var.type;
+        // A variant need not initialize every const alternative. An
+        // ordinary class would leave such a field uninitialized.
+        if (field.var.init || (!rec.union_ && readOnly(member)) ||
+            !implicitUnionLifetime(unit, member, rec.type))
+            return false;
+    }
+    return true;
+}
+
+bool defaultUnionAvailable(Unit& unit, const Record& rec) {
+    if (std::ranges::any_of(rec.fields, [](const Field& f) { return f.var.init; })) return true;
+    if (rec.fields.empty()) return true;
+    bool writable = false;
+    for (auto& field : rec.fields) {
+        writable |= !readOnly(field.var.type);
+        if (!implicitUnionLifetime(unit, field.var.type, rec.type)) return false;
+    }
+    return writable;
+}
+
+bool trivialUnionDestructor(Unit& unit, const Record& rec) {
+    if (rec.plainStorage) return true;
+    if (rec.destructor)
+        for (auto fn : rec.methods)
+            if (fn->special == Special::destructor &&
+                (!fn->flags.defaulted || fn->flags.deleted || fn->virtualSlot != none))
+                return false;
+    for (auto base : rec.bases)
+        if (!trivialUnionDestructor(unit, unit.record(base.type))) return false;
+    for (auto& field : rec.fields) {
+        auto member = field.var.type;
+        while (member->tag == Tag::Array)
+            member = member->sub;
+        if (member->tag == Tag::Record && !trivialUnionDestructor(unit, unit.record(member))) return false;
+    }
+    return true;
+}
+
+bool trivialUnionTransfer(Unit& unit, const Record& rec, bool assignment, Ty parameter,
+                          const Function* active, const Token& at) {
+    return memberwiseAvailable(unit, rec, assignment, parameter, active, at, true);
+}
+
 bool destructible(Unit& unit, Ty type, const Function* active, Ty context) {
     while (type->tag == Tag::Array) {
         if (!type->count) return false;
@@ -856,6 +929,7 @@ bool destructible(Unit& unit, Ty type, const Function* active, Ty context) {
         if (fn->flags.deleted || !unit.accessible(rec.type, fn->flags.access, active, context)) return false;
         if (!fn->flags.defaulted && !rec.implicitDestructor) return true;
     }
+    if (rec.union_ && !trivialUnionDestructor(unit, rec)) return false;
     // Access for an implicitly generated destructor belongs to its owner.
     for (auto b : rec.bases)
         if (!destructible(unit, b.type, nullptr, rec.type)) return false;

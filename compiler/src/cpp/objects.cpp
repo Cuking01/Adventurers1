@@ -1,6 +1,7 @@
 #include "array_init.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
+#include "union_members.hpp"
 
 #include <algorithm>
 
@@ -113,7 +114,10 @@ void Generator::copy(Id dest, Ty type, Value from, const Token& at, bool assignm
                        assignment);
         return;
     }
-    if (choice.deleted) fail(at, "use of implicitly deleted copy operation");
+    if (choice.deleted) {
+        if (rec.union_ && assignment) fail(at, "union member prevents copy assignment");
+        fail(at, "use of implicitly deleted copy operation");
+    }
     from.type = choice.parameter->sub;
     from.place = true;
     from.expiring = choice.parameter->tag == Tag::RReference;
@@ -142,6 +146,9 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
     if (rec.union_) {
         // A union's active alternative need not be statically known. Move
         // the representation once, without converting any overlapping field.
+        if (active && active->flags.defaulted && active->owner == rec.type &&
+            !trivialUnionTransfer(unit, rec, assignment, active->parameters[1].type, active, at))
+            fail(at, "union member prevents defaulted transfer");
         if (assignment && !rec.assignableStorage) fail(at, "member prevents copy assignment");
         auto storage = t.array(t.natural, rec.size);
         copy(dest, storage, {storage, from.id, true}, at, assignment);
@@ -182,6 +189,8 @@ void Generator::defaultMember(Id dest, const Variable& var, Value parent, Id lif
 // Member-initializer order is declaration order, even when the list is reversed.
 void Generator::members(const Function& fn) {
     auto& rec = unit.record(fn.owner);
+    if (rec.union_ && fn.flags.defaulted && !defaultUnionAvailable(unit, rec))
+        fail(fn.name, "use of deleted default union constructor");
     for (const auto& [name, init] : fn.members) {
         if (name.text == rec.type->name) {
             if (fn.members.size() != 1) fail(name, "delegation must be the only member initializer");
@@ -330,6 +339,9 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
                   init && init->copyList ? CallMode::copyList : CallMode::ordinary);
         return;
     }
+    if (rec.union_ && values.empty() && (!init || init->token.text != "{") &&
+        !defaultUnionAvailable(unit, rec))
+        fail(at, "use of deleted default union constructor");
     // Parenthesized aggregate initialization only retains temporaries
     // until the end of the full expression.
     if (!init || init->token.text != "{") lifetimeOwner = none;

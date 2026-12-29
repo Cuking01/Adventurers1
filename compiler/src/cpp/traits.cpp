@@ -1,5 +1,6 @@
 #include "overload.hpp"
 #include "parser.hpp"
+#include "union_members.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -115,10 +116,7 @@ struct Construction {
         if (args.size() > rec.bases.size() + rec.fields.size()) return false;
         if (rec.union_) {
             if (requireConstInit && !rec.fields.empty()) return false;
-            if (args.empty())
-                return rec.fields.empty() || std::ranges::any_of(rec.fields, [](const Field& f) {
-                           return f.var.init || !readOnly(f.var.type);
-                       });
+            if (args.empty()) return defaultUnionAvailable(unit, rec);
             return args.size() == 1 &&
                    validArgument(unit, args.front(), rec.fields.front().var.type, false, nullptr, context);
         }

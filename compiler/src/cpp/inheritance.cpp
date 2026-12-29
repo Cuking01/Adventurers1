@@ -208,8 +208,8 @@ void Unit::layout(Record& owner) {
             if (std::ranges::none_of(owner.virtuals, [&](auto fn) { return overrides(*fn, *slot); }))
                 owner.pureSlots.push_back(slot);
     }
-    // A raw union copy must never skip a special member operation. Keep
-    // this property transitive, including through arrays and nested records.
+    // Plain storage is a shortcut for trivial transfers. Other records
+    // remain valid alternatives, but need per-operation checks.
     owner.plainStorage =
         !owner.constructors && !owner.destructor && !owner.lambda && !owner.polymorphic &&
         owner.bases.empty() &&
@@ -230,8 +230,7 @@ void Unit::layout(Record& owner) {
         }
         const bool nested = element->tag == Tag::Record;
         bool plain = !element->reference() && (!nested || record(element).plainStorage);
-        if (owner.union_ && !plain)
-            fail(where, "union alternatives require plain storage without references or special members");
+        if (owner.union_ && element->reference()) fail(where, "a union cannot have a reference member");
         owner.plainStorage &= plain;
         owner.assignableStorage &= !readOnly(element) && (!nested || record(element).assignableStorage);
         const Word width = cells(type, where.location);

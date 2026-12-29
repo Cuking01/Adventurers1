@@ -28,14 +28,14 @@
 | P1 | 部分支持 | 依赖名查找和模板约束偏序。深层模式的匹配有边界 | sfinae、constraints、template_template |
 | P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
-| P3 | 部分支持 | 联合体已有活动字段和按表示拷贝，尚未覆盖需要用户负责生命周期的成员 | unions、constant_unions |
+| P3 | 部分支持 | 具名联合体允许用户管理非平凡成员的生命周期。暂未提供匿名联合体 | unions、constant_unions |
 | P3 | 缺失 | 三路比较及关系重写、显式对象形参 | 可改用比较函数或普通成员函数与自由函数模板 |
 
 原计划中将用户给出的推导指引和列表初始化隐藏数组列为后续能力，现有实现均有覆盖。docs/cpp-script.md 已同步这两处。复杂指引和生命周期的具体限制仍以相应的专项文档为准。
 
 ## 已有行为的交叉验证
 
-compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，首批收录 13 个源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
+compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，收录 15 个 C++17 源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
 
 - 临时对象。检查 operator-> 产生的代理在完整表达式结束前存活且只析构一次。检查默认构造实参在两次调用之间不复用对象，类型删除复制构造也可通过。
 - 特殊成员。核对含 const 子对象和引用成员的隐式默认构造是否可用。原有 compiler/tests/corpus/special_members 继续覆盖移动抑制、委托、基类和数组成员的赋值。

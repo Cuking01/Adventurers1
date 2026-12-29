@@ -117,8 +117,11 @@ void Translation::declare(Function& f) {
     bool inheritedSet =
         f.special == Special::constructor &&
         (f.inherited || (f.flags.defaulted && !unit.record(f.owner).constructorBases.empty()));
+    // A union's defaulted special members can be deleted independently.
+    // Delay generation until overload resolution actually selects one.
+    bool unionMember = f.flags.defaulted && f.owner && unit.record(f.owner).union_;
     if (!f.body || f.flags.immediate ||
-        (!requested && (f.templateInstance || classMember || defaultedMove || inheritedSet)))
+        (!requested && (f.templateInstance || classMember || defaultedMove || inheritedSet || unionMember)))
         return;
     schedule(*symbol);
 }
