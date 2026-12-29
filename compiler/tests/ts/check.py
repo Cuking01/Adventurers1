@@ -113,14 +113,27 @@ def managed_cases(advcc):
             actual = invoke('--run', '--repeat', '3', 'combat.advm')
             assert actual == ['141', '132', '123'], (level, lib, actual)
             if advcc:
-                program = ROOT / 'tests/ts/gc.cpp'
-                run = subprocess.run([advcc, level, '--run', '--words', '1024', '--budget', '500000',
-                                      '--repeat', '2', '-L', compiler.parent / 'lib', program, lib],
-                                     capture_output=True, text=True, timeout=30)
-                assert run.returncode == 0 and run.stdout.split() == ['42', '42'], (run.stdout, run.stderr)
+                program = Path(__file__).with_name('gc.cpp')
+                for entry, words in (('decide', '1024'), ('chain', '4096'), ('fragments', '1024')):
+                    run = subprocess.run([advcc, level, '--run', '--words', words, '--budget', '3000000',
+                                          '--entry', entry, '--repeat', '2', '-L', compiler.parent / 'lib',
+                                          program, lib], capture_output=True, text=True, timeout=30)
+                    assert run.returncode == 0 and run.stdout.split() == ['42', '42'], (
+                        level, lib, entry, run.stdout, run.stderr)
     invoke('--run', '--words', '65537', 'combat.o', '-lgc16', error='code 16')
     assert invoke('--run', '--words', '65536', 'combat.o', '-lgc16') == ['141']
     assert invoke('--run', '--words', '70000', 'combat.o', '-lgc32') == ['141']
+    invoke('-c', Path(__file__).with_name('roots.ts'), '-o', 'roots.o')
+    invoke('-c', Path(__file__).with_name('high.ts'), '-o', 'high.o')
+    for level in LEVELS:
+        for lib in ('-lgc16', '-lgc32'):
+            invoke(level, 'roots.o', lib, '--stack-words', '1536', '-o', 'roots.advm')
+            actual = invoke('--run', 'roots.advm', '--words', '4096', '--repeat', '3', '--budget', '3000000')
+            assert actual == ['42', '43', '44'], (level, lib, actual)
+            invoke('--run', 'roots.advm', '--words', '4096', '--budget', '10000',
+                   '--init-budget', '100000', error='budget exhausted')
+        actual = invoke(level, 'high.o', '-lgc32', '--run', '--words', '70000', '--init-budget', '5000000')
+        assert actual == ['42'], (level, actual)
     expect('''
         interface Target {hp: number}
         function choose(x: Target, y: Target, n: boolean): Target {

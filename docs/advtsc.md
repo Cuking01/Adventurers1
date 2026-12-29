@@ -137,3 +137,13 @@ build/advcc/advtsc -O0 --stack-words 1536 --run compiler/examples/ts/collections
 从根模块的所有可选标量入口和模块顶层初始化出发，只为可达函数生成 IR、运行时引用和布局表。虚派发保留所有同名候选方法。仅在实际取得具名函数值时生成包装器。compiler/tests/ts/check.py 同时验证 O0 下未用类方法消失、--entry 仍可选其他入口、顶层函数值和动态方法正常执行。
 
 在相同的本机开发版后端与运行库上，compiler/examples/ts/collections.ts 的 -O2 静态指令从 2684 降到 1856，全局单元从 75 降到 42，决策费用从 8674 降到 8671。这里主要节省映像容量，费用会随公共优化器与运行库版本变化。
+
+## 2026-12-30　GC 压力回归
+
+compiler/tests/ts/check.py 对同一份对象文件分别链接 gc16 和 gc32，在三个优化等级重新加载映像。compiler/tests/ts/roots.ts 用 4096 格总空间和 1536 格栈覆盖递归、跨实参求值、接口与联合、回调替换正在访问的元素、连续执行的闭包环境、主动收集、分配触发收集及预算不足。正常结果依次为 42、43、44。独立 JS 对照中的 gc.collect() 为空操作，只比较可见状态。
+
+compiler/tests/ts/high.ts 先分配 65536 格后备区，强制数组句柄及后续引用进入 16 位范围之外，回收后继续读取。compiler/tests/ts/gc.cpp 另外直接测试 512 节点环、两处非相邻空闲块、跨块查找、精确复用、尾部一格和清扫合并整堆。可用下列命令单独运行跨实参压力案例。
+
+```sh
+build/advcc/advtsc -O2 compiler/tests/ts/roots.ts -lgc32 --run --repeat 3 --words 4096 --stack-words 1536 --budget 3000000
+```

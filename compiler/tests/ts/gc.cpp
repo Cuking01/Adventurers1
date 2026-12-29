@@ -36,3 +36,60 @@ int decide() {
     __ts_collect();
     return 42;
 }
+
+// Stress the intrusive mark stack with a deep, cyclic graph.
+int chain() {
+    unsigned* first = nullptr;
+    for (unsigned i = 0; i < 512; ++i) {
+        auto p = __ts_allocate(2, node);
+        p[0] = i;
+        p[1] = roots[2];
+        roots[2] = reinterpret_cast<unsigned>(p);
+        if (!first) first = p;
+    }
+    first[1] = roots[2];
+    if (__ts_collect() != 0) return -1;
+    unsigned* last = reinterpret_cast<unsigned*>(roots[2]);
+    auto p = last;
+    for (unsigned i = 512; i > 0; --i) {
+        if (p[0] != i - 1) return -2;
+        p = reinterpret_cast<unsigned*>(p[1]);
+    }
+    if (p != last) return -3;
+    roots[2] = 0;
+    return __ts_collect() >= 3 * 512 ? 42 : -4;
+}
+
+// Two nonadjacent holes. Skip the small one, split the large one, then
+// consume the exact-size small block. After sweep, allocate the entire heap.
+int fragments() {
+    __ts_allocate(3, nullptr);
+    unsigned header = __ts_collect() - 3;
+    if (header != 1 && header != 2) return -1;
+    unsigned frame[5];
+    __ts_push(frame, 3);
+    frame[2] = reinterpret_cast<unsigned>(__ts_allocate(1, nullptr));
+    auto small = __ts_allocate(7, nullptr);
+    frame[3] = reinterpret_cast<unsigned>(__ts_allocate(1, nullptr));
+    auto large = __ts_allocate(13, nullptr);
+    frame[4] = reinterpret_cast<unsigned>(__ts_allocate(1, nullptr));
+    small[0] = large[1] = 42;
+    if (__ts_collect() != 20 + header * 2) return -2;
+    auto a = __ts_allocate(10, nullptr);
+    auto b = __ts_allocate(7, nullptr);
+    if (a != large || b != small || a[1] || b[0]) return -3;
+    __ts_pop();
+    __ts_collect();
+    auto heap = *reinterpret_cast<unsigned*>(7);
+    auto words = *reinterpret_cast<unsigned*>(8) - heap;
+    // Leave a one-cell tail. Wide headers must account for padding.
+    auto tail = __ts_allocate(words - header - 1, nullptr);
+    roots[2] = reinterpret_cast<unsigned>(tail);
+    if (roots[2] != heap + header || __ts_collect()) return -4;
+    roots[2] = 0;
+    __ts_collect();
+    auto all = __ts_allocate(words - header, nullptr);
+    if (reinterpret_cast<unsigned>(all) != heap + header) return -5;
+    __ts_collect();
+    return 42;
+}

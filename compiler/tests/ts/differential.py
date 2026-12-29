@@ -1,6 +1,7 @@
 """Compare the common language subset with a strict TypeScript + JS execution."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -16,18 +17,29 @@ def execute(*args, cwd):
 def check(compiler, tsc, node, sources, tmp):
     # Type-check all sources in one invocation and execute in fresh Node
     # processes to avoid sharing modules across independent tests.
+    paths = [path for path, *_ in sources]
+    base = Path(os.path.commonpath([path.parent for path in paths]))
+    # GC scheduling and accounting are VM-specific. This test compares only
+    # the program-visible state, so JS can use a no-op collection request.
+    declaration = tmp / 'runtime.d.ts'
+    declaration.write_text('declare const gc: {collect(): number};', encoding='utf-8')
     execute(tsc, '--strict', '--skipLibCheck', '--target', 'es2020', '--module', 'commonjs',
-            '--outDir', tmp, *[path for path, *_ in sources], cwd=tmp)
+            '--rootDir', base, '--outDir', tmp, declaration, *paths, cwd=tmp)
     for path, arguments, count in sources:
-        module = tmp / (path.stem + '.js')
-        code = ('const m = require(process.argv[1]); if (m.init) m.init(); const f = m.decide; '
+        module = tmp / path.relative_to(base).with_suffix('.js')
+        code = ('globalThis.gc = {collect: ()=>0}; '
+                'const m = require(process.argv[1]); if (m.init) m.init(); const f = m.decide; '
                 'const args = process.argv.slice(2).map(Number); '
                 f'for (let i=0; i<{count}; i++) console.log(f(...args));')
         oracle = execute(node, '-e', code, str(module), *arguments, cwd=tmp)
         vm_args = [v for value in arguments for v in ('--arg', value)]
         for level in ('-O0', '-O1', '-O2'):
-            stack = ["--stack-words", "1536"] if level == "-O0" and path.stem == "collections" else []
-            actual = execute(compiler, level, *stack, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
+            flags = []
+            if path.stem == 'roots':
+                flags = ['--stack-words', '1536', '--budget', '3000000', '--words', '4096']
+            elif level == '-O0' and path.stem == 'collections':
+                flags = ['--stack-words', '1536']
+            actual = execute(compiler, level, *flags, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
             assert actual == oracle, (path, level, actual, oracle)
 
 
@@ -43,6 +55,6 @@ if __name__ == '__main__':
              (examples / 'callbacks.ts', [], 3), (examples / 'views.ts', [], 3),
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
              (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3),
-             (examples / 'collections.ts', [], 2)]
+             (examples / 'collections.ts', [], 2), (Path(__file__).resolve().with_name('roots.ts'), [], 3)]
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))
