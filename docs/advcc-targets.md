@@ -146,6 +146,8 @@ python3 tools/test-advcc-targets.py --android-only --android-dir build/android/a
 
 --device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。外部用例按 compiler/tests/ts/corpus 下的原始目录传输，包括 Test262 和 TypeScript 编译器的改编组。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
 
+设备还运行 compiler/tests/ts/rejected.py 的语法和类型反例，要求退出码为 1 且输出包含对应诊断。进程异常退出和意外接受都算失败。aliasing.ts 的同一映像会在 3072、4096 及各 GC 的大内存配置下复测，紧凑版上限是 65536 格，宽版测试值为 70000 格。独立检查不改变两端公共的 TS 报告。
+
 ### 跨平台检查 C++ 语料
 
 各平台另外构建 advcc_corpus。下列命令分别运行共同输入的跨平台检查和仅设备检查。

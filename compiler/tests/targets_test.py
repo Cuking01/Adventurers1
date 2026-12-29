@@ -86,6 +86,15 @@ class ManagedTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "case list"):
             runner["compare_managed"]("peer", {"test": row}, {})
 
+    def test_reports_all_fields_and_counts_distinct_programs(self):
+        reference = {f"{case} -O{level} gc{width}": {"advo": "A", "advm": "B", "decisions": [5]}
+                     for case in ("a", "b", "c") for level in range(3) for width in (16, 32)}
+        actual = {tag: dict(row, advo="changed") for tag, row in reference.items()}
+        actual["c -O2 gc32"]["decisions"] = [6]
+        with self.assertRaisesRegex(RuntimeError, "advo=3, decisions=1") as error:
+            runner["compare_managed"]("android", reference, actual)
+        self.assertLessEqual(len(str(error.exception).splitlines()), 13)
+
 
 if __name__ == "__main__":
     unittest.main()

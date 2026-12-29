@@ -629,6 +629,10 @@ def read_managed(checks: list[ManagedCheck], records) -> dict:
 def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dict:
     """Check saved TS objects with both collector implementations on ARM64."""
     tests = ROOT / "compiler/tests/ts"
+    rejections = runpy.run_path(str(tests / "rejected.py"))
+    bad = tmp / "rejected"
+    bad.mkdir()
+    rejected = 0
     script = tmp / "typescript.sh"
     labels = []
     with script.open("w", encoding="utf-8") as out:
@@ -639,8 +643,12 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             labels.append((tag, expected))
 
         def reject(command, reason):
-            print(f"if {command} >log 2>&1; then exit 1; fi", file=out)
-            print(f"grep -Fq {shlex.quote(reason)} log || {{ cat log >&2; exit 1; }}", file=out)
+            # Accept only a regular error exit. A process killed by a signal
+            # might already have printed part of the expected diagnostic.
+            print(f"status=0; {command} >log 2>&1 || status=$?", file=out)
+            print(f"[ \"$status\" = 1 ] && grep -Fq -e {shlex.quote(reason)} log || {{", file=out)
+            print(f"  echo {shlex.quote(command)} 'unexpected status or diagnostic:' \"$status\" >&2",
+                  "  cat log >&2; exit 1; }", sep="\n", file=out)
 
         previous = None
         for check in checks:
@@ -656,6 +664,24 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             if check.source == "roots.ts":
                 reject("./advtsc --run output.advm --words 4096 --budget 10000 --init-budget 100000",
                        "budget exhausted")
+            if check.source == "aliasing.ts":
+                # Reuse the linked program across heap sizes. Delay output
+                # checks until after the common cross-platform records.
+                for words in (4096, 65536 if "-lgc16" in check.link else 70000):
+                    args = check.execute.copy()
+                    args.remove("--stats")
+                    args[args.index("--words") + 1] = str(words)
+                    command = "./advtsc " + shlex.join(args)
+                    tag = f"{check.tag} {words} cells"
+                    print(f"echo {shlex.quote(tag)} >>extra", command + " >>extra", sep="\n", file=out)
+                    labels.append((tag, check.expected))
+        print("if [ -f extra ]; then cat extra; fi", file=out)
+        for group in ("SYNTAX", "TYPES"):
+            for name, (text, reason) in rejections[group].items():
+                file = f"{group}-{name}.ts"
+                (bad / file).write_text(text, encoding="utf-8")
+                reject(f"./advtsc {shlex.quote('rejected/' + file)}", reason)
+                rejected += 1
         # Exercise the internal runtime ABI, including a 512-node cycle,
         # fragmented free blocks and objects beyond the compact address range.
         print("./advtsc -c high.ts -o high.o", file=out)
@@ -672,7 +698,7 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             expect(f"gc{width} {words} cells", f"./advtsc --run ts-combat.o -L. -lgc{width} --words {words}",
                    [141])
         reject("./advtsc --run ts-combat.o -L. -lgc16 --words 65537", "code 16")
-    files = [*managed_fixtures(build), script, tests / "gc.cpp"]
+    files = [*managed_fixtures(build), script, tests / "gc.cpp", bad]
     with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
         records = iter(invoke("/system/bin/sh", "typescript.sh", timeout=300).splitlines())
     report = read_managed(checks, records)
@@ -682,18 +708,27 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
     if any(True for _ in records):
         raise RuntimeError("unexpected trailing advtsc output")
-    print("android: GC stress, budget and layout limits passed", flush=True)
+    print(f"android: {rejected} TS diagnostics, GC stress, budget and layout limits passed", flush=True)
     return report
 
 
 def compare_managed(label: str, reference: dict, actual: dict) -> None:
     if actual.keys() != reference.keys():
         raise RuntimeError(f"{label}: TS case list differs: {sorted(reference.keys() ^ actual.keys())}")
+    # A single unstable object can affect all six images. Show the
+    # number of affected inputs per field even when details are capped.
+    affected = {}
+    details = []
     for tag, row in reference.items():
         for field, expected in row.items():
             value = actual[tag].get(field)
             if value != expected:
-                raise RuntimeError(f"{label} {tag}: {field} differs: Linux {expected}, target {value}")
+                affected.setdefault(field, set()).add(tag.rsplit(" -O", 1)[0])
+                if len(details) < 12:
+                    details.append(f"{tag}: {field} differs: Linux {expected}, target {value}")
+    if affected:
+        counts = ", ".join(f"{key}={len(cases)}" for key, cases in sorted(affected.items()))
+        raise RuntimeError(f"{label}: TS programs with differences ({counts})\n" + "\n".join(details))
 
 
 def check_managed(options, tmp: Path) -> None:
