@@ -84,3 +84,15 @@ python3 compiler/tests/differential.py --suite all --check-headers \
 ```
 
 这个检查曾定位到结构体复制时 GCC 和 Clang 对宿主 C++ 函数实参采用不同求值顺序。生成 IR 的调用会改变指令序列，需要显式规定先后。跨编译器比较是回归手段，回放契约仍以同一份 ADVM 为准。
+
+## 在 Android 独立运行
+
+已备好 ARM64 程序时，以下命令只在平板上运行测试。主机提供 Python、adb 和仓库里的测试输入，可以没有本地构建和 Wine。
+
+```bash
+python3 -B tools/test-advcc-targets.py --android-only --tests cpp combine
+python3 -B tools/test-advcc-targets.py --android-only --tests --skip-cli --device-suites bit ebo
+python3 -B tools/test-advcc-targets.py --android-only --tests --skip-cli --device-suites all
+```
+
+设备侧 CLI 重新加载本地生成的对象、静态库和映像。语料以一次传输的 tar 包和批处理脚本运行，沿用主机的栈大小与 -lnew 规则。每次编译执行限时 30 秒。三个优化等级的输出逐例比较。这项检查无法发现三个等级共享的错误，仍需用 differential.py 和独立原生编译器交叉验证。保留原命令进行跨平台逐字节比较。

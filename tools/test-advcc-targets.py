@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from typing import Callable
 
@@ -74,12 +75,17 @@ CASES = {
 Invoke = Callable[..., str]
 
 
-def run(*command, **kwargs) -> str:
+def run(*command, timeout=90, **kwargs) -> str:
     result = subprocess.run(command, text=True, errors="replace", capture_output=True,
-                            timeout=90, **kwargs)
+                            timeout=timeout, **kwargs)
     if result.returncode:
+        # A tablet batch can print thousands of successful cases before a
+        # failure. The failing file and optimization level are on stderr.
+        stdout = result.stdout
+        if len(stdout) > 4096:
+            stdout = "... (earlier output omitted)\n" + stdout[-4096:]
         raise RuntimeError(f"{shlex.join(map(str, command))} exited {result.returncode}\n"
-                           f"{result.stdout}{result.stderr}")
+                           f"{stdout}{result.stderr}")
     return result.stdout
 
 
@@ -134,8 +140,8 @@ def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
     if not serial or serial == "unknown":
         raise RuntimeError("No Android device selected. Set ANDROID_SERIAL or use --skip-android.")
 
-    def device(*args):
-        return run(adb, "-s", serial, *args)
+    def device(*args, **kwargs):
+        return run(adb, "-s", serial, *args, **kwargs)
 
     abi = device("shell", "-T", "getprop ro.product.cpu.abi").strip()
     if abi != "arm64-v8a":
@@ -144,12 +150,12 @@ def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
     if not re.fullmatch(r"/data/local/tmp/advcc\.[a-zA-Z0-9]{8}", remote):
         raise RuntimeError(f"Unexpected Android temporary path: {remote!r}")
     try:
-        device("push", *paths.values(), *fixtures, remote + "/")
+        device("push", "-Z", *paths.values(), *fixtures, remote + "/", timeout=600)
         device("shell", "-T", f"cd {remote} && chmod 700 {shlex.join(names)}")
 
-        def invoke(name, *args):
-            command = shlex.join(["./" + name, *args])
-            return device("shell", "-T", f"cd {remote} && exec {command}")
+        def invoke(name, *args, timeout=90):
+            command = shlex.join([name if name.startswith("/") else "./" + name, *args])
+            return device("shell", "-T", f"cd {remote} && exec {command}", timeout=timeout)
 
         def pull(name):
             device("pull", f"{remote}/{name}", tmp / name)
@@ -165,7 +171,7 @@ def command(name: str) -> tuple[str, ...]:
     return (f"advcc_{name}_test",)
 
 
-def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=None) -> None:
+def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, pull=None) -> None:
     for name in options.tests:
         invoke(*command(name))
         print(f"{label}: {name} passed", flush=True)
@@ -186,14 +192,18 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
         invoke("advcc", "-c", src, "-o", obj)
     archive = f"lib{label}.a"
     invoke("advar", "rcs", archive, objects[1])
-    for local, reference in [(objects[0], "linux-arbiter.o"), (archive, "liblinux.a")]:
-        if pull:
-            pull(local)
-        if (tmp / local).read_bytes() != (tmp / reference).read_bytes():
-            raise RuntimeError(f"{label} {local} differs from {reference}")
-    execute(invoke, "lineup", "linux-arbiter.o", "-L.", "-llinux")
-    execute(host, "lineup", objects[0], archive)
-    print(f"{label}: ADVO/ADVA exchange passed", flush=True)
+    if host is None:
+        execute(invoke, "lineup", objects[0], archive)
+        print(f"{label}: local ADVO/ADVA round trip passed", flush=True)
+    else:
+        for local, reference in [(objects[0], "linux-arbiter.o"), (archive, "liblinux.a")]:
+            if pull:
+                pull(local)
+            if (tmp / local).read_bytes() != (tmp / reference).read_bytes():
+                raise RuntimeError(f"{label} {local} differs from {reference}")
+        execute(invoke, "lineup", "linux-arbiter.o", "-L.", "-llinux")
+        execute(host, "lineup", objects[0], archive)
+        print(f"{label}: ADVO/ADVA exchange passed", flush=True)
 
     for stem, (source, _) in CASES.items():
         for level in LEVELS:
@@ -202,6 +212,10 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
             execute(invoke, stem, "-nostdinc++", "-Istdlib", f"-O{level}", "-o", image,
                     *((source,) if isinstance(source, str) else source),
                     *(("-L.", "-lnew") if stem == "vectors" else ()))
+            if host is None:
+                execute(invoke, stem, image)
+                print(f"{label}: {stem} -O{level} compiled and reloaded", flush=True)
+                continue
             if pull:
                 pull(image)
             execute(invoke, stem, reference)
@@ -217,6 +231,51 @@ def check(label: str, invoke: Invoke, host: Invoke, tmp: Path, options, pull=Non
                   flush=True)
 
 
+def device_corpus(build: Path, tmp: Path, suites: list[str]) -> None:
+    """Batch trusted fixtures on the tablet without a native compiler or Python there."""
+    sys.path.insert(0, str(ROOT / "compiler/tests"))
+    import differential as diff
+
+    suites = diff.SUITES if suites == ["all"] else list(dict.fromkeys(suites))
+    missing = set(suites) - set(diff.SUITES)
+    if missing:
+        raise RuntimeError(f"Unknown corpus suites: {sorted(missing)}")
+    cases = list(diff.fixtures(suites, tmp, 0, 0))
+    bundle = tmp / "cases.tar"
+    with tarfile.open(bundle, "w") as archive:
+        archive.add(diff.LIBRARY, "stdlib")
+        for suite in suites:
+            archive.add(diff.CORPUS / suite, "corpus/" + suite)
+        if any(suite in diff.NEW_SUITES for suite in suites):
+            archive.add(binaries(build, ["advcc"])["advcc"].parent / "lib/libnew.a", "libnew.a")
+
+    # Pass quoted literal paths to sh. Group each case's levels so the failing
+    # source and optimization level survive a nonzero compiler exit.
+    script = tmp / "corpus.sh"
+    with script.open("w", encoding="utf-8") as out:
+        print("set -eu", "tar -xf cases.tar", sep="\n", file=out)
+        for case in cases:
+            stack, libs = diff.vm_flags(case)
+            args = shlex.join([*stack, "corpus/" + case.name, *libs])
+            print("for level in 0 1 2; do", file=out)
+            print('  timeout 30 ./advcc -nostdinc++ -Istdlib -L. --run -O"$level" ' + args +
+                  ' || { echo ' + shlex.quote("failed " + case.name) + ' -O"$level" >&2; exit 1; }',
+                  file=out)
+            print("done", file=out)
+
+    with android(build, ["advcc"], tmp, [bundle, script]) as (invoke, _):
+        results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases))).splitlines()
+    if len(results) != len(cases) * 3:
+        raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
+    for i, case in enumerate(cases):
+        values = results[i * 3:i * 3 + 3]
+        if len(set(values)) != 1 or not re.fullmatch(r"-?[0-9]+", values[0]):
+            raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
+        if case.path.parent.name == "chibicc" and int(values[0]):
+            raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
+    print(f"android: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host-dir", type=Path, default=ROOT / "build/advcc")
@@ -225,12 +284,20 @@ def main() -> None:
     parser.add_argument("--android-dir", type=Path, default=ROOT / "build/android/arm64-v8a")
     parser.add_argument("--wine-tools", type=Path, help="directory containing root/usr/lib and wine/")
     parser.add_argument("--skip-windows", action="store_true")
+    parser.add_argument("--android-only", action="store_true",
+                        help="run Android checks locally on the device, no host build or Wine")
+    parser.add_argument("--device-suites", nargs="+", metavar="SUITE",
+                        help="with --android-only, also compare corpus optimization levels (or all)")
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
                         help="unit tests to run (empty for CLI only)")
     options = parser.parse_args()
-    if not options.tests and options.skip_cli:
+    if options.android_only and (options.skip_android or options.peer_dir):
+        parser.error("--android-only cannot be combined with --skip-android or --peer-dir")
+    if options.device_suites and not options.android_only:
+        parser.error("--device-suites requires --android-only")
+    if not options.tests and options.skip_cli and not options.device_suites:
         parser.error("no checks selected")
 
     names = [command(name)[0] for name in options.tests]
@@ -238,14 +305,19 @@ def main() -> None:
         names.extend(("advcc", "advar"))
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
-        host = linux(options.host_dir, names, tmp)
+        if options.device_suites:
+            device_corpus(options.android_dir, tmp, options.device_suites)
+            if not names:
+                return
+        host = None if options.android_only else linux(options.host_dir, names, tmp)
         fixtures = []
         if not options.skip_cli:
             (tmp / "check.cpp").write_text(SOURCE, encoding="ascii")
             (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
             shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
             fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "stdlib"]
-            shutil.copyfile(binaries(options.host_dir, ["advcc"])["advcc"].parent / "lib/libnew.a",
+            lib_build = options.android_dir if options.android_only else options.host_dir
+            shutil.copyfile(binaries(lib_build, ["advcc"])["advcc"].parent / "lib/libnew.a",
                             tmp / "libnew.a")
             fixtures.append(tmp / "libnew.a")
             for name, _ in SCRIPT_CASES.values():
@@ -257,8 +329,13 @@ def main() -> None:
             for fixture in ("callbacks", "references"):
                 shutil.copytree(ROOT / "compiler/tests/targets" / fixture, tmp / fixture)
                 fixtures.append(tmp / fixture)
-            fixtures.extend([tmp / "linux-arbiter.o", tmp / "liblinux.a"])
-            fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
+            if not options.android_only:
+                fixtures.extend([tmp / "linux-arbiter.o", tmp / "liblinux.a"])
+                fixtures.extend(tmp / f"linux-{stem}-{i}.advm" for stem in CASES for i in LEVELS)
+        if options.android_only:
+            with android(options.android_dir, names, tmp, fixtures) as (invoke, _):
+                check("android", invoke, None, tmp, options)
+            return
         check("linux", host, host, tmp, options)
         if options.peer_dir:
             check("peer", linux(options.peer_dir, names, tmp), host, tmp, options)

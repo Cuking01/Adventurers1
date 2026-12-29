@@ -194,14 +194,18 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
         raise RuntimeError("native result failed an upstream assertion")
 
 
+def vm_flags(case: Fixture) -> tuple[list[str], list[str]]:
+    """Share runtime dependencies and stack overrides with the device runner."""
+    libs = ["-lnew"] if case.path.parent.name in NEW_SUITES else []
+    large = {"arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
+             "tail_opt/diamond.cpp", "callback_opt/forward.cpp", "propagate/recursive.cpp"}
+    return (["--stack-words", "6144"] if case.name in large else []), libs
+
+
 def compare_vm(args: argparse.Namespace, work: Path, result: Result) -> None:
     path = str(result.case.path)
     headers = ["-nostdinc++", "-I", str(LIBRARY)]
-    libs = ["-lnew"] if result.case.path.parent.name in NEW_SUITES else []
-    # Large local arrays and recursion before tail-call elimination.
-    large = {"arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
-             "tail_opt/diamond.cpp", "callback_opt/forward.cpp", "propagate/recursive.cpp"}
-    stack = ["--stack-words", "6144"] if result.case.name in large else []
+    stack, libs = vm_flags(result.case)
     for opt in ("-O0", "-O1", "-O2"):
         primary = work / f"primary{opt}.advm"
         extra = [*headers, "-o", str(primary)] if args.compare_advcc else []
