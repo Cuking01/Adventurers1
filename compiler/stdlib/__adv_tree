@@ -26,10 +26,9 @@ inline void __adv_missing_key() {
 struct __adv_rb_link {
 #ifdef __ADVCC__
     unsigned links = 0;
-    // Enum constants need no static storage. The explicit masks expose
-    // a single BFE or BFI to the optimizer. Image initialization already
-    // guarantees that every object address fits in 21 bits.
-    enum LinkBits : unsigned { mask = 0x1fffffu };
+    // The explicit masks expose a single BFE or BFI to the optimizer.
+    // Image initialization already guarantees that addresses fit in 21 bits.
+    static constexpr unsigned mask = 0x1fffffu;
     __adv_rb_link* left() const { return reinterpret_cast<__adv_rb_link*>(links & mask); }
     __adv_rb_link* right() const { return reinterpret_cast<__adv_rb_link*>((links >> 21) & mask); }
     __adv_rb_link* parent() const { return reinterpret_cast<__adv_rb_link*>((links >> 42) & mask); }
