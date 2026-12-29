@@ -291,7 +291,14 @@ void counters() {
                 }
                 auto x = before.execute(), y = after.execute();
                 CHECK(x && y);
-                if (!skip) CHECK(y.remaining > x.remaining);
+                CHECK(y.remaining >= x.remaining);
+                if (!skip && op == NOP) {
+                    // A fused JULT/JSLT already costs the same as JNZ.
+                    // Bound the optimized loop independently so a missed
+                    // fusion on both sides cannot mask a regression.
+                    CHECK(vm::Options{}.budget - y.remaining <= 3 * n + 4 + guarded);
+                }
+                if (!skip && op != NOP) CHECK(y.remaining > x.remaining);
                 Word expected = seed;
                 for (Word i = 0; !skip && i < n; ++i) {
                     Word offset = op == SHL ? i << (factor & 63) : i * factor;
