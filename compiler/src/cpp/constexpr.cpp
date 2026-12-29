@@ -332,6 +332,7 @@ class Evaluator {
     Place storage(Ty type, const Token& at);
     Place string(E e);
     Place immutable(const std::string& key);
+    Ty globalType(const Variable& var);
     Place namedStorage(const Variable& var);
     Place global(const std::string& name, Frame& frame, const Token& at, bool execute);
     ConstantPointer freeze(Index slot, const Cell& cell, const Token& at);
@@ -1271,8 +1272,23 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
     return result;
 }
 
-Place Evaluator::namedStorage(const Variable& var) {
+Ty Evaluator::globalType(const Variable& var) {
     auto type = arrayBound(unit, var);
+    // A global lambda can be named by a static assertion before the
+    // translation pass deduces auto. Only its type is needed to call a
+    // captureless function or select a function pointer conversion.
+    if (type->tag == Tag::Auto && var.init && var.init->form == Form::lambda) {
+        const auto& lambda = *var.init->lambda;
+        if (!lambda.captureDefault && lambda.captures.empty()) {
+            Frame outer;
+            type = t.qualified(closure(var.init, outer, false).type, type->readOnly);
+        }
+    }
+    return type;
+}
+
+Place Evaluator::namedStorage(const Variable& var) {
+    auto type = globalType(var);
     // A reference denotes its referent, never the hidden pointer cell.
     if (type->reference()) return {type->sub};
     Place place{type};
@@ -1307,7 +1323,7 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
     for (const auto& var : unit.globals) {
         if (var.name.text != name) continue;
         if (!execute) {
-            auto type = arrayBound(unit, var);
+            auto type = globalType(var);
             return {type->reference() ? type->sub : type};
         }
         return namedStorage(var);
@@ -3635,6 +3651,9 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
                     object = field(captureThis(frame, name, execute), name.text, frame, name, execute);
             }
         }
+        // A constexpr member may use the receiver without reading its
+        // runtime storage. Leave all reads subject to the usual checks.
+        if (!object.type && !self.type) object = global(name.text, frame, name, execute);
     } else {
         auto value = argument(callee, frame, execute);
         if (value.type()->functionPointer()) return callbackCall(value);
