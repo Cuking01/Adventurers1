@@ -53,16 +53,20 @@ Ty Checker::callable(Function& target, Ty hint) {
             auto ignored = target.name;
             ignored.text = "$unused#" + std::to_string(target.params.size());
             target.params.push_back({ignored, {}, nullptr});
+            target.params.back().optional = target.params.size() > hint->minimum;
         }
         if (!target.annotation && hint->element == &unit) target.discardResult = true;
     }
+    Id minimum = 0;
     for (auto& param : target.params) {
         if (!param.declared) {
             if (!hint || hint->tag != Tag::callable || hint->parameters.size() <= types.size())
                 fail(param.name, "arrow parameter requires a type or contextual signature");
             param.declared = hint->parameters[types.size()];
+            param.optional |= types.size() >= hint->minimum;
         }
         types.push_back(param.declared);
+        if (!param.optional) minimum = Id(types.size());
     }
     if (target.lambda) {
         if (!target.result && hint && hint->tag == Tag::callable) target.result = hint->element;
@@ -70,13 +74,19 @@ Ty Checker::callable(Function& target, Ty hint) {
     } else {
         if (!target.result) Checker(program, *target.module, &target, depth + 1).function();
     }
-    return program.functionOf(std::move(types), target.result);
+    return program.functionOf(std::move(types), target.result, minimum);
 }
 
 Ty Checker::indirect(Expression& e) {
     auto type = expr(e.args[0]);
     if (type->tag != Tag::callable) fail(e.token, "value is not callable");
-    if (type->parameters.size() + 1 != e.args.size()) fail(e.token, "wrong number of arguments");
+    if (type->parameters.size() + 1 < e.args.size() || type->minimum + 1 > e.args.size())
+        fail(e.token, "wrong number of arguments");
+    while (type->parameters.size() + 1 > e.args.size()) {
+        auto at = e.token;
+        at.text = "undefined";
+        e.args.push_back(std::make_shared<Expression>(Form::missing, at, std::vector<E>{}));
+    }
     for (std::size_t i = 0; i < type->parameters.size(); ++i) {
         auto expected = type->parameters[i];
         auto& arg = e.args[i + 1];

@@ -14,6 +14,7 @@ void Emitter::emit(Function& fn) {
         auto& b = *parameter.binding;
         auto value = params[i++];
         bind(b, {b.type, value, b.type->pair() ? params[i++] : none});
+        statement(parameter.setup);
     }
     statement(fn.body);
     if (block != none) f.ret(block);
@@ -460,6 +461,8 @@ class Reachability {
         while (!pending.empty()) {
             auto fn = pending.front();
             pending.pop_front();
+            for (auto& parameter : fn->params)
+                scan(parameter.setup);
             scan(fn->body);
         }
     }

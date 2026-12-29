@@ -369,6 +369,15 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return e.field->type;
         }
         if (type->tag != Tag::array && !stringLike(type)) fail(e.token, "expected array or string");
+        if (type->tag == Tag::array && e.defaulted) {
+            // A missing tail element in a binding pattern has an explicit
+            // fallback. Use the checked optional access in this case.
+            auto at = e.token;
+            at.text = "at";
+            args[0] = std::make_shared<Expression>(Form::member, at, std::vector<E>{args[0]});
+            e.form = Form::call;
+            return arrayMethod(e, type);
+        }
         if (!numeric(expr(args[1]))) fail(e.token, "expected numeric array index");
         return stringLike(type) ? &stringType : type->element;
     }

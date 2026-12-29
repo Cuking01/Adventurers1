@@ -135,10 +135,15 @@ class Parser {
             for (auto& param : active)
                 t.args.push_back(TypeName{param.name});
         } else if (accept("(")) {
-            if (at(")") || (peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":")) {
+            if (at(")") || (peek().kind == TokenKind::identifier &&
+                            (tokens[pos + 1].text == ":" || tokens[pos + 1].text == "?"))) {
                 if (!at(")")) {
                     do {
-                        name();
+                        auto id = bindingName();
+                        if (accept("?")) {
+                            if (t.minimum == none) t.minimum = Id(t.args.size());
+                        } else if (t.minimum != none)
+                            fail(id, "required parameter after an optional parameter");
                         require(":");
                         t.args.push_back(type());
                     } while (accept(",") && !at(")"));
@@ -327,8 +332,18 @@ void Parser::record(bool exported, bool shape, Token id) {
     if (!anonymous) active.clear();
 }
 
+E defaultValue(const Token& source, E fallback) {
+    auto absent = source, equal = source, branch = source;
+    absent.text = "undefined";
+    equal.text = "===";
+    branch.text = "?";
+    auto test = node(Form::binary, equal, {node(Form::name, source), node(Form::missing, absent)});
+    return node(Form::conditional, branch, {test, std::move(fallback), node(Form::name, source)});
+}
+
 void Parser::parameters(Function& fn) {
     require("(");
+    bool optionalSeen = false;
     if (!at(")")) {
         do {
             bool promoted = fn.constructor && accept("public");
@@ -336,10 +351,32 @@ void Parser::parameters(Function& fn) {
             bool readonly = fn.constructor && accept("readonly");
             auto id = bindingName();
             bool optional = accept("?");
-            if (!optional && !fn.params.empty() && fn.params.back().optional)
+            auto type = annotation();
+            E fallback;
+            if (accept("=")) {
+                if (optional) fail(id, "cannot combine an optional marker and a default");
+                if (fn.owner && fn.owner->isInterface) fail(id, "an interface cannot initialize a parameter");
+                fallback = expression();
+                if (!type) {
+                    type.name = id;
+                    if (fallback->form == Form::string)
+                        type.name.text = "string";
+                    else if (fallback->form == Form::boolean)
+                        type.name.text = "boolean";
+                    else if (fallback->form == Form::number ||
+                             (fallback->form == Form::unary && fallback->token.text == "-" &&
+                              fallback->args[0]->form == Form::number))
+                        type.name.text = "number";
+                    else
+                        fail(id, "nonliteral parameter default requires a type");
+                }
+            }
+            if (!type && !fn.lambda) fail(id, "parameter requires a type");
+            if (!type && optional) fail(id, "optional parameter requires a type");
+            if (!optional && !fallback && optionalSeen)
                 fail(id, "required parameter after an optional parameter");
-            require(":");
-            fn.params.push_back({id, type(), nullptr});
+            optionalSeen |= optional;
+            fn.params.push_back({id, std::move(type), nullptr});
             fn.params.back().optional = optional;
             if (promoted || readonly || restricted) {
                 auto member = fn.params.back();
@@ -347,6 +384,15 @@ void Parser::parameters(Function& fn) {
                 member.restricted = restricted;
                 member.value = node(Form::name, id);
                 fn.owner->fields.push_back(std::move(member));
+            }
+            if (fallback) {
+                // Only the ABI argument is optional. Its source-level name
+                // denotes the initialized local, with the declared type.
+                auto& param = fn.params.back();
+                param.name.text = "$parameter#" + std::to_string(fn.params.size());
+                param.optional = true;
+                param.setup = std::make_shared<Statement>(Stmt::declaration, id);
+                param.setup->var = {id, param.annotation, defaultValue(param.name, fallback)};
             }
         } while (accept(",") && !at(")"));
     }
@@ -424,14 +470,8 @@ E Parser::arrow() {
     fn.module = &module;
     fn.lambda = true;
     fn.pattern = !active.empty();
-    if (accept("(")) {
-        if (!at(")")) {
-            do {
-                auto id = bindingName();
-                fn.params.push_back({id, annotation(), nullptr});
-            } while (accept(",") && !at(")"));
-        }
-        require(")");
+    if (at("(")) {
+        parameters(fn);
         fn.annotation = annotation();
     } else
         fn.params.push_back({bindingName(), {}, nullptr});
@@ -632,17 +672,13 @@ Token Parser::pattern(const S& owner, bool immutable) {
             access = node(Form::index, target, {node(Form::name, id), node(Form::number, index)});
         }
         if (accept("=")) {
+            access->defaulted = true;
             auto temporary = target;
             temporary.text = "$default#" + std::to_string(pos);
             auto saved = std::make_shared<Statement>(Stmt::declaration, target);
             saved->var = {temporary, {}, access, true};
             owner->list.push_back(std::move(saved));
-            auto absent = target, equal = target, branch = target;
-            absent.text = "undefined";
-            equal.text = "===";
-            branch.text = "?";
-            auto test = node(Form::binary, equal, {node(Form::name, temporary), node(Form::missing, absent)});
-            access = node(Form::conditional, branch, {test, expression(), node(Form::name, temporary)});
+            access = defaultValue(temporary, expression());
         }
         item->var = {target, {}, access, immutable};
         owner->list.push_back(std::move(item));

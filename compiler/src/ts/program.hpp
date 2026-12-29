@@ -49,6 +49,7 @@ struct Type {
     unsigned missing{};
     std::vector<Word> text{};
     std::vector<Ty> arms{};
+    Id minimum = none;
     Id method(std::string_view key) const {
         for (Id i = 0; i < methods.size(); ++i)
             if (methods[i]->name.text == key) return i;
@@ -145,7 +146,7 @@ struct Program {
     Ty stringLiteral(const Token& token);
     Ty resolve(Alias& alias);
     Ty arrayOf(Ty element, bool readOnly = false);
-    Ty functionOf(std::vector<Ty> parameters, Ty result);
+    Ty functionOf(std::vector<Ty> parameters, Ty result, Id minimum = none);
     Ty literal(std::vector<Field> fields);
     Ty resolve(Module& module, const TypeName& name);
     void declare(Record& record, unsigned depth = 0);

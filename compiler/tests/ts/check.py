@@ -102,6 +102,32 @@ def modules():
     reject("import './cycle'; function main(){return 0;}", 'cyclic')
 
 
+def defaults():
+    example = ROOT / 'examples/ts/defaults.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3
+    expect("""
+        function dep() { return 41; }
+        function score(x: number|null = dep(), y=1) { return (x ?? 0) + y; }
+        function main() {
+            const x: (n?: number)=>number = n=>n ?? 0;
+            return score(null) + score(undefined,0) + x();
+        }
+    """, "42")
+    expect("""
+        class Hero {
+            constructor(public hp=40) {}
+            score(x:number=this.hp,y:number=x+2) { return y; }
+        }
+        function main() { return new Hero().score(); }
+    """, "42")
+    expect("""
+        function take(x=2, y:number) { return x + y; }
+        function main() { return take(undefined,40); }
+    """, "42")
+    reject('function f(x=2,y:number){return x+y;}function main(){return f();}', 'wrong number')
+
+
 def patterns():
     example = ROOT / 'examples/ts/patterns.ts'
     for level in LEVELS:
@@ -944,6 +970,7 @@ if __name__ == '__main__':
         syntax_boundaries()
         modules()
         patterns()
+        defaults()
         classes()
         callbacks()
         arrays()

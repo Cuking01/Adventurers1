@@ -278,8 +278,18 @@ void Checker::function() {
         fn->receiver.immutable = true;
         declare(fn->receiver, fn->owner->type);
     }
-    for (auto& param : fn->params)
+    for (auto& param : fn->params) {
+        const auto& id = param.setup ? param.setup->var.name : param.name;
+        if (!scopes.back().emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
+    }
+    for (auto& param : fn->params) {
         declare(param, param.declared);
+        if (param.setup) {
+            callingBase = fn->constructor && fn->owner->type->base;
+            statement(param.setup);
+            callingBase = false;
+        }
+    }
     block(fn->body);
     if (fn->result && fn->result != &unit && (exits(fn->body) & normal))
         fail(fn->name, "function may fall through without returning a value");

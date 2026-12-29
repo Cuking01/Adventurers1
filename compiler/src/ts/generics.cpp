@@ -56,6 +56,7 @@ class Substitution {
     Variable variable(Variable v) {
         v.annotation = type(std::move(v.annotation));
         v.value = expression(v.value);
+        v.setup = statement(v.setup);
         return v;
     }
     E expression(const E& source) {

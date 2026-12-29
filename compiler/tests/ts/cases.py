@@ -23,6 +23,7 @@ def cases():
         Case(examples / 'combat.ts', [], [141, 132, 123]),
         Case(examples / 'live.ts', [], [42, 43, 44]),
         Case(examples / 'patterns.ts', [], [42, 42, 42]),
+        Case(examples / 'defaults.ts', [], [42, 42, 42]),
         Case(examples / 'inheritance.ts', [], [66, 66, 66]),
         Case(examples / 'labels.ts', [], [49, 49]),
         Case(examples / 'callbacks.ts', [], [22, 44, 66]),

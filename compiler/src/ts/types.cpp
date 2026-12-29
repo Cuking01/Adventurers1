@@ -40,6 +40,9 @@ bool compatible(Ty src, Ty dest) {
     if (src->missing & ~dest->missing) return false;
     if (src->tag == Tag::missing) return true;
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
+    if (src->tag == Tag::callable && dest->tag == Tag::callable)
+        return src->element == dest->element && src->parameters == dest->parameters &&
+               src->minimum <= dest->minimum;
     if (src->tag == Tag::tuple && dest->tag == Tag::tuple && dest->readOnly)
         return src->parameters == dest->parameters;
     if (dest->tag == Tag::sum) {
@@ -102,11 +105,15 @@ Ty Program::tupleOf(Types elements, bool readOnly, const Token& at) {
     return &type;
 }
 
-Ty Program::functionOf(std::vector<Ty> parameters, Ty result) {
+Ty Program::functionOf(std::vector<Ty> parameters, Ty result, Id minimum) {
+    if (minimum == none) minimum = Id(parameters.size());
     for (auto& t : types)
-        if (t.tag == Tag::callable && t.parameters == parameters && t.element == result) return &t;
+        if (t.tag == Tag::callable && t.parameters == parameters && t.element == result &&
+            t.minimum == minimum)
+            return &t;
     auto& t = types.emplace_back(Type{Tag::callable, ir::Type::pointer, "(", result});
     t.parameters = std::move(parameters);
+    t.minimum = minimum;
     for (auto p : t.parameters) {
         if (t.name != "(") t.name += ", ";
         t.name += p->name;
@@ -216,9 +223,10 @@ Ty Program::resolve(Module& module, const TypeName& name) {
         for (std::size_t i = 0; i + 1 < name.args.size(); ++i) {
             auto param = resolve(module, name.args[i]);
             if (param == &unit) fail(name.name, "parameter cannot have type void");
+            if (i >= name.minimum) param = optional(param, hasUndefined);
             parameters.push_back(param);
         }
-        return functionOf(std::move(parameters), resolve(module, name.args.back()));
+        return functionOf(std::move(parameters), resolve(module, name.args.back()), name.minimum);
     }
     auto args = [&] {
         Types actual;

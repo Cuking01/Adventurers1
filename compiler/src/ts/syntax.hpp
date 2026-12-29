@@ -37,6 +37,7 @@ struct TypeName {
     Token name{};
     std::vector<TypeName> args{};
     Ty concrete{};
+    Id minimum = none;
     explicit operator bool() const { return !name.text.empty(); }
 };
 
@@ -145,6 +146,7 @@ struct Expression {
     bool direct{};
     bool predicate{};
     bool grouped{};
+    bool defaulted{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};
@@ -163,6 +165,7 @@ struct Variable {
     Ty declared{};
     bool optional{};
     bool restricted{};
+    S setup{};
 };
 
 enum class Stmt {

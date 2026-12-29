@@ -14,6 +14,13 @@ SYNTAX = {
 }
 
 TYPES = {
+    'late_default': ('function main(x:number=y,y=2){return x;}', 'before initialization'),
+    'self_default': ('function main(x:number=x){return x;}', 'before initialization'),
+    'optional_default': ('function main(x?:number=2){return x;}', 'optional marker'),
+    'optional_required': ('function main(x?:number,y:number){return y;}', 'required parameter'),
+    'interface_default': ('interface A{f(x:number=2):number;}', 'interface cannot'),
+    'required_closure': ('function main(){const fn: (x?:number)=>number = (x:number)=>x;return fn();}',
+                         'cannot assign'),
     'reserved_let': ('function let(){return 4;}', 'reserved binding'),
     'self_shadow': ('function main(){const x=1;{const x=x+1;return x;}}', 'before initialization'),
     'early_shadow': ('function main(){const n=1;{const a=n;const n=2;return a;}}', 'before initialization'),
