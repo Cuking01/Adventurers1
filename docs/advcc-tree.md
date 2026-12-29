@@ -14,7 +14,7 @@ int decide() {
 ## 存储与遍历
 
 - 从低到高依次存放左孩子、右孩子、父节点三个 21 位绝对地址和 1 位颜色。0 表示空链接。VM 节点占用一个链接单元加一个元素，不含全局分配器元数据。原生头文件对照测试改用宿主完整指针。
-- 支持最多 2²¹ 个单元的 VM 配置。链接器通过 std::__adv_requires_compact_tree 标记识别需要此约束的映像，内存总量超限触发 TRAP 11。大地址版本暂未提供。
+- 支持最多 2²¹ 个单元的 VM 配置。链接器通过 std::__adv_requires_compact_tree 标记识别需要此约束的映像，内存总量超限触发 TRAP 11。空树也会压缩表头自身的地址，因此标记放在表头构造路径上。链接器仅为可达构造路径生成一次启动检查，单独声明类型、持有空指针或保留未引用函数无需检查。大地址版本暂未提供。
 - 表头缓存根、最小及最大节点。双向迭代器仅保存一个节点地址。删除两个孩子的节点时移植后继，不赋值覆盖键，其他元素的地址保持不变。clear 使用父链接执行无递归的后序遍历。
 - 支持插入、删除、边界与区间查询、正反遍历、关系比较和 erase_if。map 还提供下标、at、try_emplace 和 insert_or_assign。at 查不到键触发 TRAP 9。try_emplace 重复键时不构造新值。
 - 比较器提供 is_transparent 类型时，find、count、contains、lower_bound、upper_bound 和 equal_range 可以直接接收另一种查询类型。用 std::less<> 的 string 集合可用 string_view 查找，不必先构造临时字符串。key_comp 和 value_comp 分别比较键和容器元素。
@@ -23,7 +23,7 @@ int decide() {
 
 ## 验证
 
-compiler/tests/corpus/tree 覆盖值寿命、不可移动值、字符串键、状态比较器和旋转后的迭代。可扩大不变量测试规模，校验双向遍历、黑高、父链和节点颜色。读取内部链接的检查只在 advcc 中执行。
+compiler/tests/compact_tree.py 检查跨单元去重、初始化之前的故障、局部和全局空树以及未使用的类型与函数。compiler/tests/corpus/tree 覆盖值寿命、不可移动值、字符串键、状态比较器和旋转后的迭代。可扩大不变量测试规模，校验双向遍历、黑高、父链和节点颜色。读取内部链接的检查只在 advcc 中执行。
 
 ```sh
 build/advcc/advcc -O2 --run --stack-words 4096 --budget 100000000 \

@@ -7,7 +7,7 @@
 
 namespace std {
 #ifdef __ADVCC__
-// The linker sees this marker on the node allocation path and emits one
+// The linker sees this marker during header construction and emits one
 // image-wide check before any user initializer. No per-link range checks.
 inline void __adv_requires_compact_tree() {
     if (*reinterpret_cast<unsigned*>(2u) > (1u << 21)) __adv_trap(11);
@@ -102,7 +102,13 @@ struct __adv_rb_base {
     Link head;
     size_t count = 0;
 
-    __adv_rb_base() { reset(); }
+    __adv_rb_base() {
+#ifdef __ADVCC__
+        // Even an empty tree stores its own address in the two extremal links.
+        std::__adv_requires_compact_tree();
+#endif
+        reset();
+    }
     void reset() {
         head.set_parent(nullptr);
         head.set_left(&head);
@@ -376,9 +382,6 @@ private:
 
     template<class... Args>
     static Node* create(Args&&... args) {
-#ifdef __ADVCC__
-        std::__adv_requires_compact_tree();
-#endif
         return new Node(std::forward<Args>(args)...);
     }
     template<class... Args>

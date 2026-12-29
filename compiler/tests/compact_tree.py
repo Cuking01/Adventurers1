@@ -44,12 +44,29 @@ def check(cc, root):
             return *s.begin();
         }
     """, encoding="utf-8")
+    # An empty header already stores its own address. Its construction
+    # requires the same check even when no node is ever allocated.
+    (root / "local.cpp").write_text("""
+        #include <set>
+        inline bool empty() {
+            std::set<int> s;
+            return s.begin() == s.end();
+        }
+        int main() {return empty() ? 8 : -1;}
+    """, encoding="utf-8")
+    (root / "global.cpp").write_text("""
+        #include <map>
+        std::map<int, int> table;
+        int main() {return table.cbegin() == table.cend() ? 9 : -1;}
+    """, encoding="utf-8")
     (root / "unused.cpp").write_text("""
         #include <set>
+        extern std::set<int> declaration;
+        constexpr std::set<int>* pointer = nullptr;
         int dormant() { std::set<int> s; s.insert(1); return *s.begin(); }
-        int main() {return 4;}
+        int main() {return !pointer && sizeof(declaration) > 0 ? 4 : -1;}
     """, encoding="utf-8")
-    for name in ("driver", "more", "unused"):
+    for name in ("driver", "more", "local", "global", "unused"):
         invoke("-c", name + ".cpp", "-o", name + ".o")
     pair = ["driver.o", "more.o", "-lnew"]
     text = invoke("-O0", "--emit-ir", *pair)
@@ -62,6 +79,10 @@ def check(cc, root):
         if invoke(*supported, "--repeat", "2", *pair).split() != ["7", "7"]:
             raise RuntimeError(f"{opt}: invalid result at exact memory limit")
         invoke(*large, *pair, fault=True)
+        for name, expected in (("local.o", "8"), ("global.o", "9")):
+            if invoke(*supported, name, "-lnew").strip() != expected:
+                raise RuntimeError(f"{opt}: invalid empty tree at exact memory limit: {name}")
+            invoke(*large, name, "-lnew", fault=True)
         if invoke(*large, "unused.o", "-lnew").strip() != "4":
             raise RuntimeError(f"{opt}: unreachable tree code affected the image")
 
