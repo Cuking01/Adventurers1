@@ -43,6 +43,7 @@ struct TypeName {
     std::vector<TypeName> args{};
     Ty concrete{};
     Id minimum = none;
+    bool variadic{};
     explicit operator bool() const { return !name.text.empty(); }
 };
 
@@ -172,7 +173,8 @@ struct Expression {
     bool grouped{};
     bool defaulted{};
     bool spread{};
-    Id skip{}; // leading elements excluded by an array rest binding
+    bool packed{}; // tail arguments lowered to a single rest array
+    Id skip{};     // leading elements excluded by an array rest binding
     bool frozen{};
     const Field* field{};
     Builtin builtin{};
@@ -193,6 +195,7 @@ struct Variable {
     bool optional{};
     bool restricted{};
     S setup{};
+    bool rest{};
 };
 
 enum class Stmt {
@@ -223,6 +226,13 @@ struct Statement {
 struct Function {
     Token name{};
     std::vector<Variable> params;
+    bool variadic() const { return !params.empty() && params.back().rest; }
+    Id minimum() const {
+        Id n = Id(params.size()) - Id(variadic());
+        while (n && params[n - 1].optional)
+            --n;
+        return n;
+    }
     TypeName annotation;
     S body;
     bool exported{};

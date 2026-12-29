@@ -14,6 +14,13 @@ SYNTAX = {
 }
 
 TYPES = {
+    'rest_bad_type': ('function f(...xs:number){return xs;}', 'rest parameter requires an array'),
+    'rest_not_last': ('function f(...xs:number[],n:number){return n;}', 'rest parameter must be last'),
+    'rest_optional': ('function f(...xs?:number[]){return xs;}', 'rest parameter cannot be optional'),
+    'rest_default': ('function f(...xs:number[]=[]){return xs;}', 'rest parameter cannot have a default'),
+    'rest_signature': ('function f(){const x:(...xs:number[])=>number=(a:number[])=>a.length;}',
+                       'cannot assign'),
+    'rest_element': ('function f(...xs:number[]){return xs;} const x=f(1,"hi");', 'cannot assign'),
     'join_separator': ('function main(){return ["a"].join(null).length;}', 'cannot assign'),
     'binding_optional': ('function f({x}?:{x:number}){return x;}', 'cannot be optional'),
     'binding_excluded': ('function f({x,...rest}:{x:number;y:number}){return rest.x;}', 'no property'),

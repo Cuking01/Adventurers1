@@ -137,17 +137,21 @@ class Parser {
             for (auto& param : active)
                 t.args.push_back(TypeName{param.name});
         } else if (accept("(")) {
-            if (at(")") || (peek().kind == TokenKind::identifier &&
-                            (tokens[pos + 1].text == ":" || tokens[pos + 1].text == "?"))) {
+            if (at(")") || at("...") ||
+                (peek().kind == TokenKind::identifier &&
+                 (tokens[pos + 1].text == ":" || tokens[pos + 1].text == "?"))) {
                 if (!at(")")) {
                     do {
+                        t.variadic = accept("...");
                         auto id = bindingName();
                         if (accept("?")) {
+                            if (t.variadic) fail(id, "rest parameter cannot be optional");
                             if (t.minimum == none) t.minimum = Id(t.args.size());
-                        } else if (t.minimum != none)
+                        } else if (t.minimum != none && !t.variadic)
                             fail(id, "required parameter after an optional parameter");
                         require(":");
                         t.args.push_back(type());
+                        if (t.variadic && !at(")")) fail(id, "rest parameter must be last");
                     } while (accept(",") && !at(")"));
                 }
                 require(")");
@@ -187,6 +191,17 @@ class Parser {
     bool genericCall() const;
     E arrow();
     E primary();
+    void callArguments(const E& call) {
+        if (!at(")")) {
+            do {
+                bool spread = accept("...");
+                auto argument = expression();
+                argument->spread = spread;
+                call->args.push_back(std::move(argument));
+            } while (accept(",") && !at(")"));
+        }
+        require(")");
+    }
     E postfix();
     E postfixTail(E left);
     Variable variable(const S& owner, bool iterator = false);
@@ -351,6 +366,9 @@ void Parser::parameters(Function& fn) {
             bool promoted = fn.constructor && accept("public");
             bool restricted = fn.constructor && !promoted && accept("private");
             bool readonly = fn.constructor && accept("readonly");
+            bool rest = accept("...");
+            if (rest && (promoted || readonly || restricted))
+                fail(peek(), "rest parameter cannot be a property");
             S unpack;
             if (at("[") || at("{")) {
                 if (promoted || restricted || readonly || (fn.owner && fn.owner->isInterface))
@@ -359,10 +377,12 @@ void Parser::parameters(Function& fn) {
             }
             auto id = unpack ? pattern(unpack, false) : bindingName();
             bool optional = accept("?");
+            if (rest && optional) fail(id, "rest parameter cannot be optional");
             if (optional && unpack) fail(id, "a parameter binding pattern cannot be optional");
             auto type = annotation();
             E fallback;
             if (accept("=")) {
+                if (rest) fail(id, "rest parameter cannot have a default");
                 if (optional) fail(id, "cannot combine an optional marker and a default");
                 if (fn.owner && fn.owner->isInterface) fail(id, "an interface cannot initialize a parameter");
                 fallback = expression();
@@ -382,11 +402,13 @@ void Parser::parameters(Function& fn) {
             }
             if (!type && !fn.lambda) fail(id, "parameter requires a type");
             if (!type && optional) fail(id, "optional parameter requires a type");
-            if (!optional && !fallback && optionalSeen)
+            if (rest && !at(")")) fail(id, "rest parameter must be last");
+            if (!optional && !fallback && optionalSeen && !rest)
                 fail(id, "required parameter after an optional parameter");
             optionalSeen |= optional;
             fn.params.push_back({id, std::move(type), nullptr});
             fn.params.back().optional = optional;
+            fn.params.back().rest = rest;
             if (promoted || readonly || restricted) {
                 auto member = fn.params.back();
                 member.immutable = readonly;
@@ -467,7 +489,7 @@ bool Parser::startsArrow() const {
             return tokens[i + 1].text == "=>" || (typed && tokens[i + 1].text == ":");
         else if (level == 1 && token == ":" && i >= 2 &&
                  (tokens[i - 2].text == "(" || tokens[i - 2].text == "," || tokens[i - 1].text == "}" ||
-                  tokens[i - 1].text == "]"))
+                  tokens[i - 1].text == "]" || tokens[i - 2].text == "..."))
             typed = true;
     }
     return false;
@@ -508,12 +530,7 @@ E Parser::primary() {
         e->annotation.name = name();
         if (at("<")) e->annotation.args = arguments();
         require("(");
-        if (!at(")")) {
-            do
-                e->args.push_back(expression());
-            while (accept(",") && !at(")"));
-        }
-        require(")");
+        callArguments(e);
         return e;
     }
     if (accept("(")) {
@@ -617,12 +634,7 @@ E Parser::postfixTail(E left) {
             auto parameters = at("<") ? arguments() : std::vector<TypeName>{};
             auto call = node(Form::call, take(), {left});
             call->typeArguments = std::move(parameters);
-            if (!at(")")) {
-                do
-                    call->args.push_back(expression());
-                while (accept(",") && !at(")"));
-            }
-            require(")");
+            callArguments(call);
             left = std::move(call);
         } else if (accept(".")) {
             left = node(Form::member, name(), {left});

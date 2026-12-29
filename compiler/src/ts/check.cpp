@@ -414,9 +414,11 @@ Ty Checker::infer(Expression& e, Ty hint) {
                      args[0]->args[0]->form == Form::array && args[0]->args[0]->args.size() == 2) {
                 auto& pair = args[0]->args[0]->args;
                 actual = {expr(pair[0]), expr(pair[1])};
-            } else
+            } else {
+                pack(e, *pattern.constructor, 0);
                 actual = program.infer(*pattern.module, pattern.generics, pattern.constructor->params, args,
                                        0, e.token, [&](const E& arg) { return expr(arg); });
+            }
             t = program.instantiate(pattern, std::move(actual), e.token);
         } else
             t = program.resolve(module, e.annotation);
@@ -427,6 +429,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (t->tag != Tag::array || args.size() > 1) fail(e.token, "expected new Array<T>(length)");
         if (t->readOnly) fail(e.token, "ReadonlyArray is a view, not a constructor");
         if (!args.empty()) {
+            if (args[0]->spread) fail(args[0]->token, "spread requires a rest parameter");
             if (!numeric(expr(args[0]))) fail(e.token, "expected array length");
             if (!t->element->zeroable() && !(args[0]->form == Form::number && args[0]->bits == 0))
                 fail(e.token, "cannot fabricate non-null elements");
@@ -578,8 +581,13 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return program.combine(yes, no, e.token);
         return common(yes, no, e.token);
     }
-    case Form::call:
-        return invoke(e);
+    case Form::call: {
+        auto result = invoke(e);
+        if (e.form == Form::call)
+            for (auto& arg : e.args)
+                if (arg->spread) fail(arg->token, "spread requires a rest parameter");
+        return result;
+    }
     case Form::cast:
         return assertion(e);
     default:

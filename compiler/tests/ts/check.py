@@ -104,6 +104,39 @@ def modules():
 
 
 def defaults():
+    example = ROOT / 'examples/ts/rest.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        function gather<T>(start:T,...tail:T[]) {
+            return [start,...tail];
+        }
+        function main(){
+            let events=0;
+            const take=(x:number)=>{events=events*10+x; return x;};
+            const sum=(...[x,...ys]:number[])=>x+ys.reduce((a,b)=>a+b,0);
+            const value=sum(take(1),...[take(2),take(3)],take(4));
+            if(events!==1234 || value!==10 || gather(7).length!==1)return -1;
+            const items=(...xs:readonly number[])=>xs[0]+xs[1];
+            return items(...gather(40,2));
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        interface Box{value:number}
+        function add(head:Box,...xs:Box[]) {
+            gc.collect();
+            return xs.reduce((a,b)=>a+b.value,head.value);
+        }
+        function main(){
+            const items=[{value:20},{value:21}];
+            return add({value:1},...items);
+        }
+    """, "42", debug_stack=1536)
+    reject("function main(){const f=(x:number[])=>x[0]; return f(...[1]);}", "spread requires a rest")
+    reject("function main(){return Array.from(...[[1,2]]).length;}", "spread requires a rest")
+    reject("function main(){return Number.isFinite(...[1,2]);}", "spread requires a rest")
+    reject("function main(){const x=[1]; return x.map((...args:number[])=>args[0]);}", "invalid array callback")
     example = ROOT / 'examples/ts/defaults.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3

@@ -149,6 +149,8 @@ void Program::signature(Function& fn) {
     for (auto& param : fn.params) {
         if (fn.lambda && !param.annotation) continue;
         param.declared = resolve(*fn.module, param.annotation);
+        if (param.rest && param.declared->tag != Tag::array)
+            fail(param.name, "rest parameter requires an array type");
         if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
         if (param.optional) param.declared = optional(param.declared, hasUndefined);
     }
@@ -185,6 +187,8 @@ Types Program::infer(Module& module, const Parameters& params, const std::vector
     for (bool arrows : {false, true}) {
         for (std::size_t i = 0; start + i < args.size(); ++i) {
             auto& arg = args[start + i];
+            if (formal[i].rest && arg->form == Form::array && arg->args.empty()) continue;
+            if (formal[i].optional && arg->form == Form::missing) continue;
             if ((arg->form == Form::closure) != arrows) continue;
             auto& expected = formal[i].annotation;
             if (arrows && expected.name.text == "=>") {

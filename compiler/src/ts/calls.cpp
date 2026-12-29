@@ -64,24 +64,26 @@ Ty Checker::library(Expression& e, std::string_view space) {
 Ty Checker::callable(Function& target, Ty hint) {
     std::vector<Ty> types;
     if (target.lambda && hint && hint->tag == Tag::callable) {
-        while (target.params.size() < hint->parameters.size()) {
+        while (!target.variadic() && target.params.size() < hint->parameters.size()) {
             auto ignored = target.name;
             ignored.text = "$unused#" + std::to_string(target.params.size());
             target.params.push_back({ignored, {}, nullptr});
-            target.params.back().optional = target.params.size() > hint->minimum;
+            auto& added = target.params.back();
+            added.rest = hint->variadic && target.params.size() == hint->parameters.size();
+            added.optional = !added.rest && target.params.size() > hint->minimum;
         }
         if (!target.annotation && hint->element == &unit) target.discardResult = true;
     }
-    Id minimum = 0;
     for (auto& param : target.params) {
         if (!param.declared) {
             if (!hint || hint->tag != Tag::callable || hint->parameters.size() <= types.size())
                 fail(param.name, "arrow parameter requires a type or contextual signature");
             param.declared = hint->parameters[types.size()];
-            param.optional |= types.size() >= hint->minimum;
+            param.optional |= !param.rest && types.size() >= hint->minimum;
         }
+        if (param.rest && param.declared->tag != Tag::array)
+            fail(param.name, "rest parameter requires an array type");
         types.push_back(param.declared);
-        if (!param.optional) minimum = Id(types.size());
     }
     if (target.lambda) {
         if (!target.result && hint && hint->tag == Tag::callable) target.result = hint->element;
@@ -89,12 +91,37 @@ Ty Checker::callable(Function& target, Ty hint) {
     } else {
         if (!target.result) Checker(program, *target.module, &target, depth + 1).function();
     }
-    return program.functionOf(std::move(types), target.result, minimum);
+    return program.functionOf(std::move(types), target.result, target.minimum(), target.variadic());
+}
+
+// The VM signature is fixed. A rest parameter receives a fresh array, even
+// when supplied by a single spread. Compile the tail exactly like an array
+// literal to share conversion, evaluation order and GC roots.
+void Checker::pack(Expression& e, std::size_t first, std::size_t count, Id minimum) {
+    if (e.packed) return;
+    auto begin = first + count - 1;
+    if (e.args.size() < first + minimum) fail(e.token, "wrong number of arguments");
+    while (e.args.size() < begin) {
+        auto token = e.token;
+        token.text = "undefined";
+        e.args.push_back(std::make_shared<Expression>(Form::missing, token, std::vector<E>{}));
+    }
+    std::vector<E> tail(e.args.begin() + begin, e.args.end());
+    e.args.resize(begin);
+    e.args.push_back(std::make_shared<Expression>(Form::array, e.token, std::move(tail)));
+    e.packed = true;
+}
+
+void Checker::pack(Expression& e, const Function& fn, std::size_t first) {
+    if (fn.variadic()) pack(e, first, fn.params.size(), fn.minimum());
+    for (auto& arg : e.args)
+        if (arg->spread) fail(arg->token, "spread requires a rest parameter");
 }
 
 Ty Checker::indirect(Expression& e) {
     auto type = expr(e.args[0]);
     if (type->tag != Tag::callable) fail(e.token, "value is not callable");
+    if (type->variadic) pack(e, 1, type->parameters.size(), type->minimum);
     if (type->parameters.size() + 1 < e.args.size() || type->minimum + 1 > e.args.size())
         fail(e.token, "wrong number of arguments");
     while (type->parameters.size() + 1 > e.args.size()) {
@@ -286,7 +313,7 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
             if (!params[i].declared) params[i].declared = available[i];
     }
     auto type = expr(callback);
-    if (type->tag != Tag::callable || type->parameters.size() > available.size())
+    if (type->tag != Tag::callable || type->variadic || type->parameters.size() > available.size())
         fail(at, "invalid array callback");
     for (std::size_t i = 0; i < type->parameters.size(); ++i)
         assignable(available[i], type->parameters[i], at);
@@ -312,7 +339,7 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
 }
 
 Ty Checker::invoke(Expression& e) {
-    const auto& callee = e.args[0];
+    auto callee = e.args[0];
     if (!e.typeArguments.empty()) {
         if (callee->form == Form::name) {
             auto it = module.names.find(callee->token.text);
@@ -330,6 +357,7 @@ Ty Checker::invoke(Expression& e) {
             if (name == "Array" && callee->token.text == "from") {
                 if (e.args.size() != 2) fail(callee->token, "Array.from takes one sequence");
                 auto input = e.args[1];
+                if (input->spread) fail(input->token, "spread requires a rest parameter");
                 input->spread = true;
                 e.args = {input};
                 e.form = Form::array;
@@ -398,6 +426,7 @@ Ty Checker::invoke(Expression& e) {
     if (!target->generics.empty()) {
         Types actual;
         if (e.typeArguments.empty()) {
+            pack(e, *target, 1);
             actual = program.infer(*target->module, target->generics, target->params, e.args, 1, e.token,
                                    [&](const E& arg) { return expr(arg); });
         } else
@@ -409,6 +438,7 @@ Ty Checker::invoke(Expression& e) {
 }
 
 Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
+    pack(e, target, first);
     while (e.args.size() < target.params.size() + first && target.params[e.args.size() - first].optional) {
         auto at = e.token;
         at.text = "undefined";

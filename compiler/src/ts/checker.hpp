@@ -182,6 +182,8 @@ class Checker {
     Ty assertion(Expression& e);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    static void pack(Expression& e, const Function& fn, std::size_t first);
+    static void pack(Expression& e, std::size_t first, std::size_t count, Id minimum);
     Ty indirect(Expression& e);
     Ty callable(Function& target, Ty hint);
     Ty arrayMethod(Expression& e, Ty array);

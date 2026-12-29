@@ -27,7 +27,8 @@ Ty primitive(std::string_view name) {
 
 namespace {
 bool matching(const Function& a, const Function& b) {
-    if (a.result != b.result || !a.result || a.getter != b.getter || a.restricted != b.restricted)
+    if (a.result != b.result || !a.result || a.getter != b.getter || a.restricted != b.restricted ||
+        a.variadic() != b.variadic())
         return false;
     return std::ranges::equal(a.params, b.params,
                               [](const auto& x, const auto& y) { return x.declared == y.declared; });
@@ -42,7 +43,7 @@ bool compatible(Ty src, Ty dest) {
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
     if (src->tag == Tag::callable && dest->tag == Tag::callable)
         return src->element == dest->element && src->parameters == dest->parameters &&
-               src->minimum <= dest->minimum;
+               src->minimum <= dest->minimum && src->variadic == dest->variadic;
     if (src->tag == Tag::tuple && dest->tag == Tag::tuple && dest->readOnly)
         return src->parameters == dest->parameters;
     if (dest->tag == Tag::sum) {
@@ -105,17 +106,19 @@ Ty Program::tupleOf(Types elements, bool readOnly, const Token& at) {
     return &type;
 }
 
-Ty Program::functionOf(std::vector<Ty> parameters, Ty result, Id minimum) {
-    if (minimum == none) minimum = Id(parameters.size());
+Ty Program::functionOf(std::vector<Ty> parameters, Ty result, Id minimum, bool variadic) {
+    if (minimum == none) minimum = Id(parameters.size()) - Id(variadic);
     for (auto& t : types)
         if (t.tag == Tag::callable && t.parameters == parameters && t.element == result &&
-            t.minimum == minimum)
+            t.minimum == minimum && t.variadic == variadic)
             return &t;
     auto& t = types.emplace_back(Type{Tag::callable, ir::Type::pointer, "(", result});
     t.parameters = std::move(parameters);
     t.minimum = minimum;
-    for (auto p : t.parameters) {
+    t.variadic = variadic;
+    for (auto& p : t.parameters) {
         if (t.name != "(") t.name += ", ";
+        if (variadic && &p == &t.parameters.back()) t.name += "...";
         t.name += p->name;
     }
     t.name += ") => " + result->name;
@@ -225,10 +228,14 @@ Ty Program::resolve(Module& module, const TypeName& name) {
         for (std::size_t i = 0; i + 1 < name.args.size(); ++i) {
             auto param = resolve(module, name.args[i]);
             if (param == &unit) fail(name.name, "parameter cannot have type void");
-            if (i >= name.minimum) param = optional(param, hasUndefined);
+            if (name.variadic && i + 2 == name.args.size()) {
+                if (param->tag != Tag::array) fail(name.name, "rest parameter requires an array type");
+            } else if (i >= name.minimum)
+                param = optional(param, hasUndefined);
             parameters.push_back(param);
         }
-        return functionOf(std::move(parameters), resolve(module, name.args.back()), name.minimum);
+        return functionOf(std::move(parameters), resolve(module, name.args.back()), name.minimum,
+                          name.variadic);
     }
     auto args = [&] {
         Types actual;
@@ -296,6 +303,8 @@ void Program::declare(Record& record, unsigned depth) {
                 name.text = "$super#" + std::to_string(target.params.size());
                 target.params.push_back({name, {}, nullptr, false, nullptr, parameter.declared});
                 target.params.back().optional = parameter.optional;
+                target.params.back().rest = parameter.rest;
+                if (parameter.rest) target.body->list.front()->expr->packed = true;
                 target.body->list.front()->expr->args.push_back(
                     std::make_shared<Expression>(Form::name, name, std::vector<E>{}));
             }
