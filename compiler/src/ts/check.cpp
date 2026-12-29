@@ -18,8 +18,60 @@ class Loader {
     std::set<std::string> loading;
     std::size_t bytes{};
 
+    static void expose(Module& module, const Import& imp, Export binding) {
+        if (imp.typeOnly) {
+            binding.function = nullptr;
+            binding.value = nullptr;
+            binding.typeOnly = true;
+        }
+        if (!binding) fail(imp.name, "no export named '" + imp.name.text + "'");
+        auto& name = imp.local.text;
+        if (imp.forward) {
+            if (!module.published.emplace(name, binding).second)
+                fail(imp.local, "duplicate export '" + name + "'");
+            return;
+        }
+        if (binding.alias &&
+            (module.types.contains(name) || !module.aliases.emplace(name, binding.alias).second))
+            fail(imp.local, "duplicate imported type");
+        if (binding.type) {
+            if (module.aliases.contains(name) || !module.types.emplace(name, binding.type).second)
+                fail(imp.local, "duplicate imported type");
+            if (binding.typeOnly && !binding.type->isInterface) module.typeOnlyClasses.insert(name);
+        }
+        if (binding.function &&
+            (module.importedValues.contains(name) || !module.names.emplace(name, binding.function).second))
+            fail(imp.local, "duplicate import binding");
+        if (binding.value &&
+            (module.names.contains(name) || !module.importedValues.emplace(name, binding.value).second))
+            fail(imp.local, "duplicate import binding");
+    }
+
+    static Export local(Module& module, const std::string& name) {
+        Export result;
+        if (auto it = module.aliases.find(name); it != module.aliases.end()) result.alias = it->second;
+        if (auto it = module.types.find(name); it != module.types.end()) result.type = it->second;
+        if (auto it = module.names.find(name); it != module.names.end()) result.function = it->second;
+        if (auto it = module.declaredValues.find(name); it != module.declaredValues.end())
+            result.value = it->second;
+        if (auto it = module.importedValues.find(name); it != module.importedValues.end())
+            result.value = it->second;
+        result.typeOnly = module.typeOnlyClasses.contains(name);
+        return result;
+    }
+
   public:
     Loader(Program& p, const CompileOptions& opts) : program(p), options(opts) {}
+    // A module first reached through a type edge can later be imported as
+    // a value. Walk actual value edges separately to keep initialization
+    // order independent of any erased path that mentioned its types.
+    void activate(Module& module) {
+        if (module.runtime) return;
+        module.runtime = true;
+        for (auto* dependency : module.dependencies)
+            activate(*dependency);
+        program.initialization.push_back(&module);
+    }
     Module& load(const Source& source) {
         program.collectionsRequested |= source.text.contains("Map") || source.text.contains("Set") ||
                                         source.text.contains("sort") || source.text.contains("toSorted");
@@ -33,6 +85,14 @@ class Loader {
         auto& module = program.modules.emplace_back();
         module.name = source.name;
         parse(module, source, options.limits);
+        for (auto& [name, type] : module.types)
+            if (type->exported) module.published[name].type = type;
+        for (auto& [name, alias] : module.aliases)
+            if (alias->exported) module.published[name].alias = alias;
+        for (auto& [name, fn] : module.names)
+            if (fn->exported) module.published[name].function = fn;
+        for (auto& [name, var] : module.exportedValues)
+            module.published[name].value = var;
         std::map<std::string, Module*> resolved;
         for (const auto& imp : module.imports) {
             auto& dependency = resolved[imp.path.text];
@@ -44,40 +104,14 @@ class Loader {
                 if (!dep) fail(imp.path, "cannot find module '" + path + "'");
                 dependency = &load(*dep);
             }
+            if (!imp.typeOnly) module.dependencies.push_back(dependency);
             if (imp.name.text.empty()) continue;
-            bool found = false;
-            auto alias = dependency->aliases.find(imp.name.text);
-            if (alias != dependency->aliases.end() && alias->second->exported &&
-                alias->second->module == dependency) {
-                if (module.types.contains(imp.local.text) ||
-                    !module.aliases.emplace(imp.local.text, alias->second).second)
-                    fail(imp.local, "duplicate imported type");
-                found = true;
-            }
-            auto type = dependency->types.find(imp.name.text);
-            if (type != dependency->types.end() && type->second->exported &&
-                type->second->module == dependency) {
-                if (module.aliases.contains(imp.local.text) ||
-                    !module.types.emplace(imp.local.text, type->second).second)
-                    fail(imp.local, "duplicate imported type");
-                found = true;
-            }
-            auto fn = dependency->names.find(imp.name.text);
-            if (fn != dependency->names.end() && fn->second->exported && fn->second->module == dependency) {
-                if (module.importedValues.contains(imp.local.text) ||
-                    !module.names.emplace(imp.local.text, fn->second).second)
-                    fail(imp.local, "duplicate import binding");
-                found = true;
-            }
-            auto value = dependency->exportedValues.find(imp.name.text);
-            if (value != dependency->exportedValues.end()) {
-                if (module.names.contains(imp.local.text) ||
-                    !module.importedValues.emplace(imp.local.text, value->second).second)
-                    fail(imp.local, "duplicate import binding");
-                found = true;
-            }
-            if (!found) fail(imp.name, "no export named '" + imp.name.text + "'");
+            auto it = dependency->published.find(imp.name.text);
+            if (it == dependency->published.end()) fail(imp.name, "no export named '" + imp.name.text + "'");
+            expose(module, imp, it->second);
         }
+        for (auto& imp : module.forwards)
+            expose(module, imp, local(module, imp.name.text));
         for (auto& [name, type] : module.types) {
             if (!type->isInterface && (module.names.contains(name) || module.importedValues.contains(name)))
                 fail(type->name, "duplicate class or value binding");
@@ -402,6 +436,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return stringLike(type) ? &stringType : type->element;
     }
     case Form::construct: {
+        if (module.typeOnlyClasses.contains(e.annotation.name.text))
+            fail(e.annotation.name, "type-only import has no constructor");
         if (e.annotation.concrete || module.aliases.contains(e.annotation.name.text) ||
             lookup(e.annotation.name))
             fail(e.annotation.name, "expected a class constructor");
@@ -523,6 +559,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
                 (lhs->tag != Tag::sum || !std::ranges::any_of(lhs->arms, objectCondition)))
                 fail(e.token, "instanceof requires an object operand");
             auto& target = args[1]->token;
+            if (module.typeOnlyClasses.contains(target.text))
+                fail(target, "type-only import has no constructor");
             if (args[1]->form != Form::name || lookup(target) || module.names.contains(target.text))
                 fail(target, "instanceof requires a class constructor");
             auto found = module.types.find(target.text);
@@ -641,7 +679,8 @@ void check(Program& program) {
 
 Object compileObject(Source source, const CompileOptions& options) {
     Program program;
-    Loader(program, options).load(source);
+    Loader loader(program, options);
+    loader.activate(loader.load(source));
     program.loadCollections();
     check(program);
     return lower(program);

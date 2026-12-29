@@ -8,12 +8,14 @@ void Program::loadCollections() {
     collectionModule = &module;
     module.name = "<advts/collections.ts>";
     module.library = true;
+    module.runtime = true;
     parse(module, Source{module.name, collectionLibrary}, SourceLimits{});
     for (auto* target : order) {
         for (auto& [name, record] : module.types)
             if (record->exported && !target->aliases.contains(name)) target->types.try_emplace(name, record);
     }
     order.insert(order.begin(), &module);
+    initialization.insert(initialization.begin(), &module);
 }
 
 Ty Checker::callbackType(const E& callback, const Types& available, Ty requested, const Token& at) {

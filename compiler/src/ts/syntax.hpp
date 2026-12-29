@@ -5,6 +5,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -277,6 +278,8 @@ struct Import {
     Token name;
     Token local;
     Token path;
+    bool typeOnly{};
+    bool forward{};
 };
 
 struct Alias {
@@ -290,9 +293,21 @@ struct Alias {
     std::vector<std::pair<Types, Ty>> instances{};
 };
 
+// Forwarders alias the original declarations. Resolving all four names
+// here avoids manufacturing copies or performing lookups at runtime.
+struct Export {
+    Alias* alias{};
+    Record* type{};
+    Function* function{};
+    Variable* value{};
+    bool typeOnly{};
+    explicit operator bool() const { return alias || type || function || value; }
+};
+
 struct Module {
     std::string name;
     bool library{};
+    bool runtime{};
     std::deque<Function> functions;
     std::deque<Record> records;
     std::map<std::string, Record*> types;
@@ -300,6 +315,11 @@ struct Module {
     std::map<std::string, Alias*> aliases;
     std::vector<S> statements;
     std::vector<Import> imports;
+    std::vector<Import> forwards;
+    std::vector<Module*> dependencies;
+    std::map<std::string, Export> published;
+    std::set<std::string> typeOnlyClasses;
+    std::map<std::string, Variable*> declaredValues;
     std::map<std::string, Function*> names;
     std::map<std::string, Variable*> exportedValues;
     std::map<std::string, Variable*> importedValues;

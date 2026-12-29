@@ -230,11 +230,12 @@ class Parser {
         if (at("let") || at("const")) fail(peek(), "lexical declaration requires a block");
         return statement();
     }
-    void function(bool exported);
+    void function(bool exported, Token implicit = {});
+    void exportDefault();
     void record(bool exported, bool shape, Token id = {});
     void parameters(Function& function);
     void constructor(Record& owner);
-    void imports();
+    void imports(bool forward = false);
 
   public:
     Parser(std::vector<Token> input, Module& target) : tokens(std::move(input)), module(target) {}
@@ -245,6 +246,14 @@ class Parser {
                 continue;
             }
             bool exported = accept("export");
+            if (exported && at("default")) {
+                exportDefault();
+                continue;
+            }
+            if (exported && (at("{") || (at("type") && tokens[pos + 1].text == "{"))) {
+                imports(true);
+                continue;
+            }
             if (accept("function"))
                 function(exported);
             else if (accept("interface"))
@@ -263,7 +272,7 @@ class Parser {
             } else {
                 if (exported && !at("const") && !at("let")) fail(peek(), "expected exported declaration");
                 auto stmt = statement();
-                if (exported) {
+                if (stmt->form == Stmt::declaration) {
                     auto publish = [&](auto&& self, const S& item) -> void {
                         auto& value = item->var;
                         if (value.name.text.contains('#')) {
@@ -271,7 +280,8 @@ class Parser {
                                 self(self, child);
                             return;
                         }
-                        if (!module.exportedValues.emplace(value.name.text, &value).second)
+                        module.declaredValues.emplace(value.name.text, &value);
+                        if (exported && !module.exportedValues.emplace(value.name.text, &value).second)
                             fail(value.name, "duplicate exported value");
                     };
                     publish(publish, stmt);
@@ -891,11 +901,11 @@ S Parser::statement() {
     return s;
 }
 
-void Parser::function(bool exported) {
+void Parser::function(bool exported, Token implicit) {
     auto& fn = module.functions.emplace_back();
     fn.module = &module;
     fn.exported = exported;
-    fn.name = bindingName();
+    fn.name = implicit.text.empty() ? bindingName() : implicit;
     if (!module.names.emplace(fn.name.text, &fn).second) fail(fn.name, "duplicate function");
     generics();
     fn.generics = active;
@@ -906,24 +916,76 @@ void Parser::function(bool exported) {
     active.clear();
 }
 
-void Parser::imports() {
+void Parser::exportDefault() {
+    auto key = take();
+    auto local = key;
+    local.text = "$default#";
+    if (accept("function")) {
+        auto index = module.functions.size();
+        function(false, at("(") || at("<") ? local : Token{});
+        local = module.functions[index].name;
+    } else if (at("class") || at("interface")) {
+        bool shape = take().text == "interface";
+        auto index = module.records.size();
+        bool unnamed = !shape && (at("{") || at("extends") || at("implements"));
+        record(false, shape, unnamed ? local : Token{});
+        local = module.records[index].name;
+    } else {
+        // A default expression captures its current result. In contrast
+        // export {x as default} preserves the live binding.
+        auto stmt = std::make_shared<Statement>(Stmt::declaration, key);
+        stmt->var = {local, {}, expression(), true};
+        endStatement();
+        if (!module.exportedValues.emplace(key.text, &stmt->var).second)
+            fail(key, "duplicate export 'default'");
+        module.statements.push_back(std::move(stmt));
+        return;
+    }
+    module.forwards.push_back({local, key, {}, false, true});
+}
+
+void Parser::imports(bool forward) {
     auto start = module.imports.size();
+    bool typeOnly = accept("type");
+    if (!forward && peek().kind == TokenKind::identifier) {
+        auto alias = bindingName();
+        auto id = alias;
+        id.text = "default";
+        module.imports.push_back({id, alias, {}, typeOnly, false});
+        if (accept(",")) {
+            if (typeOnly) fail(alias, "type-only default import cannot have named bindings");
+            if (!at("{")) fail(peek(), "expected named import bindings");
+        } else
+            require("from");
+    } else if (typeOnly && !at("{"))
+        fail(peek(), "type-only import requires named bindings");
     if (accept("{")) {
         if (!at("}")) {
             do {
-                Token id = bindingName();
-                auto alias = accept("as") ? bindingName() : id;
-                module.imports.push_back({id, alias, {}});
+                bool marked = at("type") && tokens[pos + 1].kind == TokenKind::identifier &&
+                              tokens[pos + 1].text != "as" && accept("type");
+                if (marked && typeOnly) fail(peek(), "redundant type-only specifier");
+                Token id = at("default") ? take() : bindingName();
+                auto alias = accept("as") ? (forward && at("default") ? take() : bindingName()) : id;
+                if (!forward && alias.text == "default") fail(alias, "default import requires a local name");
+                module.imports.push_back({id, alias, {}, typeOnly || marked, forward});
             } while (accept(",") && !at("}"));
         }
         require("}");
+        if (forward && !at("from")) {
+            module.forwards.insert(module.forwards.end(), module.imports.begin() + start,
+                                   module.imports.end());
+            module.imports.resize(start);
+            endStatement();
+            return;
+        }
         require("from");
     }
     if (peek().kind != TokenKind::string) fail(peek(), "expected module specifier");
     auto path = take();
     path.text = path.text.substr(1, path.text.size() - 2);
     if (path.text.empty()) fail(path, "empty module specifier");
-    if (module.imports.size() == start) module.imports.push_back({{}, {}, {}});
+    if (module.imports.size() == start) module.imports.push_back({{}, {}, {}, typeOnly, forward});
     for (auto i = start; i < module.imports.size(); ++i)
         module.imports[i].path = path;
     endStatement();

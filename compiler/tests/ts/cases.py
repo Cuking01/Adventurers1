@@ -22,6 +22,7 @@ def cases():
         Case(examples / 'lineup.ts', ['25'], [17, 18, 19]),
         Case(examples / 'combat.ts', [], [141, 132, 123]),
         Case(examples / 'live.ts', [], [42, 43, 44]),
+        Case(examples / 'forward.ts', [], [42, 43, 44]),
         Case(examples / 'patterns.ts', [], [42, 42, 42]),
         Case(examples / 'binding.ts', [], [42, 42, 42]),
         Case(examples / 'utility.ts', [], [42, 42, 42]),

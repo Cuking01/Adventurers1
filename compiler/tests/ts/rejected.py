@@ -14,6 +14,7 @@ SYNTAX = {
 }
 
 TYPES = {
+    'alias_super': ('class A{} type Base=A;class B extends Base{}', 'class constructor'),
     'mapped_readonly': ('function f(x:Readonly<{n:number}>){x.n=0;}', 'readonly'),
     'mapped_pick': ('type T=Pick<{x:number},"y">;', 'no public data property'),
     'mapped_required': ('function f(){const x:Required<{a?:number}>={};}', 'cannot assign'),

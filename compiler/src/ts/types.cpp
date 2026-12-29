@@ -292,6 +292,12 @@ void Program::declare(Record& record, unsigned depth) {
     };
     if (!shape) type.cells = 1; // shared vtable pointer, even in a base with no methods
     for (auto& base : record.bases) {
+        if (!shape) {
+            if (record.module->typeOnlyClasses.contains(base.name.text))
+                fail(base.name, "cannot extend a type-only import");
+            if (base.concrete || !record.module->types.contains(base.name.text))
+                fail(base.name, "extends requires a class constructor");
+        }
         Ty parent = resolve(*record.module, base);
         if (shape ? parent->tag != Tag::shape : (!parent->declaration || parent->declaration->isInterface))
             fail(base.name, "incompatible base type");

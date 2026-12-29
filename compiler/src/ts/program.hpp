@@ -134,6 +134,7 @@ struct Binding {
     Function* owner{};
     bool captured{};
     bool written{};
+    bool inactive{};
     bool boxed() const { return captured && written; }
     Id captureWidth() const { return boxed() ? 1 : type->width(); }
 };
@@ -141,6 +142,7 @@ struct Binding {
 struct Program {
     std::deque<Module> modules;
     std::vector<Module*> order;
+    std::vector<Module*> initialization;
     std::deque<Binding> bindings;
     std::deque<Type> types;
     unsigned aliasDepth{};

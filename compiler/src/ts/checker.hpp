@@ -132,6 +132,7 @@ class Checker {
         bool global = !fn && scopes.empty();
         auto& scope = global ? module.globals : scopes.back();
         auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
+        binding->inactive = global && !module.runtime;
         binding->owner = fn;
         auto [entry, fresh] = scope.emplace(var.name.text, binding);
         auto namedType = module.types.find(var.name.text);

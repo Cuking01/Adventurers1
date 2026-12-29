@@ -77,6 +77,60 @@ def syntax_boundaries():
 
 
 def modules():
+    example = ROOT / 'examples/ts/forward.ts'
+    invoke('-c', example, '-o', 'forward.o')
+    for level in LEVELS:
+        assert invoke(level,'--run','--repeat','3','forward.o')==['42','43','44']
+    (directory/'log.ts').write_text("export let n=0; export function append(x:number){n=n*10+x;}")
+    (directory/'one.ts').write_text("import {append} from './log';append(1);export type Amount=number;")
+    (directory/'two.ts').write_text("import {append} from './log';append(2);")
+    expect("""
+        import type {Amount} from './one';
+        import './two';
+        import './one';
+        import {n} from './log';
+        function calculate():Amount{return n;}
+        export {calculate as decide};
+    """, "21")
+    (directory/'opaque.ts').write_text("export class C{x=1;} export const bad=[1][3];")
+    (directory/'bridge.ts').write_text("export type {C as Entity} from './opaque';")
+    expect("""
+        import {type Entity} from './bridge';
+        function get(value:Entity|null){return value?.x??42;}
+        function main(){return get(null);}
+    """, "42")
+    reject("import {Entity} from './bridge';function main(){return new Entity().x;}",'type-only import')
+    reject("import type {C} from './opaque'; class B extends C {}",'type-only import')
+    reject("import type {C} from './opaque';function f(x:C){return x instanceof C;}",'type-only import')
+    reject("export {missing};", 'no export named')
+    reject("export {n,n} from './log';", 'duplicate export')
+    (directory/'named.ts').write_text("""
+        let n=20;
+        export default n;
+        export {n as current};
+        export function update(){n+=2;}
+    """)
+    expect("""
+        import initial, {current,update} from './named';
+        export function decide(){
+            update();
+            return initial+current;
+        }
+    """, "42 44 46", "--repeat", "3")
+    (directory/'entry.ts').write_text("export default function(x:number){return 40+x;}")
+    expect("export {default as decide} from './entry';", "42", "--arg", "2")
+    (directory/'coord.ts').write_text("export default interface Coord{x:number}")
+    (directory/'unit.ts').write_text("export default class {constructor(public x:number){}}")
+    expect("""
+        import type Coord from "./coord";
+        import Unit from "./unit";
+        function main(){
+            const a:Coord=new Unit(42);
+            return a.x;
+        }
+    """, "42")
+    reject("import type Unit from './unit';function f(){return new Unit(2);}", "type-only import")
+    reject("export default 1;export default 2;", 'duplicate export')
     example = ROOT / 'examples/ts/live.ts'
     invoke('-c', example, '-o', 'live.o')
     for level in LEVELS:
@@ -99,6 +153,20 @@ def modules():
     reject("import {n} from './state'; function main(){++n;return n;}", 'imported binding')
     reject("import {n} from './state'; const n=0; function main(){return n;}", 'duplicate binding')
     reject("import {n,update as n} from './state';", 'duplicate import')
+    (directory/'proxy.ts').write_text("""
+        import {n as counter, Rank} from "./state";
+        export {counter as current, Rank};
+        export {update as step} from "./state";
+    """)
+    expect("""
+        import {Rank, current, step} from './proxy';
+        function main(){
+            const value:Rank=Rank;
+            step();
+            return value+2*current;
+        }
+    """, "42")
+    reject("import {current} from './proxy';function main(){++current;}", 'imported binding')
     (directory / 'cycle.ts').write_text("import './bad';", encoding='utf-8')
     reject("import './cycle'; function main(){return 0;}", 'cyclic')
 

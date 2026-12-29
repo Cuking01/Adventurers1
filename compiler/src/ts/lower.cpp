@@ -22,7 +22,7 @@ void Emitter::emit(Function& fn) {
 }
 
 void Emitter::initialize(const Program& program) {
-    for (auto* module : program.order)
+    for (auto* module : program.initialization)
         for (auto& s : module->statements)
             statement(s);
     f.ret(block);
@@ -484,13 +484,15 @@ class Reachability {
     std::map<const Binding*, Layouts::LoopUses> loopUses;
     std::vector<Record*> classTests;
     explicit Reachability(Program& program) {
-        for (auto module : program.order)
+        for (auto& [name, binding] : program.modules.front().published)
+            if (auto fn = binding.function; fn && entry(*fn)) include(fn);
+        for (auto module : program.initialization)
             for (auto& fn : module->functions) {
                 if (fn.owner && !fn.constructor && !fn.pattern && fn.body)
                     methods[fn.name.text].push_back(&fn);
                 if (module == &program.modules.front() && entry(fn)) include(&fn);
             }
-        for (auto module : program.order)
+        for (auto module : program.initialization)
             for (auto& top : module->statements)
                 scan(top);
         while (!pending.empty()) {
@@ -512,19 +514,19 @@ Object lower(Program& program) {
     out.name = program.modules.front().name;
     Id globalRoots = 0;
     for (auto& b : program.bindings)
-        if (b.global && b.type->managed()) b.slot = 3 + globalRoots++;
+        if (b.global && !b.inactive && b.type->managed()) b.slot = 3 + globalRoots++;
     if (globalRoots) m.globals.resize(2 + globalRoots);
     auto cell = [&] {
         m.globals.push_back(0);
         return Id(m.globals.size());
     };
     for (auto& b : program.bindings) {
-        if (!b.global) continue;
+        if (!b.global || b.inactive) continue;
         if (!b.type->managed()) b.slot = cell();
         if (b.type->pair()) b.extra = cell();
     }
     bool initialized = false;
-    for (auto* module : program.order) {
+    for (auto* module : program.initialization) {
         initialized |= !module->statements.empty();
         for (auto& fn : module->functions) {
             if (!reachable.live.contains(&fn)) continue;
@@ -539,11 +541,32 @@ Object lower(Program& program) {
                 if (type->pair()) f.parameter(0, Cell::pointer);
             }
             // Managed values never enter through the host's untyped argument list.
-            if (entry(fn) && module == &program.modules.front())
+            if (entry(fn) && module == &program.modules.front() && !fn.name.text.contains('#'))
                 out.symbols.push_back({fn.name.text, SymbolKind::function, fn.id, 0, "$advts.v1"});
         }
     }
-    for (auto* module : program.order)
+    // A forwarding module can be the root even if the implementation
+    // belongs to a dependency. ADVO allows one symbol per function, so
+    // only additional entry names need a thin scalar forwarding wrapper.
+    for (auto& [name, binding] : program.modules.front().published) {
+        auto fn = binding.function;
+        if (!fn || !entry(*fn)) continue;
+        if (fn->module == &program.modules.front() && fn->name.text == name) continue;
+        if (std::ranges::find(out.symbols, name, &Symbol::name) != out.symbols.end())
+            fail(fn->name, "duplicate entry '" + name + "'");
+        auto index = fn->id;
+        if (std::ranges::find(out.symbols, index, &Symbol::index) != out.symbols.end()) {
+            index = Id(m.functions.size());
+            auto& wrapper = m.functions.emplace_back("$entry." + name, fn->result->abi);
+            std::vector<Id> args;
+            for (auto& param : fn->params)
+                args.push_back(wrapper.parameter(0, param.declared->abi));
+            auto value = wrapper.emit(0, {Kind::call, fn->result->abi, fn->id, std::move(args)});
+            wrapper.ret(0, fn->result == &unit ? none : value);
+        }
+        out.symbols.push_back({name, SymbolKind::function, index, 0, "$advts.v1"});
+    }
+    for (auto* module : program.initialization)
         for (auto& fn : module->functions)
             if (reachable.namedValues.contains(&fn)) namedClosure(out, fn);
     if (initialized) {
@@ -557,7 +580,7 @@ Object lower(Program& program) {
     layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
-    for (auto* module : program.order)
+    for (auto* module : program.initialization)
         for (auto& fn : module->functions)
             if (fn.id != none) Emitter(layouts, fn.id, fn.result).emit(fn);
     layouts.finish();
