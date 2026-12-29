@@ -12,6 +12,82 @@ std::string guideKey(const std::string& name) {
 Token symbol(const Token& at, std::string s) {
     return {TokenKind::symbol, std::move(s), at.location};
 }
+
+// Direct C++20 alias deduction, e.g. using Small = Buffer<T, 0, false>.
+// Each parameter corresponds to one class argument. Fixed slots must
+// participate in conversion ranking, but may not be rededuced from a call.
+struct AliasProjection {
+    const Pattern& alias;
+    const Pattern& target;
+    std::vector<std::vector<Token>> slots;
+    std::vector<std::size_t> positions;
+
+    AliasProjection(const Pattern& alias, const Pattern& target, std::vector<std::vector<Token>> slots)
+        : alias(alias), target(target), slots(std::move(slots)), positions(alias.fixed()) {
+        auto invalid = [&] { fail(alias.name, "expected a direct class template alias for deduction"); };
+        if (alias.variadic() || target.variadic() || !alias.leadingConstraint.empty() ||
+            this->slots.size() > target.fixed())
+            invalid();
+        for (std::size_t i = 0; i < alias.fixed(); ++i) {
+            const auto& parameter = alias.parameter(i);
+            bool found = false;
+            for (std::size_t j = 0; j < this->slots.size(); ++j) {
+                const auto& slot = this->slots[j];
+                if (std::ranges::find(slot, parameter.name.text, &Token::text) == slot.end()) continue;
+                if (slot.size() != 1 || found || !target.parameter(j).sameKind(parameter)) invalid();
+                positions[i] = j;
+                found = true;
+            }
+            if (!found) invalid();
+        }
+    }
+
+    Pattern adapt(const Pattern& source) const {
+        // Copy the signature alone. Its instances belong to the original
+        // class and their argument lists do not contain our fixed slots.
+        Pattern guide;
+        static_cast<TemplateEnvironment&>(guide) = source;
+        guide.name.text = guideKey(alias.name.text);
+        guide.implicitGuide = source.implicitGuide;
+        guide.deductionTarget = source.deductionTarget;
+        guide.leadingConstraint = source.leadingConstraint;
+        guide.constraints = source.constraints;
+        guide.tokens = source.tokens;
+        guide.formals = source.formals;
+        guide.parameterPack = source.parameterPack;
+        guide.required = source.required;
+        if (!source.implicitGuide) return guide;
+
+        // Defaults and fixed arguments are looked up in the alias scope.
+        // The signature and any constructor defaults retain their own scope.
+        auto defaults = std::make_shared<TemplateEnvironment>(source);
+        defaults->space = alias.space;
+        defaults->context = alias.context;
+        for (auto& parameter : defaults->parameters)
+            parameter.fallback.clear();
+        for (auto& parameter : defaults->afterPack)
+            parameter.fallback.clear();
+        for (std::size_t i = 0; i < positions.size(); ++i)
+            defaults->parameters[positions[i]] = alias.parameter(i);
+        for (std::size_t i = 0; i < target.fixed(); ++i) {
+            auto& slot = defaults->parameters[i];
+            if (std::ranges::find(positions, i) == positions.end()) {
+                slot.name.text = "$fixed" + std::to_string(i);
+                if (i < slots.size()) {
+                    slot.fallback = slots[i];
+                    slot.fallback.push_back({TokenKind::end, {}, alias.name.location});
+                } else if (guide.parameters[i].fallback.empty())
+                    fail(alias.name, "missing template argument in alias");
+                for (auto& formal : guide.formals)
+                    for (auto& token : formal)
+                        if (token.text == target.parameter(i).name.text) token.text = slot.name.text;
+            }
+            if (i < slots.size()) guide.parameters[i].fallback = slot.fallback;
+        }
+        guide.defaults = std::move(defaults);
+        return guide;
+    }
+};
 } // namespace
 
 // Lower a placeholder declaration to the equivalent construction expression.
@@ -260,22 +336,58 @@ void Parser::implicitGuides(Pattern& primary) {
 
 Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
     auto& primary = unit.classTemplates.at(e->type->name);
-    if (args.size() == 1 && args[0].type->tag == Tag::Record &&
-        unit.record(args[0].type).primary == primary.name.text)
-        return unit.types.plain(args[0].type);
     if (primary.tokens.empty()) fail(e->token, "cannot deduce an incomplete class template");
-    if (!primary.guidesReady) {
-        primary.guidesReady = true;
-        Parser parser(unit, primary.tokens);
-        parser.implicitGuides(primary);
+    Pattern* target = &primary;
+    std::optional<AliasProjection> projection;
+    if (primary.alias) {
+        Parser rhs(unit, primary.tokens);
+        rhs.space = primary.space;
+        rhs.names = primary.context;
+        target = rhs.findClassTemplate(rhs.qualifiedName());
+        if (!target || !target->record || !rhs.at("<"))
+            fail(primary.name, "expected a direct class template alias for deduction");
+        projection.emplace(primary, *target, rhs.specializationArguments());
+        if (!rhs.end()) fail(primary.name, "expected a direct class template alias for deduction");
+        if (target->tokens.empty()) fail(e->token, "cannot deduce an incomplete class template");
+    }
+    auto matches = [&](Ty type) {
+        const auto& record = unit.declaration(type);
+        if (record.primary != target->name.text) return false;
+        if (!projection) return true;
+        // For copy deduction and written guides, the resulting class must
+        // actually be an instance of the alias, including every fixed slot.
+        std::vector<TemplateArgument> params;
+        for (auto index : projection->positions)
+            params.push_back(record.arguments.at(index));
+        try {
+            return instantiate(unit, primary, std::move(params), true, true).type == unit.types.plain(type);
+        } catch (const SubstitutionFailure&) {
+            return false;
+        }
+    };
+    if (args.size() == 1 && args[0].type->tag == Tag::Record && matches(args[0].type))
+        return unit.types.plain(args[0].type);
+    if (!target->guidesReady) {
+        target->guidesReady = true;
+        Parser parser(unit, target->tokens);
+        parser.implicitGuides(*target);
     }
     Token key = e->token;
     key.text = guideKey(primary.name.text);
+    if (!primary.guidesReady) {
+        auto& guides = unit.functionTemplates[key.text];
+        for (const auto& source : unit.functionTemplates.at(guideKey(target->name.text)))
+            guides.push_back(projection->adapt(source));
+        primary.guidesReady = true;
+    }
     if (e->token.text == "{" && !args.empty()) {
         auto sequence = [&] { return std::make_shared<const std::vector<ArgumentType>>(args); };
-        if (auto guide = listOverload(unit, key, sequence)) return guide->type->sub;
+        if (auto guide = listOverload(unit, key, sequence); guide && matches(guide->type->sub))
+            return guide->type->sub;
     }
     auto candidates = specialize(unit, key, {}, args);
+    if (projection)
+        std::erase_if(candidates, [&](auto fn) { return !matches(fn->type->sub); });
     if (candidates.empty() && args.empty() &&
         std::ranges::all_of(primary.parameters, [](auto& p) { return p.pack || !p.fallback.empty(); }))
         return instantiate(unit, primary, {}).type;

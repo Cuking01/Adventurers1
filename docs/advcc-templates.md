@@ -99,6 +99,10 @@ int main() {
 
 推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。仅为候选结果建立类声明。查询嵌套成员或使用最终结果时才需要类定义，避免落选指引过早触发无关特化中的静态断言，见 compiler/tests/corpus/ctad/unused_candidate.cpp。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
 
+C++20 的直接类模板别名也可以推导。例如 `template<class T> using Slot = Storage<T, 2, false>;` 中只有 T 参与推导。固定位置保留原类型与值，仍然影响构造函数的转换排序。类参数允许换序，别名默认实参在定义别名的作用域解析。按另一个对象复制推导或选用显式指引时，会核对所有固定位置。支持类的直接别名，每个别名参数必须单独占用一个位置。暂不推导别名链、重复参数、嵌套变换、参数包和受约束的别名。
+
+回归见 compiler/tests/corpus/modern/alias_deduction.cpp、compiler/tests/corpus/modern/alias_deduction_mapping.cpp、compiler/tests/corpus/modern/alias_deduction_aggregate.cpp 和 compiler/tests/corpus/modern/alias_deduction_array.cpp。GCC 13 可作为这些用例的原生参考，Clang 18 尚不接受该语法。compiler/tests/corpus/vector/alias_deduction.cpp 还使用原生标准库的 vector 验证列表及数量构造，两者均可运行。切换为脚本头时 vector 是别名，只对支持别名推导的宿主重复这项验证。
+
 外围类的模板实参已经给定时，也能推导内层类的模板实参。例如 `Team<int>::Slot entry(5, 3.5);` 可以从 `Slot(int, U)` 得到 `U = double`。内层类的可见性与显式写出模板实参时相同。外围类型依赖模板形参时，声明可以写作 `typename Team<T>::Slot entry(score);`。
 
 可以从主模板的直接构造函数、带独立模板头的构造函数和简单聚合成员列表收集隐式候选。直接给类形参起的 using 或 typedef 别名可参与推导。选出类特化后在类内解析构造函数的形参类型，支持私有别名以及依赖嵌套类型的别名，见 compiler/tests/corpus/ctad/class_alias.cpp。构造函数模板的参数参与推导，但只有类模板自身的参数会成为结果类型的一部分。形参 T&& 中的 T 来自类模板时按右值引用处理，来自构造函数模板时支持转发引用。尚未覆盖类参数包后再带单独构造模板头、带基类或复杂声明的聚合、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。

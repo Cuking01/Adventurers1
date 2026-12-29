@@ -229,7 +229,8 @@ bool Parser::startsType(std::size_t offset, TypeUse use) const {
     }
     if (findType(name)) return followsType(offset);
     auto it = unit.classTemplates.find(templateName(name));
-    return it != unit.classTemplates.end() && it->second.record && followsType(offset);
+    return it != unit.classTemplates.end() && (it->second.record || it->second.alias) &&
+           followsType(offset);
 }
 
 bool Parser::startsDeclaration(bool header) const {
@@ -323,8 +324,8 @@ Ty Parser::specifier(bool deduction, Flags* declaration) {
             type = namedType(name);
         auto placeholder = [&](const Token& token) -> Ty {
             auto primary = deduction ? findClassTemplate(token) : nullptr;
-            return primary && primary->record ? types.get({Tag::Auto, nullptr, false, 0, primary->name.text})
-                                              : nullptr;
+            if (!primary || (!primary->record && !primary->alias)) return nullptr;
+            return types.get({Tag::Auto, nullptr, false, 0, primary->name.text});
         };
         if (!type) type = placeholder(name);
         if (!type && substituting && nestedType) {

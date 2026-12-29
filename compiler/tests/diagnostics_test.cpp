@@ -1437,6 +1437,13 @@ constexpr Invalid cases[] = {
     {"template<class... T, class U> struct A {};", "pack must be last"},
     {"template<class T>struct Box{T a,b;};int main(){Box x{1,2.0};}", "cannot deduce class template"},
     {"template<class T>struct Box{T value;};int main(){Box x;}", "cannot deduce class template"},
+    {"template<class X,class Y>struct P{P(X,Y){}};template<class T>using Ptr=P<int*,T>;"
+     "int main(){Ptr p(4,2);}",
+     "no matching call to 'Ptr'"},
+    {"template<class T,int N>struct Tagged{template<class U>Tagged(U){}};"
+     "template<class T>Tagged(T)->Tagged<T,7>;template<class T>using Nine=Tagged<T,9>;"
+     "int main(){Nine tag(4);}",
+     "cannot deduce class template 'Nine'"},
     {"template<class T>struct Box{T value;};Box(int)->int;", "must return its own class template"},
     {"template<class T>struct Box{T value;};int main(){Box* p=nullptr;}",
      "invalid class deduction declarator"},
