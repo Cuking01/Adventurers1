@@ -27,3 +27,5 @@ compiler/tests/corpus/tree 覆盖值寿命、不可移动值、字符串键、�
 build/advcc/advcc -O2 --run --stack-words 4096 --budget 100000000 \
     -DTREE_STEPS=1000 -DTREE_KEYS=47 compiler/tests/corpus/tree/invariants.cpp -lnew
 ```
+
+节点访问的反汇编、容器费用及替换分配测试见 docs/advcc-stdlib-costs.md。

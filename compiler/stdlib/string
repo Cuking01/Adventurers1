@@ -100,11 +100,14 @@ private:
         } else write(data_ + pos, src, count, c);
     }
 
-    // Keep the old storage alive until all source reads are complete.
-    void grow(size_type pos, size_type suffix, const char* src, size_type count, char c, size_type next) {
+    size_type growth(size_type next) const {
         size_type limit = (capacity_ * 3 + 1) >> 1;
         if (limit > max_size()) limit = max_size();
-        if (limit < next) limit = next;
+        return limit < next ? next : limit;
+    }
+    // Keep the old storage alive until all source reads are complete.
+    void grow(size_type pos, size_type suffix, const char* src, size_type count, char c, size_type next) {
+        size_type limit = growth(next);
         char* fresh = allocate(limit);
         move_chars(fresh, data_, pos);
         write(fresh + pos, src, count, c);
@@ -225,7 +228,11 @@ public:
         length_ = 0;
         data_[0] = 0;
     }
-    void push_back(char c) { append(1, c); }
+    void push_back(char c) {
+        if (length_ == capacity_) reallocate(growth(length_ + 1));
+        data_[length_] = c;
+        data_[++length_] = 0;
+    }
     void pop_back() { data_[--length_] = 0; }
     void resize(size_type n, char c = 0) {
         if (n > length_) append(n - length_, c);
