@@ -7,7 +7,7 @@ from pathlib import Path
 import runpy
 import tarfile
 import tempfile
-from types import SimpleNamespace
+import differential
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,7 +21,7 @@ class CorpusCosts(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.bundle = Path(tmp.name) / "cases.tar"
         self.result = Path(tmp.name) / "result.json"
-        self.cases = [SimpleNamespace(name=n, path=Path(n)) for n in ("basic/a.cpp", "basic/b.cpp")]
+        self.cases = [differential.Fixture(n, Path(n), "c++17") for n in ("basic/a.cpp", "basic/b.cpp")]
         self.rows = ["42 21 3 0 9", "42 14 3 0 5", "42 12 3 0 4"] * 2
         self.pack()
 
