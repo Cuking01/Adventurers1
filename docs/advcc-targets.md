@@ -175,9 +175,10 @@ python3 compiler/bench/corpus_costs.py build/arm-costs.json --baseline build/arm
 
 ## 本地 GCC 上游用例
 
-compiler/tests/gcc_cases.py 读取一个可信的 GCC 源码目录。使用 gcc-mirror/gcc 的 releases/gcc-14.2.0 版本，根目录应包含 gcc/testsuite/g++.dg。只需清单所列文件，保持原始 LF 行尾。脚本在编译前逐份核对 SHA-256，不会下载、改写或将 GCC 源码加入仓库。可用 --case torture/pr71792.C 之类的选项限定单个输入。
+compiler/tests/gcc_cases.py 读取一个可信的 GCC 源码目录。使用 gcc-mirror/gcc 的 releases/gcc-14.2.0 版本，根目录应包含 gcc/testsuite/g++.dg。只需清单所列文件，保持原始 LF 行尾。--manifest 按 sha256sum 格式列出来源路径和摘要，包含单独探针。脚本在编译前逐份核对 SHA-256，不会下载、改写或将 GCC 源码加入仓库。可用 --case torture/pr71792.C 之类的选项限定单个输入。
 
 ~~~bash
+python3 -B compiler/tests/gcc_cases.py --manifest | (cd /path/to/gcc && sha256sum -c -)
 python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
   --advcc build/compiler/advcc --cxx g++ --cxx clang++
 python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
@@ -186,6 +187,8 @@ python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
 
 原生端运行原样的 C++17 程序并检查进程返回值。advcc 端在临时目录生成输入，把断言失败改为 VM 故障，去掉 GCC 优化提示。两个内存操作样例使用脚本库的 cstring。pr59163.C 只涉及 6 至 9 乘 6 的精确运算，改用 binary64。decomp1.C 和 decomp7.C 中的 signed char 和 float 改为脚本整型和 binary64，数值均可精确表示，不比较对象大小或字节偏移。eval-order5.C 和 lambda-this2.C 将 C 链接的 abort 声明替换为失败宏。其余涉及异常、C 变参、GNU 省略条件中项或汇编等的用例只验证原生执行。
 
-默认检查 41 份源码，其中 35 份同时适用于 VM。另有一份 `--case cpp1z/elide2.C` 单独检查聚合中右值引用绑定的临时量寿命。相同的发行版原文用 GCC 13.3 通过，用 Clang 18.1 触发其断言。显式选择时保留断言失败的退出状态。
+opt 组在 VM 端把 C 链接的 abort 换成失败宏，fold2.C 唯一的 exit(0) 在 main 末尾，改为返回 0。call3.C、inline9.C、nrv4.C 和 enum1.C 使用能精确保存测试数据的脚本整型替代 short 与 unsigned char，保留数值和控制流断言，不测宿主窄整数 ABI。vrp2.C 将 GNU 的 __null 换为 nullptr。nrv2.C 要求具名返回值优化，属于 C++17 的可选行为，只验证原生结果。nrv6.C 在两端都验证提前返回时构造与析构配对。
+
+默认检查 69 份源码，其中 62 份同时适用于 VM。另有一份 `--case cpp1z/elide2.C` 单独检查聚合中右值引用绑定的临时量寿命。相同的发行版原文用 GCC 13.3 通过，用 Clang 18.1 触发其断言。显式选择时保留断言失败的退出状态。
 
 Android 选项会把适配后的适用样例、脚本头及设备版库临时传到当前选中的设备，退出时删除该次传输的目录。三种模式可单独运行或合用。

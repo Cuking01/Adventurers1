@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import runpy
 import shlex
 import subprocess
@@ -19,6 +20,7 @@ import tempfile
 # gcc-mirror/gcc, releases/gcc-14.2.0, gcc/testsuite/g++.dg.
 # Pin the exact bytes before executing any test natively. A sparse
 # checkout containing the selected files is sufficient.
+SOURCE_DIR = Path("gcc/testsuite/g++.dg")
 SOURCES = {
     "cpp1z/aggr-base1.C": "4b4943a238ae7648700a453d5db97230b25ca85e1434dc4062d7986bbaf595d9",
     "cpp1z/aggr-base4.C": "ff1af80b891da44917815dde369e04c0bda61b791b1529555ad6ec398e953d1a",
@@ -44,6 +46,34 @@ SOURCES = {
     "cpp1z/init-statement3.C": "46a60276166dbee963cef796b7d9249e697e0220d7192407612a1866ea685391",
     "cpp1z/init-statement7.C": "cbdc0c1b1adcaf90f607f971397814dddd9ec8ff60e76c28ffb89f5cf0fcaadf",
     "cpp1z/lambda-this2.C": "e1d944b1a268b7f37d5e4d9717003d1bf8c9f85cb2b03c31cc9289d511c0b5f6",
+    "opt/bitfield1.C": "da697b91e4ec8bed385079f086aeabd691c32d7c9dc3a1e2213d0edbbf614893",
+    "opt/bool1.C": "b78bc878c614e0c3d8f434e9f9a736392a2ebb47b09da7feb1d5b3ec280cfb83",
+    "opt/call2.C": "e31829d376be908bcdb6a66c080f13b0c3bffa98186105861abc72b63ffcfbb2",
+    "opt/call3.C": "d772554d3f5321c01ec142075eec88810339995cccd2def4d7f4cda3ac829764",
+    "opt/cond1.C": "c84ad2912b43f2685da678aa89c17b3a7225f2cafe8aa00e352ba9a200bd58b6",
+    "opt/const2.C": "020aa31c4357e191c8835e05687c94d746b0a7f6a0fcbc465e9518a048420c6c",
+    "opt/dtor1.C": "01a98b96312e3d35cad28fb48fbff12447f8a3fd0e92c38f87314e65a8af19a5",
+    "opt/enum1.C": "baad45f541cbc7094fbf728cfac0dd9f06525657c6d036452fe46a473b0df5d6",
+    "opt/fold2.C": "bd048c1b22a1115c56a141f0203e234f90d52468a96f937704baf5e98b3a11b9",
+    "opt/inline9.C": "c2fabe20a933af67e660b7cb2aac3f6dd7a8b74aace110104a60342dbc9fa728",
+    "opt/loop1.C": "40f97170c8f98d3102cbc2df558c883b87f5c8a9a03cdf0464c63f5e4ef1141a",
+    "opt/nrv10.C": "8335071a3509b3cb24b98a7af56906fcfd42e232156b29d7e865bb328ee30f99",
+    "opt/nrv13.C": "8078a777b58d0fe1d3b536e7657bb2a4484d9593bc16b870e2545b7edfe1151e",
+    "opt/nrv2.C": "8535100df58d1881586022b4ba5ca6c9666636df0cb33afabbac382619611175",
+    "opt/nrv3.C": "784780e86278c897f4c6add6bd619d8ed740cc2dbc657dcd98627d38a405aa66",
+    "opt/nrv4.C": "15c7f0ac47968c24f4425dada4aeb874e93789a4aecf8159a21fed649daa579c",
+    "opt/nrv6.C": "5773ab41cc86dfaef1aced7b57c0d43794b402db701a706a68bef6e8b5644569",
+    "opt/pr104334.C": "6a50b7128a847af51000ebfc3abcd3fc06357edbcc7716325325c519d096f8c9",
+    "opt/pr36185.C": "e2a99476ab1391a6405c80de347b14bc4cf56e62a790d4b9125175ffb71a8649",
+    "opt/pr42508.C": "b08d8aaf818e556b73590bf71be22b83a97a0a8115fa0232108fc9fc52b0e011",
+    "opt/pr43655.C": "54a4578ac8be18e99b1eeec299134d59d5c28608b992a0ef411e4054fc490780",
+    "opt/pr60912.C": "2652dae77b4e65dc52bf1381abb9776a6acae3eb36f6cc288356657d9d129ad9",
+    "opt/pr71528.C": "c0f8302aeb444be2d15b70963834ad60d5f1a0a1fe4a47a0d34915e3c63dd92d",
+    "opt/pr91351.C": "26d1b47aa4424af0c3149fb814c364ea3824b0cedd63531d01992eb382c5c88b",
+    "opt/pr96722.C": "368b1d8610762bf63d0228d3c05ff6993379e9fac26066ff1871a819232e3b47",
+    "opt/preinc1.C": "1e9e8f35e3fa3f1a161088171f73d7ac504d28165236e3192e68c6775794ab70",
+    "opt/static6.C": "d2cdbe4943c9f8db0e005f7e0b42f3713cec041f329b64f4a8eee24066197f92",
+    "opt/vrp2.C": "8f1a204145b2ce880ba34cb928b0704c7798e06c618c9e0b7de988e2e6ac3d1f",
     "rtti/pr83534.C": "f95748e660baaa6967719f125e332e0bb594c9e813b264b6f274eeebb9c01a31",
     "torture/pr103040.C": "fcdfa8012585bef393dc398f2568dfb276004226d158c3d779de559e368d4bf7",
     "torture/pr105189.C": "7a83d8268378d4eea3670723a9871d18c56f1132d68a0dac014c7f03c664fc45",
@@ -67,20 +97,21 @@ SOURCES = {
 # Keep the native reference check, but never count these as VM successes.
 EXCLUDED = {
     "cpp1z/eval-order3.C": 'extern "C" and C varargs',
+    "opt/nrv2.C": "requires optional named return value optimization",
     "rtti/pr83534.C": "noexcept as part of the function type",
     "torture/pr44492.C": "inline assembly",
     "torture/pr49394.C": "exceptions",
     "torture/pr95493.C": "vector extensions, inline assembly and printf",
     "torture/pr108166.C": "GNU omitted middle operand",
 }
-DYNAMIC = {"cpp1z/eval-order2.C", "torture/pr106131.C"}
+DYNAMIC = {"cpp1z/eval-order2.C", "opt/pr42508.C", "opt/pr60912.C", "torture/pr106131.C"}
 DISPUTED = {
     "cpp1z/elide2.C": "DR 1697 lifetime, GCC 13 passes but Clang 18 aborts",
 }
 
 
 def checked_bytes(root: Path, case: str) -> bytes:
-    data = (root / "gcc/testsuite/g++.dg" / case).read_bytes()
+    data = (root / SOURCE_DIR / case).read_bytes()
     if hashlib.sha256(data).hexdigest() != SOURCES[case]:
         raise ValueError(f"{case}: expected unchanged GCC 14.2.0 source (LF)")
     return data
@@ -96,8 +127,17 @@ def vm_source(name: str, data: bytes) -> bytes:
         # here are small exact integers and no test depends on byte sizes.
         data = data.replace(b"float ", b"double ").replace(b".0f", b".0")
         data = data.replace(b"signed char ", b"int ")
-    if name in ("cpp1z/eval-order5.C", "cpp1z/lambda-this2.C"):
-        data = data.replace(b'extern "C" void abort ();', b'#define abort() __builtin_abort()')
+    if name.startswith("opt/") or name in ("cpp1z/eval-order5.C", "cpp1z/lambda-this2.C"):
+        data = re.sub(rb'extern "C" void abort\s*\((?:void)?\);', b'#define abort() __builtin_abort()', data)
+    if name == "opt/fold2.C":
+        # Only exit(0), the final statement in main.
+        data = data.replace(b'extern "C" void exit (int);', b'#define exit(status) return status')
+    if name in ("opt/call3.C", "opt/inline9.C", "opt/nrv4.C"):
+        data = data.replace(b"short int ", b"int ").replace(b"short ", b"int ")
+    if name == "opt/enum1.C":
+        data = data.replace(b"unsigned char", b"unsigned")
+    if name == "opt/vrp2.C":
+        data = data.replace(b"__null", b"nullptr")
     if name in ("torture/pr71874.C", "torture/pr81365.C"):
         prefix += b"#include <cstring>\n"
         for op in (b"memmove", b"strcmp", b"memcpy", b"memset"):
@@ -152,12 +192,22 @@ def device(build: Path, sources: dict[str, bytes]) -> tuple[int, int]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gcc-source", required=True, type=Path)
+    parser.add_argument("--gcc-source", type=Path)
+    parser.add_argument("--manifest", action="store_true",
+                        help="print a sha256sum checklist, including separate probes, and exit")
     parser.add_argument("--advcc", type=Path, help="also execute -O0, -O1 and -O2")
     parser.add_argument("--android-dir", type=Path, help="also check the three levels on Android")
     parser.add_argument("--cxx", action="append", default=[], help="repeat for native references")
     parser.add_argument("--case", action="append", choices=sorted(SOURCES))
     args = parser.parse_args()
+    if args.manifest:
+        if args.advcc or args.android_dir or args.cxx or args.gcc_source:
+            parser.error("--manifest only takes optional --case filters")
+        for name in sorted(set(args.case or SOURCES)):
+            print(f"{SOURCES[name]}  {(SOURCE_DIR / name).as_posix()}")
+        return 0
+    if not args.gcc_source:
+        parser.error("--gcc-source is required for execution")
     if not (args.advcc or args.cxx or args.android_dir):
         parser.error("supply --advcc, --android-dir and/or --cxx")
     if args.case:
