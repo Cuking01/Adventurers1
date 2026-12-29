@@ -661,7 +661,7 @@ Value Generator::callClosure(Value closure, E call, Value destination) {
         fail(call->token, "mutable lambda requires a non-const closure");
     std::vector<Value> args;
     for (std::size_t i = 1; i < call->args.size(); ++i)
-        args.push_back(inspect(call->args[i]));
+        args.push_back(callShape(call->args[i]));
     auto target = closureFunction(rec, args, call->token, call->args.front()->templateId());
     args.clear();
     if (target.syntax->method()) args.push_back({t.pointer(closure.type), closure.id});
