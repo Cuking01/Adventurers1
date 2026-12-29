@@ -53,6 +53,63 @@ constexpr Word samples[]{0,
                          0x7ff0000000000001ull,
                          0xfff8000000001234ull};
 
+// A comparison has identical bits at every position. A raw mask-typed
+// parameter does not. Also keep the original shift count live as data.
+void weightedConditions() {
+    using enum Type;
+    for (bool raw : {false, true}) {
+        for (Word count : {Word(0), Word(5), Word(63), Word(68), ~Word{}}) {
+            Module m;
+            auto& f = m.functions.emplace_back("flag", u64);
+            Id a = f.parameter(0, mask), b = f.parameter(0, u64);
+            Id flag = raw ? a : f.compute(0, Op::ULT, mask, {a, b});
+            Id bit = f.compute(0, Op::NEG, i64, {flag});
+            Id n = f.constant(0, count, u64);
+            Id weight = f.compute(0, Op::SHL, i64, {bit, n});
+            Id cast = f.compute(0, Op::MOV, u64, {weight});
+            f.ret(0, f.compute(0, Op::XOR, u64, {n, cast}));
+            vm::Machine before(lower(m));
+            std::vector<PassReport> reports;
+            combine(m, reports);
+            verify(m);
+            auto code = lower(m);
+            if (!raw) CHECK(code.code.size() == 3 && code.code[1].op == Op::LOP3);
+            vm::Machine after(code);
+            for (Word x : samples)
+                for (Word y : samples)
+                    CHECK(execute(before, {x, y}) == execute(after, {x, y}));
+        }
+
+        for (Word field : {Word(2), Word(0x7c0), Word(0xf) << 60}) {
+            Module m;
+            auto& f = m.functions.emplace_back("fill", u64);
+            Id x = f.parameter(0, u64), y = f.parameter(0, mask);
+            Id flag = raw ? y : f.compute(0, Op::ULT, mask, {x, y});
+            Id keep = f.compute(0, Op::AND, u64, {x, f.constant(0, ~field, u64)});
+            Id bits = f.compute(0, Op::AND, u64, {flag, f.constant(0, field, u64)});
+            f.ret(0, f.compute(0, Op::OR, u64, {keep, bits}));
+            vm::Machine before(lower(m));
+            std::vector<PassReport> reports;
+            combine(m, reports);
+            verify(m);
+            auto code = lower(m);
+            const auto insert = std::ranges::find(code.code, Op::BFI, &vm::Instruction::op);
+            // At the high end a raw mask still permits the reverse
+            // operation, inserting the original low bits at position 0.
+            if (raw) {
+                CHECK(insert == code.code.end() || insert->extra == vm::bitField(0, 60));
+            } else {
+                CHECK(insert != code.code.end());
+                CHECK(insert->extra == vm::bitField(std::countr_zero(field), std::popcount(field)));
+            }
+            vm::Machine after(code);
+            for (Word a : samples)
+                for (Word b : samples)
+                    CHECK(execute(before, {a, b}) == execute(after, {a, b}));
+        }
+    }
+}
+
 void lowBitInserts() {
     using enum Type;
     for (Index width : {1u, 2u}) {
@@ -570,6 +627,7 @@ void protectedValues() {
 } // namespace
 
 int main() {
+    weightedConditions();
     lowBitInserts();
     packedOperations();
     arithmetic();

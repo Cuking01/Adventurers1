@@ -36,6 +36,43 @@ struct Uses {
     }
 };
 
+// (predicate ? 1 : 0) * k and a left shift by a constant both select a
+// weight with a full-word comparison mask. Expose the AND before looking
+// for an IMAD or a larger boolean tree. Never change a shared literal.
+bool exposeWeight(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) {
+    auto& n = f.nodes[id];
+    if (n.op == Op::MOV) {
+        const Id input = n.inputs.front();
+        const auto& in = f.nodes[input];
+        if (!uses.canFold(input, id) || (in.op != Op::AND && in.op != Op::NEG) ||
+            !fullMask(f.nodes[in.inputs[0]].op))
+            return false;
+        // A bool shift is often converted from signed to unsigned.
+        n.op = in.op;
+        n.inputs = in.inputs;
+        erase[input] = true;
+        return true;
+    }
+    if (n.op != Op::SHL && n.op != Op::MUL) return false;
+    for (int i : {0, 1}) {
+        Id input = n.inputs[i], weight = n.inputs[1 - i];
+        auto& neg = f.nodes[input];
+        if (neg.op != Op::NEG || !uses.canFold(input, id)) continue;
+        const Id mask = neg.inputs.front();
+        if (!fullMask(f.nodes[mask].op)) continue;
+        if (n.op == Op::SHL) {
+            if (i || f.nodes[weight].kind != Kind::constant) return false;
+            neg = {Kind::constant, Type::u64, Word(1) << (f.nodes[weight].data & 63)};
+            weight = input;
+        } else
+            erase[input] = true;
+        n.op = Op::AND;
+        n.inputs = {mask, weight};
+        return true;
+    }
+    return false;
+}
+
 void combineSum(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) {
     Node& sum = f.nodes[id];
     auto tryChild = [&](Op child, Op fused) {
@@ -271,7 +308,9 @@ struct BitMatch {
         Word bits;
         Id value = masked(put, bits);
         if (value != none && bits == mask) {
-            if (pos) {
+            // All bits of a comparison mask are identical. Inserting its
+            // low bits sets or clears the entire field at any position.
+            if (pos && !fullMask(f.nodes[value].op)) {
                 if (!shift(value, Op::SHL, pos)) return false;
                 erase[value] = true;
                 value = f.nodes[value].inputs[0];
@@ -592,6 +631,8 @@ void combine(Module& m, std::vector<PassReport>& reports) {
         for (Id b : cfg.order) {
             auto& code = f.blocks[b].code;
             before += code.size();
+            for (Id id : code)
+                rewritten |= exposeWeight(f, uses, id, erase);
             // Consumers first so a larger pattern can absorb nested producers.
             for (auto it = code.rbegin(); it != code.rend(); ++it) {
                 Id id = *it;

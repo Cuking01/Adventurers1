@@ -69,6 +69,13 @@ def probes() -> list[Probe]:
           [((x,), int(x < 65 or x > 90), 4) for x in (0, 65, 90, 91, 2**64 - 1)])
     probe("int decide(int x) {return 32 > x && x >= 0;}", "ULE NEG", 3,
           [((x,), int(0 <= x < 32), 3) for x in (-1, 0, 31, 32)])
+    integer("c + ((a < b) << 5)", "ULT IMAD", 3, [((1, 2, 7), 39, 3), ((2, 1, 7), 7, 3)])
+    integer("(a < b) * c", "SLT AND", 3, [((-8, 0, -1), -1, 3), ((0, -8, 11), 0, 3)], signed=True)
+    integer("c - (a < b) * 5", "SLT IMAD", 3, [((-8, 0, -1), -6, 3)], signed=True)
+    integer("c | ((a >= 65 && a <= 90) << 5)", "SUB ULE LOP3", 4,
+            [((65, 0, 65), 97, 4), ((64, 0, 64), 64, 4)])
+    integer("(c & ~32u) | ((a < b) << 5)", "ULT BFI", 3,
+            [((1, 2, 7), 39, 3), ((2, 1, 39), 7, 3)])
     # Simplifying a boolean subscript must preserve scalar replacement.
     probe("unsigned decide(unsigned a,unsigned b) {unsigned v[2]={a,b};return v[a<b];}",
           "UMAX", 2, [((3, 4), 4, 2), ((9, 2), 9, 2)])

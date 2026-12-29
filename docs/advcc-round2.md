@@ -185,6 +185,12 @@ VM 的 MOV 先检查目的地址，再检查源地址。普通的间接读后接
 
 Android ARM64 的 2041 例固定语料三档返回值一致。相对 167f467 的循环优化，O2 静态条数合计 167466→167459，费用 722040→721505，五例减少、零例增加。llvm_kernels/lowercase.cpp 为 6904→6518，llvm_opt/division.cpp 为 1049→1015。五例均与 GCC 13、Clang 18 打开 UBSan 后对照，使用标准库的三例另测脚本头。Linux 和平板的 ranges 单测含 192 组边界组合及短路副作用，两端各通过 48 项生成质量检查。
 
+### 比较结果参与计分和标志位更新
+
+比较得到的全位掩码经取负变成布尔值后，再乘权重或按固定位置左移，可以用掩码与权重按位与。这样能继续合并到 IMAD、LOP3 或 BFI。只根据产生掩码的操作判断，不能假设声明为 mask 的原始参数一定为全零或全一。允许单次使用的整数位模式转换，保留重复使用的计数常量和动态移位。例子见 compiler/tests/codegen.py 及 compiler/tests/combine_test.cpp。
+
+相对 62d31ae 的区间优化，平板固定 2041 例 O2 静态条数合计 167459→167451，决策费用 721505→720950，六例减少、零例增加。llvm_kernels/lowercase.cpp 从 6518 降至 6002。六例另与 GCC 13 和 Clang 18 的 UBSan 结果对照。Linux 与 Android 均通过 combine 单测和 53 项生成质量检查。
+
 ## 链接与外部语料
 
 - 6217d0a 增加独立 Android 入口，命令见 docs/advcc-targets.md。92a70cf 把紧凑树检查移到动态初始化之前。Linux 上的 advcc_link 和 compiler/tests/compact_tree.py 通过。验证两个对象文件共同使用 set 和 map、边界值、故意改写元数据、不可达树代码和三档优化。
