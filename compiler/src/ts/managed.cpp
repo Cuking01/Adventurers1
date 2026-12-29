@@ -76,7 +76,8 @@ Value Emitter::adapt(Value value, Ty to) {
 }
 
 Place Emitter::binding(const Binding& b) {
-    return {b.type, slot(b.global, b.slot), b.extra == none ? none : slot(b.global, b.extra)};
+    return {b.type,  slot(b.global, b.slot), b.extra == none ? none : slot(b.global, b.extra), none, none,
+            b.global};
 }
 
 void Emitter::bind(Binding& b, Value value) {
@@ -96,7 +97,7 @@ void Emitter::bind(Binding& b, Value value) {
 }
 
 Place Emitter::field(Ty type, Id data) {
-    return {type, data, type->pair() ? offset(data, 1) : none};
+    return {type, data, type->pair() ? offset(data, 1) : none, none, none, true};
 }
 
 Id Emitter::index(Value v) {
@@ -130,7 +131,12 @@ Place Emitter::resolve(Place p) {
 
 Value Emitter::load(Place p) {
     p = resolve(p);
-    return {p.type, read(p.address, p.type->abi), p.type->pair() ? read(p.extra, Cell::pointer) : none};
+    auto value = read(p.address, p.type->abi);
+    // A virtual call during construction or top-level initialization can
+    // observe fields before the corresponding initializer has executed.
+    if (p.checkRead && p.type->managed())
+        guard(compute(Op::NE, Cell::mask, {value, constant(0, Cell::pointer)}), 18);
+    return {p.type, value, p.type->pair() ? read(p.extra, Cell::pointer) : none};
 }
 
 void Emitter::store(Place p, Value value) {
@@ -180,6 +186,22 @@ Value Emitter::makeObject(const Expression& e) {
     return {e.type, ptr};
 }
 
+Value Emitter::construct(const Expression& e) {
+    std::vector<Id> args;
+    args.push_back(none);
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+        auto value = adapt(expr(e.args[i]), e.callee->params[i].declared);
+        args.push_back(value.id);
+        if (value.type->pair()) args.push_back(value.extra);
+    }
+    auto ptr = invoke(Service::allocate, {constant(e.type->cells), descriptor(e.type)});
+    protect(ptr);
+    args[0] = ptr;
+    if (!e.type->methods.empty()) write(ptr, slot(true, layouts.vtable(e.type)));
+    f.emit(block, {Kind::call, Cell::unit, e.callee->id, std::move(args)});
+    return {e.type, ptr};
+}
+
 Value Emitter::call(const Expression& e) {
     if (e.builtin == Builtin::collect) return {&u64, invoke(Service::collect)};
     if (e.builtin == Builtin::arrayPush) {
@@ -203,12 +225,31 @@ Value Emitter::call(const Expression& e) {
         second = slot(false, f.locals++);
         inputs.push_back(second);
     }
+    bool dynamic = e.method != none && !e.direct && (e.callee->owner->isInterface || e.callee->overridden) &&
+                   e.args[0]->args[0]->form != Form::construct;
+    if (e.callee->owner) {
+        const auto& callee = e.args[0];
+        auto receiver = expr(e.method == none ? callee : callee->args[0]);
+        if (dynamic) {
+            auto table = read(receiver.id, Cell::pointer);
+            Id address;
+            if (receiver.type->tag == Tag::shape) {
+                auto field = offset(receiver.extra, 1 + receiver.type->cells + e.method);
+                auto delta = read(field, Cell::u64);
+                address = compute(Op::ADD, Cell::pointer, {table, delta});
+            } else
+                address = offset(table, e.method);
+            inputs.insert(inputs.begin(), read(address, Cell::pointer));
+        }
+        inputs.push_back(receiver.id);
+    }
     for (std::size_t i = 0; i < e.callee->params.size(); ++i) {
-        auto input = adapt(expr(e.args[i + 1]), e.callee->params[i].binding->type);
+        auto input = adapt(expr(e.args[i + 1]), e.callee->params[i].declared);
         inputs.push_back(input.id);
         if (input.type->pair()) inputs.push_back(input.extra);
     }
-    auto result = f.emit(block, {Kind::call, e.type->abi, e.callee->id, std::move(inputs)});
+    auto kind = dynamic ? Kind::callIndirect : Kind::call;
+    auto result = f.emit(block, {kind, e.type->abi, dynamic ? 0 : e.callee->id, std::move(inputs)});
     return {e.type, result, second == none ? none : read(second, Cell::pointer)};
 }
 } // namespace advcc::ts

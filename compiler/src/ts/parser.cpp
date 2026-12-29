@@ -86,7 +86,9 @@ class Parser {
     S block();
     S statement();
     void function(bool exported);
-    void shape(bool exported);
+    void record(bool exported, bool shape);
+    void parameters(Function& function);
+    void constructor(Record& owner);
     void imports();
 
   public:
@@ -101,7 +103,9 @@ class Parser {
             if (accept("function"))
                 function(exported);
             else if (accept("interface"))
-                shape(exported);
+                record(exported, true);
+            else if (accept("class"))
+                record(exported, false);
             else {
                 if (exported) fail(peek(), "expected exported declaration");
                 module.statements.push_back(statement());
@@ -118,26 +122,128 @@ E node(Form form, Token token, std::vector<E> args = {}) {
     return e;
 }
 
-void Parser::shape(bool exported) {
-    auto& record = module.records.emplace_back();
-    record.name = name();
-    record.module = &module;
-    record.exported = exported;
-    record.isInterface = true;
-    if (!module.types.emplace(record.name.text, &record).second) fail(record.name, "duplicate interface");
+void Parser::record(bool exported, bool shape) {
+    auto& r = module.records.emplace_back();
+    r.name = name();
+    r.module = &module;
+    r.exported = exported;
+    r.isInterface = shape;
+    if (!module.types.emplace(r.name.text, &r).second) fail(r.name, "duplicate type");
     if (accept("extends")) {
         do
-            record.bases.push_back(name());
+            r.bases.push_back(name());
+        while (shape && accept(","));
+    }
+    if (!shape && accept("implements")) {
+        do
+            r.contracts.push_back(name());
         while (accept(","));
     }
     require("{");
     while (!accept("}")) {
+        if (accept(";")) continue;
+        if (!shape) accept("public");
+        bool override_ = !shape && accept("override");
         bool readonly = accept("readonly");
         auto id = name();
-        require(":");
-        record.fields.push_back({id, type(), nullptr, readonly});
-        if (!accept(",")) endStatement();
+        if (at("(")) {
+            if (readonly) fail(id, "readonly is a field modifier");
+            auto& fn = module.functions.emplace_back();
+            fn.name = id;
+            fn.module = &module;
+            fn.owner = &r;
+            fn.override_ = override_;
+            if (!shape && id.text == "constructor") {
+                if (r.constructor || override_) fail(id, "invalid constructor");
+                r.constructor = &fn;
+                fn.constructor = true;
+            } else {
+                for (auto method : r.methods)
+                    if (method->name.text == id.text) fail(id, "duplicate method");
+                r.methods.push_back(&fn);
+            }
+            parameters(fn);
+            if (!fn.constructor) fn.annotation = annotation();
+            if (shape) {
+                if (!fn.annotation) fail(id, "interface method requires a return type");
+                if (!accept(",")) endStatement();
+            } else
+                fn.body = block();
+            continue;
+        }
+        if (override_) fail(id, "override requires a method");
+        auto t = annotation();
+        E init;
+        if (!shape && accept("=")) init = expression();
+        if (!t && !init) fail(id, "field requires a type or initializer");
+        r.fields.push_back({id, std::move(t), init, readonly});
+        if (!shape || !accept(",")) endStatement();
     }
+    if (!shape) constructor(r);
+}
+
+void Parser::parameters(Function& fn) {
+    require("(");
+    if (!at(")")) {
+        do {
+            bool promoted = fn.constructor && accept("public");
+            bool readonly = fn.constructor && accept("readonly");
+            auto id = name();
+            require(":");
+            fn.params.push_back({id, type(), nullptr});
+            if (promoted || readonly) {
+                auto member = fn.params.back();
+                member.immutable = readonly;
+                member.value = node(Form::name, id);
+                fn.owner->fields.push_back(std::move(member));
+            }
+        } while (accept(",") && !at(")"));
+    }
+    require(")");
+}
+
+// Insert field initializers after super() in a derived class, before the
+// user body in a base class. All right-hand sides use the normal checker.
+void Parser::constructor(Record& r) {
+    if (!r.constructor) {
+        auto& fn = module.functions.emplace_back();
+        r.constructor = &fn;
+        fn.module = &module;
+        fn.owner = &r;
+        fn.constructor = true;
+        fn.name = r.name;
+        fn.name.text = "constructor";
+        fn.body = std::make_shared<Statement>(Stmt::block, r.name);
+        if (!r.bases.empty()) {
+            r.inheritConstructor = true;
+            auto super = r.name;
+            super.text = "super";
+            auto call = std::make_shared<Statement>(Stmt::expression, super);
+            call->expr = node(Form::call, super, {node(Form::name, super)});
+            fn.body->list.push_back(call);
+        }
+    }
+    auto& body = r.constructor->body->list;
+    auto it = body.begin();
+    if (!r.bases.empty()) {
+        if (it == body.end() || (*it)->form != Stmt::expression || (*it)->expr->form != Form::call ||
+            (*it)->expr->args.front()->form != Form::name || (*it)->expr->args.front()->token.text != "super")
+            fail(r.constructor->name, "derived constructor must start with super()");
+        ++it;
+    }
+    std::vector<S> initializers;
+    for (const auto& field : r.fields) {
+        if (!field.value) continue;
+        auto self = field.name;
+        self.text = "this";
+        auto equal = field.name;
+        equal.text = "=";
+        auto init = std::make_shared<Statement>(Stmt::expression, field.name);
+        auto target = node(Form::member, field.name, {node(Form::name, self)});
+        init->expr = node(Form::assign, equal, {target, field.value});
+        initializers.push_back(init);
+    }
+    body.insert(it, initializers.begin(), initializers.end());
 }
 
 E Parser::primary() {
@@ -315,15 +421,7 @@ void Parser::function(bool exported) {
     fn.exported = exported;
     fn.name = name();
     if (!module.names.emplace(fn.name.text, &fn).second) fail(fn.name, "duplicate function");
-    require("(");
-    if (!at(")")) {
-        do {
-            auto param = name();
-            require(":");
-            fn.params.push_back({param, type(), nullptr});
-        } while (accept(",") && !at(")"));
-    }
-    require(")");
+    parameters(fn);
     fn.annotation = annotation();
     fn.body = block();
 }

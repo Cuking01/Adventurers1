@@ -28,6 +28,20 @@ Id Layouts::adapter(Ty src, Ty dest) {
         words.push_back(0); // optional row for interface-to-interface conversions
         for (auto& field : dest->fields)
             words.push_back(src->find(field.name)->offset);
+        for (auto* method : dest->methods)
+            words.push_back(src->method(method->name.text));
+    }
+    return it->second;
+}
+
+Id Layouts::vtable(Ty src) {
+    auto& words = object.module.globals;
+    auto [it, fresh] = vtables.emplace(src, Id(words.size()) + 1);
+    if (fresh) {
+        for (auto fn : src->methods) {
+            object.functionCells.push_back(Id(words.size()));
+            words.push_back(fn->id + 1);
+        }
     }
     return it->second;
 }

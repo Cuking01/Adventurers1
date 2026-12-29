@@ -116,6 +116,7 @@ class Checker {
     Function* fn;
     std::vector<std::map<std::string, Binding*>> scopes;
     unsigned loops{};
+    bool callingBase{};
     std::size_t depth;
 
     Binding* lookup(const Token& at) {
@@ -135,6 +136,9 @@ class Checker {
     }
     void writable(const E& lhs) {
         if (lhs->field) {
+            if (fn && fn->constructor && lhs->args[0]->binding == fn->receiver.binding &&
+                lhs->field->offset >= (fn->owner->type->base ? fn->owner->type->base->cells : 1))
+                return;
             if (lhs->field->immutable) fail(lhs->token, "cannot assign to readonly field");
             return;
         }
@@ -145,11 +149,20 @@ class Checker {
 
     Ty expr(const E& e, Ty hint = nullptr) {
         if (!e->type) e->type = infer(*e, hint);
+        if (hint && hint->tag == Tag::shape) {
+            for (auto method : hint->methods) {
+                auto slot = e->type->method(method->name.text);
+                if (slot == none) continue;
+                auto* actual = e->type->methods[slot];
+                if (!actual->result) Checker(program, *actual->module, actual, depth + 1).function();
+            }
+        }
         return e->type;
     }
     Ty infer(Expression& e, Ty hint);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    Ty arguments(Expression& e, Function& target, std::size_t first);
     bool block(const S& s);
     bool statement(const S& s);
     bool nested(const S& s) {
@@ -199,7 +212,20 @@ Ty Checker::invoke(Expression& e) {
             e.builtin = Builtin::collect;
             return &u64;
         }
-        auto type = expr(receiver);
+        Ty type;
+        if (receiver->form == Form::name && receiver->token.text == "super") {
+            if (!fn || !fn->owner || !fn->owner->type->base || callingBase)
+                fail(receiver->token, "super requires a derived class");
+            type = receiver->type = fn->owner->type->base;
+            receiver->binding = fn->receiver.binding;
+            e.direct = true;
+        } else
+            type = expr(receiver);
+        auto index = type->method(callee->token.text);
+        if (index != none) {
+            e.method = index;
+            return arguments(e, *type->methods[index], 1);
+        }
         if (type->tag == Tag::array && callee->token.text == "push") {
             for (std::size_t i = 1; i < e.args.size(); ++i) {
                 auto& arg = e.args[i];
@@ -212,6 +238,17 @@ Ty Checker::invoke(Expression& e) {
     }
     if (callee->form != Form::name) fail(callee->token, "expected function name");
     auto& token = callee->token;
+    if (token.text == "super") {
+        if (!fn || !fn->constructor || !fn->owner->type->base || fn->body->list.front()->expr.get() != &e)
+            fail(token, "super() must be the first constructor statement");
+        callee->binding = fn->receiver.binding;
+        callee->type = fn->owner->type->base;
+        e.direct = true;
+        callingBase = true;
+        auto result = arguments(e, *callee->type->declaration->constructor, 1);
+        callingBase = false;
+        return result;
+    }
     if (lookup(token)) fail(token, "value is not callable");
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
@@ -221,15 +258,18 @@ Ty Checker::invoke(Expression& e) {
     }
     auto found = module.names.find(token.text);
     if (found == module.names.end()) fail(token, "unknown function '" + token.text + "'");
-    auto& target = *found->second;
-    if (target.params.size() + 1 != e.args.size()) fail(token, "wrong number of arguments");
+    return arguments(e, *found->second, 1);
+}
+
+Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
+    if (target.params.size() + first != e.args.size()) fail(e.token, "wrong number of arguments");
     for (std::size_t i = 0; i < target.params.size(); ++i) {
-        auto type = program.resolve(*target.module, target.params[i].annotation);
-        auto arg = e.args[i + 1];
+        auto type = target.params[i].declared;
+        auto arg = e.args[i + first];
         assignable(expr(arg, type), type, arg->token);
     }
     e.callee = &target;
-    if (!target.annotation && target.state != Function::done)
+    if (!target.annotation && !target.constructor && target.state != Function::done)
         Checker(program, *target.module, &target, depth + 1).function();
     return target.result;
 }
@@ -283,6 +323,10 @@ Ty Checker::infer(Expression& e, Ty hint) {
     }
     case Form::construct: {
         auto t = program.resolve(module, e.annotation);
+        if (t->tag == Tag::record && t->declaration) {
+            arguments(e, *t->declaration->constructor, 0);
+            return t;
+        }
         if (t->tag != Tag::array || args.size() > 1) fail(e.token, "expected new Array<T>(length)");
         if (!args.empty()) {
             if (!numeric(expr(args[0]))) fail(e.token, "expected array length");
@@ -296,6 +340,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         e.bits = op == "true" ? ~Word(0) : 0;
         return &boolean;
     case Form::name:
+        if (callingBase && op == "this") fail(e.token, "cannot use this before calling super()");
         e.binding = lookup(e.token);
         if (!e.binding) fail(e.token, "unknown binding '" + op + "'");
         return e.binding->type;
@@ -422,8 +467,14 @@ void Checker::function() {
     if (depth > 96) fail(fn->name, "return type inference limit exceeded");
     fn->state = Function::active;
     scopes.emplace_back();
+    if (fn->owner) {
+        fn->receiver.name = fn->name;
+        fn->receiver.name.text = "this";
+        fn->receiver.immutable = true;
+        declare(fn->receiver, fn->owner->type);
+    }
     for (auto& param : fn->params)
-        declare(param, program.resolve(module, param.annotation));
+        declare(param, param.declared);
     if (!block(fn->body) && fn->result && fn->result != &unit)
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
@@ -434,20 +485,30 @@ void Checker::function() {
 void check(Program& program) {
     for (auto* module : program.order) {
         for (auto& record : module->records) {
-            record.type = &program.types.emplace_back(Type{Tag::shape, ir::Type::pointer, record.name.text});
+            Tag tag = record.isInterface ? Tag::shape : Tag::record;
+            record.type = &program.types.emplace_back(Type{tag, ir::Type::pointer, record.name.text});
             record.type->declaration = &record;
+        }
+    }
+    for (auto* module : program.order) {
+        for (auto& fn : module->functions) {
+            if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
+            if (fn.constructor) fn.result = &unit;
+            for (auto& param : fn.params) {
+                param.declared = program.resolve(*module, param.annotation);
+                if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
+            }
         }
     }
     for (auto* module : program.order)
         for (auto& record : module->records)
             program.declare(record);
-    for (auto* module : program.order)
-        for (auto& fn : module->functions)
-            if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
     for (auto* module : program.order) {
         Checker(program, *module).globals();
         for (auto& fn : module->functions)
-            Checker(program, *module, &fn).function();
+            if (fn.body) Checker(program, *module, &fn).function();
+        for (auto& record : module->records)
+            program.checkContracts(record);
     }
 }
 

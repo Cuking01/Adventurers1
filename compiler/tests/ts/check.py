@@ -165,6 +165,51 @@ def managed_cases(advcc):
         (directory / 'trap.ts').write_text('function main() {return ' + source + ';}')
         invoke('--run', 'trap.ts', error='trap')
 
+def classes():
+    example = ROOT / 'examples/ts/inheritance.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '2') == ['66', '66']
+    expect('''
+        interface Holder { item: Live; get(): Live }
+        interface Live { hp: number }
+        class Box {
+            constructor(public item: Live) {}
+            get(): Live {
+                gc.collect();
+                return this.item;
+            }
+        }
+        function run(holder: Holder) { return holder.get().hp; }
+        function main() { return run(new Box({hp:42})); }
+    ''', '42')
+    expect('''
+        interface Gain { get(): number }
+        class A { constructor(public n:number) {} get(){return this.n;} }
+        class B extends A {}
+        class C extends B { override get() {return super.get()+1;} }
+        const value: Gain = new C(21);
+        function main() { const other:A = new B(20); return value.get()+other.get(); }
+    ''', '42')
+    source = '''
+        class A { constructor(){ this.check(); } check() {} }
+        class B extends A {
+            data: number[] = [1];
+            override check() { this.data[0] = 1; }
+        }
+        function main() { return new B().data[0]; }
+    '''
+    (directory / 'trap.ts').write_text(source)
+    for level in LEVELS:
+        invoke(level, '--run', 'trap.ts', error='trap')
+    reject('class A { constructor(public readonly hp:number) {} } function main(){new A(1).hp=2;}', 'readonly')
+    reject('interface A { f(): number; } class B implements A { f(): void {} }', 'cannot assign')
+    reject('class A { n: number[]; }', 'initializer')
+    reject('class A { f(x: number) {} } class B extends A { f(x: boolean) {} }', 'override signature')
+    reject('class A {} class B extends A { constructor() {} }', 'super()')
+    reject('class A { constructor(x:number) {} } class B extends A { x=1; constructor(){super(this.x);} }',
+           'before calling super')
+    reject('class A { override f() {} }', 'no method to override')
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
@@ -175,4 +220,5 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='advtsc-') as tmp:
         directory = Path(tmp)
         scalar_cases()
+        classes()
         managed_cases(args.advcc.resolve() if args.advcc else None)

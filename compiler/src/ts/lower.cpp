@@ -7,6 +7,7 @@ void Emitter::emit(Function& fn) {
     auto params = f.blocks[0].parameters;
     Id i = 0;
     if (fn.result->pair()) secondResult = params[i++];
+    if (fn.owner) bind(*fn.receiver.binding, {fn.owner->type, params[i++]});
     for (auto& parameter : fn.params) {
         auto& b = *parameter.binding;
         auto value = params[i++];
@@ -151,8 +152,10 @@ Value Emitter::evaluate(const Expression& e) {
     switch (e.form) {
     case Form::object:
         return makeObject(e);
-    case Form::array:
     case Form::construct:
+        if (e.callee) return construct(e);
+        [[fallthrough]];
+    case Form::array:
         return makeArray(e);
     case Form::member:
         if (e.builtin == Builtin::arrayLength) {
@@ -332,10 +335,13 @@ Object lower(Program& program) {
     for (auto* module : program.order) {
         initialized |= !module->statements.empty();
         for (auto& fn : module->functions) {
+            if (!fn.body) continue;
             fn.id = Id(m.functions.size());
-            auto& f = m.functions.emplace_back(fn.name.text, fn.result->abi);
-            bool scalar = !fn.result->managed();
+            auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
+            auto& f = m.functions.emplace_back(label, fn.result->abi);
+            bool scalar = !fn.owner && !fn.result->managed();
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
+            if (fn.owner) f.parameter(0, Cell::pointer);
             for (auto& param : fn.params) {
                 auto type = param.binding->type;
                 f.parameter(0, type->abi);
@@ -356,7 +362,7 @@ Object lower(Program& program) {
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            Emitter(layouts, fn.id, fn.result).emit(fn);
+            if (fn.body) Emitter(layouts, fn.id, fn.result).emit(fn);
     layouts.finish();
     return out;
 }

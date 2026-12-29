@@ -24,6 +24,7 @@ struct Place {
     // the backing store. The RHS of a compound assignment may grow it.
     Id array = none;
     Id index = none;
+    bool checkRead = false;
 };
 
 struct Layouts {
@@ -34,6 +35,8 @@ struct Layouts {
     std::map<std::pair<Ty, Ty>, Id> adapters;
     std::vector<Ty> conversions;
     std::vector<Ty> concrete;
+    std::map<Ty, Id> vtables;
+    Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);
     Id adapter(Ty src, Ty dest);
@@ -85,6 +88,7 @@ class Emitter {
     Value makeObject(const Expression& e);
     Value makeArray(const Expression& e);
     Value call(const Expression& e);
+    Value construct(const Expression& e);
     Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
     Value select(const Expression& e);
     Value evaluate(const Expression& e);

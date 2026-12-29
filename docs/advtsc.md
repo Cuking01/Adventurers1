@@ -38,3 +38,17 @@ build/advcc/advtsc -O2 --run --words 70000 build/advcc/combat.o -lgc32
 - 编译器按作用域在每个需要保护引用的函数中分配固定根区，保护求值中的临时结果。所有含根函数的正常返回点均摘链，初始化阶段注册的全局根持续生效。描述符记录重复存储的步长和引用位置，普通整数和布局表均不会被误扫。
 - compiler/lib/ts_gc.cpp 由 advcc 编译，使用非递归、非移动的标记清扫。空闲块合并和标记工作链复用头部，16 位布局占一格，32 位布局占两格。两者向前端暴露相同的有效数据地址。单个堆由运行时独占。
 - compiler/tests/ts/gc.cpp 独立验证循环图、根帧和分配失败后的复用。compiler/tests/ts/check.py 另测 O0/O1/O2、跨地址宽度重链、收集期间的临时引用和边界。compiler/tests/ts/differential.py 用 tsc 的严格检查和 Node 执行示例中的公共子集。
+
+## 2026-12-29　类、继承和方法派发
+
+```sh
+build/advcc/advtsc -O2 --run --repeat 2 --stats compiler/examples/ts/inheritance.ts
+python3 -B compiler/tests/ts/check.py build/advcc/advtsc --advcc build/advcc/advcc
+python3 -B compiler/tests/ts/differential.py build/advcc/advtsc
+```
+
+示例两次输出 66。最后一项测试需本机有 tsc 和 node，CMake 仅在检测到两者时注册。
+
+- 支持 public 字段、readonly、构造参数属性、字段初值、this、单继承、implements、override 和 super。派生类显式构造函数首句必须是 super(...)，省略构造函数时转发基类参数。标量字段默认零值，非空对象字段必须有初始化或在构造函数顶层明确写入。构造过程回调或全局初始化提前读取非空引用会触发 TRAP 18。
+- 类引用占一个 VM 单元。派生类保留基类的字段偏移和方法槽。类到接口使用结构化匹配，接口中的方法槽映射到实际虚表，不复制对象。super、已知新建实例和没有派生覆盖的方法使用直接调用，其余经 VM 间接调用。方法参数与返回类型要求相同，类到类赋值只允许沿继承链向上转换。
+- 暂无 private、protected、静态成员、存取器、抽象类、装饰器和方法重载。尚未覆盖可空类型、联合类型、闭包、泛型用户类型、字符串运算及集合库。支持范围和与 TypeScript 的差异会随各阶段验收更新。

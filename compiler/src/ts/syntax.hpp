@@ -71,6 +71,8 @@ struct Expression {
     Ty operands{}; // common numeric type or type of an assignment's destination
     Binding* binding{};
     Function* callee{};
+    Id method = none;
+    bool direct{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};
@@ -85,6 +87,7 @@ struct Variable {
     E value;
     bool immutable{};
     Binding* binding{};
+    Ty declared{};
 };
 
 enum class Stmt { empty, block, declaration, expression, if_, while_, for_, do_, return_, break_, continue_ };
@@ -107,6 +110,11 @@ struct Function {
     bool exported{};
     Module* module{};
     Ty result{};
+    Record* owner{};
+    Variable receiver;
+    bool constructor{};
+    bool override_{};
+    bool overridden{};
     enum { pending, active, done } state{};
     Id id = none;
 };
@@ -116,7 +124,10 @@ struct Record {
     Module* module{};
     bool exported{}, isInterface{};
     std::vector<Variable> fields;
-    std::vector<Token> bases;
+    std::vector<Token> bases, contracts;
+    std::vector<Function*> methods;
+    Function* constructor{};
+    bool inheritConstructor{};
     Type* type{};
     enum { pending, active, done } state{};
 };

@@ -21,6 +21,13 @@ struct Type {
     std::vector<Field> fields{};
     Id cells = 0;
     Record* declaration{};
+    Ty base{};
+    std::vector<Function*> methods{};
+    Id method(std::string_view key) const {
+        for (Id i = 0; i < methods.size(); ++i)
+            if (methods[i]->name.text == key) return i;
+        return none;
+    }
     const Field* find(std::string_view key) const {
         for (auto& field : fields)
             if (field.name == key) return &field;
@@ -67,7 +74,8 @@ struct Program {
     Ty arrayOf(Ty element);
     Ty literal(std::vector<Field> fields);
     Ty resolve(Module& module, const TypeName& name);
-    void declare(Record& record);
+    void declare(Record& record, unsigned depth = 0);
+    void checkContracts(Record& record);
 };
 
 Ty primitive(std::string_view name);
