@@ -1,0 +1,141 @@
+#pragma once
+
+namespace std::ranges {
+template<class T> using minmax_result = min_max_result<T>;
+enum class __adv_extreme_op { low, high, both };
+template<__adv_extreme_op Which>
+struct __adv_extreme_value {
+    template<class T, class C = less, class P = identity>
+    constexpr decltype(auto) operator()(const T& a, const T& b, C comp = C{}, P p = P{}) const {
+        if constexpr (Which == __adv_extreme_op::high)
+            return std::invoke(comp, std::ranges::__adv_key(p, a), std::ranges::__adv_key(p, b)) ? b : a;
+        else {
+            bool before = std::invoke(comp, std::ranges::__adv_key(p, b), std::ranges::__adv_key(p, a));
+            if constexpr (Which == __adv_extreme_op::low) return before ? b : a;
+            else if (before) return minmax_result<const T&>{b, a};
+            else return minmax_result<const T&>{a, b};
+        }
+    }
+
+    // Dereference before the owner dies, and copy range elements into
+    // the result. For ties minmax picks the first minimum and last maximum.
+    template<class R, class C, class P>
+    static constexpr auto from(R& range, C& comp, P& proj) {
+        if constexpr (Which == __adv_extreme_op::low)
+            return *std::ranges::min_element(range, comp, proj);
+        else if constexpr (Which == __adv_extreme_op::high)
+            return *std::ranges::max_element(range, comp, proj);
+        else {
+            auto result = std::ranges::minmax_element(range, comp, proj);
+            return minmax_result<range_value_t<R>>{*result.min, *result.max};
+        }
+    }
+    template<class R, class C = less, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>,
+             class = invoke_result_t<C&, __adv_project_t<iterator_t<R>, P>, __adv_project_t<iterator_t<R>, P>>>
+    constexpr auto operator()(R&& range, C comp = C{}, P proj = P{}) const {
+        return from(range, comp, proj);
+    }
+    template<class T, class C = less, class P = identity>
+    constexpr auto operator()(initializer_list<T> values, C comp = C{}, P proj = P{}) const {
+        return from(values, comp, proj);
+    }
+};
+inline constexpr __adv_extreme_value<__adv_extreme_op::low> min{};
+inline constexpr __adv_extreme_value<__adv_extreme_op::high> max{};
+inline constexpr __adv_extreme_value<__adv_extreme_op::both> minmax{};
+
+struct __adv_clamp {
+    template<class T, class C = less, class P = identity>
+    constexpr const T& operator()(const T& value, const T& lo, const T& hi, C comp = C{}, P proj = P{}) const {
+        auto&& key = std::ranges::__adv_key(proj, value);
+        if (std::invoke(comp, key, std::ranges::__adv_key(proj, lo))) return lo;
+        if (std::invoke(comp, std::ranges::__adv_key(proj, hi), key)) return hi;
+        return value;
+    }
+};
+inline constexpr __adv_clamp clamp{};
+
+template<class I> struct in_found_result { I in; bool found; };
+template<class I> using next_permutation_result = in_found_result<I>;
+template<class I> using prev_permutation_result = in_found_result<I>;
+
+template<bool Next>
+struct __adv_permute {
+    template<class I, class S, class C = less, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_backward<I>::value>,
+             class = __adv_writable<I>>
+    constexpr in_found_result<I> operator()(I first, S last, C comp = C{}, P proj = P{}) const {
+        auto finish = std::ranges::__adv_end_position(first, last);
+        auto order = std::ranges::__adv_order(comp, proj);
+        if constexpr (Next) return {finish, std::next_permutation(first, finish, order)};
+        else return {finish, std::prev_permutation(first, finish, order)};
+    }
+    template<class R, class C = less, class P = identity, class = __adv_whole<R, C>,
+             class = __adv_writable<iterator_t<R>>>
+    constexpr in_found_result<borrowed_iterator_t<R>> operator()(R&& r, C comp = C{}, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(comp), std::move(proj));
+        return {std::ranges::__adv_borrow_iter<R>(result.in), result.found};
+    }
+};
+inline constexpr __adv_permute<true> next_permutation{};
+inline constexpr __adv_permute<false> prev_permutation{};
+
+struct __adv_is_permutation {
+    template<class I, class S, class J, class T, class F = equal_to, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr bool operator()(I first, S last, J other, T stop, F eq = F{}, P p = P{}, Q q = Q{}) const {
+        while (first != last && other != stop &&
+               std::invoke(eq, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *other))) {
+            ++first;
+            ++other;
+        }
+        if (std::ranges::distance(first, last) != std::ranges::distance(other, stop)) return false;
+        for (auto it = first; it != last; ++it) {
+            auto prev = first;
+            while (prev != it &&
+                   !std::invoke(eq, std::ranges::__adv_key(p, *prev), std::ranges::__adv_key(p, *it))) ++prev;
+            if (prev != it) continue;
+            ptrdiff_t balance = 0;
+            for (auto a = it; a != last; ++a)
+                if (std::invoke(eq, std::ranges::__adv_key(p, *a), std::ranges::__adv_key(p, *it))) ++balance;
+            for (auto b = other; b != stop; ++b)
+                if (std::invoke(eq, std::ranges::__adv_key(q, *b), std::ranges::__adv_key(p, *it))) --balance;
+            if (balance) return false;
+        }
+        return true;
+    }
+    template<class R, class R2, class F = equal_to, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<R2>::value>>
+    constexpr bool operator()(R&& a, R2&& b, F eq = F{}, P p = P{}, Q q = Q{}) const {
+        return (*this)(std::ranges::begin(a), std::ranges::end(a), std::ranges::begin(b), std::ranges::end(b),
+                       std::move(eq), std::move(p), std::move(q));
+    }
+};
+inline constexpr __adv_is_permutation is_permutation{};
+
+template<bool Test, bool Invert>
+struct __adv_find_last {
+    template<class I, class S, class F, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr subrange<I> operator()(I first, S last, F&& criterion, P proj = P{}) const {
+        using Arg = conditional_t<Test, decay_t<F>, const remove_reference_t<F>&>;
+        Arg value_or_test = std::forward<F>(criterion);
+        I result = first;
+        bool matched = false;
+        for (; first != last; ++first) {
+            if (std::ranges::__adv_matches<Test>(value_or_test, proj, first) == Invert) continue;
+            result = first;
+            matched = true;
+        }
+        return {matched ? result : first, first};
+    }
+    template<class R, class F, class P = identity, class = __adv_whole<R, decay_t<F>>>
+    constexpr borrowed_subrange_t<R> operator()(R&& r, F&& criterion, P proj = P{}) const {
+        return std::ranges::__adv_borrow_subrange<R>((*this)(std::ranges::begin(r), std::ranges::end(r),
+                                                            std::forward<F>(criterion), std::move(proj)));
+    }
+};
+inline constexpr __adv_find_last<false, false> find_last{};
+inline constexpr __adv_find_last<true, false> find_last_if{};
+inline constexpr __adv_find_last<true, true> find_last_if_not{};
+}

@@ -1,0 +1,174 @@
+#pragma once
+
+namespace std::ranges {
+template<class R, class I>
+constexpr borrowed_subrange_t<R> __adv_borrow_subrange([[maybe_unused]] subrange<I> result) {
+    if constexpr (__adv_borrowed<R>) return result;
+    else return dangling{};
+}
+
+struct __adv_fill {
+    template<class I, class S, class T, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr I operator()(I first, S last, const T& value) const {
+        for (; first != last; ++first) *first = value;
+        return first;
+    }
+    template<class R, class T, class = enable_if_t<__adv_range<R>::value>>
+    constexpr borrowed_iterator_t<R> operator()(R&& range, const T& value) const {
+        return std::ranges::__adv_borrow_iter<R>((*this)(std::ranges::begin(range), std::ranges::end(range), value));
+    }
+};
+struct __adv_fill_n {
+    template<class I, class T>
+    constexpr I operator()(I first, ptrdiff_t n, const T& value) const {
+        return std::fill_n(first, n, value);
+    }
+};
+struct __adv_generate {
+    template<class I, class S, class G, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr I operator()(I first, S last, G fn) const {
+        for (; first != last; ++first) *first = fn();
+        return first;
+    }
+    template<class R, class G, class = enable_if_t<__adv_range<R>::value>>
+    constexpr borrowed_iterator_t<R> operator()(R&& range, G fn) const {
+        return std::ranges::__adv_borrow_iter<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                        std::move(fn)));
+    }
+};
+struct __adv_generate_n {
+    template<class I, class G>
+    constexpr I operator()(I first, ptrdiff_t n, G fn) const {
+        return std::generate_n(first, n, std::move(fn));
+    }
+};
+inline constexpr __adv_fill fill{};
+inline constexpr __adv_fill_n fill_n{};
+inline constexpr __adv_generate generate{};
+inline constexpr __adv_generate_n generate_n{};
+
+template<bool Test, class F, class P, class I>
+constexpr bool __adv_matches(F& criterion, P& proj, I& it) {
+    if constexpr (Test) return static_cast<bool>(std::invoke(criterion, std::ranges::__adv_key(proj, *it)));
+    else return std::ranges::__adv_key(proj, *it) == criterion;
+}
+template<bool Test>
+struct __adv_replace {
+    template<class I, class S, class F, class T, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_writable<I>>
+    constexpr I operator()(I first, S last, F&& criterion, const T& value, P proj = P{}) const {
+        using Arg = conditional_t<Test, decay_t<F>, const remove_reference_t<F>&>;
+        Arg value_or_test = std::forward<F>(criterion);
+        for (; first != last; ++first)
+            if (std::ranges::__adv_matches<Test>(value_or_test, proj, first)) *first = value;
+        return first;
+    }
+    template<class R, class F, class T, class P = identity,
+             class = __adv_whole<R, decay_t<F>>, class = __adv_writable<iterator_t<R>>>
+    constexpr borrowed_iterator_t<R> operator()(R&& range, F&& criterion, const T& value, P proj = P{}) const {
+        return std::ranges::__adv_borrow_iter<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                        std::forward<F>(criterion), value, std::move(proj)));
+    }
+};
+inline constexpr __adv_replace<false> replace{};
+inline constexpr __adv_replace<true> replace_if{};
+
+template<bool Test>
+struct __adv_remove {
+    template<class I, class S, class F, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_writable<I>>
+    constexpr subrange<I> operator()(I first, S last, F&& criterion, P proj = P{}) const {
+        using Arg = conditional_t<Test, decay_t<F>, const remove_reference_t<F>&>;
+        Arg value_or_test = std::forward<F>(criterion);
+        auto kept = first;
+        for (; first != last; ++first) {
+            if (std::ranges::__adv_matches<Test>(value_or_test, proj, first)) continue;
+            if (first != kept) *kept = std::ranges::iter_move(first);
+            ++kept;
+        }
+        return {kept, first};
+    }
+    template<class R, class F, class P = identity,
+             class = __adv_whole<R, decay_t<F>>, class = __adv_writable<iterator_t<R>>>
+    constexpr borrowed_subrange_t<R> operator()(R&& range, F&& criterion, P proj = P{}) const {
+        return std::ranges::__adv_borrow_subrange<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                            std::forward<F>(criterion), std::move(proj)));
+    }
+};
+inline constexpr __adv_remove<false> remove{};
+inline constexpr __adv_remove<true> remove_if{};
+
+struct __adv_unique {
+    template<class I, class S, class Eq = equal_to, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_writable<I>>
+    constexpr subrange<I> operator()(I first, S last, Eq eq = Eq{}, P proj = P{}) const {
+        if (first == last) return {first, first};
+        auto kept = first;
+        while (++first != last) {
+            if (std::invoke(eq, std::ranges::__adv_key(proj, *kept), std::ranges::__adv_key(proj, *first)))
+                continue;
+            ++kept;
+            if (kept != first) *kept = std::ranges::iter_move(first);
+        }
+        ++kept;
+        return {kept, first};
+    }
+    template<class R, class Eq = equal_to, class P = identity,
+             class = __adv_whole<R, Eq>, class = __adv_writable<iterator_t<R>>>
+    constexpr borrowed_subrange_t<R> operator()(R&& range, Eq eq = Eq{}, P proj = P{}) const {
+        return std::ranges::__adv_borrow_subrange<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                            std::move(eq), std::move(proj)));
+    }
+};
+inline constexpr __adv_unique unique{};
+
+struct __adv_rotate {
+    template<class I, class S, class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_writable<I>>
+    constexpr subrange<I> operator()(I first, I middle, S last) const {
+        auto finish = std::ranges::__adv_end_position(middle, last);
+        return {std::rotate(first, middle, finish), finish};
+    }
+    template<class R, class = enable_if_t<__adv_range<R>::value>, class = __adv_writable<iterator_t<R>>>
+    constexpr borrowed_subrange_t<R> operator()(R&& range, iterator_t<R> middle) const {
+        return std::ranges::__adv_borrow_subrange<R>((*this)(std::ranges::begin(range), middle,
+                                                            std::ranges::end(range)));
+    }
+};
+struct __adv_reverse {
+    template<class I, class S, class = enable_if_t<__adv_pair<I, S>::value && __adv_backward<I>::value>,
+             class = __adv_writable<I>>
+    constexpr I operator()(I first, S last) const {
+        auto finish = std::ranges::__adv_end_position(first, last);
+        std::reverse(first, finish);
+        return finish;
+    }
+    template<class R, class = enable_if_t<__adv_range<R>::value && __adv_backward<iterator_t<R>>::value>,
+             class = __adv_writable<iterator_t<R>>>
+    constexpr borrowed_iterator_t<R> operator()(R&& range) const {
+        return std::ranges::__adv_borrow_iter<R>((*this)(std::ranges::begin(range), std::ranges::end(range)));
+    }
+};
+inline constexpr __adv_rotate rotate{};
+inline constexpr __adv_reverse reverse{};
+
+template<class I, class J> using swap_ranges_result = in_in_result<I, J>;
+struct __adv_swap_ranges {
+    template<class I, class S, class J, class T,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr swap_ranges_result<I, J> operator()(I first, S last, J other, T stop) const {
+        while (first != last && other != stop) {
+            std::ranges::iter_swap(first, other);
+            ++first;
+            ++other;
+        }
+        return {first, other};
+    }
+    template<class R, class R2, class = enable_if_t<__adv_range<R>::value && __adv_range<R2>::value>>
+    constexpr swap_ranges_result<borrowed_iterator_t<R>, borrowed_iterator_t<R2>>
+    operator()(R&& a, R2&& b) const {
+        auto r = (*this)(std::ranges::begin(a), std::ranges::end(a), std::ranges::begin(b), std::ranges::end(b));
+        return {std::ranges::__adv_borrow_iter<R>(r.in1), std::ranges::__adv_borrow_iter<R2>(r.in2)};
+    }
+};
+inline constexpr __adv_swap_ranges swap_ranges{};
+}

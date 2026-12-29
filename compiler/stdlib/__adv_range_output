@@ -1,0 +1,188 @@
+#pragma once
+
+namespace std::ranges {
+template<class I, class O>
+struct in_out_result { I in; O out; };
+template<class I, class F>
+struct in_fun_result { I in; F fun; };
+template<class I1, class I2>
+struct in_in_result { I1 in1; I2 in2; };
+template<class I1, class I2, class O>
+struct in_in_out_result { I1 in1; I2 in2; O out; };
+template<class I, class O1, class O2>
+struct in_out_out_result { I in; O1 out1; O2 out2; };
+
+template<class I, class O> using copy_result = in_out_result<I, O>;
+template<class I, class O> using copy_n_result = in_out_result<I, O>;
+template<class I, class O> using copy_if_result = in_out_result<I, O>;
+template<class I, class O> using move_result = in_out_result<I, O>;
+template<class I, class O> using copy_backward_result = in_out_result<I, O>;
+template<class I, class O> using move_backward_result = in_out_result<I, O>;
+template<class I, class O> using reverse_copy_result = in_out_result<I, O>;
+template<class I, class F> using for_each_result = in_fun_result<I, F>;
+template<class I, class F> using for_each_n_result = in_fun_result<I, F>;
+template<class I, class O> using unary_transform_result = in_out_result<I, O>;
+template<class I1, class I2, class O> using binary_transform_result = in_in_out_result<I1, I2, O>;
+
+template<class R, class I>
+constexpr borrowed_iterator_t<R> __adv_borrow_iter([[maybe_unused]] I it) {
+    if constexpr (__adv_borrowed<R>) return it;
+    else return dangling{};
+}
+template<class R, class I, class O>
+constexpr in_out_result<borrowed_iterator_t<R>, O> __adv_borrow_out(in_out_result<I, O> r) {
+    return {std::ranges::__adv_borrow_iter<R>(r.in), std::move(r.out)};
+}
+
+enum class __adv_transfer { copy, move, copy_back, move_back, reverse };
+template<__adv_transfer Which>
+struct __adv_copy_range {
+    template<class I, class S, class O, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr in_out_result<I, O> operator()(I first, S last, O out) const {
+        if constexpr (Which == __adv_transfer::copy || Which == __adv_transfer::move) {
+            for (; first != last; ++first) {
+                if constexpr (Which == __adv_transfer::move) *out = std::ranges::iter_move(first);
+                else *out = *first;
+                ++out;
+            }
+            return {first, std::move(out)};
+        } else {
+            auto finish = std::ranges::__adv_end_position(first, last);
+            if constexpr (Which == __adv_transfer::copy_back)
+                return {finish, std::copy_backward(first, finish, std::move(out))};
+            else if constexpr (Which == __adv_transfer::move_back)
+                return {finish, std::move_backward(first, finish, std::move(out))};
+            else return {finish, std::reverse_copy(first, finish, std::move(out))};
+        }
+    }
+    template<class R, class O, class = enable_if_t<__adv_range<R>::value>>
+    constexpr in_out_result<borrowed_iterator_t<R>, O> operator()(R&& r, O out) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(r), std::ranges::end(r),
+                                                       std::move(out)));
+    }
+};
+inline constexpr __adv_copy_range<__adv_transfer::copy> copy{};
+inline constexpr __adv_copy_range<__adv_transfer::move> move{};
+inline constexpr __adv_copy_range<__adv_transfer::copy_back> copy_backward{};
+inline constexpr __adv_copy_range<__adv_transfer::move_back> move_backward{};
+inline constexpr __adv_copy_range<__adv_transfer::reverse> reverse_copy{};
+
+struct __adv_copy_n {
+    template<class I, class O>
+    constexpr copy_n_result<I, O> operator()(I first, ptrdiff_t n, O out) const {
+        for (; n > 0; --n) {
+            *out = *first;
+            ++first;
+            ++out;
+        }
+        return {first, std::move(out)};
+    }
+};
+inline constexpr __adv_copy_n copy_n{};
+
+// The destination can itself be an input iterator, or even have the same
+// type as an array's end position. Check the actual assignment expression
+// and the projected invocation to resolve overlapping call signatures.
+template<class I, class P>
+using __adv_project_t = invoke_result_t<P&, iter_reference_t<I>>;
+template<class O, class V>
+using __adv_store_t = decltype(*std::declval<O&>() = std::declval<V>());
+template<class I, class O, class F, class P>
+using __adv_choose_t = void_t<__adv_store_t<O, iter_reference_t<I>>,
+                              invoke_result_t<F&, __adv_project_t<I, P>>>;
+struct __adv_copy_if {
+    template<class I, class S, class O, class F, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_choose_t<I, O, F, P>>
+    constexpr copy_if_result<I, O> operator()(I first, S last, O out, F fn, P proj = P{}) const {
+        for (; first != last; ++first) {
+            if (std::invoke(fn, std::ranges::__adv_key(proj, *first))) {
+                *out = *first;
+                ++out;
+            }
+        }
+        return {first, std::move(out)};
+    }
+    template<class R, class O, class F, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_choose_t<iterator_t<R>, O, F, P>>
+    constexpr copy_if_result<borrowed_iterator_t<R>, O>
+    operator()(R&& range, O out, F fn, P proj = P{}) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                       std::move(out), std::move(fn), std::move(proj)));
+    }
+};
+inline constexpr __adv_copy_if copy_if{};
+
+struct __adv_for_each {
+    template<class I, class S, class F, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr for_each_result<I, F> operator()(I first, S last, F fn, P proj = P{}) const {
+        for (; first != last; ++first) std::invoke(fn, std::ranges::__adv_key(proj, *first));
+        return {first, std::move(fn)};
+    }
+    template<class R, class F, class P = identity, class = __adv_whole<R, F>>
+    constexpr for_each_result<borrowed_iterator_t<R>, F> operator()(R&& range, F fn, P proj = P{}) const {
+        auto r = (*this)(std::ranges::begin(range), std::ranges::end(range), std::move(fn), std::move(proj));
+        return {std::ranges::__adv_borrow_iter<R>(r.in), std::move(r.fun)};
+    }
+};
+struct __adv_for_each_n {
+    template<class I, class F, class P = identity>
+    constexpr for_each_n_result<I, F> operator()(I first, ptrdiff_t n, F fn, P proj = P{}) const {
+        for (; n > 0; --n) {
+            std::invoke(fn, std::ranges::__adv_key(proj, *first));
+            ++first;
+        }
+        return {first, std::move(fn)};
+    }
+};
+inline constexpr __adv_for_each for_each{};
+inline constexpr __adv_for_each_n for_each_n{};
+
+template<class I, class O, class F, class P>
+using __adv_map_t = __adv_store_t<O, invoke_result_t<F&, __adv_project_t<I, P>>>;
+template<class I, class J, class O, class F, class P, class Q>
+using __adv_map_pair_t = __adv_store_t<O, invoke_result_t<F&, __adv_project_t<I, P>, __adv_project_t<J, Q>>>;
+struct __adv_transform {
+    template<class I, class S, class O, class F, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_map_t<I, O, F, P>>
+    constexpr unary_transform_result<I, O>
+    operator()(I first, S last, O out, F fn, P proj = P{}) const {
+        for (; first != last; ++first) {
+            *out = std::invoke(fn, std::ranges::__adv_key(proj, *first));
+            ++out;
+        }
+        return {first, std::move(out)};
+    }
+    template<class R, class O, class F, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_map_t<iterator_t<R>, O, F, P>>
+    constexpr unary_transform_result<borrowed_iterator_t<R>, O>
+    operator()(R&& range, O out, F fn, P proj = P{}) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                       std::move(out), std::move(fn), std::move(proj)));
+    }
+    template<class I, class S, class J, class T, class O, class F, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>,
+             class = __adv_map_pair_t<I, J, O, F, P, Q>>
+    constexpr binary_transform_result<I, J, O>
+    operator()(I first, S last, J other, T stop, O out, F fn, P proj = P{}, Q proj2 = Q{}) const {
+        while (first != last && other != stop) {
+            *out = std::invoke(fn, std::ranges::__adv_key(proj, *first),
+                                  std::ranges::__adv_key(proj2, *other));
+            ++first;
+            ++other;
+            ++out;
+        }
+        return {first, other, std::move(out)};
+    }
+    template<class R, class R2, class O, class F, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<R2>::value>,
+             class = __adv_map_pair_t<iterator_t<R>, iterator_t<R2>, O, F, P, Q>>
+    constexpr binary_transform_result<borrowed_iterator_t<R>, borrowed_iterator_t<R2>, O>
+    operator()(R&& a, R2&& b, O out, F fn, P proj = P{}, Q proj2 = Q{}) const {
+        auto r = (*this)(std::ranges::begin(a), std::ranges::end(a), std::ranges::begin(b), std::ranges::end(b),
+                         std::move(out), std::move(fn), std::move(proj), std::move(proj2));
+        return {std::ranges::__adv_borrow_iter<R>(r.in1), std::ranges::__adv_borrow_iter<R2>(r.in2),
+                std::move(r.out)};
+    }
+};
+inline constexpr __adv_transform transform{};
+}

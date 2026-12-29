@@ -1,0 +1,182 @@
+#pragma once
+#define __ADV_RANGE_SEARCH_23 1
+
+namespace std::ranges {
+template<class I, class J> using mismatch_result = in_in_result<I, J>;
+
+enum class __adv_compare { equal, mismatch, lexicographic, prefix, suffix };
+template<__adv_compare What, class Default = equal_to>
+struct __adv_compare_ranges {
+    template<class I, class S, class J, class T, class F = Default, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr auto operator()(I first, S last, J other, T stop, F fn = F{}, P p = P{}, Q q = Q{}) const {
+        if constexpr (What == __adv_compare::suffix) {
+            auto n = std::ranges::distance(first, last) - std::ranges::distance(other, stop);
+            if (n < 0) return false;
+            std::ranges::advance(first, n);
+        }
+        while (first != last && other != stop) {
+            if constexpr (What == __adv_compare::lexicographic) {
+                if (std::invoke(fn, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *other)))
+                    return true;
+                if (std::invoke(fn, std::ranges::__adv_key(q, *other), std::ranges::__adv_key(p, *first)))
+                    return false;
+            } else if (!std::invoke(fn, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *other))) {
+                break;
+            }
+            ++first;
+            ++other;
+        }
+        if constexpr (What == __adv_compare::mismatch) return mismatch_result<I, J>{first, other};
+        else if constexpr (What == __adv_compare::lexicographic) return first == last && other != stop;
+        else if constexpr (What == __adv_compare::prefix) return other == stop;
+        else return first == last && other == stop;
+    }
+    template<class R, class R2, class F = Default, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<R2>::value>>
+    constexpr auto operator()(R&& a, R2&& b, F fn = F{}, P p = P{}, Q q = Q{}) const {
+        auto r = (*this)(std::ranges::begin(a), std::ranges::end(a), std::ranges::begin(b), std::ranges::end(b),
+                         std::move(fn), std::move(p), std::move(q));
+        if constexpr (What == __adv_compare::mismatch) {
+            return mismatch_result<borrowed_iterator_t<R>, borrowed_iterator_t<R2>>{
+                std::ranges::__adv_borrow_iter<R>(r.in1), std::ranges::__adv_borrow_iter<R2>(r.in2)};
+        } else return r;
+    }
+};
+inline constexpr __adv_compare_ranges<__adv_compare::equal> equal{};
+inline constexpr __adv_compare_ranges<__adv_compare::mismatch> mismatch{};
+inline constexpr __adv_compare_ranges<__adv_compare::lexicographic, less> lexicographical_compare{};
+inline constexpr __adv_compare_ranges<__adv_compare::prefix> starts_with{};
+inline constexpr __adv_compare_ranges<__adv_compare::suffix> ends_with{};
+
+struct __adv_adjacent_find {
+    template<class I, class S, class F = equal_to, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr I operator()(I first, S last, F fn = F{}, P p = P{}) const {
+        if (first == last) return first;
+        auto next = first;
+        while (++next != last) {
+            if (std::invoke(fn, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(p, *next)))
+                return first;
+            first = next;
+        }
+        return next;
+    }
+    template<class R, class F = equal_to, class P = identity, class = __adv_whole<R, F>>
+    constexpr borrowed_iterator_t<R> operator()(R&& r, F fn = F{}, P p = P{}) const {
+        return std::ranges::__adv_borrow_iter<R>((*this)(std::ranges::begin(r), std::ranges::end(r),
+                                                        std::move(fn), std::move(p)));
+    }
+};
+inline constexpr __adv_adjacent_find adjacent_find{};
+
+struct __adv_contains {
+    template<class I, class S, class T, class P = identity, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr bool operator()(I first, S last, const T& v, P p = P{}) const {
+        return std::ranges::find(first, last, v, std::move(p)) != last;
+    }
+    template<class R, class T, class P = identity, class = __adv_whole<R, decay_t<T>>>
+    constexpr bool operator()(R&& r, const T& v, P p = P{}) const {
+        return (*this)(std::ranges::begin(r), std::ranges::end(r), v, std::move(p));
+    }
+};
+inline constexpr __adv_contains contains{};
+
+enum class __adv_pattern { first, last, any, contains };
+template<__adv_pattern What>
+struct __adv_match_range {
+    template<class I, class S, class J, class T, class F = equal_to, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<J, T>::value>>
+    constexpr auto operator()(I first, S last, J other, T stop, F fn = F{}, P p = P{}, Q q = Q{}) const {
+        if constexpr (What == __adv_pattern::any) {
+            for (; first != last; ++first) {
+                for (J it = other; it != stop; ++it)
+                    if (std::invoke(fn, std::ranges::__adv_key(p, *first), std::ranges::__adv_key(q, *it)))
+                        return first;
+            }
+            return first;
+        } else {
+            if (other == stop) {
+                if constexpr (What == __adv_pattern::contains) return true;
+                else {
+                    if constexpr (What == __adv_pattern::last) first = std::ranges::__adv_end_position(first, last);
+                    return subrange<I>{first, first};
+                }
+            }
+            [[maybe_unused]] I found = first, end_match = first;
+            [[maybe_unused]] bool have_match = false;
+            for (; first != last; ++first) {
+                auto pos = first;
+                auto it = other;
+                while (pos != last && it != stop &&
+                       std::invoke(fn, std::ranges::__adv_key(p, *pos), std::ranges::__adv_key(q, *it))) {
+                    ++pos;
+                    ++it;
+                }
+                if (it == stop) {
+                    if constexpr (What == __adv_pattern::contains) return true;
+                    else if constexpr (What == __adv_pattern::first) return subrange<I>{first, pos};
+                    else {
+                        found = first;
+                        end_match = pos;
+                        have_match = true;
+                    }
+                }
+                // A suffix shorter than the pattern cannot contain it.
+                if (pos == last) {
+                    first = pos;
+                    break;
+                }
+            }
+            if constexpr (What == __adv_pattern::contains) return false;
+            else {
+                if constexpr (What == __adv_pattern::last)
+                    if (have_match) return subrange<I>{found, end_match};
+                return subrange<I>{first, first};
+            }
+        }
+    }
+    template<class R, class R2, class F = equal_to, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<R2>::value>>
+    constexpr auto operator()(R&& a, R2&& b, F fn = F{}, P p = P{}, Q q = Q{}) const {
+        auto r = (*this)(std::ranges::begin(a), std::ranges::end(a), std::ranges::begin(b), std::ranges::end(b),
+                         std::move(fn), std::move(p), std::move(q));
+        if constexpr (What == __adv_pattern::contains || __adv_borrowed<R>) return r;
+        else return dangling{};
+    }
+};
+inline constexpr __adv_match_range<__adv_pattern::first> search{};
+inline constexpr __adv_match_range<__adv_pattern::last> find_end{};
+inline constexpr __adv_match_range<__adv_pattern::any> find_first_of{};
+inline constexpr __adv_match_range<__adv_pattern::contains> contains_subrange{};
+
+struct __adv_search_n {
+    template<class I, class S, class V, class F = equal_to, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr subrange<I> operator()(I first, S last, ptrdiff_t n, const V& value,
+                                     F fn = F{}, P p = P{}) const {
+        if (n <= 0) return {first, first};
+        auto candidate = first;
+        ptrdiff_t matched = 0;
+        while (first != last) {
+            bool same = static_cast<bool>(std::invoke(fn, std::ranges::__adv_key(p, *first), value));
+            ++first;
+            if (same) {
+                ++matched;
+                if (matched == n) return {candidate, first};
+            } else {
+                matched = 0;
+                candidate = first;
+            }
+        }
+        return {first, first};
+    }
+    template<class R, class V, class F = equal_to, class P = identity, class = enable_if_t<__adv_range<R>::value>>
+    constexpr borrowed_subrange_t<R> operator()(R&& range, ptrdiff_t n, const V& value,
+                                               F fn = F{}, P p = P{}) const {
+        return std::ranges::__adv_borrow_subrange<R>((*this)(std::ranges::begin(range), std::ranges::end(range),
+                                                            n, value, std::move(fn), std::move(p)));
+    }
+};
+inline constexpr __adv_search_n search_n{};
+}

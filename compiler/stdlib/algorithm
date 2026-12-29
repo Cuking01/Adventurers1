@@ -978,3 +978,8 @@ constexpr void inplace_merge(It first, It middle, It last) {
 #include <__adv_range_selection>
 
 #include <__adv_mutation>
+
+#include <__adv_range_output>
+#include <__adv_range_mutation>
+#include <__adv_range_compare>
+#include <__adv_range_extrema>

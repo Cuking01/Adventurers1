@@ -17,29 +17,37 @@
 | concepts | 类型关系、算术类别、派生、转换和调用约束 | 覆盖脚本类型和表达式可以检查的部分，见 docs/advcc-constraints.md |
 | cstddef | size_t、ptrdiff_t、nullptr_t | 描述单元数、元素间距和 nullptr 的类型 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
+| deque | 分段存储、两端插入与移除、随机访问 | 两端扩展时元素地址保持不变，见 docs/advcc-adapters.md |
 | expected | expected<T,E>、expected<void,E>、unexpected、unexpect | 内联存储错误或结果，错误分支访问 value() 会触发 VM trap 4，见 docs/advcc-expected.md |
-| functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn 和透明运算对象 | 绑定器按值保存对象，见 docs/advcc-functional.md |
+| functional | invoke、invoke_r、ref、cref、mem_fn、bind_front、bind_back、identity、not_fn、透明运算对象、hash、function_ref、function 和 move_only_function | 绑定和回调所有权见 docs/advcc-functional.md 和 docs/advcc-callables.md |
 | initializer_list | initializer_list、size、begin、end | 只读元素视图。列表背后的数组由编译器建立并管理寿命 |
 | inplace_vector | 内联定容、动态长度、try_emplace_back、try_push_back | 容器自身无需堆，见 docs/advcc-vector.md |
-| iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、reverse_iterator 和正反向位置查询 | 支持内建数组、initializer_list 和提供对应成员的容器或视图。指针及其反向迭代器可直接偏移，普通前向迭代器可逐项前进，见 docs/advcc-views.md |
+| iterator | begin、end、size、ssize、data、empty、distance、advance、next、prev、迭代器特征、反向、移动和插入迭代器 | 支持内建数组、initializer_list 和提供对应成员的容器或视图。指针及其反向迭代器可直接偏移，普通前向迭代器可逐项前进，见 docs/advcc-views.md 和 docs/advcc-range-editing.md |
 | limits | numeric_limits 的类型属性、精度、边界值、舍入误差、无穷与 NaN | 支持 int64_t、uint64_t、bool、double 及相应 const 类型 |
-| memory | addressof | 取对象实际地址，可绕过重载的取址运算符 |
+| map | 唯一键有序映射、try_emplace、insert_or_assign | 紧凑红黑树布局限制见 docs/advcc-tree.md |
+| memory | addressof、default_delete、unique_ptr、make_unique、make_unique_for_overwrite | 支持数组和自定义删除器，见 docs/advcc-ownership.md |
 | new | 普通与数组分配、释放、容量查询 | 默认用 -lnew 链接脚本库实现，使用固定栈之后的堆区，见 docs/advcc-allocator.md |
 | numeric | iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
-| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 算法，可按成员投影查询或重排目标，见 docs/advcc-range-queries.md |
+| queue | queue、priority_queue | 默认使用 deque 与 vector，见 docs/advcc-adapters.md |
+| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 算法，可按成员投影查询或重排目标，见 docs/advcc-range-queries.md 和 docs/advcc-range-editing.md |
+| set | 唯一键有序集合、边界查找和反向迭代 | 节点保留一个链接单元，见 docs/advcc-tree.md |
 | span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
+| stack | 后进先出容器适配器 | 默认使用 deque，见 docs/advcc-adapters.md |
+| string | 连续可写字符串、追加、替换、查找和整数转文本 | 每个单元一个 Unicode 标量，见 docs/advcc-string.md |
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
 | tuple | tuple、get、make_tuple、tie、forward_as_tuple、tuple_cat、apply、make_from_tuple | 引用元素不会延长实参寿命，见 docs/advcc-tuple.md |
 | type_traits | integral_constant、类型判断与变换、数组维度、公共类型与引用、条件类型、构造、赋值与交换检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
+| unordered_map | 唯一键哈希映射 | 可定制散列与等价判断，见 docs/advcc-hash.md |
+| unordered_set | 唯一键哈希集合 | 重建目录时保留元素地址，见 docs/advcc-hash.md |
 | utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range、to_underlying 和整数序列 | 支持仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 | vector | 动态扩容、插入、移除、复制、移动和连续迭代 | 使用全局分配运算符，见 docs/advcc-vector.md |
 
 ## 部署与验证
 
-私有头 `__adv_bit_cast`、`__adv_invoke`、`__adv_view_traits` 和 `__adv_reverse_iterator` 提供位转换、调用适配、视图类型判断和反向迭代器。`__adv_ordered` 提供有序区间算法，`__adv_range_queries` 和 `__adv_range_selection` 用于按投影查询、排序和选取。它们随公开头一同安装，仅供脚本库内部包含。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
+名称以 `__adv_` 开头的私有头随公开头一同安装，仅供脚本库内部使用。分发时保留整个目录。宿主程序编译使用安装前缀下的 include，脚本编译使用 share/advcc/include，两个目录要分开。
 
 在仓库根目录用本机工具链验证部署。
 

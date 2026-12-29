@@ -164,7 +164,7 @@ static_assert(estimate<&Unit::after>(Unit{55}) == 45);
 
 ## 范围与验证
 
-这组接口通过模板展开，包装器本身无需动态分配。当前没有 `std::function` 和 `std::bind`。未实现完整的约束及条件异常规范。
+这组接口通过模板展开，包装器本身无需动态分配。需要运行时更换回调目标时可用 function_ref、function 或 move_only_function，见 docs/advcc-callables.md。尚未提供 std::bind。未实现完整的约束及条件异常规范。
 
 `compiler/tests/corpus/functional` 包含 C++17 正例和由 `compiler/tests/cli.py` 启用的负例，覆盖临时对象、只读写入、重载取址和引用重绑。C++20 与 C++23 的绑定用例位于 compiler/tests/corpus/modern 和 compiler/tests/corpus/cpp23。原生库未提供 `bind_back` 时，对照程序以显式 Lambda 保存同样的值和引用，脚本头仍直接测试该接口。
 
