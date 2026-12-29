@@ -382,6 +382,18 @@ public:
 
     iterator insert(const_iterator, const value_type& value) { return this->insert(value).first; }
     iterator insert(const_iterator, value_type&& value) { return this->insert(std::move(value)).first; }
+    // Converting to value_type first would make the key const, preventing
+    // a second move into the node. Probe first, then construct each part.
+    template<class V>
+    pair<iterator, bool> insert(pair<Key, V>&& value)
+        requires (!IsSet && is_constructible_v<Key, Key&&> && is_constructible_v<T, V&&>) {
+        return this->try_emplace(std::move(value.first), std::forward<V>(value.second));
+    }
+    template<class V>
+    iterator insert(const_iterator, pair<Key, V>&& value)
+        requires (!IsSet && is_constructible_v<Key, Key&&> && is_constructible_v<T, V&&>) {
+        return this->insert(std::move(value)).first;
+    }
     pair<iterator, bool> insert(const value_type& value) {
         size_type h = code(key(value));
         auto prev = previous(key(value), h);
