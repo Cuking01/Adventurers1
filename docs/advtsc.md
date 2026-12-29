@@ -4,6 +4,8 @@
 
 advtsc 接受一个根模块，按引用读取依赖，输出可重链的 ADVO 或可直接运行的 ADVM。用户 C++ 与 TS 程序分别构建。托管运行时由 advcc 编译，随 advtsc 构建产生两种 GC 库。下文按开发顺序保留记录，早期限制和费用以较新的对应章节为准。
 
+在 C++ 宿主中直接编译 TS 的示例见 compiler/examples/embedded/managed.cpp。安装可选的 advcc::ts 目标、链接 GC 库和读取返回值的步骤见 docs/advcc-host.md。
+
 在仓库根目录使用独立构建。CMake 配置时如能找到 Python、tsc 和 Node，会同时注册命令行回归与独立的 TypeScript 对照。对照使用严格检查和 ES2020 目标，标准库类型使用 ES2023。
 
 ```sh

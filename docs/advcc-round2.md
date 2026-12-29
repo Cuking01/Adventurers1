@@ -203,6 +203,10 @@ Linux 通过 36 组符号、回绕与抵消组合，以及矩阵索引、间隔�
 - 290af66 的 Android ARM64 独立构建通过 24 项单测、ADVO/ADVA 读写及 15 组 CLI 编译和映像重载，六组 TS 程序在 gc16/gc32、三个优化档均通过。1,834 个固定 C++ 程序在设备上各档返回值一致。这里记录的是设备内部对照，后续另做原生编译器比对。
 - compiler/bench/corpus_costs.py 支持对比两轮设备结果，同输入严格模式已用 35d9b93 至 3108c5f 的实际设备批次重新验证。4 项费用工具测试和 8 项差分运行器测试通过。设备 TS 命令使用 JS 与设备共享清单，最新 28 项含 7 组上游改编的命令已在 Linux 预演，独立于以上 Android 快照结果。
 
+## 宿主集成
+
+advcc 组件提供基础 CMake 包。向同一安装前缀添加 advtsc 后可使用 advcc::ts 和 advcc::advtsc。Linux 通过 advcc_installed 和 advtsc_installed 两项 CTest。在移动过且含空格的目录中，从宿主编译并连续执行 TS 策略，紧凑和宽地址 GC 均返回 11、22、33。另验过补装前后 find_package 对必须和可选组件的识别。复现命令见 docs/advcc-host.md。交叉构建通过 ADVCC_HOST_TOOLS 提供本机编译器和归档器。
+
 ## 待继续验证
 
 - 重建同一提交的 Android 工具，跑完整语料、托管运行时和代码生成成本检查。新旧编译器的改动与固定旧指令流的吞吐分开记录。

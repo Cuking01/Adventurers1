@@ -58,6 +58,23 @@ ctest --test-dir build/advcc-embedded --output-on-failure
 
 C++ 接口在 include/advcc。脚本头文件放在 share/advcc/include，宿主可通过 CompileOptions.include 提供给脚本，不要将它们加入本机 C++ 的头文件搜索路径。重新配置或移动安装包时，不需要改变脚本中的头文件名。
 
+### 在宿主中编译 TS 策略
+
+只安装 advcc 时，C++ 宿主沿用上面的命令。需要 TS 前端时，在同一个前缀补装 advtsc 组件，再配置外部工程。
+
+```sh
+cmake --build build/advcc --target advtsc
+cmake --install build/advcc --prefix "$PWD/build/advcc-sdk" --component advtsc
+cmake -S build/advcc-sdk/share/advcc/examples/embedded -B build/advcc-embedded -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/build/advcc-sdk"
+cmake --build build/advcc-embedded
+ctest --test-dir build/advcc-embedded --output-on-failure
+```
+
+在需要 TS 的工程里用 `find_package(advcc CONFIG REQUIRED COMPONENTS ts)` 和 `target_link_libraries(managed PRIVATE advcc::ts advcc::runtime)`。同时支持两种安装的工程可用 `OPTIONAL_COMPONENTS ts`，再用 `if(advcc_ts_FOUND)` 检测。advcc::advtsc 是命令行工具目标。仅使用 TS 命令行时可以单独安装 advtsc。
+
+compiler/examples/embedded/managed.cpp 将内存中的 TS 源码交给 advcc::ts::compileObject，从 share/advcc/lib 读入 libgc16.a 或 libgc32.a，再通过公共链接器与运行时执行。脚本的 number 返回值按 binary64 位模式读取。两套库分别验证对象在三次决策间保存的状态。带 import 的程序需用 CompileOptions.include 提供依赖源码。宿主可以同时使用两种前端，用户的 TS 和 C++ 程序分别链接。
+
 ## 从安装目录运行团队脚本
 
 安装包的 share/advcc/examples 中有 team、lineup、rescue、salvo 四份内存链接示例和 embedded 宿主。示例引用同目录中的头文件，移动目录后仍然有效。运行自带示例可以先把当前工作目录切换到安装前缀。以 Windows PowerShell 为例，以下命令会将映像写入用户临时目录。

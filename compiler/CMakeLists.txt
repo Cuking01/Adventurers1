@@ -121,6 +121,7 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
         add_dependencies(advcc advar)
         set(script_cc "$<TARGET_FILE:advcc>")
         set(script_ar "$<TARGET_FILE:advar>")
+        set_property(TARGET advcc APPEND PROPERTY LINK_DEPENDS "${script_ar}")
     endif()
     set(libdir "$<TARGET_FILE_DIR:advcc>/lib")
     # One archive member per replaceable operator. Keep the heap last so
@@ -158,7 +159,7 @@ install(TARGETS advcc advar advcc_source advcc_ir advcc_cpp advcc_runtime strate
     EXPORT advccTargets
     RUNTIME DESTINATION bin COMPONENT advcc
     ARCHIVE DESTINATION lib COMPONENT advcc)
-install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc)
+install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc PATTERN ts.hpp EXCLUDE)
 install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/computations.inc ../vm/floating.hpp
     DESTINATION include/advcc/vm COMPONENT advcc)
 install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
@@ -167,8 +168,9 @@ install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
 install(DIRECTORY examples/embedded examples/lineup examples/rescue examples/salvo examples/team
     DESTINATION share/advcc/examples COMPONENT advcc
     FILES_MATCHING PATTERN "CMakeLists.txt" PATTERN "*.cpp" PATTERN "*.hpp")
-install(EXPORT advccTargets NAMESPACE advcc:: FILE advcc-config.cmake
+install(EXPORT advccTargets NAMESPACE advcc:: FILE advcc-targets.cmake
     DESTINATION lib/cmake/advcc COMPONENT advcc)
+install(FILES cmake/advcc-config.cmake DESTINATION lib/cmake/advcc COMPONENT advcc)
 
 if(BUILD_TESTING)
     function(advcc_test name library)
@@ -220,12 +222,14 @@ if(BUILD_TESTING)
     advcc_target(advcc_bench)
     add_test(NAME advcc_bench_check COMMAND advcc_bench --check)
     if(NOT CMAKE_CROSSCOMPILING)
-        add_test(NAME advcc_installed COMMAND "${CMAKE_COMMAND}"
+        set(install_test_args
             "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dconfig=$<CONFIG>"
             "-Dgenerator=${CMAKE_GENERATOR}" "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
             "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}" "-Dcompiler=${CMAKE_CXX_COMPILER}"
             "-Dflags=${CMAKE_CXX_FLAGS}" "-Dlink_flags=${CMAKE_EXE_LINKER_FLAGS}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed.cmake")
+        add_test(NAME advcc_installed COMMAND "${CMAKE_COMMAND}" ${install_test_args})
+        add_test(NAME advtsc_installed COMMAND "${CMAKE_COMMAND}" -Dmanaged=ON ${install_test_args})
         find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
             add_test(NAME advcc_bench_images COMMAND "${Python3_EXECUTABLE}" -B

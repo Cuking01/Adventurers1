@@ -17,7 +17,15 @@ set_target_properties(advtsc PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURREN
 if(MINGW)
     target_link_options(advtsc PRIVATE -municode)
 endif()
-install(TARGETS advtsc RUNTIME DESTINATION bin COMPONENT advtsc)
+set_target_properties(advcc_ts PROPERTIES EXPORT_NAME ts)
+add_library(advcc::ts ALIAS advcc_ts)
+add_executable(advcc::advtsc ALIAS advtsc)
+install(TARGETS advtsc advcc_ts EXPORT advtscTargets
+    RUNTIME DESTINATION bin COMPONENT advtsc
+    ARCHIVE DESTINATION lib COMPONENT advtsc)
+install(FILES ../../include/advcc/ts.hpp DESTINATION include/advcc COMPONENT advtsc)
+install(EXPORT advtscTargets NAMESPACE advcc:: FILE advtsc-targets.cmake
+    DESTINATION lib/cmake/advcc COMPONENT advtsc)
 install(FILES "${collections}" DESTINATION share/advcc/lib/ts COMPONENT advtsc)
 install(DIRECTORY ../../examples/ts DESTINATION share/advcc/examples COMPONENT advtsc)
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
@@ -40,9 +48,10 @@ endif()
 if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
     if(NOT CMAKE_CROSSCOMPILING)
         add_dependencies(advtsc advcc advar)
-    else()
-        set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${script_cc}" "${script_ar}")
     endif()
+    # Target ordering alone does not regenerate the archives when only
+    # the native C++ compiler or archiver changed.
+    set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${script_cc}" "${script_ar}")
     set(runtime "${CMAKE_CURRENT_SOURCE_DIR}/../../lib")
     set(gc_source "${runtime}/ts_gc.cpp")
     set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS
