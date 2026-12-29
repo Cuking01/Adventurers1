@@ -617,6 +617,19 @@ Value Generator::call(E e, Value destination) {
             if (e->args.size() != 1) fail(name, "intrinsic expects no arguments");
             return {lit->type, constant(lit->bits, lit->type)};
         }
+        if (name.text == "__adv_popcount" || name.text == "__adv_clz" || name.text == "__adv_ctz") {
+            if (e->args.size() != 2) fail(name, "expected a single bit-count operand");
+            Id x = convert(eval(e->args[1]), t.natural, name).id;
+            auto code = name.text == "__adv_popcount" ? Op::POPCNT
+                       : name.text == "__adv_clz" ? Op::CLZ : Op::CTZ;
+            return {t.integer, op(code, t.integer, {x})};
+        }
+        if (name.text == "__adv_rotl" || name.text == "__adv_rotr") {
+            if (e->args.size() != 3) fail(name, "expected a word and a rotation count");
+            Id x = convert(eval(e->args[1]), t.natural, name).id;
+            Id y = convert(eval(e->args[2]), t.integer, name).id;
+            return {t.natural, op(name.text == "__adv_rotl" ? Op::ROTL : Op::ROTR, t.natural, {x, y})};
+        }
         if (e->args.size() != 2) fail(name, "expected a single numeric operand");
         Id x = convert(eval(e->args[1]), t.real, name).id;
         if (name.text == "__adv_sqrt") return {t.real, op(Op::FSQRT, t.real, {x})};

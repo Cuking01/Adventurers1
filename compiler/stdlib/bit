@@ -8,6 +8,9 @@ constexpr bool has_single_bit(uint64_t x) {
 }
 
 constexpr int popcount(uint64_t x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_popcount(x); }
+#endif
     // Count each pair, then each nibble and byte. Multiplication adds the
     // eight byte counts into the high byte without any inter-byte carries.
     x -= (x >> 1) & 0x5555555555555555ULL;
@@ -16,8 +19,7 @@ constexpr int popcount(uint64_t x) {
     return static_cast<int>((x * 0x0101010101010101ULL) >> 56);
 }
 
-// Fill all positions below the highest set bit. Keep the cost bounded
-// even for a full word on the VM, which has no native bit-count operation.
+// Portable constexpr fallback for the script compiler and the native oracle.
 constexpr uint64_t __adv_low_mask(uint64_t x) {
     x |= x >> 1;
     x |= x >> 2;
@@ -29,6 +31,9 @@ constexpr uint64_t __adv_low_mask(uint64_t x) {
 }
 
 constexpr int bit_width(uint64_t x) {
+#ifdef __ADVCC__
+    if !consteval { return 64 - __adv_clz(x); }
+#endif
     return popcount(__adv_low_mask(x));
 }
 
@@ -45,10 +50,16 @@ constexpr uint64_t bit_ceil(uint64_t x) {
 }
 
 constexpr int countl_zero(uint64_t x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_clz(x); }
+#endif
     return 64 - bit_width(x);
 }
 
 constexpr int countr_zero(uint64_t x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_ctz(x); }
+#endif
     // Mask just the zero bits below the lowest one. For x == 0 all bits count.
     return popcount((x - 1) & ~x);
 }
@@ -57,12 +68,18 @@ constexpr int countl_one(uint64_t x) { return countl_zero(~x); }
 constexpr int countr_one(uint64_t x) { return countr_zero(~x); }
 
 constexpr uint64_t rotl(uint64_t x, int distance) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_rotl(x, distance); }
+#endif
     unsigned n = static_cast<unsigned>(distance) & 63u;
     if (n == 0) return x;
     return (x << n) | (x >> (64u - n));
 }
 
 constexpr uint64_t rotr(uint64_t x, int distance) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_rotr(x, distance); }
+#endif
     // Reduce before negating: the most negative signed int is also valid.
     return rotl(x, -(distance % 64));
 }
