@@ -6,7 +6,21 @@
 
 namespace std {
 template<class T, class Container = deque<T>>
-using queue = __adv_adapter<T, Container, false>;
+class queue : public __adv_adapter<T, Container, false> {
+    using Base = std::__adv_adapter<T, Container, false>;
+public:
+    using Base::Base;
+    typename Container::reference front() { return this->c.front(); }
+    typename Container::const_reference front() const { return this->c.front(); }
+    typename Container::reference back() { return this->c.back(); }
+    typename Container::const_reference back() const { return this->c.back(); }
+};
+template<class C>
+queue(C) -> queue<typename C::value_type, C>;
+template<class I>
+queue(I, I) -> queue<iter_value_t<I>>;
+template<class T, class C>
+void swap(queue<T, C>& a, queue<T, C>& b) { a.swap(b); }
 
 template<class T, class Container = vector<T>, class Compare = less<T>>
 class priority_queue {
@@ -65,6 +79,14 @@ public:
         std::__adv_swap_element(comp, other.comp);
     }
 };
+template<class Compare, class C>
+priority_queue(Compare, C) -> priority_queue<typename C::value_type, C, Compare>;
+template<class I>
+priority_queue(I, I) -> priority_queue<iter_value_t<I>>;
+template<class I, class Compare>
+priority_queue(I, I, Compare) -> priority_queue<iter_value_t<I>, vector<iter_value_t<I>>, Compare>;
+template<class I, class Compare, class C>
+priority_queue(I, I, Compare, C) -> priority_queue<iter_value_t<I>, C, Compare>;
 template<class T, class C, class Compare>
 void swap(priority_queue<T, C, Compare>& a, priority_queue<T, C, Compare>& b) { a.swap(b); }
 }

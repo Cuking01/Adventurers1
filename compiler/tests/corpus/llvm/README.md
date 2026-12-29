@@ -35,5 +35,9 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | any_pointer.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_pointer.pass.cpp | Check result types for cv-qualified values, null and mismatched lookups, aliasing and function pointer access. Omit exception-specification assertions. |
 | any_reference.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_reference.pass.cpp | Compare mutable, const and rvalue references to the original object. Check that reference casts neither copy nor move the stored object. |
 | partial_sort_copy.cpp | libcxx/test/std/algorithms/alg.sorting/alg.sort/partial.sort.copy/ranges_partial_sort_copy.pass.cpp | Check every output prefix through one longer than the input. Use raw pointers and array ranges, repeated keys, reverse ordering and a nonidentity projection. |
+| stack_deduce.cpp | libcxx/test/std/containers/container.adaptors/stack/stack.cons/deduct.pass.cpp | Use a vector-backed stack and a copy. Verify the deduced type, top element and independent storage. |
+| queue_deduce.cpp | libcxx/test/std/containers/container.adaptors/queue/queue.cons/deduct.pass.cpp | Use a deque in place of list and omit allocator cases. Check type, order and a copy. |
+| priority_deduce.cpp | libcxx/test/std/containers/container.adaptors/priority.queue/priqueue.cons/deduct.pass.cpp | Check a comparator with a container and iterator pairs with default and custom comparisons. Use a deque for the explicit range destination. |
+| deque_deduce.cpp | libcxx/test/std/containers/sequences/deque/deque.cons/deduct.pass.cpp | Deduce from a const array iterator pair, copy, and list. Omit allocator cases. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.

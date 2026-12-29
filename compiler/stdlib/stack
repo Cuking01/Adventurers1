@@ -3,5 +3,17 @@
 
 namespace std {
 template<class T, class Container = deque<T>>
-using stack = __adv_adapter<T, Container, true>;
+class stack : public __adv_adapter<T, Container, true> {
+    using Base = std::__adv_adapter<T, Container, true>;
+public:
+    using Base::Base;
+    typename Container::reference top() { return this->c.back(); }
+    typename Container::const_reference top() const { return this->c.back(); }
+};
+template<class C>
+stack(C) -> stack<typename C::value_type, C>;
+template<class I>
+stack(I, I) -> stack<iter_value_t<I>>;
+template<class T, class C>
+void swap(stack<T, C>& a, stack<T, C>& b) { a.swap(b); }
 }

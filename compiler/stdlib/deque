@@ -1,5 +1,6 @@
 #pragma once
 #include <__adv_sequence>
+#include <iterator>
 
 namespace std {
 // Directory capacity and block size are powers of two. Keep each block
@@ -126,8 +127,8 @@ public:
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
     deque() = default;
-    explicit deque(size_type n) { resize(n); }
-    deque(size_type n, const T& value) { resize(n, value); }
+    explicit deque(size_t n) { resize(n); }
+    deque(size_t n, const T& value) { resize(n, value); }
     template<class I, class = enable_if_t<!is_integral_v<I>>>
     deque(I first, I last) { for (; first != last; ++first) emplace_back(*first); }
     deque(initializer_list<T> values) { for (const auto& x : values) emplace_back(x); }
@@ -314,6 +315,8 @@ public:
         return this->begin() + static_cast<difference_type>(i);
     }
 };
+template<class I>
+deque(I, I) -> deque<iter_value_t<I>>;
 template<class T>
 void swap(deque<T>& a, deque<T>& b) { a.swap(b); }
 template<class T>

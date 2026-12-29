@@ -22,12 +22,6 @@ public:
 
     bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
-    reference top() requires Lifo { return c.back(); }
-    const_reference top() const requires Lifo { return c.back(); }
-    reference front() requires (!Lifo) { return c.front(); }
-    const_reference front() const requires (!Lifo) { return c.front(); }
-    reference back() requires (!Lifo) { return c.back(); }
-    const_reference back() const requires (!Lifo) { return c.back(); }
     void push(const T& x) { c.push_back(x); }
     void push(T&& x) { c.push_back(std::move(x)); }
     template<class... Args> decltype(auto) emplace(Args&&... args) {
@@ -46,6 +40,4 @@ public:
     bool operator<=(const __adv_adapter& other) const { return !(other.c < c); }
     bool operator>=(const __adv_adapter& other) const { return !(c < other.c); }
 };
-template<class T, class C, bool L>
-void swap(__adv_adapter<T, C, L>& a, __adv_adapter<T, C, L>& b) { a.swap(b); }
 }

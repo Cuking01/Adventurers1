@@ -27,11 +27,13 @@ deque 的目录按 2 的幂次扩展，初次分配容纳 4 块。每块按需�
 
 中间单个插入与区间删除搬动靠近端点的一段。批量插入先在末尾构造，再旋转至目标位置。at 越界触发 TRAP 9。空容器上的 front、back、top、pop 和越界下标由调用者避免。
 
-优先队列构造时批量建堆，后续 push、emplace 与 pop 分别用 push_heap 和 pop_heap 维护堆序。首版没有 Allocator、范围标签构造、push_range 或推导指引。
+优先队列构造时批量建堆，后续 push、emplace 与 pop 分别用 push_heap 和 pop_heap 维护堆序。首版没有 Allocator、范围标签构造和 push_range。
+
+deque 可从迭代器对和初始化列表推导元素类型。stack 和 queue 可从已构造的容器或输入迭代器对推导。priority_queue 支持同时传入比较器和容器，也可传入迭代器对及可选的比较器与容器。迭代器的元素类型由 iterator_traits 给出。
 
 ## 验证
 
-用例位于 compiler/tests/corpus/adapters。steps.cpp 逐步对照定长数组，检查从两端增删、反复绕回和缩小目录的结果。可按需增加步数。
+用例位于 compiler/tests/corpus/adapters 及 compiler/tests/corpus/llvm 的 *_deduce.cpp。steps.cpp 逐步对照定长数组，检查从两端增删、反复绕回和缩小目录的结果。可按需增加步数。
 
 ```sh
 build/advcc/advcc -O2 --run --budget 1000000000 -DDEQUE_STEPS=5000 \
