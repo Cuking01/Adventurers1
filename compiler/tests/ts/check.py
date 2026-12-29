@@ -310,6 +310,32 @@ def managed_cases(advcc):
 
 
 def text_math():
+    example = ROOT / 'examples/ts/predicates.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3
+    expect("""
+        function compare(x:string|number|null|undefined,y:string|number|null|undefined){
+            return Object.is(x,y);
+        }
+        function main(){
+            if(compare(undefined,null) || compare(1,'1') || !compare(null,null)) return -1;
+            if(!compare('x'+'x','xx') || compare(-0,0) || !compare(NaN,NaN)) return -2;
+            const a=[1];
+            if(!Object.is(a,a) || Object.is(a,[1]) || Object.is(a,'1')) return -3;
+            return 42;
+        }
+    """, '42')
+    expect("""
+        function main(){
+            const a:[number,string]=[40,'hi'];
+            if (!Array.isArray(a) || Array.isArray(null)) return -1;
+            if (Number.isInteger(Number.NaN) || Number.isFinite(Number.NEGATIVE_INFINITY)) return -2;
+            if (Math.sign(Number.MIN_VALUE)!==1 || Math.sign(-Infinity)!==-1) return -3;
+            if (!Number.isSafeInteger(Number.MIN_SAFE_INTEGER) || Number.isSafeInteger(1.5)) return -4;
+            if (Number.isSafeInteger(Number.MAX_VALUE) || !Number.isInteger(Number.MAX_VALUE)) return -5;
+            return a[0]+a[1].length;
+        }
+    """, '42')
     expect(r'''
         function main() {
             const t = "A\u{1F31E}冰\x00!";

@@ -95,6 +95,9 @@ inline bool stringLike(Ty t) {
 std::string_view typeName(Ty t);
 Ty alternative(Ty src, Ty sum);
 
+inline bool arrayLike(Ty t) {
+    return t->tag == Tag::array || t->tag == Tag::tuple;
+}
 inline bool integer(Ty t) {
     return t == &i64 || t == &u64;
 }

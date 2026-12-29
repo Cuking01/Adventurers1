@@ -304,6 +304,30 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return program.literal(std::move(fields));
     }
     case Form::member: {
+        if (args[0]->form == Form::name && args[0]->token.text == "Number" && !lookup(args[0]->token)) {
+            double constant;
+            if (op == "MAX_SAFE_INTEGER")
+                constant = 9007199254740991.;
+            else if (op == "MIN_SAFE_INTEGER")
+                constant = -9007199254740991.;
+            else if (op == "MAX_VALUE")
+                constant = std::numeric_limits<double>::max();
+            else if (op == "MIN_VALUE")
+                constant = std::numeric_limits<double>::denorm_min();
+            else if (op == "EPSILON")
+                constant = std::numeric_limits<double>::epsilon();
+            else if (op == "POSITIVE_INFINITY")
+                constant = std::numeric_limits<double>::infinity();
+            else if (op == "NEGATIVE_INFINITY")
+                constant = -std::numeric_limits<double>::infinity();
+            else if (op == "NaN")
+                constant = std::numeric_limits<double>::quiet_NaN();
+            else
+                fail(e.token, "unknown Number property");
+            e.form = Form::number;
+            e.bits = std::bit_cast<Word>(constant);
+            return &number;
+        }
         if (args[0]->form == Form::name && args[0]->token.text == "Math" && !lookup(args[0]->token)) {
             double constant;
             if (op == "PI")
@@ -312,6 +336,16 @@ Ty Checker::infer(Expression& e, Ty hint) {
                 constant = std::numbers::e;
             else if (op == "SQRT2")
                 constant = std::numbers::sqrt2;
+            else if (op == "SQRT1_2")
+                constant = std::numbers::sqrt2 / 2;
+            else if (op == "LN2")
+                constant = std::numbers::ln2;
+            else if (op == "LN10")
+                constant = std::numbers::ln10;
+            else if (op == "LOG2E")
+                constant = std::numbers::log2e;
+            else if (op == "LOG10E")
+                constant = std::numbers::log10e;
             else
                 fail(e.token, "unknown Math property");
             e.form = Form::number;
@@ -486,7 +520,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
             auto old = flow;
             assume(args[0], op == "&&");
             auto right = e.predicate ? condition(args[1]) : expr(args[1], left);
-            merge(old);
+            merge(old, e.token);
             if (e.predicate) return &boolean;
             if (op == "||" && left->tag == Tag::optional && left->element == right) return right;
             if (left == &unit || left != right)
@@ -514,7 +548,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto afterYes = std::exchange(flow, incoming);
         assume(args[0], false);
         auto no = expr(args[2], hint ? hint : yes);
-        merge(afterYes);
+        merge(afterYes, e.token);
         if (yes == &unit || no == &unit) fail(e.token, "conditional expression requires values");
         if (hint && compatible(yes, hint) && compatible(no, hint)) return hint;
         if (yes->tag == Tag::missing || no->tag == Tag::missing) return program.combine(yes, no, e.token);

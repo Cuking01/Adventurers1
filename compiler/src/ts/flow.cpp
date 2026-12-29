@@ -1,16 +1,32 @@
 #include "checker.hpp"
 
 namespace advcc::ts {
+void Checker::narrow(Binding* binding, const Token& at, const std::function<bool(Ty)>& keep) {
+    if (!binding) return;
+    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    auto actual = definite(type);
+    Ty result = nullptr;
+    auto inspect = [&](Ty part) {
+        if (keep(part)) result = result ? program.combine(result, part, at) : part;
+    };
+    if (actual->tag == Tag::sum)
+        for (auto part : actual->arms)
+            inspect(part);
+    else if (actual->tag != Tag::missing)
+        inspect(actual);
+    if (type->missing & hasNull) inspect(&nullType);
+    if (type->missing & hasUndefined) inspect(&undefinedType);
+    if (result) flow[binding] = result;
+}
+
 void Checker::match(const E& value, const E& literal, bool yes) {
     auto isType = value->form == Form::typeOf;
     auto field = value->builtin == Builtin::discriminant;
     auto* binding = (isType || field ? value->args[0] : value)->binding;
     if (!binding) return;
     auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
-    auto actual = definite(type);
-    if (actual->tag != Tag::sum && !isType) return;
-    Ty result = nullptr;
-    auto inspect = [&](Ty part) {
+    if (definite(type)->tag != Tag::sum && !isType) return;
+    narrow(binding, value->token, [&](Ty part) {
         bool matches = false;
         if (isType)
             matches = std::ranges::equal(typeName(part), literal->characters);
@@ -25,16 +41,8 @@ void Checker::match(const E& value, const E& literal, bool yes) {
             else if (candidate == &stringType)
                 matches = yes;
         }
-        if (matches == yes) result = result ? program.combine(result, part, value->token) : part;
-    };
-    if (actual->tag == Tag::sum)
-        for (auto part : actual->arms)
-            inspect(part);
-    else if (actual->tag != Tag::missing)
-        inspect(actual);
-    if (type->missing & hasNull) inspect(&nullType);
-    if (type->missing & hasUndefined) inspect(&undefinedType);
-    if (result) flow[binding] = result;
+        return matches == yes;
+    });
 }
 
 // Facts belong to bindings, not source spellings. A shadowing declaration
@@ -42,6 +50,10 @@ void Checker::match(const E& value, const E& literal, bool yes) {
 void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
+    if (e->builtin == Builtin::isArray) {
+        narrow(args[1]->binding, e->token, [&](Ty part) { return arrayLike(part) == yes; });
+        return;
+    }
     if (e->form == Form::unary && op == "!") {
         assume(args[0], !yes);
         return;
@@ -173,7 +185,7 @@ bool Checker::switchStatement(const S& s) {
         } else {
             if (arm != s->list.back()) flow = incoming;
         }
-        if (fallThrough) merge(previous);
+        if (fallThrough) merge(previous, arm->token);
         statement(arm);
         fallThrough = exits(arm) & normal;
     }
@@ -231,7 +243,7 @@ bool Checker::statement(const S& s) {
         if (!yes && no)
             flow = std::move(afterYes);
         else if (!yes)
-            merge(afterYes);
+            merge(afterYes, s->token);
         return yes && no;
     }
     case Stmt::switch_:

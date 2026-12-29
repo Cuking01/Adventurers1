@@ -22,12 +22,21 @@ class Checker {
     using Flow = std::map<Binding*, Ty>;
     Flow flow;
     void assume(const E& e, bool yes);
+    void narrow(Binding* binding, const Token& at, const std::function<bool(Ty)>& keep);
     void match(const E& value, const E& literal, bool yes);
-    void merge(const Flow& other) {
-        std::erase_if(flow, [&](const auto& entry) {
-            auto i = other.find(entry.first);
-            return i == other.end() || i->second != entry.second;
-        });
+    void merge(const Flow& other, const Token& at) {
+        // Distinct narrowings can retain common facts. E.g. joining
+        // T | null with T after a short circuit must not recover a U
+        // that was already excluded before evaluating the expression.
+        for (auto i = flow.begin(); i != flow.end();) {
+            auto j = other.find(i->first);
+            if (j == other.end())
+                i = flow.erase(i);
+            else {
+                i->second = program.combine(i->second, j->second, at);
+                ++i;
+            }
+        }
     }
 
     Binding* lookup(const Token& at) {

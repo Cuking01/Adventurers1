@@ -132,6 +132,8 @@ class Emitter {
     Value discriminate(Value value, std::string_view key);
     Value compareUnion(std::string_view op, Value lhs, Value rhs);
     Value canonicalKey(Value value);
+    Value predicate(Builtin operation, Value value);
+    Value sameValue(Value lhs, Value rhs);
     Value compareOptional(std::string_view op, Value lhs, Value rhs, Ty operands);
     Value pop(const Expression& e);
     Value choice(Id condition, Ty type, const std::function<Value()>& yes, const std::function<Value()>& no);

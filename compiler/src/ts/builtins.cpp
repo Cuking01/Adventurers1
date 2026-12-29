@@ -34,6 +34,57 @@ Value Emitter::canonicalKey(Value value) {
         [&] { return value; });
 }
 
+Value Emitter::predicate(Builtin op, Value value) {
+    auto no = [&] { return Value{&boolean, constant(0, Cell::mask)}; };
+    auto type = value.type;
+    if (type->tag == Tag::missing) return no();
+    if (type->tag == Tag::optional)
+        return choice(
+            present(value), &boolean, [&] { return predicate(op, project(value, type->element, false)); },
+            no);
+    if (type->tag == Tag::sum) return visit(value, &boolean, [&](Value part) { return predicate(op, part); });
+    if (op == Builtin::isArray) return {&boolean, constant(arrayLike(type) ? ~Word(0) : 0, Cell::mask)};
+    // Number predicates never coerce strings, booleans or objects.
+    if (!numeric(type)) return no();
+    auto x = convert(value, &number);
+    if (op == Builtin::nan || op == Builtin::finite)
+        return {&boolean, compute(Op::FTEST, Cell::mask, {x, constant(op == Builtin::nan ? 0x300 : 0x7e)})};
+    auto limit = op == Builtin::safeInteger ? 9007199254740991. : std::numeric_limits<double>::max();
+    auto valid =
+        compute(Op::FLE, Cell::mask,
+                {compute(Op::FABS, Cell::f64, {x}), constant(std::bit_cast<Word>(limit), Cell::f64)});
+    auto truncated = invoke(Service::round, {x, constant(0)});
+    auto whole = compute(Op::FEQ, Cell::mask, {truncated, x});
+    return {&boolean, compute(Op::AND, Cell::mask, {valid, whole})};
+}
+
+Value Emitter::sameValue(Value lhs, Value rhs) {
+    auto absent = [&] { return Value{&boolean, compute(Op::EQ, Cell::mask, {marker(lhs), marker(rhs)})}; };
+    if (lhs.type->tag == Tag::missing || rhs.type->tag == Tag::missing) return absent();
+    if (lhs.type->missing || rhs.type->missing) {
+        auto both = compute(Op::AND, Cell::mask, {present(lhs), present(rhs)});
+        return choice(
+            both, &boolean,
+            [&] {
+                return sameValue(project(lhs, definite(lhs.type), false),
+                                 project(rhs, definite(rhs.type), false));
+            },
+            absent);
+    }
+    if (lhs.type->tag == Tag::sum) return visit(lhs, &boolean, [&](Value a) { return sameValue(a, rhs); });
+    if (rhs.type->tag == Tag::sum) return visit(rhs, &boolean, [&](Value b) { return sameValue(lhs, b); });
+    if (numeric(lhs.type) && numeric(rhs.type) && (lhs.type == &number || rhs.type == &number)) {
+        auto a = convert(lhs, &number), b = convert(rhs, &number);
+        auto test = [&](Id x, Word mask) { return compute(Op::FTEST, Cell::mask, {x, constant(mask)}); };
+        auto bothNaN = compute(Op::AND, Cell::mask, {test(a, 0x300), test(b, 0x300)});
+        auto eq = compute(Op::FEQ, Cell::mask, {a, b});
+        auto sameSign = compute(Op::EQ, Cell::mask, {test(a, 0x08), test(b, 0x08)});
+        return {&boolean,
+                compute(Op::OR, Cell::mask, {bothNaN, compute(Op::AND, Cell::mask, {eq, sameSign})})};
+    }
+    return compareUnion("===", lhs, rhs);
+}
+
 Value Emitter::builtin(const Expression& e) {
     auto operation = e.builtin;
     auto real = [&](double d) { return constant(std::bit_cast<Word>(d), Cell::f64); };
@@ -45,17 +96,23 @@ Value Emitter::builtin(const Expression& e) {
     case Builtin::abs:
     case Builtin::sqrt:
         return {&number, compute(operation == Builtin::abs ? Op::FABS : Op::FSQRT, Cell::f64, {argument(1)})};
+    case Builtin::sign: {
+        auto x = argument(1);
+        auto nonzero = compute(Op::FTEST, Cell::mask, {x, constant(0xe7)});
+        auto negative = compute(Op::FLT, Cell::mask, {x, real(0)});
+        auto sign = compute(Op::SEL, Cell::f64, {negative, real(-1), real(1)});
+        return {&number, compute(Op::SEL, Cell::f64, {nonzero, sign, x})};
+    }
+    case Builtin::sameValue: {
+        auto lhs = expr(e.args[1]);
+        return sameValue(lhs, expr(e.args[2]));
+    }
+    case Builtin::isArray:
     case Builtin::nan:
     case Builtin::finite:
-        return {&boolean, compute(Op::FTEST, Cell::mask,
-                                  {argument(1), constant(operation == Builtin::nan ? 0x300 : 0x7e)})};
-    case Builtin::integer: {
-        auto x = argument(1);
-        auto finite = compute(Op::FTEST, Cell::mask, {x, constant(0x7e)});
-        auto truncated = invoke(Service::round, {x, constant(0)});
-        auto whole = compute(Op::FEQ, Cell::mask, {truncated, x});
-        return {&boolean, compute(Op::AND, Cell::mask, {finite, whole})};
-    }
+    case Builtin::integer:
+    case Builtin::safeInteger:
+        return predicate(operation, expr(e.args[1]));
     case Builtin::min:
     case Builtin::max: {
         bool min = operation == Builtin::min;

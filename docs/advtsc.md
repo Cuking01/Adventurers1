@@ -212,3 +212,9 @@ compiler/tests/ts/cases.py 统一记录每个正例的路径、参数值、逐�
 compiler/examples/ts/immediate.ts 验证数组方法中的具名函数、返回接口、立即调用以及从内部传出闭包。只对调用位置直接出现的函数使用已知入口。立即调用的箭头不产生可观察的函数对象，捕获环境可以保留在调用者栈上。所有引用都继续由外层活动绑定或仍然存活的环境持有。返回的闭包照常复制不可变数据或共享堆上的可变绑定。函数变量和可被用户代码保留的回调仍使用间接调用。
 
 在同一版公共后端上用 -O2、4096 格内存、1536 格栈和 3000000 预算测试，取首次决策费用。callbacks.ts 从 4377 降至 3541，静态指令从 815 条减到 728 条。arrays.ts 从 2415 降至 2220，roots.ts 从 79993 降至 78571，只有逃逸闭包的 captures.ts 保持 291。不同后端版本的绝对费用可能变化。
+
+## 2026-12-30　运行时判断与分支合流
+
+新增 Array.isArray、Object.is、Math.sign、Number.isSafeInteger 和常用 Math、Number 常量。Array.isArray 识别数组和元组，在正反分支中排除不可能的联合成员。Number.isNaN、isFinite、isInteger 和 isSafeInteger 接受不同类型的值，不把字符串或空值隐式转换为数。Object.is 区分正负零，两个 NaN 相等，引用按对象身份比较。
+
+compiler/examples/ts/predicates.ts 同时验证连续提前返回的分支。合流时保留两侧可能类型的并集，可以避免在短路求值后重新引入先前已经排除的成员。

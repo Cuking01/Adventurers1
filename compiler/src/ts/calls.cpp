@@ -11,6 +11,7 @@ Ty Checker::library(Expression& e, std::string_view space) {
     };
     static constexpr Method methods[] = {
         {"Math", "abs", Builtin::abs, &number},
+        {"Math", "sign", Builtin::sign, &number},
         {"Math", "sqrt", Builtin::sqrt, &number},
         {"Math", "trunc", Builtin::trunc, &number},
         {"Math", "ceil", Builtin::ceil, &number},
@@ -18,9 +19,12 @@ Ty Checker::library(Expression& e, std::string_view space) {
         {"Math", "round", Builtin::round, &number},
         {"Math", "min", Builtin::min, &number, 0, none},
         {"Math", "max", Builtin::max, &number, 0, none},
-        {"Number", "isNaN", Builtin::nan, &boolean},
-        {"Number", "isInteger", Builtin::integer, &boolean},
-        {"Number", "isFinite", Builtin::finite, &boolean},
+        {"Number", "isNaN", Builtin::nan, &boolean, 1, 1, nullptr},
+        {"Number", "isInteger", Builtin::integer, &boolean, 1, 1, nullptr},
+        {"Number", "isSafeInteger", Builtin::safeInteger, &boolean, 1, 1, nullptr},
+        {"Number", "isFinite", Builtin::finite, &boolean, 1, 1, nullptr},
+        {"Array", "isArray", Builtin::isArray, &boolean, 1, 1, nullptr},
+        {"Object", "is", Builtin::sameValue, &boolean, 2, 2, nullptr},
         {"String", "fromCodePoint", Builtin::fromCodePoint, &stringType},
         {"string", "slice", Builtin::slice, &stringType, 0, 2},
         {"string", "substring", Builtin::substring, &stringType, 1, 2},
@@ -37,8 +41,10 @@ Ty Checker::library(Expression& e, std::string_view space) {
         auto count = e.args.size() - 1;
         if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
-            auto expected = i == 1 ? method.first : &number;
-            assignable(expr(e.args[i], expected), expected, e.args[i]->token);
+            auto expected = i == 1 || !method.first ? method.first : &number;
+            auto actual = expr(e.args[i], expected);
+            if (actual == &unit) fail(e.args[i]->token, "expected a value");
+            if (expected) assignable(actual, expected, e.args[i]->token);
         }
         e.builtin = method.op;
         return method.result;
@@ -250,7 +256,8 @@ Ty Checker::invoke(Expression& e) {
         const auto& receiver = callee->args.front();
         if (receiver->form == Form::name && !lookup(receiver->token)) {
             auto& name = receiver->token.text;
-            if (name == "Math" || name == "String" || name == "Number") return library(e, name);
+            if (name == "Math" || name == "String" || name == "Number" || name == "Array" || name == "Object")
+                return library(e, name);
         }
         if (receiver->form == Form::name && receiver->token.text == "gc" && !lookup(receiver->token) &&
             callee->token.text == "collect") {
