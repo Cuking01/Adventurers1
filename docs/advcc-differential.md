@@ -103,3 +103,15 @@ done
 ~~~
 
 底层 advcc_corpus LIST --repeat N 的记录顺序依次为清单行、优化级、决策序号。每行五个十进制数，依次为返回值、静态指令数、最大帧、初始化费用、本次决策费用。省略 --repeat 时每档只运行一次。--artifacts DIR 仍只写每个翻译单元的一个对象和三份映像。
+
+### 对比执行费用
+
+compiler/bench/corpus_costs.py 同时读取固定语料和连续策略报告。--levels 1 2 在同一份报告里比较 O1 和 O2。--baseline 比较两次构建的同一优化等级。两次构建的策略源码、栈大小、调用次数和每步返回值都要对应。--common 可只比较种子和源码一致的交集。
+
+~~~sh
+python3 compiler/bench/corpus_costs.py build/alias-arm.json --levels 1 2
+python3 compiler/bench/corpus_costs.py build/alias-new.json --baseline build/alias-arm.json \
+  --top 5 --fail-on-regression
+~~~
+
+decision_cost 按每个程序的全部决策求和，peak_decision 先取每个程序的最大费用，再汇总。individual decisions 逐个比较相同种子、相同序号的决策，序号从零开始。即使总量和峰值没增加，单次调用费用增加也能触发 --fail-on-regression。以不同优化级别比较时，静态条数、帧长和执行费用可能各有增减。

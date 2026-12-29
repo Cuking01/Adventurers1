@@ -107,6 +107,37 @@ class CorpusCosts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or invalid"):
             cost["read"](self.result)
 
+    def test_stateful_costs_and_levels(self):
+        levels = [dict(instructions=20, max_slots=7, init_cost=1, decision_costs=v)
+                  for v in ([5, 6, 7], [4, 4, 4], [1, 7, 2])]
+        data = dict(schema=cost["STRATEGIES"], turns=3, stack=4096,
+                    cases={"7": dict(source="3" * 64, levels=levels, results=[2, 5, 1])})
+        self.result.write_text(json.dumps(data))
+        old = cost["read"](self.result)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(cost["report"](old, None, ["7"], 2, [1, 2]))
+        # The total drops from 12 to 10, yet a single turn costs more.
+        self.assertIn("peak_decision", output.getvalue())
+        self.assertIn("+3 7 (4 -> 7)", output.getvalue())
+        self.assertIn("+3 7 at decision 1 (4 -> 7)", output.getvalue())
+        self.assertEqual(cost["matching"](old, old, False, False), ["7"])
+        new = deepcopy(old)
+        new["cases"]["7"]["levels"][2]["decision_costs"].reverse()
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(cost["report"](new, old, ["7"], 0))
+        new["cases"]["7"]["results"] = [5, 2, 1]
+        with self.assertRaisesRegex(ValueError, "decision 0"):
+            cost["matching"](old, new, True, False)
+        with self.assertRaisesRegex(ValueError, "stack or decision count"):
+            cost["matching"](old, dict(old, turns=2), True, True)
+        with self.assertRaisesRegex(ValueError, "single-call"):
+            cost["matching"](old, self.capture(), False, True)
+        levels[0]["decision_costs"] = [True, 2, 3]
+        self.result.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "invalid decision costs"):
+            cost["read"](self.result)
+
 
 if __name__ == "__main__":
     unittest.main()
