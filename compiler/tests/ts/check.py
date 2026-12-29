@@ -211,6 +211,99 @@ def text_math():
         (directory/'trap.ts').write_text('function main() { return ' + value + '.length; }')
         invoke('--run', 'trap.ts', error='trap')
 
+
+def callbacks():
+    expect("""
+        interface Counter {
+            inc: () => number;
+            read: () => number;
+        }
+        function pair(initial:number): Counter {
+            let total = initial;
+            return {inc: () => ++total, read: () => total};
+        }
+        function main(){
+            const a = pair(10);
+            const b = pair(20);
+            gc.collect();
+            a.inc(); b.inc(); b.inc();
+            return a.read() + b.read();
+        }
+    """, "33")
+    expect("""
+        const sum = (n:number) => (m:number) => () => n += m;
+        function main() {
+            const then = sum(4)(10);
+            then();
+            gc.collect();
+            return then();
+        }
+    """, '24')
+    expect("""
+        function main(){
+            let calls = 0;
+            const input = [1, 2, 3];
+            const row = input.map((n, i, arr) => { arr.push(9); ++calls; return n+i; });
+            const ix = row.findIndex(n => n===3);
+            return input.length*100 + calls*10 + ix;
+        }
+    """, '631')
+    expect("""
+        interface Target { n:number; }
+        function first(x:Target):Target { return x; }
+        function main(){
+            const xs: Target[] = [{ n:2 }, { z:4, n:8 }];
+            const ys = xs.filter((x,i) => {
+                xs[i] = { n:0 };
+                gc.collect();
+                return x.n>2;
+            }).map(first);
+            const f = first;
+            if (f !== first) return -1;
+            return ys.reduce((t,u) => u, {n:7} as Target).n;
+        }
+    """, '8')
+    expect("""
+        class A {
+            constructor(public n:number) {}
+            get() { return (x:number) => this.n += x; }
+        }
+        function main(){
+            const a = new A(4).get();
+            gc.collect();
+            return a(38);
+        }
+    """, '42')
+    reject('function main() { const f = x => x; }', 'contextual signature')
+    reject('function main() { [1,2].filter(2); }', 'callback')
+    reject('function main() { const f = (n:number) => n; f(true); }', 'cannot assign')
+    reject('function main() { const f = (n:number) => n; f(); }', 'wrong number')
+
+
+def readonly_arrays():
+    expect("""
+        interface A { x: number }
+        interface B extends A { y: number }
+        function values(xs: readonly B[]): readonly A[] { return xs; }
+        function sum(xs: ReadonlyArray<A>) {
+            let n=0;
+            for (const v of xs) n+=v.x;
+            return n;
+        }
+        function main(){
+            const raw = [{ y:2, x:1 },{ y:4, x:3 }];
+            const pair: B[] = [raw[0], { x:5, y:4 }];
+            const a=values(raw); const b=values(pair);
+            a[0].x=7;
+            gc.collect();
+            return sum(a)*100+sum(b);
+        }
+    """, '1012')
+    reject('function main() { const xs:readonly number[] = [1]; xs.push(3); }', 'readonly')
+    reject('function main() { const xs:readonly number[] = [1]; xs[0]++; }', 'readonly')
+    reject('function main() { const xs:readonly number[] = [1]; let ys:number[]=xs; }', 'cannot assign')
+    reject('function main() { const xs:i64[] = [1]; let ys:readonly number[]=xs; }', 'cannot assign')
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -267,5 +360,7 @@ if __name__ == '__main__':
         directory = Path(tmp)
         scalar_cases()
         classes()
+        callbacks()
+        readonly_arrays()
         text_math()
         managed_cases(args.advcc.resolve() if args.advcc else None)

@@ -55,6 +55,7 @@ enum class Form {
     array,
     object,
     construct,
+    closure,
     cast
 };
 
@@ -63,6 +64,14 @@ enum class Builtin {
     collect,
     arrayLength,
     arrayPush,
+    indirect,
+    map,
+    filter,
+    reduce,
+    some,
+    every,
+    findIndex,
+    forEach,
     abs,
     sqrt,
     min,
@@ -142,6 +151,10 @@ struct Function {
     bool constructor{};
     bool override_{};
     bool overridden{};
+    bool lambda{};
+    bool escapes{};
+    Id callable = none;
+    std::vector<Binding*> captures;
     enum { pending, active, done } state{};
     Id id = none;
 };

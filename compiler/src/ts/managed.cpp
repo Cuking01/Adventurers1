@@ -65,6 +65,15 @@ void Emitter::guard(Id valid, Word code) {
 
 Value Emitter::adapt(Value value, Ty to) {
     if (value.type == to) return value;
+    if (to->tag == Tag::array && to->pair()) {
+        // Nonzero view metadata identifies an original one-cell concrete
+        // array. Zero denotes pairs with distinct per-element layout tables.
+        if (value.type->pair()) return {to, value.id, value.extra};
+        auto source = value.type->element;
+        auto table = source->tag == Tag::shape ? constant(0, Cell::pointer)
+                                               : slot(true, layouts.adapter(source, to->element));
+        return {to, value.id, table};
+    }
     if (to->tag != Tag::shape) return {to, convert(value, to)};
     Id table;
     if (value.type->tag == Tag::shape) {
@@ -76,11 +85,17 @@ Value Emitter::adapt(Value value, Ty to) {
 }
 
 Place Emitter::binding(const Binding& b) {
+    if (b.captured) return field(b.type, box(b));
     return {b.type,  slot(b.global, b.slot), b.extra == none ? none : slot(b.global, b.extra), none, none,
             b.global};
 }
 
 void Emitter::bind(Binding& b, Value value) {
+    if (b.captured) {
+        b.slot = reserve();
+        replaceBox(b, value);
+        return;
+    }
     if (!b.global) {
         if (b.type->managed())
             b.slot = reserve();
@@ -156,6 +171,30 @@ Value Emitter::allocateArray(Ty type, Id length) {
     return {type, invoke(Service::array, {length, constant(element->width()), descriptor(element, true)})};
 }
 
+Value Emitter::arrayRead(Value array, Id index) {
+    auto element = array.type->element;
+    if (!array.type->pair()) return load({element, none, none, array.id, index});
+    auto n = read(array.id, Cell::u64);
+    guard(compute(Op::ULT, Cell::mask, {index, n}), 17);
+    auto data = read(offset(array.id, 2), Cell::pointer);
+    auto direct = compute(Op::NE, Cell::mask, {array.extra, constant(0, Cell::pointer)});
+    auto stride = compute(Op::SEL, Cell::u64, {direct, constant(1), constant(2)});
+    auto address = compute(Op::IMAD, Cell::pointer, {index, stride, data});
+    auto object = read(address, Cell::pointer);
+    guard(compute(Op::NE, Cell::mask, {object, constant(0, Cell::pointer)}), 18);
+    // Do not touch address+1 on the single-cell path, even for the final
+    // element in a block at the end of memory.
+    auto pair = f.addBlock(), join = f.addBlock();
+    f.branch(block, direct, {join, {array.extra}}, {pair});
+    block = pair;
+    f.jump(block, join, {read(offset(address, 1), Cell::pointer)});
+    block = join;
+    auto table = f.parameter(block, Cell::pointer);
+    auto row = read(table, Cell::pointer);
+    auto result = read(offset(row, layouts.conversion(element)), Cell::pointer);
+    return {element, object, result};
+}
+
 Value Emitter::makeArray(const Expression& e) {
     if (e.form == Form::construct)
         return allocateArray(e.type, e.args.empty() ? constant(0) : index(expr(e.args.front())));
@@ -203,6 +242,25 @@ Value Emitter::construct(const Expression& e) {
 }
 
 Value Emitter::call(const Expression& e) {
+    switch (e.builtin) {
+    case Builtin::indirect: {
+        auto callee = expr(e.args[0]);
+        std::vector<Value> args;
+        for (std::size_t i = 1; i < e.args.size(); ++i)
+            args.push_back(expr(e.args[i]));
+        return indirect(callee, std::move(args));
+    }
+    case Builtin::filter:
+    case Builtin::map:
+    case Builtin::reduce:
+    case Builtin::some:
+    case Builtin::every:
+    case Builtin::findIndex:
+    case Builtin::forEach:
+        return arrayMethod(e);
+    default:
+        break;
+    }
     if (e.builtin == Builtin::collect) return {&u64, invoke(Service::collect)};
     if (e.builtin == Builtin::arrayPush) {
         auto array = expr(e.args[0]->args[0]);

@@ -4,7 +4,7 @@
 
 namespace advcc::ts {
 
-enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array };
+enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array, callable };
 
 struct Field {
     std::string name;
@@ -23,6 +23,8 @@ struct Type {
     Record* declaration{};
     Ty base{};
     std::vector<Function*> methods{};
+    std::vector<Ty> parameters{};
+    bool readOnly{};
     Id method(std::string_view key) const {
         for (Id i = 0; i < methods.size(); ++i)
             if (methods[i]->name.text == key) return i;
@@ -34,7 +36,9 @@ struct Type {
         return nullptr;
     }
     bool managed() const { return abi == ir::Type::pointer; }
-    bool pair() const { return tag == Tag::shape; }
+    bool pair() const {
+        return tag == Tag::shape || (tag == Tag::array && readOnly && element->tag == Tag::shape);
+    }
     Id width() const { return pair() ? 2 : 1; }
 };
 
@@ -65,6 +69,8 @@ struct Binding {
     bool global;
     Id slot = none;
     Id extra = none;
+    Function* owner{};
+    bool captured{};
 };
 
 struct Program {
@@ -72,7 +78,8 @@ struct Program {
     std::vector<Module*> order;
     std::deque<Binding> bindings;
     std::deque<Type> types;
-    Ty arrayOf(Ty element);
+    Ty arrayOf(Ty element, bool readOnly = false);
+    Ty functionOf(std::vector<Ty> parameters, Ty result);
     Ty literal(std::vector<Field> fields);
     Ty resolve(Module& module, const TypeName& name);
     void declare(Record& record, unsigned depth = 0);

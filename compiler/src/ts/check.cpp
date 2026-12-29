@@ -119,10 +119,20 @@ class Checker {
     unsigned loops{};
     bool callingBase{};
     std::size_t depth;
+    Checker* enclosing;
 
     Binding* lookup(const Token& at) {
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
             if (auto found = i->find(at.text); found != i->end()) return found->second;
+        if (enclosing) {
+            auto binding = enclosing->lookup(at);
+            if (binding && !binding->global) {
+                binding->captured = true;
+                auto& captures = fn->captures;
+                if (std::ranges::find(captures, binding) == captures.end()) captures.push_back(binding);
+            }
+            return binding;
+        }
         auto found = module.globals.find(at.text);
         return found == module.globals.end() ? nullptr : found->second;
     }
@@ -131,6 +141,7 @@ class Checker {
         bool global = !fn && scopes.empty();
         auto& scope = global ? module.globals : scopes.back();
         auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
+        binding->owner = fn;
         if (!scope.emplace(var.name.text, binding).second || (global && module.names.contains(var.name.text)))
             fail(var.name, "duplicate binding '" + var.name.text + "'");
         var.binding = binding;
@@ -144,6 +155,7 @@ class Checker {
             return;
         }
         if (lhs->form == Form::index) {
+            if (lhs->args[0]->type->readOnly) fail(lhs->token, "cannot assign through a readonly array");
             if (lhs->args[0]->type == &stringType) fail(lhs->token, "strings are immutable");
             return;
         }
@@ -166,6 +178,9 @@ class Checker {
     Ty infer(Expression& e, Ty hint);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    Ty indirect(Expression& e);
+    Ty callable(Function& target, Ty hint);
+    Ty arrayMethod(Expression& e, Ty array);
     Ty library(Expression& e, std::string_view space);
     Ty arguments(Expression& e, Function& target, std::size_t first);
     bool block(const S& s);
@@ -178,8 +193,8 @@ class Checker {
     }
 
   public:
-    Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0)
-        : program(p), module(m), fn(f), depth(level) {}
+    Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0, Checker* enclosing = nullptr)
+        : program(p), module(m), fn(f), depth(level), enclosing(enclosing) {}
     void globals() {
         for (auto& s : module.statements)
             statement(s);
@@ -256,6 +271,90 @@ Ty Checker::library(Expression& e, std::string_view space) {
     fail(key, "unknown method '" + key.text + "'");
 }
 
+Ty Checker::callable(Function& target, Ty hint) {
+    std::vector<Ty> types;
+    for (auto& param : target.params) {
+        if (!param.declared) {
+            if (!hint || hint->tag != Tag::callable || hint->parameters.size() <= types.size())
+                fail(param.name, "arrow parameter requires a type or contextual signature");
+            param.declared = hint->parameters[types.size()];
+        }
+        types.push_back(param.declared);
+    }
+    if (target.lambda) {
+        if (!target.result && hint && hint->tag == Tag::callable) target.result = hint->element;
+        Checker(program, *target.module, &target, depth + 1, this).function();
+    } else {
+        if (!target.result) Checker(program, *target.module, &target, depth + 1).function();
+        target.escapes = true;
+    }
+    return program.functionOf(std::move(types), target.result);
+}
+
+Ty Checker::indirect(Expression& e) {
+    auto type = expr(e.args[0]);
+    if (type->tag != Tag::callable) fail(e.token, "value is not callable");
+    if (type->parameters.size() + 1 != e.args.size()) fail(e.token, "wrong number of arguments");
+    for (std::size_t i = 0; i < type->parameters.size(); ++i) {
+        auto expected = type->parameters[i];
+        auto& arg = e.args[i + 1];
+        assignable(expr(arg, expected), expected, arg->token);
+    }
+    e.builtin = Builtin::indirect;
+    return type->element;
+}
+
+Ty Checker::arrayMethod(Expression& e, Ty array) {
+    auto& at = e.args[0]->token;
+    const auto& name = at.text;
+    if (name == "map")
+        e.builtin = Builtin::map;
+    else if (name == "filter")
+        e.builtin = Builtin::filter;
+    else if (name == "some")
+        e.builtin = Builtin::some;
+    else if (name == "every")
+        e.builtin = Builtin::every;
+    else if (name == "findIndex")
+        e.builtin = Builtin::findIndex;
+    else if (name == "forEach")
+        e.builtin = Builtin::forEach;
+    else if (name == "reduce")
+        e.builtin = Builtin::reduce;
+    else
+        fail(at, "unknown array method '" + name + "'");
+    bool reduce = e.builtin == Builtin::reduce;
+    if (e.args.size() != (reduce ? 3u : 2u)) fail(at, "wrong number of arguments");
+    std::vector<Ty> available;
+    if (reduce) {
+        auto initial = expr(e.args[2]);
+        if (initial == &unit) fail(at, "reduce requires an initial value");
+        available.push_back(initial);
+    }
+    available.insert(available.end(), {array->element, &number, array});
+    auto& callback = e.args[1];
+    if (callback->form == Form::closure) {
+        auto& params = callback->callee->params;
+        for (std::size_t i = 0; i < std::min(params.size(), available.size()); ++i)
+            if (!params[i].declared) params[i].declared = available[i];
+    }
+    auto type = expr(callback);
+    if (type->tag != Tag::callable || type->parameters.size() > available.size())
+        fail(at, "invalid array callback");
+    for (std::size_t i = 0; i < type->parameters.size(); ++i)
+        assignable(available[i], type->parameters[i], at);
+    if (e.builtin == Builtin::forEach) return &unit;
+    if (type->element == &unit) fail(at, "array callback must return a value");
+    if (reduce) {
+        assignable(type->element, available[0], at);
+        return available[0];
+    }
+    if (e.builtin == Builtin::map) return program.arrayOf(type->element);
+    if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
+    if (e.builtin == Builtin::findIndex) return &number;
+    return &boolean;
+}
+
 Ty Checker::invoke(Expression& e) {
     const auto& callee = e.args[0];
     if (callee->form == Form::member) {
@@ -286,6 +385,7 @@ Ty Checker::invoke(Expression& e) {
             return arguments(e, *type->methods[index], 1);
         }
         if (type->tag == Tag::array && callee->token.text == "push") {
+            if (type->readOnly) fail(callee->token, "cannot push through a readonly array");
             for (std::size_t i = 1; i < e.args.size(); ++i) {
                 auto& arg = e.args[i];
                 assignable(expr(arg, type->element), type->element, arg->token);
@@ -293,9 +393,11 @@ Ty Checker::invoke(Expression& e) {
             e.builtin = Builtin::arrayPush;
             return &number;
         }
+        if (type->tag == Tag::array) return arrayMethod(e, type);
+        if (type->find(callee->token.text)) return indirect(e);
         fail(callee->token, "unknown method '" + callee->token.text + "'");
     }
-    if (callee->form != Form::name) fail(callee->token, "expected function name");
+    if (callee->form != Form::name) return indirect(e);
     auto& token = callee->token;
     if (token.text == "super") {
         if (!fn || !fn->constructor || !fn->owner->type->base || fn->body->list.front()->expr.get() != &e)
@@ -308,7 +410,7 @@ Ty Checker::invoke(Expression& e) {
         callingBase = false;
         return result;
     }
-    if (lookup(token)) fail(token, "value is not callable");
+    if (lookup(token)) return indirect(e);
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
         auto from = expr(e.args[1]);
@@ -402,6 +504,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return t;
         }
         if (t->tag != Tag::array || args.size() > 1) fail(e.token, "expected new Array<T>(length)");
+        if (t->readOnly) fail(e.token, "ReadonlyArray is a view, not a constructor");
         if (!args.empty()) {
             if (!numeric(expr(args[0]))) fail(e.token, "expected array length");
             if (t->element->managed()) fail(e.token, "cannot fabricate non-null elements");
@@ -413,12 +516,21 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::string:
         e.characters = decodeString(e.token);
         return &stringType;
+    case Form::closure:
+        return callable(*e.callee, hint);
     case Form::boolean:
         e.bits = op == "true" ? ~Word(0) : 0;
         return &boolean;
     case Form::name:
         if (callingBase && op == "this") fail(e.token, "cannot use this before calling super()");
         e.binding = lookup(e.token);
+        if (!e.binding) {
+            if (auto it = module.names.find(op); it != module.names.end()) {
+                e.form = Form::closure;
+                e.callee = it->second;
+                return callable(*e.callee, hint);
+            }
+        }
         if (!e.binding && (op == "Infinity" || op == "NaN")) {
             e.form = Form::number;
             e.bits = std::bit_cast<Word>(op == "Infinity" ? std::numeric_limits<double>::infinity()
@@ -578,6 +690,7 @@ void check(Program& program) {
             if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
             if (fn.constructor) fn.result = &unit;
             for (auto& param : fn.params) {
+                if (fn.lambda && !param.annotation) continue;
                 param.declared = program.resolve(*module, param.annotation);
                 if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
             }
@@ -589,7 +702,7 @@ void check(Program& program) {
     for (auto* module : program.order) {
         Checker(program, *module).globals();
         for (auto& fn : module->functions)
-            if (fn.body) Checker(program, *module, &fn).function();
+            if (fn.body && !fn.lambda) Checker(program, *module, &fn).function();
         for (auto& record : module->records)
             program.checkContracts(record);
     }

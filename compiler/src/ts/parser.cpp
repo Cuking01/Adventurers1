@@ -62,8 +62,28 @@ class Parser {
     }
     TypeName type() {
         Guard guard(*this);
-        TypeName t{name(), {}};
-        if (accept("<")) {
+        auto readOnly = accept("readonly");
+        TypeName t;
+        if (accept("(")) {
+            if (at(")") || (peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":")) {
+                if (!at(")")) {
+                    do {
+                        name();
+                        require(":");
+                        t.args.push_back(type());
+                    } while (accept(",") && !at(")"));
+                }
+                require(")");
+                t.name = peek();
+                require("=>");
+                t.args.push_back(type());
+            } else {
+                t = type();
+                require(")");
+            }
+        } else
+            t.name = name();
+        if (t.args.empty() && accept("<")) {
             do
                 t.args.push_back(type());
             while (accept(","));
@@ -82,11 +102,17 @@ class Parser {
             nested.args.push_back(std::move(t));
             t = std::move(nested);
         }
+        if (readOnly) {
+            if (t.name.text != "Array") fail(t.name, "readonly type modifier requires an array");
+            t.name.text = "ReadonlyArray";
+        }
         return t;
     }
     TypeName annotation() { return accept(":") ? type() : TypeName{}; }
 
     E expression(unsigned minimum = 1);
+    bool startsArrow() const;
+    E arrow();
     E primary();
     E postfix();
     Variable variable(bool iterator = false);
@@ -254,7 +280,57 @@ void Parser::constructor(Record& r) {
     body.insert(it, initializers.begin(), initializers.end());
 }
 
+bool Parser::startsArrow() const {
+    if (peek().kind == TokenKind::identifier) return tokens[pos + 1].text == "=>";
+    if (!at("(")) return false;
+    unsigned level = 1;
+    bool typed = tokens[pos + 1].text == ")";
+    for (auto i = pos + 1; i + 1 < tokens.size(); ++i) {
+        auto& token = tokens[i].text;
+        if (token == "(")
+            ++level;
+        else if (token == ")" && --level == 0)
+            return tokens[i + 1].text == "=>" || (typed && tokens[i + 1].text == ":");
+        else if (level == 1 && token == ":")
+            typed = true;
+    }
+    return false;
+}
+
+E Parser::arrow() {
+    auto atArrow = peek();
+    auto& fn = module.functions.emplace_back();
+    fn.name = atArrow;
+    fn.name.text = "$arrow#" + std::to_string(module.functions.size());
+    fn.module = &module;
+    fn.lambda = true;
+    if (accept("(")) {
+        if (!at(")")) {
+            do {
+                auto id = name();
+                fn.params.push_back({id, annotation(), nullptr});
+            } while (accept(",") && !at(")"));
+        }
+        require(")");
+        fn.annotation = annotation();
+    } else
+        fn.params.push_back({name(), {}, nullptr});
+    require("=>");
+    if (at("{"))
+        fn.body = block();
+    else {
+        fn.body = std::make_shared<Statement>(Stmt::block, atArrow);
+        auto result = std::make_shared<Statement>(Stmt::return_, atArrow);
+        result->expr = expression();
+        fn.body->list.push_back(std::move(result));
+    }
+    auto closure = node(Form::closure, atArrow);
+    closure->callee = &fn;
+    return closure;
+}
+
 E Parser::primary() {
+    if (startsArrow()) return arrow();
     if (at("new")) {
         auto e = node(Form::construct, take());
         e->annotation = type();

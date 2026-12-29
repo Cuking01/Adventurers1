@@ -41,6 +41,7 @@ struct Layouts {
     Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);
+    Id closureDescriptor(Id captures);
     Id adapter(Ty src, Ty dest);
     Id conversion(Ty dest);
     void finish();
@@ -54,6 +55,8 @@ class Emitter {
     Id roots = 0, high = 0;
     Id secondResult = none;
     Ty result;
+    Function* owner{};
+    Id environment = none;
 
     Id constant(Word word, Cell type = Cell::u64) { return f.constant(block, word, type); }
     Id compute(Op op, Cell type, std::initializer_list<Id> args) { return f.compute(block, op, type, args); }
@@ -78,6 +81,8 @@ class Emitter {
     void release(Id mark);
     void frame(Id globals = 0);
     void bind(Binding& b, Value value);
+    Id box(const Binding& b);
+    void replaceBox(const Binding& b, Value value);
     Place binding(const Binding& b);
     Place field(Ty type, Id data);
     Place place(const Expression& expr);
@@ -87,11 +92,15 @@ class Emitter {
     Id index(Value v);
     Id descriptor(Ty type, bool array = false);
     Value allocateArray(Ty type, Id length);
+    Value arrayRead(Value array, Id index);
     Value makeObject(const Expression& e);
     Value makeArray(const Expression& e);
     Value call(const Expression& e);
     Value construct(const Expression& e);
     Value builtin(const Expression& e);
+    Value arrayMethod(const Expression& e);
+    Value makeClosure(const Expression& e);
+    Value indirect(Value closure, std::vector<Value> args);
     Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
     Value select(const Expression& e);
     Value evaluate(const Expression& e);
@@ -106,4 +115,6 @@ class Emitter {
     void emit(Function& fn);
     void initialize(const Program& program);
 };
+
+void namedClosure(Object& object, Function& fn);
 } // namespace advcc::ts

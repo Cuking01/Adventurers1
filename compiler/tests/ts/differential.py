@@ -38,6 +38,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     examples = Path(__file__).resolve().parents[2] / 'examples/ts'
     cases = [(examples / 'lineup.ts', ['25'], 3), (examples / 'combat.ts', [], 3),
-             (examples / 'inheritance.ts', [], 3), (examples / 'labels.ts', [], 2)]
+             (examples / 'inheritance.ts', [], 3), (examples / 'labels.ts', [], 2),
+             (examples / 'callbacks.ts', [], 3), (examples / 'views.ts', [], 3)]
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))

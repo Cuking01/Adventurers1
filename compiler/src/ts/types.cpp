@@ -19,6 +19,14 @@ bool matching(const Function& a, const Function& b) {
 
 bool compatible(Ty src, Ty dest) {
     if (src == dest || (integer(src) && dest == &number)) return true;
+    if (src->tag == Tag::array && dest->tag == Tag::array && dest->readOnly) {
+        auto from = src->element, to = dest->element;
+        if (from == to) return true;
+        if ((from->tag == Tag::record || from->tag == Tag::shape) &&
+            (to->tag == Tag::record || to->tag == Tag::shape))
+            return compatible(from, to);
+        return false;
+    }
     for (Ty t = src->base; t; t = t->base)
         if (t == dest) return true;
     if (dest->tag != Tag::shape || (src->tag != Tag::shape && src->tag != Tag::record)) return false;
@@ -39,10 +47,26 @@ void assignable(Ty src, Ty dest, const Token& at) {
     if (!compatible(src, dest)) fail(at, "cannot assign '" + src->name + "' to '" + dest->name + "'");
 }
 
-Ty Program::arrayOf(Ty element) {
+Ty Program::arrayOf(Ty element, bool readOnly) {
     for (auto& t : types)
-        if (t.tag == Tag::array && t.element == element) return &t;
-    return &types.emplace_back(Type{Tag::array, ir::Type::pointer, element->name + "[]", element});
+        if (t.tag == Tag::array && t.element == element && t.readOnly == readOnly) return &t;
+    auto name = readOnly ? "ReadonlyArray<" + element->name + ">" : element->name + "[]";
+    auto& type = types.emplace_back(Type{Tag::array, ir::Type::pointer, std::move(name), element});
+    type.readOnly = readOnly;
+    return &type;
+}
+
+Ty Program::functionOf(std::vector<Ty> parameters, Ty result) {
+    for (auto& t : types)
+        if (t.tag == Tag::callable && t.parameters == parameters && t.element == result) return &t;
+    auto& t = types.emplace_back(Type{Tag::callable, ir::Type::pointer, "(", result});
+    t.parameters = std::move(parameters);
+    for (auto p : t.parameters) {
+        if (t.name != "(") t.name += ", ";
+        t.name += p->name;
+    }
+    t.name += ") => " + result->name;
+    return &t;
 }
 
 Ty Program::literal(std::vector<Field> fields) {
@@ -65,13 +89,22 @@ Ty Program::literal(std::vector<Field> fields) {
 }
 
 Ty Program::resolve(Module& module, const TypeName& name) {
+    if (name.name.text == "=>") {
+        std::vector<Ty> parameters;
+        for (std::size_t i = 0; i + 1 < name.args.size(); ++i) {
+            auto param = resolve(module, name.args[i]);
+            if (param == &unit) fail(name.name, "parameter cannot have type void");
+            parameters.push_back(param);
+        }
+        return functionOf(std::move(parameters), resolve(module, name.args.back()));
+    }
     if (name.args.empty()) {
         if (auto t = primitive(name.name.text)) return t;
         if (auto it = module.types.find(name.name.text); it != module.types.end()) return it->second->type;
-    } else if (name.name.text == "Array" && name.args.size() == 1) {
+    } else if ((name.name.text == "Array" || name.name.text == "ReadonlyArray") && name.args.size() == 1) {
         auto element = resolve(module, name.args.front());
         if (element == &unit) fail(name.name, "array element cannot be void");
-        return arrayOf(element);
+        return arrayOf(element, name.name.text == "ReadonlyArray");
     }
     fail(name.name, "unknown type '" + name.name.text + "'");
 }

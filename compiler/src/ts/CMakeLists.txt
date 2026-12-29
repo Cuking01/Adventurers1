@@ -1,4 +1,6 @@
-add_library(advcc_ts STATIC lexer.cpp parser.cpp check.cpp lower.cpp runtime.cpp types.cpp layout.cpp managed.cpp builtins.cpp)
+add_library(advcc_ts STATIC
+    lexer.cpp parser.cpp check.cpp lower.cpp runtime.cpp types.cpp layout.cpp managed.cpp
+    builtins.cpp closures.cpp callbacks.cpp)
 target_link_libraries(advcc_ts PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_ts)
 add_executable(advtsc ../main.cpp)

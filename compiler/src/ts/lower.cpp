@@ -4,9 +4,11 @@
 
 namespace advcc::ts {
 void Emitter::emit(Function& fn) {
+    owner = &fn;
     auto params = f.blocks[0].parameters;
     Id i = 0;
     if (fn.result->pair()) secondResult = params[i++];
+    if (fn.lambda) environment = params[i++];
     if (fn.owner) bind(*fn.receiver.binding, {fn.owner->type, params[i++]});
     for (auto& parameter : fn.params) {
         auto& b = *parameter.binding;
@@ -157,6 +159,8 @@ Value Emitter::evaluate(const Expression& e) {
     const auto& op = e.token.text;
     Ty type = e.type;
     switch (e.form) {
+    case Form::closure:
+        return makeClosure(e);
     case Form::object:
         return makeObject(e);
     case Form::construct:
@@ -172,6 +176,11 @@ Value Emitter::evaluate(const Expression& e) {
         [[fallthrough]];
     case Form::name:
     case Form::index:
+        if (e.form == Form::index && args[0]->type->tag == Tag::array && args[0]->type->pair()) {
+            auto array = expr(args[0]);
+            auto at = index(expr(args[1]));
+            return arrayRead(array, at);
+        }
         if (e.form == Form::index && args[0]->type == &stringType) {
             auto text = expr(args[0]);
             auto i = index(expr(args[1]));
@@ -302,7 +311,9 @@ void Emitter::statement(const S& s) {
         statement(s->init);
         Id oldLoopRoots = std::exchange(loopRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
-        auto step = s->step ? f.addBlock() : head;
+        auto counter = s->init && s->init->form == Stmt::declaration ? s->init->var.binding : nullptr;
+        bool copyCounter = counter && counter->captured && !counter->immutable;
+        auto step = s->step || copyCounter ? f.addBlock() : head;
         auto [outerLeave, outerNext] = std::pair{leave, next};
         leave = exit;
         next = step;
@@ -316,9 +327,12 @@ void Emitter::statement(const S& s) {
         block = body;
         scoped(s->body);
         jump(step);
-        if (s->step) {
+        if (step != head) {
             block = step;
-            completed(s->step);
+            // Each iteration of a captured let gets its own lexical binding,
+            // including the increment expression of the next iteration.
+            if (copyCounter) replaceBox(*counter, load(binding(*counter)));
+            if (s->step) completed(s->step);
             jump(head);
         }
         block = exit;
@@ -356,9 +370,9 @@ Object lower(Program& program) {
             fn.id = Id(m.functions.size());
             auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
             auto& f = m.functions.emplace_back(label, fn.result->abi);
-            bool scalar = !fn.owner && !fn.result->managed();
+            bool scalar = !fn.owner && !fn.lambda && !fn.result->managed();
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
-            if (fn.owner) f.parameter(0, Cell::pointer);
+            if (fn.owner || fn.lambda) f.parameter(0, Cell::pointer);
             for (auto& param : fn.params) {
                 auto type = param.binding->type;
                 f.parameter(0, type->abi);
@@ -370,6 +384,9 @@ Object lower(Program& program) {
                 out.symbols.push_back({fn.name.text, SymbolKind::function, fn.id, 0, "$advts.v1"});
         }
     }
+    for (auto* module : program.order)
+        for (auto& fn : module->functions)
+            if (fn.escapes) namedClosure(out, fn);
     if (initialized) {
         out.initializers.push_back({Id(m.functions.size())});
         m.functions.emplace_back("$ts.init");
