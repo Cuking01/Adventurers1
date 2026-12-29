@@ -27,7 +27,7 @@ int main() {
 | map、set、unordered_map、unordered_set | from_range 构造、insert_range，允许传入比较器或桶数、散列和相等判断 |
 | stack、queue、priority_queue | from_range 构造、push_range，优先队列允许传入比较器 |
 
-这些成员由各容器自己的头文件提供。额外包含 ranges 后可使用 ranges::to、惰性视图和管道。deque、stack、queue、priority_queue 可以由输入范围推导元素类型。容器没有 Allocator 参数。
+这些成员由各容器自己的头文件提供。额外包含 ranges 后可使用 ranges::to、惰性视图和管道。vector、deque、stack、queue、priority_queue 可以由输入范围推导元素类型。set 和 map 在使用默认比较器时也能从范围推导元素或键值类型。传入自定义比较器时写出完整的 set 或 map 类型。容器没有 Allocator 参数。
 
 ## 构造顺序
 

@@ -52,6 +52,8 @@
 | variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 | vector | 动态扩容、插入、移除、复制、移动和连续迭代 | 使用全局分配运算符，见 docs/advcc-vector.md |
 
+vector、set、map 可以从列表、迭代器区间和 from_range 的输入推导元素或键值类型。vector 也能从填充值推导。推导规则和自定义比较器的限制见 docs/advcc-templates.md。
+
 ## 故障码
 
 advcc 生成的检查和脚本库用 TRAP 结束当前实例。表中只列 C++ 前端和库约定的编号。脚本自己也能调用 __adv_trap，排查时应结合故障指令位置判断。脚本的未检查访问不保证产生表中的故障。
