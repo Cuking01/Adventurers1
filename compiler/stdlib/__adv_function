@@ -1,5 +1,5 @@
 #pragma once
-#include <__adv_sequence>
+#include <__adv_erased>
 #include <cstdint>
 
 namespace std {
@@ -37,51 +37,10 @@ public:
     }
 };
 
-// Leave the payload uninitialized until construction. The live type is
-// determined exclusively by the manager and invoker pointers.
-struct __adv_call_storage {
-#ifdef __ADVCC__
-    unsigned cells[3];
-#else
-    alignas(void*) unsigned char cells[3 * sizeof(void*)];
-#endif
-};
-template<class T, bool Copy>
-struct __adv_call_target {
-    using Storage = __adv_call_storage;
-    static constexpr bool local = sizeof(T) <= sizeof(Storage) && alignof(T) <= alignof(Storage) &&
-                                  (is_move_constructible_v<T> || is_copy_constructible_v<T>);
-
-    static T* get(Storage* p) {
-        if constexpr (local) return reinterpret_cast<T*>(p->cells);
-        else return *reinterpret_cast<T**>(p->cells);
-    }
-    static void put_pointer(Storage* p, T* value) {
-        std::__adv_construct(reinterpret_cast<T**>(p->cells), value);
-    }
-    template<class... A>
-    static void init(Storage* p, A&&... a) {
-        if constexpr (local) std::__adv_construct(get(p), std::forward<A>(a)...);
-        else put_pointer(p, new T(std::forward<A>(a)...));
-    }
-    // op 0 destroys the source, 1 transfers ownership, 2 makes a copy.
-    static void manage(int op, Storage* src, Storage* dest) {
-        T* value = get(src);
-        if (!op) {
-            if constexpr (local) value->~T();
-            else delete value;
-        } else if (op == 1) {
-            if constexpr (local) {
-                std::__adv_relocate(get(dest), *value);
-                value->~T();
-            } else put_pointer(dest, value);
-        } else if constexpr (Copy) init(dest, static_cast<const T&>(*value));
-    }
-};
 template<class T, bool Copy, class R, class... Args>
 struct __adv_call_thunk {
-    static R invoke(__adv_call_storage* p, Args&&... args) {
-        return std::invoke_r<R>(*__adv_call_target<T, Copy>::get(p), std::forward<Args>(args)...);
+    static R invoke(__adv_erased_storage* p, Args&&... args) {
+        return std::invoke_r<R>(*__adv_erased_target<T, Copy>::get(p), std::forward<Args>(args)...);
     }
 };
 template<bool Copy, class Signature> class __adv_function;
@@ -89,8 +48,8 @@ template<class T> struct __adv_is_function_wrapper : false_type {};
 template<bool Copy, class S> struct __adv_is_function_wrapper<__adv_function<Copy, S>> : true_type {};
 template<bool Copy, class R, class... Args>
 class __adv_function<Copy, R(Args...)> {
-    using Storage = __adv_call_storage;
-    using Manager = void(*)(int, Storage*, Storage*);
+    using Storage = __adv_erased_storage;
+    using Manager = __adv_erased_manager;
     using Thunk = R(*)(Storage*, Args&&...);
     using CopyArg = conditional_t<Copy, const __adv_function&, const __adv_no_assignment&>;
     mutable Storage data_;
@@ -99,7 +58,7 @@ class __adv_function<Copy, R(Args...)> {
 
     template<class T, class... A>
     void init(A&&... a) {
-        using Target = __adv_call_target<T, Copy>;
+        using Target = __adv_erased_target<T, Copy>;
         Target::init(&data_, std::forward<A>(a)...);
         manager_ = &Target::manage;
         thunk_ = &__adv_call_thunk<T, Copy, R, Args...>::invoke;
@@ -179,6 +138,12 @@ public:
         other.take(*this);
         take(tmp);
     }
+    template<bool C = Copy, enable_if_t<C && Copy, int> = 0>
+    const type_info& target_type() const { return std::__adv_erased_type(manager_); }
+    template<class T, bool C = Copy, enable_if_t<C && Copy, int> = 0>
+    T* target() { return std::__adv_erased_cast<T>(manager_, &data_); }
+    template<class T, bool C = Copy, enable_if_t<C && Copy, int> = 0>
+    const T* target() const { return std::__adv_erased_cast<T>(manager_, &data_); }
     explicit operator bool() const { return thunk_ != nullptr; }
 #if defined(__ADVCC__) || __cplusplus >= 202002L
     R operator()(Args... args) requires (!Copy) {

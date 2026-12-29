@@ -30,5 +30,7 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | string_insert_list.cpp | libcxx/test/std/strings/basic.string/string.modifiers/string_insert/iter_initializer_list.pass.cpp | Insert small and large lists at interior positions. Check returned positions and the shifted suffix. |
 | string_insert_range.cpp | libcxx/test/std/strings/basic.string/string.modifiers/string_insert/iter_iter_iter.pass.cpp | Use a raw character source, empty and nonempty inputs, short and long ranges, and beginning, end and interior positions. |
 | string_replace_range.cpp | libcxx/test/std/strings/basic.string/string.modifiers/string_replace/iter_iter_pointer_size.pass.cpp | Use a compact matrix of empty, growing and shrinking replacements. Check the returned reference, resulting size and embedded zeros. |
+| callback_target.cpp | libcxx/test/std/utilities/function.objects/func.wrap/func.wrap.func/func.wrap.func.targ/target.pass.cpp | Test mutable and const queries, a heap-sized callable and a function pointer, wrong-type null results, and lifetime checks. |
+| callback_type.cpp | libcxx/test/std/utilities/function.objects/func.wrap/func.wrap.func/func.wrap.func.targ/target_type.pass.cpp | Check an inline object and the empty state, with a copy followed by reset. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.

@@ -29,6 +29,10 @@ int choose() {
 
 两个拥有型包装都占五格。能移动或复制并且不超过三格的目标直接存入包装。更大的目标或既不能移动也不能复制的对象单独分配，由全局 operator new/delete 管理。后者可传 std::in_place_type 给 move_only_function 原地构造。只有用到动态分配的代码才需要 -lnew 或自行提供分配运算符。
 
-允许空的拥有型包装，可用布尔上下文或与 nullptr 比较来检测。调用空包装和用空函数指针构造 function_ref 会触发 TRAP 12。包装调用复用 std::invoke_r 的成员访问、引用返回和 void 规则。首版未提供 target、target_type、函数签名推导或 function_ref 的非类型模板参数绑定。
+允许空的拥有型包装，可用布尔上下文或与 nullptr 比较来检测。调用空包装和用空函数指针构造 function_ref 会触发 TRAP 12。包装调用复用 std::invoke_r 的成员访问、引用返回和 void 规则。暂不提供函数签名推导或 function_ref 的非类型模板参数绑定。
 
 用例位于 compiler/tests/corpus/erasure。原生编译器未提供 C++26 function_ref 时，借用用例通过 std::function 配合 std::ref 对照调用结果。
+
+std::function::target_type() 返回存储类型的标识，空包装返回 typeid(void)。target<T>() 查询实际目标，类型不匹配时返回空指针。包装函数指针时 T 应为指针类型，得到的是指向该指针的地址。重置、替换或销毁包装后不要再访问旧目标。move_only_function 和 function_ref 无目标查询接口。
+
+查询复用目标的管理函数，包装对象大小和每次调用的分派路径保持不变。compiler/bench/stdlib/costs.py 的 callback 样例在加入查询前后，各组均创建一次包装并调用 32 次。固定使用提交 f0a6da6 的 advcc 和 -O2 时，function 从 601 增至 603，move_only_function 从 602 增至 603，function_ref 保持 568。
