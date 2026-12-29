@@ -110,7 +110,7 @@ LEA   %1, %2                  ; v1 = fp + 2
 
 ## 4. 指令语义草案
 
-当前实现包含 48 条基础指令和 29 条扩展指令。基础集可独立执行。扩展既可减少解释器分派，也可提供基础集无法直接表达的精度。程序声明所需扩展，加载时拒绝不支持的组合。各端使用相同程序映像、语义版本和预算表。
+当前实现包含 48 条基础指令和 35 条扩展指令。基础集可独立执行。扩展既可减少解释器分派，也可提供基础集无法直接表达的精度。程序声明所需扩展，加载时拒绝不支持的组合。各端使用相同程序映像、语义版本和预算表。
 
 | 分组 | 指令 |
 | --- | --- |
@@ -125,6 +125,7 @@ LEA   %1, %2                  ; v1 = fp + 2
 | 扩展 · 数值工具 | SMIN SMAX UMIN UMAX FMIN FMAX FABS FTEST |
 | 扩展 · 平方根 | FSQRT |
 | 扩展 · 位操作 | POPCNT CLZ CTZ ROTL ROTR BFE SBFE BFI BSET BCLR BTOG BTEST BLSR BLSI |
+| 扩展 · 整数比较跳转 | JEQ JNE JSLT JULT JSLE JULE |
 
 ### 4.1 传送、选择与控制流
 
@@ -144,10 +145,15 @@ LEA   %1, %2                  ; v1 = fp + 2
 | JMP label | 无条件跳转 |
 | JMPR x | 读取 64 位绝对 PC。目标须在当前函数的左闭右开区间内，否则报 jumpTarget。可作为函数末尾指令 |
 | JZ c, label / JNZ c, label | c 为零 / 非零时跳转，否则顺序执行 |
+| JEQ x, y, label / JNE x, y, label | 两个 64 位单元相等 / 不等时跳转 |
+| JSLT x, y, label / JSLE x, y, label | 按有符号整数比较，x 小于 / 小于等于 y 时跳转 |
+| JULT x, y, label / JULE x, y, label | 按无符号整数比较，x 小于 / 小于等于 y 时跳转 |
 | GETSP d / GETBUDGET d | 分别返回当前帧的 FP 加帧大小、扣除本指令费用后的剩余预算 |
 | CALL function, offset / CALLR ptr, offset / RET / SYS dst, id, ptr, count | 见第 5 节 |
 
 CMOV 和 SEL 无条件检查所有地址，需要短路时使用分支。条件按 64 位是否全零判断，浮点负零按位非零。普通跳转只允许到达同一函数内的指令起点，禁止顺序越过函数末尾。TRAP 无后继指令，可放在函数末尾。首版用入口 RET 正常结束决策，暂不增加 HALT。
+
+整数比较跳转依次读取 x 和 y，检查两个操作数的地址，条件不成立时顺序执行。它只更新 PC，不写入掩码，整条指令消耗 1 点预算。浮点比较仍使用独立比较和条件跳转，保留 NaN 的语义。
 
 ### 4.2 整数与位操作
 

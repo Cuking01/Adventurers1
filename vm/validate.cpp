@@ -68,13 +68,12 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
                 if (id || ins.mode(1) != Mode::immediate || ins.value[1] > slots)
                     reject("invalid indirect call");
                 break;
-            case JMP:
-            case JZ:
-            case JNZ:
-                if (id < start || id >= end) reject("jump outside function");
-                break;
             default:
-                if (!validComputeControl(ins.op, id)) reject("invalid instruction control field");
+                if (ins.op == JMP || isConditionalJump(ins.op)) {
+                    if (id < start || id >= end) reject("jump outside function");
+                } else if (!validComputeControl(ins.op, id)) {
+                    reject("invalid instruction control field");
+                }
             }
             if (pc + 1 == end && ins.op != RET && ins.op != TRAP && ins.op != JMP && ins.op != JMPR)
                 reject("fallthrough past end of function");

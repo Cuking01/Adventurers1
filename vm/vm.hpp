@@ -89,11 +89,17 @@ enum class Op : std::uint8_t {
     BTOG,
     BTEST,
     BLSR,
-    BLSI
+    BLSI,
+    JEQ,
+    JNE,
+    JSLT,
+    JULT,
+    JSLE,
+    JULE
 };
 
-enum Extension : Index { compound = 1, numeric = 2, squareRoot = 4, bitOps = 8 };
-inline constexpr Index allExtensions = compound | numeric | squareRoot | bitOps;
+enum Extension : Index { compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16 };
+inline constexpr Index allExtensions = compound | numeric | squareRoot | bitOps | compareBranch;
 
 enum class Mode : std::uint8_t { unused, local, indirect, absolute, indirectAbsolute, immediate };
 struct Operand {
@@ -127,6 +133,9 @@ struct Instruction {
 
     static constexpr Instruction jump(Index pc) { return {Op::JMP, {}, {}, {}, {}, pc}; }
     static constexpr Instruction branch(Op op, Operand c, Index pc) { return {op, c, {}, {}, {}, pc}; }
+    static constexpr Instruction branch(Op op, Operand a, Operand b, Index pc) {
+        return {op, a, b, {}, {}, pc};
+    }
     static constexpr Instruction call(Index id, Index offset) {
         return {Op::CALL, imm(offset), {}, {}, {}, id};
     }

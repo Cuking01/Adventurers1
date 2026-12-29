@@ -94,6 +94,23 @@ void golden() {
     reject([&] { disassemble(image); });
 }
 
+void comparisonJumps() {
+    for (Op op : {Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE}) {
+        Image image;
+        image.names = {"branch"};
+        image.program.functions = {{0, 0}};
+        image.program.code = {vm::Instruction::branch(op, vm::imm(7), vm::imm(11), 1), Op::RET};
+        image.program.extensions = vm::compareBranch;
+        const auto data = encode(image);
+        const auto copy = decode(data);
+        CHECK(encode(copy) == data && copy.program.code[0].op == op);
+        const auto text = disassemble(copy);
+        CHECK(text.find(vm::signature(op).name) != std::string::npos);
+        CHECK(text.find(", 1\n") != std::string::npos);
+        reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::compareBranch}); });
+    }
+}
+
 void roundTrip() {
     Compilation c;
     c.module.globals = {0x0123456789abcdefULL, ~Word(0)};
@@ -147,5 +164,6 @@ void roundTrip() {
 
 int main() {
     golden();
+    comparisonJumps();
     roundTrip();
 }

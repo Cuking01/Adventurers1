@@ -453,14 +453,22 @@ void largeRecursive(bool reverse) {
             ++opts.maxInstructions;
         } else {
             if (level == 1) {
-                // Direct argument placement and reading the result in
-                // place save the MOVs around the recursive call. Pad with
-                // unreachable RETs to exercise exactly the VM limit.
+                // Each test now takes one branch. The recursive tail and
+                // shared return need six instructions in total. Keep the
+                // size contract separate from the loader's exact boundary.
+                CHECK(p.code.size() == count + 6);
                 auto full = p;
-                full.code.emplace_back(Op::RET);
-                full.code.emplace_back(Op::RET);
+                full.code.resize(opts.maxInstructions, Op::RET);
                 CHECK(full.code.size() == opts.maxInstructions);
                 vm::validate(full, opts, {});
+                full.code.emplace_back(Op::RET);
+                bool rejected = false;
+                try {
+                    vm::validate(full, opts, {});
+                } catch (const std::invalid_argument&) {
+                    rejected = true;
+                }
+                CHECK(rejected);
             }
             vm::Machine tiny(p, {.words = vm::globalBase + 63, .budget = 1000000});
             tiny.entryFrame()[1] = count + 64;
@@ -566,6 +574,70 @@ void memory(bool optimize) {
           machine.memory()[adventure::vm::globalBase] == 95);
 }
 
+void compareJumps() {
+    using enum Type;
+    constexpr Word values[]{0, 1, Word{1} << 63, ~Word{0}, 0x7ff8000000000001ULL};
+    for (auto op : {Op::EQ, Op::NE, Op::ULT, Op::SLT, Op::ULE, Op::SLE, Op::FLT, Op::FLE, Op::FEQ}) {
+        const bool fp = op == Op::FLT || op == Op::FLE || op == Op::FEQ;
+        for (bool copies : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("jump", u64);
+            Id x = f.parameter(0, fp ? f64 : u64), y = f.parameter(0, fp ? f64 : u64);
+            Id yes = f.constant(0, 17, u64), no = f.constant(0, 23, u64);
+            Id cond = f.compute(0, op, mask, {x, y});
+            Id hit = f.addBlock();
+            if (copies) {
+                f.branch(0, cond, {hit, {yes}}, {hit, {no}});
+                f.ret(hit, f.parameter(hit, u64));
+            } else {
+                Id miss = f.addBlock();
+                f.branch(0, cond, {hit}, {miss});
+                f.ret(hit, yes);
+                f.ret(miss, no);
+            }
+            auto plain = lower(m, false), code = lower(m);
+            CHECK(plain.extensions == 0);
+            CHECK(code.extensions == (fp ? 0u : vm::compareBranch));
+            if (!fp) {
+                CHECK(vm::isConditionalJump(code.code.front().op));
+                // Only the return cell, two inputs and (if present) the
+                // join parameter. The branch itself requires no slot.
+                CHECK(code.functions[0].slots <= 3u + copies);
+            }
+            vm::Machine machine(code);
+            for (auto a : values) {
+                for (auto b : values) {
+                    auto frame = machine.entryFrame();
+                    frame[1] = a;
+                    frame[2] = b;
+                    CHECK(machine.execute());
+                    CHECK(frame[0] == (*vm::evaluate(op, a, b) ? 17 : 23));
+                }
+            }
+        }
+    }
+    // Comparing against zero needs no extension. The mask itself must
+    // still be available if an edge also consumes it.
+    for (bool shared : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("zero", mask);
+        Id x = f.parameter(0, i64), zero = f.constant(0, 0);
+        Id yes = f.constant(0, ~Word{0}, mask), no = f.constant(0, 0, mask);
+        Id test = f.compute(0, Op::EQ, mask, {zero, x});
+        Id done = f.addBlock();
+        f.branch(0, test, {done, {shared ? test : yes}}, {done, {no}});
+        f.ret(done, f.parameter(done, mask));
+        auto p = lower(m);
+        CHECK(!p.extensions);
+        CHECK((p.code[0].op == Op::EQ) == shared);
+        vm::Machine machine(p);
+        for (Word arg : values) {
+            machine.entryFrame()[1] = arg;
+            CHECK(machine.execute() && machine.entryFrame()[0] == (arg ? 0 : ~Word{0}));
+        }
+    }
+}
+
 void extensions(bool optimize) {
     Module m;
     auto& f = m.functions.emplace_back("extensions", Type::i64);
@@ -577,7 +649,7 @@ void extensions(bool optimize) {
     const auto bits = f.compute(0, Op::LOP3, Type::i64, {n, a, a}, 0xf0);
     f.ret(0, f.compute(0, Op::BFE, Type::i64, {bits}, vm::bitField(0, 2)));
     const auto p = lower(m, optimize);
-    CHECK(p.extensions == vm::allExtensions);
+    CHECK(p.extensions == (vm::compound | vm::numeric | vm::squareRoot | vm::bitOps));
     vm::Machine machine(p);
     CHECK(machine.execute() && machine.entryFrame()[0] == 2);
 }
@@ -1474,6 +1546,7 @@ int main() {
     loopEntrySlots();
     rawMove();
     rotatedLoop();
+    compareJumps();
     initialTest();
     frameOffsets();
     fusedAccesses();

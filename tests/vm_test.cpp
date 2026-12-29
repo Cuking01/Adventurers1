@@ -56,6 +56,35 @@ void dispatchEquivalence() {
     }
 }
 
+void comparisonBranches() {
+    constexpr Op tests[]{EQ, NE, SLT, ULT, SLE, ULE};
+    constexpr Op jumps[]{JEQ, JNE, JSLT, JULT, JSLE, JULE};
+    constexpr Word values[]{0, 1, high - 1, high, high + 1, ones};
+    for (unsigned i = 0; i < std::size(jumps); ++i) {
+        const auto op = jumps[i];
+        Machine vm(make({I::branch(op, a, b, 3), {MOV, c, imm(0)}, RET, {MOV, c, imm(1)}, RET}));
+        for (Word x : values) {
+            for (Word y : values) {
+                auto frame = vm.entryFrame();
+                frame[0] = x;
+                frame[1] = y;
+                const auto result = vm.execute();
+                CHECK(result && result.remaining == Options{}.budget - 3);
+                CHECK(frame[0] == x && frame[1] == y);
+                CHECK(frame[2] == bool(*evaluate(tests[i], x, y)));
+            }
+        }
+        for (bool left : {false, true}) {
+            Machine bad(make({I::branch(op, left ? indirect(0) : imm(1),
+                                        left ? imm(1) : indirect(0), 1), RET}));
+            const auto failure = bad.execute();
+            CHECK(failure.fault == Fault::address && failure.pc == 0);
+        }
+    }
+    Machine loop(make({I::branch(JEQ, imm(1), imm(1), 0), RET}), {.budget = 11});
+    CHECK(loop.execute().fault == Fault::budget);
+}
+
 void fields() {
     for (Index width = 1; width <= 64; ++width) {
         // Construct the reference mask without a full-width shift.
@@ -390,6 +419,17 @@ void validation() {
     reject(bitProgram, {.enabled = allExtensions ^ bitOps});
     bitProgram.extensions = 0;
     reject(bitProgram);
+    auto branch = make({I::branch(JSLT, a, b, 1), RET});
+    branch.extensions = compareBranch;
+    reject(branch, {.enabled = allExtensions ^ compareBranch});
+    branch.extensions = 0;
+    reject(branch);
+    reject(make({I::branch(JNE, a, 1), RET}));
+    reject(make({I::branch(JULE, a, b, 2), RET}));
+    reject(make({I::branch(JEQ, a, b, 0)}));
+    auto crossFunction = make({I::branch(JULT, a, b, 2), RET, RET});
+    crossFunction.functions.push_back({2, 0});
+    reject(crossFunction);
     reject(make({I::call(1, 0), RET}));
     reject(make({I::call(0, 5), RET}));
     reject(make({{SYS, imm(0), a, b, c}, RET}));
@@ -412,6 +452,7 @@ void validation() {
 int main() {
     validation();
     dispatchEquivalence();
+    comparisonBranches();
     integers();
     fields();
     addressing();

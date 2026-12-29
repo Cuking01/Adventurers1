@@ -124,9 +124,9 @@ void aliasesAndState() {
 }
 
 void sameSize() {
-    // The backend can skip the first guard. The straight-line form now
-    // ties the original code size but removes both the array and loop.
-    auto m = loop(Case::expensive, 2, 16);
+    // A single compare-and-branch makes the loop one instruction smaller.
+    // At 15 products the forms tie in size and the array can disappear.
+    auto m = loop(Case::expensive, 2, 15);
     auto original = m;
     std::vector<PassReport> reports;
     unrollLocalLoops(m, reports);
@@ -137,7 +137,12 @@ void sameSize() {
         return lower(source);
     };
     const auto a = finish(original), b = finish(m);
-    CHECK(a.code.size() >= b.code.size() && a.functions[0].slots > b.functions[0].slots);
+    CHECK(a.code.size() == b.code.size() && a.functions[0].slots > b.functions[0].slots);
+    // One more product would duplicate too much code.
+    auto larger = loop(Case::expensive, 2, 16);
+    reports.clear();
+    unrollLocalLoops(larger, reports);
+    CHECK(reports.empty());
     vm::Machine before(a), after(b);
     for (Word i = 0; i < 128; ++i) {
         for (auto* machine : {&before, &after}) {

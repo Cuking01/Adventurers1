@@ -27,6 +27,20 @@ bool isCall(Kind k) {
     return k == Kind::call || k == Kind::callIndirect;
 }
 
+// A negated inequality uses the opposite comparison with swapped inputs.
+// This identity only applies to totally ordered integers, never to NaNs.
+Op compareJump(Op op, bool positive) {
+    switch (op) {
+    case Op::EQ: return positive ? Op::JEQ : Op::JNE;
+    case Op::NE: return positive ? Op::JNE : Op::JEQ;
+    case Op::SLT: return positive ? Op::JSLT : Op::JSLE;
+    case Op::ULT: return positive ? Op::JULT : Op::JULE;
+    case Op::SLE: return positive ? Op::JSLE : Op::JSLT;
+    case Op::ULE: return positive ? Op::JULE : Op::JULT;
+    default: return Op::NOP;
+    }
+}
+
 // The reserved prefix (ABI cells and addressable objects) cannot be recycled.
 // The middle holds transient values. The suffix is shared by successive calls,
 // parallel copy cycles, and instructions dereferencing a pointer literal.
@@ -51,6 +65,15 @@ struct Frame {
 
     void reserve(Word count) { slots = std::max(slots, checked(scratch + count)); }
     Index local(Id id) const { return offsets.empty() ? none : offsets[id]; }
+
+    // No work, writes, faulting reads or edge copies may come between
+    // the comparison and the jump. Keep shared comparison results intact.
+    bool foldBranch(const Function& fn, const Block& block) const {
+        const auto& t = block.end;
+        return !uses.empty() && t.kind == End::branch && !block.code.empty() &&
+               block.code.back() == t.value && uses[t.value] == 1 &&
+               compareJump(fn.nodes[t.value].op, true) != Op::NOP;
+    }
 
   private:
     using Position = std::size_t;
@@ -317,6 +340,7 @@ struct Frame {
             for (Id id : block.code) {
                 position += 2;
                 expire();
+                if (id == block.end.value && foldBranch(fn, block)) continue;
                 if (optimize && block.end.kind == End::ret && block.end.value == id &&
                     block.code.back() == id && fn.nodes[id].kind != Kind::constant &&
                     fn.nodes[id].kind != Kind::function && fn.nodes[id].kind != Kind::global)
@@ -620,6 +644,7 @@ class Emitter {
         const auto& block = fn.blocks[b];
         for (std::size_t i = 0; i < block.code.size(); ++i) {
             const Id id = block.code[i];
+            if (id == block.end.value && frame.foldBranch(fn, block)) continue;
             auto dest = frame.value[id];
             const auto& n = fn.nodes[id];
             const auto uses = optimize ? frame.uses[id] : 0;
@@ -824,8 +849,30 @@ class Emitter {
         return false;
     }
 
-    void branch(const Terminator& t, Id next) {
-        const auto condition = frame.value[t.value];
+    void emitBranch(const Block& block, bool positive) {
+        const auto id = block.end.value;
+        if (!frame.foldBranch(fn, block)) {
+            emit(I::branch(positive ? Op::JNZ : Op::JZ, frame.value[id], 0));
+            return;
+        }
+        const auto& n = fn.nodes[id];
+        auto x = frame.value[n.inputs[0]], y = frame.value[n.inputs[1]];
+        const auto op = compareJump(n.op, positive);
+        if (op == Op::JEQ || op == Op::JNE) {
+            if (x.mode == vm::Mode::immediate && !x.value) std::swap(x, y);
+            if (y.mode == vm::Mode::immediate && !y.value) {
+                emit(I::branch(op == Op::JEQ ? Op::JZ : Op::JNZ, x, 0));
+                return;
+            }
+        } else if (!positive) {
+            std::swap(x, y);
+        }
+        p.extensions |= vm::compareBranch;
+        emit(I::branch(op, x, y, 0));
+    }
+
+    void branch(const Block& block, Id next) {
+        const auto& t = block.end;
         // Prefer a fallthrough. Copies must execute only on their own edge,
         // after the condition has been read (it may share a parameter slot).
         const bool fallYes = optimize && t.yes.block == t.no.block
@@ -836,9 +883,9 @@ class Emitter {
         const auto at = pc();
         if (!needsCopies(taken)) {
             fixups.emplace_back(at, taken.block);
-            emit(I::branch(fallYes ? Op::JZ : Op::JNZ, condition, 0));
+            emitBranch(block, !fallYes);
         } else {
-            emit(I::branch(fallYes ? Op::JNZ : Op::JZ, condition, 0));
+            emitBranch(block, fallYes);
             jump(taken, none);
             p.code[at].extra = pc();
         }
@@ -910,7 +957,7 @@ class Emitter {
                 jump(t.yes, next);
                 break;
             case End::branch:
-                branch(t, next);
+                branch(block, next);
                 break;
             case End::ret:
                 if (t.value != none) move(vm::local(0), frame.value[t.value]);

@@ -27,6 +27,12 @@ constexpr Signature signature(Op op) {
     case JMP: return {"JMP", 0, 0, false};
     case JZ: return {"JZ", 1, 0, false};
     case JNZ: return {"JNZ", 1, 0, false};
+    case JEQ: return {"JEQ", 2, compareBranch, false};
+    case JNE: return {"JNE", 2, compareBranch, false};
+    case JSLT: return {"JSLT", 2, compareBranch, false};
+    case JULT: return {"JULT", 2, compareBranch, false};
+    case JSLE: return {"JSLE", 2, compareBranch, false};
+    case JULE: return {"JULE", 2, compareBranch, false};
     case CALL: return {"CALL", 1, 0, false};
     case RET: return {"RET", 0, 0, false};
     case SYS: return {"SYS", 4};
@@ -40,6 +46,11 @@ constexpr Signature signature(Op op) {
     case CALLR: return {"CALLR", 2, 0, false};
     }
     throw std::invalid_argument("unknown VM opcode");
+}
+
+constexpr bool isConditionalJump(Op op) {
+    return op == Op::JZ || op == Op::JNZ || op == Op::JEQ || op == Op::JNE ||
+           op == Op::JSLT || op == Op::JULT || op == Op::JSLE || op == Op::JULE;
 }
 
 // Field operands are immediate, in cells of 64 bits. Width 64 is literal,

@@ -66,7 +66,11 @@ def check(cc: Path, directory: Path) -> int:
           "SLT", 5, [((1, 2, 3), 5, 5), ((2, 1, 4), 4, 5)])
     probe("int decide(int a, int b, int c) {bool x=a<b; return c+x+x;}",
           "SLT", 4, [((0, 1, 10), 12, 4)])
-    integer("a < b ? c/a : 0", "SDIV", 6, [((0, 0, 2), 0, 5), ((1, 2, 3), 3, 5)], signed=True)
+    # Never hoist a faulting division over the guard. A comparison
+    # against zero should continue to work on the base instruction set.
+    integer("a < b ? c/a : 0", "JSLT SDIV", 5, [((0, 0, 2), 0, 3), ((1, 2, 3), 3, 3)], signed=True)
+    integer("a != 0 ? c/a : 5", "JNZ SDIV", 5, [((0, 0, 2), 5, 3), ((2, 0, -7), -3, 3)], signed=True)
+    integer("a == b ? c/a : 1", "JEQ SDIV", 5, [((0, 2, 5), 1, 3), ((2, 2, 7), 3, 3)], signed=True)
 
     integer("(a >> 21) & 0x1fffffu", "BFE", 2, [((2**64-1, 0, 0), 2**21-1, 2)])
     integer("(a & ~(0x1fffffu << 21)) | ((b & 0x1fffffu) << 21)", "BFI", 2,

@@ -201,6 +201,10 @@ Result Machine::invoke(Index function, Index budget) {
                 data[dest] = calculate(tag, x, y, z, id);
                 ++pc;
             };
+            auto branch = [&]<Op op>(std::integral_constant<Op, op> tag) {
+                const Word x = read(0), y = read(1);
+                pc = calculate(tag, x, y, 0, 0) ? id : pc + 1;
+            };
             switch (ins.op) {
             case NOP: ++pc; break;
             case TRAP: trapCode = read(0); throw Fault::trap;
@@ -224,6 +228,12 @@ Result Machine::invoke(Index function, Index budget) {
             }
             case JZ:
             case JNZ: pc = ((read(0) == 0) == (ins.op == JZ)) ? id : pc + 1; break;
+            case JEQ: branch(std::integral_constant<Op, EQ>{}); break;
+            case JNE: branch(std::integral_constant<Op, NE>{}); break;
+            case JSLT: branch(std::integral_constant<Op, SLT>{}); break;
+            case JULT: branch(std::integral_constant<Op, ULT>{}); break;
+            case JSLE: branch(std::integral_constant<Op, SLE>{}); break;
+            case JULE: branch(std::integral_constant<Op, ULE>{}); break;
             case CALL:
             case CALLR: {
                 Index callee = id;

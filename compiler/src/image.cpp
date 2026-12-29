@@ -39,7 +39,8 @@ constexpr std::array opcodes{
     Op::IADD3, Op::IMAD, Op::LOP3,  Op::FMAD,  Op::SMIN,  Op::SMAX, Op::UMIN,  Op::UMAX,  Op::FMIN,
     Op::FMAX,  Op::FABS, Op::FTEST, Op::FSQRT, Op::GETPC, Op::JMPR, Op::CALLR, Op::GETSP, Op::GETBUDGET,
     Op::POPCNT, Op::CLZ, Op::CTZ, Op::ROTL, Op::ROTR, Op::BFE, Op::SBFE, Op::BFI,
-    Op::BSET, Op::BCLR, Op::BTOG, Op::BTEST, Op::BLSR, Op::BLSI};
+    Op::BSET, Op::BCLR, Op::BTOG, Op::BTEST, Op::BLSR, Op::BLSI,
+    Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE};
 
 void require(bool condition, const char* why) {
     if (!condition) throw std::invalid_argument(std::string("ADVM image: ") + why);
@@ -321,7 +322,7 @@ std::string disassemble(const Image& image) {
             sep();
             out << vm::fieldWidth(ins.extra);
         }
-        if (ins.op == Op::JMP || ins.op == Op::JZ || ins.op == Op::JNZ || ins.op == Op::LOP3) {
+        if (ins.op == Op::JMP || vm::isConditionalJump(ins.op) || ins.op == Op::LOP3) {
             sep();
             out << ins.extra;
         }

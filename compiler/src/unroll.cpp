@@ -225,7 +225,7 @@ std::size_t budget(const adventure::vm::Program& p, unsigned trips) {
     for (std::size_t pc = 0; pc < p.code.size(); ++pc) {
         const auto& i = p.code[pc];
         if (i.op == Op::JMP || (i.op == Op::RET && pc + 1 != p.code.size())) return 0;
-        if (i.op != Op::JNZ && i.op != Op::JZ) continue;
+        if (!adventure::vm::isConditionalJump(i.op)) continue;
         if (cycle || i.extra >= pc) return 0;
         cycle = pc + 1 - i.extra;
     }
