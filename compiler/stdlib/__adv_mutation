@@ -1,0 +1,175 @@
+#pragma once
+
+// Included after the selection and rearrangement algorithms in <algorithm>.
+namespace std {
+template<class I, class J>
+constexpr void iter_swap(I a, J b) {
+    std::__adv_swap_element(*a, *b);
+}
+
+template<class I, class F>
+constexpr F for_each(I first, I last, F action) {
+    for (; first != last; ++first) action(*first);
+    return action;
+}
+template<class I, class N, class F>
+constexpr I for_each_n(I first, N count, F action) {
+    for (; count > 0; --count) {
+        action(*first);
+        ++first;
+    }
+    return first;
+}
+template<class O, class G>
+constexpr void generate(O first, O last, G generator) {
+    for (; first != last; ++first) *first = generator();
+}
+template<class O, class N, class G>
+constexpr O generate_n(O out, N count, G generator) {
+    for (; count > 0; --count) {
+        *out = generator();
+        ++out;
+    }
+    return out;
+}
+
+template<class I, class O>
+constexpr O move(I first, I last, O out) {
+    for (; first != last; ++first) {
+        *out = std::move(*first);
+        ++out;
+    }
+    return out;
+}
+template<class I, class O>
+constexpr O copy_backward(I first, I last, O end) {
+    while (first != last) {
+        --last;
+        --end;
+        *end = *last;
+    }
+    return end;
+}
+template<class I, class O>
+constexpr O move_backward(I first, I last, O end) {
+    while (first != last) {
+        --last;
+        --end;
+        *end = std::move(*last);
+    }
+    return end;
+}
+template<class I, class O>
+constexpr O reverse_copy(I first, I last, O out) {
+    while (first != last) {
+        --last;
+        *out = *last;
+        ++out;
+    }
+    return out;
+}
+template<class I, class O>
+constexpr O rotate_copy(I first, I middle, I last, O out) {
+    return std::copy(first, middle, std::copy(middle, last, out));
+}
+
+template<class I, class T>
+constexpr void replace(I first, I last, const T& old_value, const T& new_value) {
+    for (; first != last; ++first)
+        if (*first == old_value) *first = new_value;
+}
+template<class I, class P, class T>
+constexpr void replace_if(I first, I last, P pred, const T& value) {
+    for (; first != last; ++first)
+        if (pred(*first)) *first = value;
+}
+template<class I, class O, class T>
+constexpr O replace_copy(I first, I last, O out, const T& old_value, const T& new_value) {
+    for (; first != last; ++first) {
+        if (*first == old_value) *out = new_value;
+        else *out = *first;
+        ++out;
+    }
+    return out;
+}
+template<class I, class O, class P, class T>
+constexpr O replace_copy_if(I first, I last, O out, P pred, const T& value) {
+    for (; first != last; ++first) {
+        if (pred(*first)) *out = value;
+        else *out = *first;
+        ++out;
+    }
+    return out;
+}
+template<class I, class O, class T>
+constexpr O remove_copy(I first, I last, O out, const T& value) {
+    for (; first != last; ++first) {
+        if (*first == value) continue;
+        *out = *first;
+        ++out;
+    }
+    return out;
+}
+template<class I, class O, class P>
+constexpr O remove_copy_if(I first, I last, O out, P pred) {
+    for (; first != last; ++first) {
+        if (pred(*first)) continue;
+        *out = *first;
+        ++out;
+    }
+    return out;
+}
+
+template<class I, class O, class Eq>
+constexpr O unique_copy(I first, I last, O out, Eq eq) {
+    if (first == last) return out;
+    if constexpr (is_base_of_v<forward_iterator_tag, typename iterator_traits<I>::iterator_category>) {
+        I kept = first;
+        *out = *kept;
+        ++out;
+        while (++first != last) {
+            if (eq(*kept, *first)) continue;
+            kept = first;
+            *out = *kept;
+            ++out;
+        }
+    } else {
+        // The previous position of a single-pass iterator can be invalid.
+        iter_value_t<I> value = *first;
+        *out = value;
+        ++out;
+        while (++first != last) {
+            if (eq(value, *first)) continue;
+            value = *first;
+            *out = value;
+            ++out;
+        }
+    }
+    return out;
+}
+template<class I, class O>
+constexpr O unique_copy(I first, I last, O out) {
+    return std::unique_copy(first, last, out, __adv_equal{});
+}
+
+template<class I>
+constexpr I shift_left(I first, I last, ptrdiff_t n) {
+    if (n <= 0) return last;
+    auto from = first;
+    std::ranges::advance(from, n, last);
+    return std::move(from, last, first);
+}
+template<class I>
+constexpr I shift_right(I first, I last, ptrdiff_t n) {
+    if (n <= 0) return first;
+    if constexpr (__adv_backward<I>::value) {
+        auto to = last;
+        std::ranges::advance(to, -n, first);
+        return std::move_backward(first, to, last);
+    } else {
+        ptrdiff_t count = std::distance(first, last);
+        if (n >= count) return last;
+        return std::rotate(first, std::next(first, count - n), last);
+    }
+}
+}

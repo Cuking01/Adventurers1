@@ -441,6 +441,8 @@ public:
         return {this->lower_bound(k), this->upper_bound(k)};
     }
 
+    iterator insert(const_iterator, const value_type& value) { return this->insert(value).first; }
+    iterator insert(const_iterator, value_type&& value) { return this->insert(std::move(value)).first; }
     pair<iterator, bool> insert(const value_type& value) { return insert_at(locate(key(value)), value); }
     pair<iterator, bool> insert(value_type&& value) {
         return insert_at(locate(key(value)), std::move(value));

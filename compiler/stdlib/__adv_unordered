@@ -331,6 +331,8 @@ public:
         return {first, last};
     }
 
+    iterator insert(const_iterator, const value_type& value) { return this->insert(value).first; }
+    iterator insert(const_iterator, value_type&& value) { return this->insert(std::move(value)).first; }
     pair<iterator, bool> insert(const value_type& value) {
         size_type h = code(key(value));
         auto prev = previous(key(value), h);

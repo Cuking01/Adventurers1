@@ -1,0 +1,203 @@
+#pragma once
+#include <utility>
+
+namespace std {
+struct input_iterator_tag {};
+struct output_iterator_tag {};
+struct forward_iterator_tag : input_iterator_tag {};
+struct bidirectional_iterator_tag : forward_iterator_tag {};
+struct random_access_iterator_tag : bidirectional_iterator_tag {};
+struct contiguous_iterator_tag : random_access_iterator_tag {};
+
+template<class I, class = void>
+struct __adv_iter_category {
+    using type = conditional_t<__adv_offset_iterator<I>::value, random_access_iterator_tag,
+                              conditional_t<__adv_backward<I>::value, bidirectional_iterator_tag,
+                                            forward_iterator_tag>>;
+};
+template<class I>
+struct __adv_iter_category<I, void_t<typename I::iterator_category>> {
+    using type = typename I::iterator_category;
+};
+template<class I, class = void>
+struct __adv_iter_traits {};
+template<class I>
+struct __adv_iter_traits<I, void_t<typename I::value_type, typename I::difference_type,
+                                   typename I::reference, typename I::pointer>> {
+    using value_type = typename I::value_type;
+    using difference_type = typename I::difference_type;
+    using reference = typename I::reference;
+    using pointer = typename I::pointer;
+    using iterator_category = typename __adv_iter_category<I>::type;
+};
+template<class I> struct iterator_traits : __adv_iter_traits<I> {};
+template<class T, bool Object = is_object_v<T>> struct __adv_pointer_iterator {};
+template<class T> struct __adv_pointer_iterator<T, true> {
+    using value_type = remove_cv_t<T>;
+    using difference_type = ptrdiff_t;
+    using reference = T&;
+    using pointer = T*;
+    using iterator_category = random_access_iterator_tag;
+    using iterator_concept = contiguous_iterator_tag;
+};
+template<class T> struct iterator_traits<T*> : __adv_pointer_iterator<T> {};
+template<class I> using iter_value_t = typename iterator_traits<remove_cvref_t<I>>::value_type;
+template<class I> using iter_reference_t = decltype(*std::declval<I&>());
+template<class I> using iter_difference_t = typename iterator_traits<remove_cvref_t<I>>::difference_type;
+template<class I> using iter_rvalue_reference_t = conditional_t<is_lvalue_reference_v<iter_reference_t<I>>,
+    remove_reference_t<iter_reference_t<I>>&&, iter_reference_t<I>>;
+
+namespace ranges {
+struct __adv_iter_move {
+    template<class I>
+    constexpr decltype(auto) operator()(I&& pos) const {
+        if constexpr (is_lvalue_reference_v<decltype(*std::forward<I>(pos))>)
+            return std::move(*std::forward<I>(pos));
+        else return *std::forward<I>(pos);
+    }
+};
+struct __adv_iter_swap {
+    template<class I, class J>
+    constexpr void operator()(I&& a, J&& b) const {
+        std::__adv_swap_element(*std::forward<I>(a), *std::forward<J>(b));
+    }
+};
+inline constexpr __adv_iter_move iter_move{};
+inline constexpr __adv_iter_swap iter_swap{};
+}
+
+// A move iterator changes only the category of dereferenced elements.
+// The base position keeps the original iterator's direction and stride.
+template<class I>
+class move_iterator {
+    I current{};
+public:
+    using iterator_type = I;
+    using difference_type = iter_difference_t<I>;
+    using value_type = iter_value_t<I>;
+    using pointer = I;
+    using reference = iter_rvalue_reference_t<I>;
+    using iterator_category = typename iterator_traits<I>::iterator_category;
+
+    constexpr move_iterator() = default;
+    constexpr explicit move_iterator(I it) : current(it) {}
+    template<class J, class = enable_if_t<is_convertible_v<J, I>>>
+    constexpr move_iterator(const move_iterator<J>& other) : current(other.base()) {}
+
+    constexpr I base() const { return current; }
+    constexpr reference operator*() const { return std::ranges::iter_move(current); }
+    constexpr pointer operator->() const { return current; }
+    constexpr reference operator[](difference_type n) const { return *(*this + n); }
+
+    constexpr move_iterator& operator++() { ++current; return *this; }
+    constexpr move_iterator operator++(int) { auto prev = *this; ++current; return prev; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr move_iterator& operator--() { --current; return *this; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr move_iterator operator--(int) { auto prev = *this; --current; return prev; }
+    constexpr move_iterator& operator+=(difference_type n) {
+        if (n) current += n;
+        return *this;
+    }
+    constexpr move_iterator& operator-=(difference_type n) {
+        if (n) current -= n;
+        return *this;
+    }
+    constexpr move_iterator operator+(difference_type n) const {
+        auto next = *this;
+        next += n;
+        return next;
+    }
+    constexpr move_iterator operator-(difference_type n) const {
+        auto prev = *this;
+        prev -= n;
+        return prev;
+    }
+    template<class J> constexpr difference_type operator-(const move_iterator<J>& other) const {
+        return current == other.base() ? 0 : current - other.base();
+    }
+};
+template<class I> struct __adv_offset_iterator<move_iterator<I>> : __adv_offset_iterator<I> {};
+template<class I> constexpr move_iterator<I> make_move_iterator(I it) { return move_iterator<I>(it); }
+template<class I> constexpr move_iterator<I> operator+(ptrdiff_t n, const move_iterator<I>& it) {
+    return it + n;
+}
+template<class I, class J>
+constexpr bool operator==(const move_iterator<I>& a, const move_iterator<J>& b) { return a.base() == b.base(); }
+template<class I, class J>
+constexpr bool operator!=(const move_iterator<I>& a, const move_iterator<J>& b) { return !(a == b); }
+template<class I, class J>
+constexpr bool operator<(const move_iterator<I>& a, const move_iterator<J>& b) { return a.base() < b.base(); }
+template<class I, class J>
+constexpr bool operator>(const move_iterator<I>& a, const move_iterator<J>& b) { return b < a; }
+template<class I, class J>
+constexpr bool operator<=(const move_iterator<I>& a, const move_iterator<J>& b) { return !(b < a); }
+template<class I, class J>
+constexpr bool operator>=(const move_iterator<I>& a, const move_iterator<J>& b) { return !(a < b); }
+
+template<class C, bool Front>
+class __adv_end_insert {
+    C* c_;
+public:
+    using container_type = C;
+    using value_type = void;
+    using reference = void;
+    using pointer = void;
+    using difference_type = ptrdiff_t;
+    using iterator_category = output_iterator_tag;
+
+    constexpr explicit __adv_end_insert(C& c) : c_(std::addressof(c)) {}
+    constexpr __adv_end_insert& operator=(const typename C::value_type& value) {
+        if constexpr (Front) c_->push_front(value);
+        else c_->push_back(value);
+        return *this;
+    }
+    constexpr __adv_end_insert& operator=(typename C::value_type&& value) {
+        if constexpr (Front) c_->push_front(std::move(value));
+        else c_->push_back(std::move(value));
+        return *this;
+    }
+    constexpr __adv_end_insert& operator*() { return *this; }
+    constexpr __adv_end_insert& operator++() { return *this; }
+    constexpr __adv_end_insert operator++(int) { return *this; }
+};
+template<class C> using back_insert_iterator = __adv_end_insert<C, false>;
+template<class C> using front_insert_iterator = __adv_end_insert<C, true>;
+template<class C> constexpr back_insert_iterator<C> back_inserter(C& c) {
+    return back_insert_iterator<C>(c);
+}
+template<class C> constexpr front_insert_iterator<C> front_inserter(C& c) {
+    return front_insert_iterator<C>(c);
+}
+
+template<class C>
+class insert_iterator {
+    C* c_;
+    typename C::iterator pos_;
+public:
+    using container_type = C;
+    using value_type = void;
+    using reference = void;
+    using pointer = void;
+    using difference_type = ptrdiff_t;
+    using iterator_category = output_iterator_tag;
+
+    constexpr insert_iterator(C& c, typename C::iterator pos) : c_(std::addressof(c)), pos_(pos) {}
+    constexpr insert_iterator& operator=(const typename C::value_type& value) {
+        pos_ = c_->insert(pos_, value);
+        ++pos_;
+        return *this;
+    }
+    constexpr insert_iterator& operator=(typename C::value_type&& value) {
+        pos_ = c_->insert(pos_, std::move(value));
+        ++pos_;
+        return *this;
+    }
+    constexpr insert_iterator& operator*() { return *this; }
+    constexpr insert_iterator& operator++() { return *this; }
+    constexpr insert_iterator& operator++(int) { return *this; }
+};
+template<class C> constexpr insert_iterator<C> inserter(C& c, typename C::iterator pos) {
+    return insert_iterator<C>(c, pos);
+}
+}

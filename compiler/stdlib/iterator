@@ -185,3 +185,5 @@ constexpr It prev(It current, ptrdiff_t n = 1) {
     return current;
 }
 }
+
+#include <__adv_iterator_adapters>

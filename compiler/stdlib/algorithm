@@ -496,28 +496,50 @@ template<class It>
 constexpr It rotate(It first, It middle, It last) {
     if (first == middle) return last;
     if (middle == last) return first;
-    ptrdiff_t shift = middle - first;
-    ptrdiff_t cut = last - middle;
-    // The permutation consists of gcd(length, shift) independent cycles.
-    ptrdiff_t cycles = last - first;
-    ptrdiff_t rest = shift;
-    while (rest != 0) {
-        ptrdiff_t next = cycles % rest;
-        cycles = rest;
-        rest = next;
-    }
-    for (ptrdiff_t start = 0; start < cycles; ++start) {
-        auto saved = std::move(first[start]);
-        ptrdiff_t hole = start;
-        for (;;) {
-            ptrdiff_t next = hole < cut ? hole + shift : hole - cut;
-            if (next == start) break;
-            first[hole] = std::move(first[next]);
-            hole = next;
+    if constexpr (!__adv_offset_iterator<It>::value) {
+        // Exchange adjacent runs through a travelling boundary. Remember
+        // where the original first element landed once the right run ends.
+        It right = middle;
+        while (right != last) {
+            std::__adv_swap_element(*first, *right);
+            ++first;
+            ++right;
+            if (first == middle) middle = right;
         }
-        first[hole] = std::move(saved);
+        It result = first;
+        right = middle;
+        while (right != last) {
+            std::__adv_swap_element(*first, *right);
+            ++first;
+            ++right;
+            if (first == middle) middle = right;
+            else if (right == last) right = middle;
+        }
+        return result;
+    } else {
+        ptrdiff_t shift = middle - first;
+        ptrdiff_t cut = last - middle;
+        // The permutation consists of gcd(length, shift) independent cycles.
+        ptrdiff_t cycles = last - first;
+        ptrdiff_t rest = shift;
+        while (rest != 0) {
+            ptrdiff_t next = cycles % rest;
+            cycles = rest;
+            rest = next;
+        }
+        for (ptrdiff_t start = 0; start < cycles; ++start) {
+            auto saved = std::move(first[start]);
+            ptrdiff_t hole = start;
+            for (;;) {
+                ptrdiff_t next = hole < cut ? hole + shift : hole - cut;
+                if (next == start) break;
+                first[hole] = std::move(first[next]);
+                hole = next;
+            }
+            first[hole] = std::move(saved);
+        }
+        return first + cut;
     }
-    return first + cut;
 }
 
 template<class It, class Predicate>
@@ -954,3 +976,5 @@ constexpr void inplace_merge(It first, It middle, It last) {
 }
 
 #include <__adv_range_selection>
+
+#include <__adv_mutation>
