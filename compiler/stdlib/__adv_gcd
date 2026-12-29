@@ -1,0 +1,14 @@
+#pragma once
+
+namespace std {
+// Alternate the two remainders so neither operand needs to move.
+template<class T>
+constexpr T __adv_gcd(T a, T b) {
+    while (b) {
+        a %= b;
+        if (!a) return b;
+        b %= a;
+    }
+    return a;
+}
+}

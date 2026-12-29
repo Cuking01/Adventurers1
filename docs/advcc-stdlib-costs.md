@@ -133,3 +133,17 @@ build/advcc/advcc -nostdinc++ -Icompiler/stdlib -O2 --run --stats --repeat 2 --a
 | 前向迭代器缓存位置 | 121 | 240 |
 
 缓存会为每个视图保存一个迭代器和一个有效标记。这个用例中，只读取一次的费用增加 14，重复读取八次的总费用减少 497。节点迭代器的缓存和单遍输入的行为分别由 compiler/tests/corpus/range_algorithms/v_cache_nodes.cpp 和 compiler/tests/corpus/range_algorithms/v_input.cpp 检查。
+
+## 最大公约数和区间旋转
+
+固定 bff465c 的 Android ARM64 编译器，仅切换脚本头。辗转相除交替更新两个余数，省去交换两个变量的临时槽和复制。随机访问的 rotate 由两段长度的最大公约数确定循环数。每轮最后一个位置是起点加右段长度，不必再计算绕回起点的源位置。指针直接移动，分段迭代器保留下标。直接复制迭代器的试验版会使 deque 的 O2 费用从 6400 增至 7033。
+
+| 语料 | O0 前后 | O1 前后 | O2 前后 |
+| --- | ---: | ---: | ---: |
+| algorithms/rotate.cpp | 52556→49189 | 18686→17661 | 16653→14803 |
+| adapters/rotate.cpp | 16931→16706 | 9207→9088 | 6400→6285 |
+| constant_pointers/rotate.cpp | 24857→24100 | 11958→11596 | 7377→7141 |
+| llvm/gcd.cpp | 2000→1745 | 839→671 | 572→404 |
+| llvm/lcm.cpp | 1643→1456 | 726→603 | 458→371 |
+
+设备三档运行 2036 例。在改动前后共有的 2034 例中，O2 决策费用合计 713953→710921，O1 为 1389847→1388017。两档各有 11 例减少，没有执行费用增加的用例。O2 静态条数合计增加 6 条，gcd 和 lcm 的测试程序分别增加 5 条、8 条。表中两项新增语料也单独回测了旧头文件。五项表内用例加上 algorithms/move_select.cpp、algorithms/stable_partition.cpp 另经 GCC 13 和 Clang 18、两套头文件与 UBSan 对照。

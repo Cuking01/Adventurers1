@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_gcd>
 #include <__adv_range_queries>
 #include <__adv_ordered>
 #include <cstddef>
@@ -519,24 +520,30 @@ constexpr It rotate(It first, It middle, It last) {
     } else {
         ptrdiff_t shift = middle - first;
         ptrdiff_t cut = last - middle;
-        // The permutation consists of gcd(length, shift) independent cycles.
-        ptrdiff_t cycles = last - first;
-        ptrdiff_t rest = shift;
-        while (rest != 0) {
-            ptrdiff_t next = cycles % rest;
-            cycles = rest;
-            rest = next;
-        }
+        // gcd(length, shift) == gcd(cut, shift). Each cycle finishes
+        // at start + cut, where the next source would wrap to start.
+        // Both runs are nonempty, so every cycle moves at least once.
+        ptrdiff_t cycles = std::__adv_gcd(cut, shift);
+        // Advance pointers directly. For iterators such as deque's,
+        // retain an index to avoid copying the entire iterator per step.
+        using Pos = conditional_t<is_pointer_v<It>, It, ptrdiff_t>;
+        Pos pivot{};
+        if constexpr (is_pointer_v<It>) pivot = first + cut;
+        else pivot = cut;
         for (ptrdiff_t start = 0; start < cycles; ++start) {
             auto saved = std::move(first[start]);
-            ptrdiff_t hole = start;
-            for (;;) {
-                ptrdiff_t next = hole < cut ? hole + shift : hole - cut;
-                if (next == start) break;
-                first[hole] = std::move(first[next]);
+            Pos hole{};
+            if constexpr (is_pointer_v<It>) hole = first + start;
+            else hole = start;
+            Pos tail = hole + cut;
+            do {
+                Pos next = hole < pivot ? hole + shift : hole - cut;
+                if constexpr (is_pointer_v<It>) *hole = std::move(*next);
+                else first[hole] = std::move(first[next]);
                 hole = next;
-            }
-            first[hole] = std::move(saved);
+            } while (hole != tail);
+            if constexpr (is_pointer_v<It>) *hole = std::move(saved);
+            else first[hole] = std::move(saved);
         }
         return first + cut;
     }
