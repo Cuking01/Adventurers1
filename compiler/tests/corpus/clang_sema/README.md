@@ -13,3 +13,8 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | braces.cpp | cxx0x-initializer-aggregates.cpp, aggregate::bracing | Flat, mixed and explicit initializers across arrays and records |
 | list_overload.cpp | cxx0x-initializer-stdinitializerlist.cpp, overloaded_call and RefVersusInitList | Ranking lists by their worst conversion, list versus const reference |
 | nested_lists.cpp | cxx0x-initializer-stdinitializerlist.cpp, PR12119 and Decay | Deduction with nested lists, mixed explicit and braced rows, string literal decay |
+| arrow_temp.cpp | operator-arrow-temporary.cpp, PR9615 | A proxy returned by operator-> stays alive through the member call and is destroyed once |
+| default_temp.cpp | default-argument-temporaries.cpp | Defaulted class arguments, deleted copy constructor and temporary lifetime |
+| list_packs.cpp | cxx0x-initializer-stdinitializerlist.cpp, ParameterPackNestedInitializerLists_PR23904c3 | Nested braced lists, trailing pack and partially empty rows |
+| pointer_cv.cpp | overload-call.cpp, PR7224 | Overload ranking after derived-to-base conversion with pointer qualifiers |
+| default_ctor.cpp | cxx0x-deleted-default-ctor.cpp | Implicit default constructors with const or reference members |
