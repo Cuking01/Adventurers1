@@ -1,6 +1,6 @@
 #pragma once
 #include <cstddef>
-#include <memory>
+#include <__adv_addressof>
 #include <type_traits>
 
 namespace std {

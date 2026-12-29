@@ -1,0 +1,16 @@
+#pragma once
+
+namespace std {
+// Taking the true address must bypass any user-defined operator&.
+template<class T>
+constexpr T* addressof(T& object) {
+#ifdef __ADVCC__
+    return __adv_addressof(object);
+#else
+    return __builtin_addressof(object);
+#endif
+}
+
+template<class T>
+const T* addressof(const T&&) = delete;
+}
