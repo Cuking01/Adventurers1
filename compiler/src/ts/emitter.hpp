@@ -23,6 +23,7 @@ inline Id immediateCallback(Builtin op) {
     case Builtin::indirect:
         return 0;
     case Builtin::filter:
+    case Builtin::arrayFrom:
     case Builtin::map:
     case Builtin::flatMap:
     case Builtin::reduce:
@@ -186,6 +187,7 @@ class Emitter {
     Value construct(const Expression& e);
     Value builtin(const Expression& e);
     Value arrayMethod(const Expression& e);
+    Value arrayFrom(const Expression& e);
     Value arrayOperation(const Expression& e);
     void append(Value dest, Value item);
     void appendAll(Value dest, Value source);

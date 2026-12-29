@@ -4,11 +4,70 @@
 
 namespace advcc::ts {
 
+Value Emitter::arrayFrom(const Expression& e) {
+    auto source = expr(e.args[0]);
+    bool map = e.args.size() == 2;
+    Callback mapper{{&unit, none}};
+    if (map) mapper = callback(e.args[1]);
+    bool sized = source.type->tag == Tag::record || source.type->tag == Tag::shape;
+    Id length;
+    if (sized) {
+        auto& member = *source.type->find("length");
+        auto count = load(field(member.type, fieldAddress(source, member)));
+        length = position(count, constant(0xffffffff), Position::count);
+    } else
+        length = sequenceSize(source, 0);
+    auto dest = allocateArray(e.type, length);
+    if (!map) return dest;
+    protect(dest.id);
+    bool live = source.type->tag == Tag::array;
+    auto put = [&](Value input, Id i) {
+        auto mark = roots;
+        if (input.type->managed()) protect(input.id);
+        auto value = apply(mapper, {input, Value{&number, compute(Op::U2F, Cell::f64, {i})}});
+        auto writeAt = [&] { store({e.type->element, none, none, dest.id, i}, value); };
+        if (live) {
+            auto fill = f.addBlock(), grow = f.addBlock(), join = f.addBlock();
+            f.branch(block, compute(Op::ULT, Cell::mask, {i, length}), {fill}, {grow});
+            block = fill;
+            writeAt();
+            jump(join);
+            block = grow;
+            append(dest, value);
+            jump(join);
+            block = join;
+        } else
+            writeAt();
+        release(mark);
+    };
+    if (sized)
+        indices(length, [&](Id i) { put({&undefinedType, constant(0, Cell::pointer)}, i); });
+    else if (!live)
+        elements(source, 0, length, put);
+    else {
+        // Array.from follows the iterator, including growth and shrinkage
+        // during mapping. Ordinary map captures only the initial length.
+        auto head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+        auto cursor = f.parameter(head, Cell::u64);
+        f.jump(block, head, {constant(0)});
+        block = head;
+        auto more = compute(Op::ULT, Cell::mask, {cursor, read(source.id, Cell::u64)});
+        f.branch(block, more, {body}, {done});
+        block = body;
+        put(arrayRead(source, cursor), cursor);
+        f.jump(block, head, {compute(Op::ADD, Cell::u64, {cursor, constant(1)})});
+        block = done;
+        write(dest.id, cursor);
+    }
+    return dest;
+}
+
 // The iteration limit is captured before the first callback. Resolve the
 // backing store anew for each element: user code can push and reallocate,
 // replace elements or run the collector during the call.
 Value Emitter::arrayMethod(const Expression& e) {
     auto operation = e.builtin;
+    if (operation == Builtin::arrayFrom) return arrayFrom(e);
     auto receiver = expr(e.args[0]->args[0]);
     auto callee = callback(e.args[1]);
     auto element = receiver.type->element;

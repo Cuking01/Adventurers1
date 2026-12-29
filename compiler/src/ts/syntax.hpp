@@ -100,6 +100,7 @@ enum class Builtin {
     arrayCopyWithin,
     arrayConcat,
     arrayFlat,
+    arrayFrom,
     discriminant,
     commonField,
     tupleLength,

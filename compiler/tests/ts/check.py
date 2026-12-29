@@ -1033,6 +1033,36 @@ def generics():
 
 
 def arrays():
+    example = ROOT / 'examples/ts/from.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        interface Stats{n:number}
+        function main(){
+            const xs:Stats[]=[{n:10}];
+            const ys=Array.from<Stats,Stats>(xs,(x,i)=>{
+                if(i<2)xs.push({n:x.n+1});
+                gc.collect();
+                return {n:x.n+3};
+            });
+            gc.collect();
+            return ys[0].n+ys[1].n+ys[2].n;
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        function main(){
+            const dense=Array.from({length:4});
+            if(dense.length!==4 || dense[0]!==undefined)return -1;
+            const shape={length:1};
+            const make=()=>{shape.length=2;return (v:undefined,i:number)=>21;};
+            const values=Array.from(shape,make());
+            if(Array.from({length:-Infinity}).length!==0 || Array.from({length:NaN}).length!==0)return -2;
+            return values[0]+values[1];
+        }
+    """, "42")
+    reject("function main(){return Array.from<number>({length:10});}", "cannot assign")
+    reject("function main(){return Array.from([1],x=>{});}", "must return a value")
     example = ROOT / 'examples/ts/varargs.ts'
     for level in LEVELS:
         stack = ["--stack-words", "1536"] if level == "-O0" else []

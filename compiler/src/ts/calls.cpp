@@ -322,18 +322,7 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         available.push_back(initial);
     }
     available.insert(available.end(), {array->element, &number, array});
-    auto& callback = e.args[1];
-    if (callback->form == Form::closure) {
-        if (!callback->callee->result && requested) callback->callee->result = requested;
-        auto& params = callback->callee->params;
-        for (std::size_t i = 0; i < std::min(params.size(), available.size()); ++i)
-            if (!params[i].declared) params[i].declared = available[i];
-    }
-    auto type = expr(callback);
-    if (type->tag != Tag::callable || type->variadic || type->parameters.size() > available.size())
-        fail(at, "invalid array callback");
-    for (std::size_t i = 0; i < type->parameters.size(); ++i)
-        assignable(available[i], type->parameters[i], at);
+    auto type = callbackType(e.args[1], available, requested, at);
     if (e.builtin == Builtin::forEach) return &unit;
     if (type->element == &unit) fail(at, "array callback must return a value");
     if (reduce) {
@@ -357,6 +346,9 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
 
 Ty Checker::invoke(Expression& e) {
     auto callee = e.args[0];
+    if (callee->form == Form::member && callee->token.text == "from" && callee->args[0]->form == Form::name &&
+        callee->args[0]->token.text == "Array" && !lookup(callee->args[0]->token))
+        return arrayFrom(e);
     if (!e.typeArguments.empty()) {
         if (callee->form == Form::name) {
             auto it = module.names.find(callee->token.text);
@@ -371,15 +363,6 @@ Ty Checker::invoke(Expression& e) {
         const auto& receiver = callee->args.front();
         if (receiver->form == Form::name && !lookup(receiver->token)) {
             auto& name = receiver->token.text;
-            if (name == "Array" && callee->token.text == "from") {
-                if (e.args.size() != 2) fail(callee->token, "Array.from takes one sequence");
-                auto input = e.args[1];
-                if (input->spread) fail(input->token, "spread requires a rest parameter");
-                input->spread = true;
-                e.args = {input};
-                e.form = Form::array;
-                return infer(e, nullptr);
-            }
             if (name == "Math" || name == "String" || name == "Number" || name == "Array" || name == "Object")
                 return library(e, name);
         }

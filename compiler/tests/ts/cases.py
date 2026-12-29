@@ -47,6 +47,7 @@ def cases():
         Case(examples / 'textops.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(examples / 'rest.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(examples / 'varargs.ts', [], [42, 42, 42], budget=500000, stack=debug),
+        Case(examples / 'from.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(examples / 'literals.ts', [], [42, 42, 42]),
         Case(examples / 'ordering.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(tests / 'roots.ts', [], [42, 43, 44], budget=3000000, stack=large, words=4096),

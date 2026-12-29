@@ -202,6 +202,8 @@ class Checker {
     Ty indirect(Expression& e);
     Ty callable(Function& target, Ty hint);
     Ty arrayMethod(Expression& e, Ty array);
+    Ty arrayFrom(Expression& e);
+    Ty callbackType(const E& callback, const Types& inputs, Ty requested, const Token& at);
     Ty iterable(E& input, Ty hint = nullptr);
     Ty library(Expression& e, std::string_view space);
     Ty arguments(Expression& e, Function& target, std::size_t first);

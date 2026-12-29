@@ -231,7 +231,7 @@ compiler/tests/ts/corpus/typescript/README.md 列出 Microsoft TypeScript v5.9.3
 
 compiler/examples/ts/spread.ts 验证数组字面量中的 ...、解构末尾的剩余数组、Array.from、concat、flat 和 flatMap。展开与 Array.from 可接收数组、只读视图、元组和字符串。字面量在下一项表达式求值前复制当前展开项，concat 在所有参数求值之后复制各项。两者都浅拷贝，元素引用保持对象身份。
 
-flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议、函数实参的通用展开和 Array.from 的映射函数。
+flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议和函数实参的通用展开。
 
 ## 2026-12-30　对象复制与字面量检查
 
@@ -286,3 +286,7 @@ compiler/examples/ts/varargs.ts 覆盖 Math.min、Math.max、Array.push、unshif
 对于当前函数中从未重新赋值的局部接收者，若在循环中访问字段或虚方法，则在建立绑定时计算所需的字段地址和动态调用目标。原始对象仍由正常根槽保护。对象不会移动，布局表及方法表不可变，字段内容仍然每次重新读取。全局变量、通过闭包重新绑定的值、需要运行时收窄的接收者继续逐次检查。
 
 compiler/examples/ts/invariant.ts 在字段顺序与虚方法槽均不同的两个类上执行循环。在相同开发版后端与 -O2 下，决策费用从 5452 降至 4278。compiler/examples/ts/uniform.ts 从 6099 降至 5524。views、combat、callbacks、spread、logical、rest 和 varargs 的静态指令数与决策费用均未变化。另测循环内触发 GC、闭包更换接收者、局部变量逐次初始化与外部修改可见性。
+
+## 2026-12-30　Array.from 映射
+
+compiler/examples/ts/from.ts 覆盖带映射函数的 Array.from、显式泛型、数值 length 对象、元组、字符串、Set 和回调期间的数组增删。普通数组遵循迭代器的动态长度，每次回调后重新读取长度与后备块。Map、Set 延续本库的快照语义。只含 length 的对象没有动态下标，元素为 undefined，适合用索引构造初值。暂不提供 thisArg 或自定义迭代器协议。
