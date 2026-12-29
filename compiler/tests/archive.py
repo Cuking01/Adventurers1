@@ -177,6 +177,12 @@ def test(cc, ar):
                            timeout=30, check=True)
     assert stats.stdout.strip() == '42' and ', globals 0\n' in stats.stderr
 
+    # The first direct typedef name gives this unnamed enum its linkage name.
+    command = "namespace Game{typedef enum : unsigned{Wait=0,Cast=42} Action;}"
+    pair("using Extra=int;" + command + " Game::Action select(); int score(Game::Action);"
+         "int decide(){return score(select());}",
+         command + " Game::Action select(){return Game::Cast;} int score(Game::Action a){return a;}",
+         "42 42")
     layout = "struct E{}; struct D:E{int n;}; "
     pair(layout + "int get(D*); int decide(){D d{}; d.n=42; return get(&d);}",
          layout + "int get(D* d){return d->n;}", "42 42")

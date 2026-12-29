@@ -410,6 +410,11 @@ Flags Parser::flags(bool* explicitSpecifier) {
     Flags f;
     f.attributes = attributes(false, explicitSpecifier != nullptr);
     while (true) {
+        // Keep the cv-qualifier with the type specifier. Keywords in a
+        // decl-specifier-seq can precede or follow it (const static T).
+        if (at("const") && oneOf(peek(1).text, {"static", "inline", "extern", "mutable", "virtual",
+                                                "constexpr", "consteval", "constinit", "thread_local"}))
+            std::swap(tokens[pos], tokens[pos + 1]);
         if (eat("static"))
             f.internal = true;
         else if (eat("constexpr"))
@@ -788,7 +793,7 @@ bool Parser::recordStart() const {
 
 bool Parser::enumStart() const {
     return at("enum") &&
-           (oneOf(peek(1).text, {"class", "struct", "{", "["}) || oneOf(peek(2).text, {"{", ":"}));
+           (oneOf(peek(1).text, {"class", "struct", "{", ":", "["}) || oneOf(peek(2).text, {"{", ":"}));
 }
 
 void Parser::global() {
@@ -804,7 +809,10 @@ void Parser::global() {
         if (peek(1).text == "<") return templateDeclaration();
         return explicitInstantiation(take());
     }
-    if (enumStart()) return enumeration();
+    if (enumStart()) {
+        if (enumeration()) declarations(true);
+        return;
+    }
     if (recordStart()) return record();
     if (at("static_assert")) {
         unit.assertions.push_back(assertion());

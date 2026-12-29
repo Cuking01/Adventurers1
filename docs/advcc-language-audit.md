@@ -12,6 +12,7 @@
 | 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导。候选指引仅在解析形参需要时实例化结果的类定义 | compiler/tests/corpus/ctad/class_alias.cpp、compiler/tests/corpus/ctad/unused_candidate.cpp |
 | 模板模板形参 | 替换时实参数量与传入的类模板或别名模板不匹配，会移除相应候选。类体中的错误仍正常报告 | compiler/tests/corpus/template_template/arity_substitution.cpp |
 | 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |
+| 枚举和存储说明符 | 枚举定义后可以声明对象和别名。匿名枚举紧跟的直接 typedef 名在跨单元链接时保持一致。支持 const static 等顺序 | compiler/tests/corpus/objects/enum_objects.cpp、compiler/tests/corpus/objects/enum_typedef.cpp、compiler/tests/corpus/globals/const_static.cpp、compiler/tests/archive.py |
 | 丢弃值的常量表达式 | 显式转为 void 的操作数仍会执行，保留副作用。条件表达式中只有实际执行的 __adv_trap 会阻止常量求值 | compiler/tests/corpus/constants/discarded.cpp |
 | 别名模板推导 | 支持固定参数、换序、作用域内的默认实参和约束过滤。脚本容器覆盖 vector、set 和 map | docs/advcc-templates.md |
 | 成员类型与签名 | 布局前确定数据成员的 decltype。若某个成员的返回类型要查询另一类尚未处理的重载，按声明顺序先补齐该组签名 | compiler/tests/corpus/decltype/field_layout.cpp、compiler/tests/corpus/decltype/pending_operator.cpp、compiler/tests/corpus/decltype/pending_overloads.cpp、compiler/tests/corpus/tree/reverse_lookup.cpp |

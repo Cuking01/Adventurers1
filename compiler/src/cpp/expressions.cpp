@@ -641,9 +641,9 @@ S Parser::statement(bool blockItem) {
     if (at("static_assert")) return assertion();
     if (enumStart() || at("using") || at("typedef")) {
         auto statement = unit.make(Stmt::expression, token);
-        if (at("enum"))
-            enumeration(true);
-        else
+        if (at("enum")) {
+            if (enumeration(true)) return declarations(false);
+        } else
             statement->aliasType = alias(true);
         return statement;
     }

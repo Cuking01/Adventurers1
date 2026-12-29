@@ -86,7 +86,8 @@ class Parser {
     std::string templateName(const std::string& name) const;
     Token referenceName(LookupSet* functions = nullptr);
     E identifierExpression();
-    void enumeration(bool local = false, Access typeAccess = Access::public_);
+    Ty enumDefinition(bool local, Access typeAccess, bool inTypedef);
+    bool enumeration(bool local = false, Access typeAccess = Access::public_);
     void usingEnum(bool local);
     void lambdaQualifiers(Lambda& lambda);
     bool abbreviatedTemplate() const;
