@@ -51,6 +51,7 @@ class RunnerTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.corpus = Path(directory.name)
         self.drivers = []
+        self.native_variants = []
 
     def fixture(self, suite, name):
         path = self.corpus / suite / name
@@ -76,6 +77,7 @@ class RunnerTests(unittest.TestCase):
         text = source.read_text(encoding="utf-8")
         value = str(len(text))
         if native:
+            self.native_variants.append((source.name, tool, "-nostdinc++" in args))
             self.assertEqual(Path(args[-3]).read_text(encoding="ascii"), tool)
             self.assertIn("-fsanitize=undefined", args)
             if source.name == "slow.cpp":
@@ -141,6 +143,30 @@ class RunnerTests(unittest.TestCase):
         status, out, _ = self.invoke(1, "--native-only")
         self.assertEqual(status, 1)
         self.assertIn("0/0 cases passed", out)
+
+    def test_alias_ctad_excludes_only_the_unsupported_header_variant(self):
+        self.fixture("vector", "alias_deduction.cpp")
+        self.fixture("tree", "other.cpp")
+        status, out, err = self.invoke(1, "--check-headers", "--cxx", "older")
+        self.assertEqual(status, 0, err)
+        self.assertIn("SKIP script headers vector/alias_deduction.cpp (alias CTAD): older", out)
+        self.assertNotIn("SKIP native", out)
+        self.assertNotIn("VM levels only", out)
+        self.assertIn(("alias_deduction.cpp", "cc", True), self.native_variants)
+        self.assertIn(("alias_deduction.cpp", "older", False), self.native_variants)
+        self.assertNotIn(("alias_deduction.cpp", "older", True), self.native_variants)
+        self.assertIn(("other.cpp", "older", True), self.native_variants)
+
+    def test_alias_syntax_in_source_requires_a_capable_compiler(self):
+        self.fixture("modern", "alias_deduction_pair.cpp")
+        self.fixture("modern", "unrelated.cpp")
+        status, out, err = self.invoke(1, "--cxx", "older")
+        self.assertEqual(status, 0, err)
+        self.assertIn("SKIP native modern/alias_deduction_pair.cpp: older", out)
+        self.assertNotIn("VM levels only", out)
+        self.assertIn(("alias_deduction_pair.cpp", "cc", False), self.native_variants)
+        self.assertNotIn(("alias_deduction_pair.cpp", "older", False), self.native_variants)
+        self.assertIn(("unrelated.cpp", "older", False), self.native_variants)
 
     def test_fixed_cases_keep_suite_options(self):
         self.fixture("adapters", "guides.cpp")

@@ -140,6 +140,7 @@ class Driver(NamedTuple):
     obj: str
     native_expected: bool
     explicit_this: bool
+    alias_ctad: bool
     key: str
 
 
@@ -157,6 +158,15 @@ def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
     explicit = temp / "explicit_support.cpp"
     if "cpp23" in args.suite:
         explicit.write_text("struct T { void f(this T&); };\n", encoding="utf-8")
+    # Native containers are classes. Some equivalent script containers
+    # are aliases and need C++20 alias-template deduction as an extra step.
+    alias = temp / "alias_support.cpp"
+    check_alias = "modern" in args.suite or (
+        args.check_headers and any(s in args.suite for s in ("vector", "tree")))
+    if check_alias:
+        alias.write_text("template<class T, bool> struct Box { Box(T); };\n"
+                         "template<class T> using Alias = Box<T, false>;\n"
+                         "Alias probe(1);\n", encoding="utf-8")
     drivers = []
     for i, cxx in enumerate(args.cxx):
         native_expected = True
@@ -171,13 +181,17 @@ def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
             explicit_this = proc.returncode == 0
             if not explicit_this:
                 print(f"{cxx}: explicit object parameters unavailable, excluding this compiler for cpp23/explicit_*")
+        alias_ctad = True
+        if check_alias:
+            proc = invoke([cxx, "-std=c++20", "-pedantic-errors", "-fsyntax-only", str(alias)], args.timeout)
+            alias_ctad = proc.returncode == 0
         obj = str(temp / f"driver_{i}.o")
         execute([cxx, "-std=c++17", "-c", str(driver), "-o", obj], args.timeout)
         key = ""
         if args.native_cache:
             key = native_cache.compiler_key(cxx, execute([cxx, "--version"], args.timeout),
                                             execute([cxx, "-dumpmachine"], args.timeout), DRIVER)
-        drivers.append(Driver(cxx, obj, native_expected, explicit_this, key))
+        drivers.append(Driver(cxx, obj, native_expected, explicit_this, alias_ctad, key))
     return drivers
 
 
@@ -187,6 +201,7 @@ class Result:
     outputs: dict[str, int] = field(default_factory=dict)
     checked_headers: bool = False
     excluded: list[str] = field(default_factory=list)
+    excluded_headers: list[str] = field(default_factory=list)
     cached: int = 0
     error: str = ""
 
@@ -202,13 +217,17 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
     flags = ["-pedantic-errors", "-fno-fast-math", "-ffp-contract=off"]
     if args.ubsan:
         flags.extend(["-fsanitize=undefined", "-fno-sanitize-recover=undefined"])
-    for i, (cxx, obj, native_expected, explicit_this, key) in enumerate(drivers):
-        if not explicit_this and result.case.name.startswith("cpp23/explicit_"):
+    for i, (cxx, obj, native_expected, explicit_this, alias_ctad, key) in enumerate(drivers):
+        if ((not explicit_this and result.case.name.startswith("cpp23/explicit_"))
+                or (not alias_ctad and result.case.name.startswith("modern/alias_deduction"))):
             result.excluded.append(cxx)
             continue
         use_native = path.parent.name != "expected" or native_expected
         variants = [("", [])] if use_native else []
-        if check_headers or not use_native:
+        if (check_headers and not alias_ctad and path.parent.name in ("vector", "tree")
+                and path.stem.startswith("alias_deduction")):
+            result.excluded_headers.append(cxx)
+        elif check_headers or not use_native:
             variants.append((" (script headers)", ["-nostdinc++", "-I", str(LIBRARY)]))
             result.checked_headers = True
         for j, (label, extra) in enumerate(variants):
@@ -326,6 +345,8 @@ def run(args: argparse.Namespace, temp: Path) -> int:
             total += 1
             checked += result.checked_headers
             cached += result.cached
+            if result.excluded_headers:
+                print(f"SKIP script headers {name} (alias CTAD): {', '.join(result.excluded_headers)}")
             if result.excluded:
                 print(f"SKIP native {name}: {', '.join(result.excluded)}")
                 if not result.error and len(result.excluded) == len(args.cxx):

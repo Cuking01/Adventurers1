@@ -87,6 +87,8 @@ python3 -B compiler/tests/differential.py --advcc build/advcc/advcc --cxx g++ --
 
 每个原生编译器单独试编显式对象形参的最小声明。没有这种语法的编译器会列出跳过的 cpp23/explicit_* 文件，其他可用编译器照常运行。若所有原生编译器均不支持，普通模式仍比较三档 VM 结果并单独计数，--native-only 则从分母扣除这些文件。一个原生程序也没测到时，--native-only 返回失败。探针通过后，任何实际用例的编译或运行失败都会报告错误。
 
+别名模板实参推导采用独立的 C++20 语法探针。modern/alias_deduction* 在源文件里直接使用该特性。vector/alias_deduction* 和 tree/alias_deduction* 只在脚本头中需要它，因此不支持的编译器仍运行原生标准库版本。测试输出分别标记跳过整个编译器和仅跳过脚本头。
+
 ## 比较两份本地编译器
 
 还可以对全部差分程序逐档检查两个宿主构建的 ADVM。给两份编译器指定同一份脚本头，排除安装目录内容不同带来的影响。
