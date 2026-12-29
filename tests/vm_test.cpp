@@ -20,6 +20,42 @@ Program make(std::vector<I> code, Index slots = 4) {
 constexpr auto a = local(0), b = local(1), c = local(2), d = local(3);
 constexpr Word high = Word(1) << 63, ones = ~Word(0);
 
+// The interpreter dispatches with a static opcode. The constant folder uses
+// the dynamic path. Cover both with identical inputs, including destination
+// aliasing, conversion faults, signed zeros, NaNs and the largest shift counts.
+void dispatchEquivalence() {
+    constexpr Op operations[]{
+#define ADV_VM_DATA(op, count, feature) op,
+#include "computations.inc"
+#undef ADV_VM_DATA
+    };
+    constexpr Word words[]{0, 1, 63, 64, high, ones, high + 1, 0x3ff0000000000000ULL,
+                           0x7ff0000000000000ULL, 0x7ff0000000000001ULL, 0x123456789abcdef0ULL};
+    for (Op op : operations) {
+        const auto count = signature(op).count;
+        const auto control = usesBitField(op) ? bitField(17, 41) : op == LOP3 ? 0x96u : 0u;
+        const I instruction{op, a, a, count >= 3 ? b : Operand{}, count == 4 ? c : Operand{}, control};
+        for (Word x : words) {
+            for (Word y : words) {
+                const Word z = x ^ (y + 7);
+                const auto expected = evaluate(op, x, y, z, control);
+                Machine vm(make({instruction, RET}));
+                vm.entryFrame()[0] = x;
+                vm.entryFrame()[1] = y;
+                vm.entryFrame()[2] = z;
+                const auto result = vm.execute();
+                if (expected) {
+                    CHECK(result && vm.entryFrame()[0] == *expected);
+                    CHECK(result.remaining == Options{}.budget - 2);
+                } else {
+                    CHECK(result.fault == (op == F2U || op == F2I ? Fault::conversion : Fault::divideByZero));
+                    CHECK(result.pc == 0 && vm.entryFrame()[0] == x);
+                }
+            }
+        }
+    }
+}
+
 void fields() {
     for (Index width = 1; width <= 64; ++width) {
         // Construct the reference mask without a full-width shift.
@@ -375,6 +411,7 @@ void validation() {
 
 int main() {
     validation();
+    dispatchEquivalence();
     integers();
     fields();
     addressing();

@@ -159,7 +159,7 @@ install(TARGETS advcc advar advcc_source advcc_ir advcc_cpp advcc_runtime strate
     RUNTIME DESTINATION bin COMPONENT advcc
     ARCHIVE DESTINATION lib COMPONENT advcc)
 install(DIRECTORY include/advcc DESTINATION include COMPONENT advcc)
-install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/floating.hpp
+install(FILES ../vm/vm.hpp ../vm/opcodes.hpp ../vm/computations.inc ../vm/floating.hpp
     DESTINATION include/advcc/vm COMPONENT advcc)
 install(DIRECTORY stdlib/ DESTINATION share/advcc/include COMPONENT advcc)
 # Keep each project beside its private headers. The embedded

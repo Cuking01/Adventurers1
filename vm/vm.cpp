@@ -1,6 +1,7 @@
 #include "opcodes.hpp"
 #include "floating.hpp"
 #include <algorithm>
+#include <type_traits>
 #include <utility>
 
 namespace adventure::vm {
@@ -20,9 +21,10 @@ Word logic(Word a, Word b, Word c, Index table) {
 // Both the VM loader and evaluate() validate the control word first.
 constexpr Word fieldMask(Index control) { return ~Word{0} >> (64 - fieldWidth(control)); }
 
-inline Word squareRootBits(Word x) { return rounded(std::sqrt(real(x))); }
-
-Word calculate(Op op, Word x, Word y, Word z, Index extra) {
+// Constant folding passes a dynamic Op. Interpreter cases pass an
+// integral_constant so the compiler can fold the inner switch completely.
+template<class Opcode>
+Word calculate(Opcode op, Word x, Word y, Word z, Index extra) {
     using enum Op;
     switch (op) {
     case MOV:
@@ -90,7 +92,7 @@ Word calculate(Op op, Word x, Word y, Word z, Index extra) {
     case FMUL: return rounded(real(x) * real(y));
     case FDIV: return rounded(real(x) / real(y));
     case FMAD: return rounded(real(x) * real(y) + real(z)); // built with contraction disabled
-    case FSQRT: return squareRootBits(x);
+    case FSQRT: return rounded(std::sqrt(real(x)));
     case FMIN:
     case FMAX: return minmax(x, y, op == FMIN);
     case FEQ: return mask(real(x) == real(y));
@@ -188,6 +190,17 @@ Result Machine::invoke(Index function, Index budget) {
                 if (m == Mode::unused) return 0;
                 return data[address(m, v[i])];
             };
+            // Validation requires exactly these operands. Evaluate every
+            // declared source (including both SEL arms) before the write.
+            auto compute = [&]<Op op>(std::integral_constant<Op, op> tag) {
+                constexpr auto count = signature(op).count;
+                const Word dest = address(ins.mode(0), v[0]);
+                const Word x = read(1);
+                const Word y = count >= 3 ? read(2) : 0;
+                const Word z = count == 4 ? read(3) : 0;
+                data[dest] = calculate(tag, x, y, z, id);
+                ++pc;
+            };
             switch (ins.op) {
             case NOP: ++pc; break;
             case TRAP: trapCode = read(0); throw Fault::trap;
@@ -266,24 +279,22 @@ Result Machine::invoke(Index function, Index budget) {
                 ++pc;
                 break;
             }
-            case FSQRT: {
-                // Unary arithmetic needs no reads of operands 2 and 3.
+            case LEA: {
                 const Word dest = address(ins.mode(0), v[0]);
-                data[dest] = squareRootBits(read(1));
+                data[dest] = address(ins.mode(1), v[1]);
                 ++pc;
                 break;
             }
-            default: {
+            case CMOV: {
                 const Word dest = address(ins.mode(0), v[0]);
-                const Word x = ins.op == LEA ? address(ins.mode(1), v[1]) : read(1);
-                const Word y = read(2);
-                const Word z = read(3);
-                if (ins.op == CMOV) {
-                    if (x) data[dest] = y;
-                } else
-                    data[dest] = calculate(ins.op, x, y, z, id);
+                const Word condition = read(1), value = read(2);
+                if (condition) data[dest] = value;
                 ++pc;
+                break;
             }
+#define ADV_VM_DATA(op, count, feature) case op: compute(std::integral_constant<Op, op>{}); break;
+#include "computations.inc"
+#undef ADV_VM_DATA
             }
         }
     } catch (Fault fault) {
