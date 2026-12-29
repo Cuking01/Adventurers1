@@ -5,14 +5,14 @@
 #include <vector>
 
 int main() {
-    std::vector<int> numbers{30, 20, 10, 2};
+    int numbers[]{30, 20, 10, 2};
 #if defined(__ADV_CONTAINER_RANGES) || defined(__cpp_lib_containers_ranges)
     std::deque q(std::from_range, numbers);
     std::stack high(std::from_range, q | std::views::reverse);
-    std::queue low(std::from_range, q);
+    std::queue low(std::from_range, numbers);
     std::priority_queue next(std::from_range, q, std::greater<int>{});
 #else
-    std::deque q(numbers.begin(), numbers.end());
+    std::deque q(numbers, numbers + 4);
     std::stack<int> high;
     for (int x : q | std::views::reverse) high.push(x);
     std::queue low(q);
