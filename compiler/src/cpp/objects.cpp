@@ -10,10 +10,14 @@ namespace advcc::cpp {
 bool Unit::accessible(Ty owner, Access access, const Function* active, Ty context) const {
     if (access == Access::public_) return true;
     const auto& target = record(owner);
+    auto allowed = [&](Ty type) {
+        const auto& caller = record(type);
+        return caller.type == target.type || std::ranges::any_of(target.friendTypes, [&](Ty granted) {
+            return granted->deducedClass() ? granted->name == caller.primary : granted == caller.type;
+        });
+    };
     for (auto type = context; type; type = record(type).enclosing) {
-        if (record(type).type == target.type ||
-            std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
-            return true;
+        if (allowed(type)) return true;
         if (access == Access::protected_ && base(type, owner)) return true;
     }
     // A lambda inherits access from its defining function. A nested class
@@ -22,9 +26,7 @@ bool Unit::accessible(Ty owner, Access access, const Function* active, Ty contex
         for (auto fn : target.friendFunctions)
             if (fn == active || fn->sameDeclaration(*active)) return true;
         for (Ty type = active->owner; type; type = record(type).enclosing) {
-            if (type == target.type ||
-                std::ranges::find(target.friendTypes, type) != target.friendTypes.end())
-                return true;
+            if (allowed(type)) return true;
             if (access == Access::protected_ && base(type, owner)) return true;
         }
     }

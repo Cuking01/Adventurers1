@@ -352,6 +352,37 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
         if (special || explicitOwner) fail(start, "a specialization cannot have a requires-clause");
         addRequirement(decl, constraintClause());
     }
+    if (at("friend") && (peek(1).text == "class" || peek(1).text == "struct" || peek(1).text == "union")) {
+        if (!owner || special || !decl.leadingConstraint.empty())
+            fail(start, "expected an unconstrained friend class template");
+        if (std::ranges::any_of(decl.parameters, [](const auto& p) { return !p.fallback.empty(); }))
+            fail(start, "friend class templates cannot declare default arguments");
+        take();
+        decl.union_ = take().text == "union";
+        decl.record = true;
+        decl.owner = nullptr;
+        decl.access = Access::public_;
+        decl.name = qualifiedName();
+        auto key = templateName(decl.name.text);
+        if (!unit.classTemplates.contains(key)) {
+            if (decl.name.text.contains("::")) fail(decl.name, "unknown qualified friend template");
+            auto outer = owner;
+            while (outer->enclosing)
+                outer = &unit.record(outer->enclosing);
+            auto prefix = outer->type->name.rfind("::");
+            key = (prefix == std::string::npos ? "" : outer->type->name.substr(0, prefix + 2)) +
+                  decl.name.text;
+        }
+        expect(";");
+        decl.name.text = key;
+        unit.names.insert(key);
+        constrain(decl, {});
+        classTemplate(std::move(decl), start, false, {});
+        // Keep the class-template placeholder, not just the specializations
+        // that happen to have been instantiated at the declaration point.
+        owner->friendTypes.push_back(types.get({Tag::Auto, nullptr, false, 0, key}));
+        return;
+    }
     if (eat("concept")) {
         if (owner || explicitOwner || outer) fail(start, "a concept requires namespace scope");
         if (special) fail(start, "a concept cannot be specialized");

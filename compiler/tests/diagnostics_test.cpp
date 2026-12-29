@@ -1382,6 +1382,11 @@ constexpr Invalid cases[] = {
     {"class A{static constexpr int n=1;}; static_assert(A::n==1); int main(){}", "inaccessible static"},
     {"class A{static int f();}; int A::f(){return 2;} int main(){return A::f();}", "inaccessible"},
     {"class A{int n; friend int f(A&);}; int f(const A& a){return a.n;} int main(){}", "inaccessible"},
+    {"class A{int n; template<class> friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}",
+     "inaccessible"},
+    {"template<class> struct F; class A{template<class, class> friend struct F;}; int main(){}",
+     "conflicting class template declaration"},
+    {"class A{template<class T = int> friend struct F;}; int main(){}", "cannot declare default arguments"},
     {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
 
     {"int main(){auto f=[]<class T>(T a,T b){return a+b;};return f(1,2.5);}", "no matching call"},
