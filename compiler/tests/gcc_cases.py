@@ -112,9 +112,9 @@ DISPUTED = {
 }
 
 
-def checked_bytes(root: Path, case: str) -> bytes:
+def checked_bytes(root: Path, case: str, hashes: dict[str, str] = SOURCES) -> bytes:
     data = (root / SOURCE_DIR / case).read_bytes()
-    if hashlib.sha256(data).hexdigest() != SOURCES[case]:
+    if hashlib.sha256(data).hexdigest() != hashes[case]:
         raise ValueError(f"{case}: expected unchanged GCC 14.2.0 source (LF)")
     return data
 

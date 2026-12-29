@@ -244,6 +244,8 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_test.py")
+            add_test(NAME advcc_gcc_compile_runner COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/gcc_compile_test.py")
             if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test-advcc-targets.py")
                 add_test(NAME advcc_corpus_costs COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus_costs_test.py")

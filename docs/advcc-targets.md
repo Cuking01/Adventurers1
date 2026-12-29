@@ -226,3 +226,15 @@ opt 组在 VM 端把 C 链接的 abort 换成失败宏，fold2.C 唯一的 exit(
 默认检查 71 份源码，其中 64 份同时适用于 VM。另有一份 `--case cpp1z/elide2.C` 单独检查聚合中右值引用绑定的临时量寿命。相同的发行版原文用 GCC 13.3 通过，用 Clang 18.1 触发其断言。显式选择时保留断言失败的退出状态。
 
 Android 选项会把适配后的适用样例、脚本头及设备版库临时传到当前选中的设备，退出时删除该次传输的目录。三种模式可单独运行或合用。
+
+另有一组只编译的 C++17 上游用例。compiler/tests/gcc_compile.py 读取同一发行版目录，36 份输入原样复制到临时目录，按自己的清单校验，不添加入口、不链接、不运行。这里的 cpp1z/fold2.C 含有不可执行的表达式，与运行组的 opt/fold2.C 不同。24 个正例要求宿主语法检查成功，advcc 还须生成非空对象。12 个反例要求编译器以状态 1 退出并核对首条错误的源文件和行号，advcc 还核对原因。GCC、Clang 有时分别指向跳转和目的标签，允许的位置逐例列出。只核对这一条诊断，未执行 DejaGNU 中的警告、汇编匹配、目标平台条件等指令。
+
+~~~bash
+python3 -B compiler/tests/gcc_compile.py --manifest | (cd /path/to/gcc && sha256sum -c -)
+python3 -B compiler/tests/gcc_compile.py --gcc-source /path/to/gcc \
+  --advcc build/compiler/advcc --cxx g++ --cxx clang++
+python3 -B compiler/tests/gcc_compile.py --gcc-source /path/to/gcc \
+  --android-dir build/android/arm64-v8a
+~~~
+
+可以用 --case cpp1z/constexpr-lambda8.C 单独复查。编译器崩溃、超时、无关的更早报错、摘要不符、设备结果错序或丢失均视为失败。advcc_gcc_compile_runner 在 CTest 中离线检查这些判定，不要求外部源码。
