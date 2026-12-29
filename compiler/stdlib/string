@@ -1,0 +1,366 @@
+#pragma once
+#include <charconv>
+#include <initializer_list>
+#include <string_view>
+#include <utility>
+
+namespace std {
+template<class Char> class basic_string;
+using string = basic_string<char>;
+template<> struct __adv_text_conversion<string> : true_type {};
+template<> struct __adv_text_conversion<const string> : true_type {};
+template<> struct __adv_text_conversion<string&> : true_type {};
+template<> struct __adv_text_conversion<const string&> : true_type {};
+
+inline void __adv_string_fail(int code) {
+#ifdef __ADVCC__
+    __adv_trap(code);
+#else
+    __builtin_trap();
+#endif
+}
+
+// A zero-capacity string still has a valid terminator. No writable character
+// precedes it. The first nonempty operation allocates private storage.
+inline char __adv_empty_string = 0;
+
+template<class Char>
+class basic_string {
+    static_assert(is_same_v<Char, char>, "advcc strings use one char per Unicode scalar");
+public:
+    using value_type = char;
+    using pointer = char*;
+    using const_pointer = const char*;
+    using reference = char&;
+    using const_reference = const char&;
+    using iterator = char*;
+    using const_iterator = const char*;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    static constexpr size_type npos = static_cast<size_type>(-1);
+
+private:
+    char* data_ = &__adv_empty_string;
+    size_type length_ = 0;
+    size_type capacity_ = 0;
+
+    static char* allocate(size_type capacity) {
+        if (capacity > max_size()) std::__adv_string_fail(2);
+        if (!capacity) return &__adv_empty_string;
+        void* p = ::operator new((capacity + 1) * sizeof(char));
+        if (!p) std::__adv_string_fail(2);
+        return static_cast<char*>(p);
+    }
+    void release() {
+        if (capacity_) ::operator delete(data_);
+    }
+    void check(size_type pos) const {
+        if (pos > length_) std::__adv_string_fail(9);
+    }
+    string_view view() const { return string_view(data_, length_); }
+
+    static void move_chars(char* dest, const char* src, size_type count) {
+        if (!count || dest == src) return;
+        if (dest > src) {
+            while (count) {
+                --count;
+                dest[count] = src[count];
+            }
+        } else {
+            for (size_type i = 0; i < count; ++i) dest[i] = src[i];
+        }
+    }
+    static void write(char* dest, const char* src, size_type count, char c) {
+        if (src) move_chars(dest, src, count);
+        else for (size_type i = 0; i < count; ++i) dest[i] = c;
+    }
+    void reallocate(size_type capacity) {
+        char* fresh = allocate(capacity);
+        move_chars(fresh, data_, length_ + 1);
+        release();
+        data_ = fresh;
+        capacity_ = capacity;
+    }
+
+    // Shift right before writing. A source crossing the boundary now
+    // lives in two pieces: its prefix did not move, its suffix moved too.
+    void open_gap(size_type pos, size_type suffix, const char* src, size_type count, char c) {
+        char* boundary = data_ + suffix;
+        move_chars(data_ + pos + count, boundary, length_ - suffix + 1);
+        if (src && src >= data_ && src <= data_ + length_) {
+            size_type before = src < boundary ? boundary - src : 0;
+            if (before > count) before = count;
+            move_chars(data_ + pos, src, before);
+            if (before < count) {
+                size_type shift = pos + count - suffix;
+                move_chars(data_ + pos + before, src + before + shift, count - before);
+            }
+        } else write(data_ + pos, src, count, c);
+    }
+
+    // Keep the old storage alive until all source reads are complete.
+    void grow(size_type pos, size_type suffix, const char* src, size_type count, char c, size_type next) {
+        size_type limit = (capacity_ * 3 + 1) >> 1;
+        if (limit > max_size()) limit = max_size();
+        if (limit < next) limit = next;
+        char* fresh = allocate(limit);
+        move_chars(fresh, data_, pos);
+        write(fresh + pos, src, count, c);
+        move_chars(fresh + pos + count, data_ + suffix, length_ - suffix + 1);
+        release();
+        data_ = fresh;
+        capacity_ = limit;
+    }
+
+    // All modifiers share one replacement operation. src may point anywhere
+    // inside this string, including the suffix that will be moved.
+    basic_string& edit(size_type pos, size_type removed, const char* src, size_type count, char c) {
+        check(pos);
+        if (removed > length_ - pos) removed = length_ - pos;
+        if (count > max_size() - (length_ - removed)) std::__adv_string_fail(2);
+        size_type next = length_ - removed + count;
+        size_type suffix = pos + removed;
+        if (next > capacity_) grow(pos, suffix, src, count, c, next);
+        else if (count > removed) open_gap(pos, suffix, src, count, c);
+        else {
+            write(data_ + pos, src, count, c);
+            move_chars(data_ + pos + count, data_ + suffix, length_ - suffix + 1);
+        }
+        length_ = next;
+        return *this;
+    }
+
+public:
+    basic_string() = default;
+    basic_string(const char* str) { assign(string_view(str)); }
+    basic_string(const char* str, size_type n) { assign(string_view(str, n)); }
+    basic_string(size_type n, char c) { assign(n, c); }
+    explicit basic_string(string_view s) { assign(s); }
+    basic_string(const basic_string& other) { assign(other.view()); }
+    basic_string(const basic_string& other, size_type pos, size_type n = npos) {
+        other.check(pos);
+        assign(other.view().substr(pos, n));
+    }
+    basic_string(initializer_list<char> chars) { assign(chars.begin(), chars.size()); }
+    template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
+    basic_string(It first, It last) {
+        for (; first != last; ++first) push_back(*first);
+    }
+    basic_string(basic_string&& other) { this->swap(other); }
+    ~basic_string() { release(); }
+
+    basic_string& operator=(const basic_string& s) { return assign(s.view()); }
+    basic_string& operator=(basic_string&& s) {
+        if (this != &s) {
+            basic_string tmp(std::move(s));
+            this->swap(tmp);
+        }
+        return *this;
+    }
+    basic_string& operator=(string_view s) { return assign(s); }
+    basic_string& operator=(const char* s) { return assign(string_view(s)); }
+    basic_string& operator=(char c) { return assign(1, c); }
+    basic_string& operator=(initializer_list<char> chars) { return assign(chars.begin(), chars.size()); }
+    basic_string& assign(string_view s) { return edit(0, length_, s.data(), s.size(), 0); }
+    basic_string& assign(const char* str, size_type n) { return assign(string_view(str, n)); }
+    basic_string& assign(size_type n, char c) { return edit(0, length_, nullptr, n, c); }
+    basic_string& assign(string_view s, size_type pos, size_type n = npos) {
+        if (pos > s.size()) std::__adv_string_fail(9);
+        return assign(s.substr(pos, n));
+    }
+    template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
+    basic_string& assign(It first, It last) { return *this = basic_string(first, last); }
+
+    operator string_view() const { return view(); }
+    size_type size() const { return length_; }
+    size_type length() const { return length_; }
+    bool empty() const { return !length_; }
+    size_type capacity() const { return capacity_; }
+    static constexpr size_type max_size() { return 0xfffffffeu; }
+    void reserve(size_type n) {
+        if (n > capacity_) reallocate(n);
+    }
+    void shrink_to_fit() {
+        if (length_ < capacity_) reallocate(length_);
+    }
+    void swap(basic_string& other) {
+        std::swap(data_, other.data_);
+        std::swap(length_, other.length_);
+        std::swap(capacity_, other.capacity_);
+    }
+
+    char* data() { return data_; }
+    const char* data() const { return data_; }
+    const char* c_str() const { return data_; }
+    iterator begin() { return data_; }
+    const_iterator begin() const { return data_; }
+    iterator end() { return data_ + length_; }
+    const_iterator end() const { return data_ + length_; }
+    const_iterator cbegin() const { return data_; }
+    const_iterator cend() const { return data_ + length_; }
+    reverse_iterator rbegin() { return reverse_iterator(end()); }
+    const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    reverse_iterator rend() { return reverse_iterator(begin()); }
+    const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+    const_reverse_iterator crbegin() const { return rbegin(); }
+    const_reverse_iterator crend() const { return rend(); }
+    char& operator[](size_type i) { return data_[i]; }
+    const char& operator[](size_type i) const { return data_[i]; }
+    char& at(size_type i) {
+        if (i >= length_) std::__adv_string_fail(9);
+        return data_[i];
+    }
+    const char& at(size_type i) const {
+        if (i >= length_) std::__adv_string_fail(9);
+        return data_[i];
+    }
+    char& front() { return data_[0]; }
+    const char& front() const { return data_[0]; }
+    char& back() { return data_[length_ - 1]; }
+    const char& back() const { return data_[length_ - 1]; }
+
+    void clear() {
+        length_ = 0;
+        data_[0] = 0;
+    }
+    void push_back(char c) { append(1, c); }
+    void pop_back() { data_[--length_] = 0; }
+    void resize(size_type n, char c = 0) {
+        if (n > length_) append(n - length_, c);
+        else {
+            length_ = n;
+            data_[n] = 0;
+        }
+    }
+    basic_string& append(string_view s) { return edit(length_, 0, s.data(), s.size(), 0); }
+    basic_string& append(const char* str, size_type n) { return append(string_view(str, n)); }
+    basic_string& append(size_type n, char c) { return edit(length_, 0, nullptr, n, c); }
+    basic_string& append(string_view s, size_type pos, size_type n = npos) {
+        if (pos > s.size()) std::__adv_string_fail(9);
+        return append(s.substr(pos, n));
+    }
+    template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
+    basic_string& append(It first, It last) { return append(basic_string(first, last)); }
+    basic_string& operator+=(string_view s) { return append(s); }
+    basic_string& operator+=(char c) { push_back(c); return *this; }
+    basic_string& operator+=(initializer_list<char> chars) { return append(chars.begin(), chars.size()); }
+
+    basic_string& insert(size_type pos, string_view s) { return edit(pos, 0, s.data(), s.size(), 0); }
+    basic_string& insert(size_type pos, const char* str, size_type n) { return insert(pos, string_view(str, n)); }
+    basic_string& insert(size_type pos, size_type n, char c) { return edit(pos, 0, nullptr, n, c); }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    iterator insert(It where, char c) { return insert(where, 1, c); }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    iterator insert(It where, size_type n, char c) {
+        size_type pos = where - data_;
+        insert(pos, n, c);
+        return data_ + pos;
+    }
+    basic_string& erase(size_type pos = 0, size_type n = npos) { return edit(pos, n, nullptr, 0, 0); }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    iterator erase(It where) { return erase(where, where + 1); }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    iterator erase(It first, const_iterator last) {
+        size_type pos = first - data_;
+        erase(pos, last - first);
+        return data_ + pos;
+    }
+    basic_string& replace(size_type pos, size_type n, string_view s) {
+        return edit(pos, n, s.data(), s.size(), 0);
+    }
+    basic_string& replace(size_type pos, size_type n, const char* str, size_type count) {
+        return edit(pos, n, str, count, 0);
+    }
+    basic_string& replace(size_type pos, size_type n, size_type count, char c) {
+        return edit(pos, n, nullptr, count, c);
+    }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    basic_string& replace(It first, const_iterator last, string_view s) {
+        return replace(first - data_, last - first, s);
+    }
+    basic_string substr(size_type pos = 0, size_type n = npos) const {
+        check(pos);
+        return basic_string(view().substr(pos, n));
+    }
+    size_type copy(char* dest, size_type n, size_type pos = 0) const {
+        check(pos);
+        return view().copy(dest, n, pos);
+    }
+    int compare(string_view s) const { return view().compare(s); }
+    int compare(size_type pos, size_type n, string_view s) const {
+        check(pos);
+        return view().compare(pos, n, s);
+    }
+    int compare(size_type pos, size_type n, string_view s, size_type start, size_type count = npos) const {
+        check(pos);
+        if (start > s.size()) std::__adv_string_fail(9);
+        return view().compare(pos, n, s, start, count);
+    }
+    size_type find(string_view s, size_type pos = 0) const { return view().find(s, pos); }
+    size_type find(char s, size_type pos = 0) const { return view().find(s, pos); }
+    size_type find(const char* str, size_type pos, size_type n) const {
+        return view().find(str, pos, n);
+    }
+    size_type rfind(string_view s, size_type pos = npos) const { return view().rfind(s, pos); }
+    size_type rfind(char s, size_type pos = npos) const { return view().rfind(s, pos); }
+    size_type rfind(const char* str, size_type pos, size_type n) const {
+        return view().rfind(str, pos, n);
+    }
+    size_type find_first_of(string_view s, size_type pos = 0) const { return view().find_first_of(s, pos); }
+    size_type find_first_of(char s, size_type pos = 0) const { return view().find_first_of(s, pos); }
+    size_type find_first_of(const char* str, size_type pos, size_type n) const {
+        return view().find_first_of(str, pos, n);
+    }
+    size_type find_first_not_of(string_view s, size_type pos = 0) const { return view().find_first_not_of(s, pos); }
+    size_type find_first_not_of(char s, size_type pos = 0) const { return view().find_first_not_of(s, pos); }
+    size_type find_first_not_of(const char* str, size_type pos, size_type n) const {
+        return view().find_first_not_of(str, pos, n);
+    }
+    size_type find_last_of(string_view s, size_type pos = npos) const { return view().find_last_of(s, pos); }
+    size_type find_last_of(char s, size_type pos = npos) const { return view().find_last_of(s, pos); }
+    size_type find_last_of(const char* str, size_type pos, size_type n) const {
+        return view().find_last_of(str, pos, n);
+    }
+    size_type find_last_not_of(string_view s, size_type pos = npos) const { return view().find_last_not_of(s, pos); }
+    size_type find_last_not_of(char s, size_type pos = npos) const { return view().find_last_not_of(s, pos); }
+    size_type find_last_not_of(const char* str, size_type pos, size_type n) const {
+        return view().find_last_not_of(str, pos, n);
+    }
+    bool starts_with(string_view s) const { return view().starts_with(s); }
+    bool starts_with(char s) const { return view().starts_with(s); }
+    bool ends_with(string_view s) const { return view().ends_with(s); }
+    bool ends_with(char s) const { return view().ends_with(s); }
+    bool contains(string_view s) const { return view().contains(s); }
+    bool contains(char s) const { return view().contains(s); }
+};
+
+template<class Char>
+void swap(basic_string<Char>& a, basic_string<Char>& b) { a.swap(b); }
+template<class Char>
+basic_string<Char> operator+(basic_string<Char> a, const basic_string<Char>& b) { a += b; return a; }
+template<class Char>
+basic_string<Char> operator+(basic_string<Char> a, const char* b) { a += b; return a; }
+template<class Char>
+basic_string<Char> operator+(const char* a, const basic_string<Char>& b) {
+    basic_string<Char> result(a);
+    result += b;
+    return result;
+}
+template<class Char>
+basic_string<Char> operator+(basic_string<Char> a, char b) { a += b; return a; }
+template<class Char>
+basic_string<Char> operator+(char a, const basic_string<Char>& b) {
+    basic_string<Char> result(1, a);
+    result += b;
+    return result;
+}
+template<class T>
+enable_if_t<is_integral_v<T>, string> to_string(T value) {
+    char buffer[24];
+    using U = conditional_t<is_signed_v<T>, int64_t, uint64_t>;
+    auto result = std::to_chars(buffer, buffer + 24, static_cast<U>(value));
+    return string(buffer, static_cast<size_t>(result.ptr - buffer));
+}
+}
