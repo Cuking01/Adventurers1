@@ -3,6 +3,7 @@
 #include <__adv_reverse_iterator>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <utility>
 
 namespace std {
@@ -646,6 +647,30 @@ public:
         tree_.reset();
     }
 };
+
+template<class Key, class Compare = less<Key>>
+__adv_tree(initializer_list<Key>, Compare = Compare()) -> __adv_tree<Key, __adv_no_mapped, Compare>;
+template<class Key, class T, class Compare = less<Key>>
+__adv_tree(initializer_list<pair<Key, T>>, Compare = Compare()) -> __adv_tree<Key, T, Compare>;
+template<class Key, class T, class Compare = less<Key>>
+__adv_tree(initializer_list<pair<const Key, T>>, Compare = Compare()) -> __adv_tree<Key, T, Compare>;
+
+template<class Entry>
+using __adv_entry_key = remove_const_t<typename Entry::first_type>;
+template<class I>
+__adv_tree(I, I) -> __adv_tree<iter_value_t<I>, __adv_no_mapped, less<iter_value_t<I>>>;
+template<class I, class Entry = iter_value_t<I>>
+__adv_tree(I, I) ->
+    __adv_tree<__adv_entry_key<Entry>, typename Entry::second_type, less<__adv_entry_key<Entry>>>;
+
+template<class R>
+using __adv_tree_element = iter_value_t<decltype(std::begin(std::declval<R&>()))>;
+template<class R>
+__adv_tree(from_range_t, R&&) ->
+    __adv_tree<__adv_tree_element<R>, __adv_no_mapped, less<__adv_tree_element<R>>>;
+template<class R, class Entry = __adv_tree_element<R>>
+__adv_tree(from_range_t, R&&) ->
+    __adv_tree<__adv_entry_key<Entry>, typename Entry::second_type, less<__adv_entry_key<Entry>>>;
 
 template<class Key, class T, class Compare>
 void swap(__adv_tree<Key, T, Compare>& a, __adv_tree<Key, T, Compare>& b) { a.swap(b); }

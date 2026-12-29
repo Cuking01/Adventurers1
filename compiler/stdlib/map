@@ -1,7 +1,10 @@
 #pragma once
 #include <__adv_tree>
 namespace std {
+// A set deduction guide must never produce a map with the internal
+// marker in place of its mapped type.
 template<class Key, class T, class Compare = less<Key>>
+    requires (!is_same_v<T, __adv_no_mapped>)
 using map = __adv_tree<Key, T, Compare>;
 namespace ranges {
 template<class T>

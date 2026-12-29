@@ -103,6 +103,8 @@ C++20 的直接类模板别名也可以推导。例如 `template<class T> using 
 
 回归见 compiler/tests/corpus/modern/alias_deduction.cpp、compiler/tests/corpus/modern/alias_deduction_mapping.cpp、compiler/tests/corpus/modern/alias_deduction_aggregate.cpp 和 compiler/tests/corpus/modern/alias_deduction_array.cpp。GCC 13 可作为这些用例的原生参考，Clang 18 尚不接受该语法。compiler/tests/corpus/vector/alias_deduction.cpp 还使用原生标准库的 vector 验证列表及数量构造，两者均可运行。切换为脚本头时 vector 是别名，只对支持别名推导的宿主重复这项验证。
 
+脚本头为 vector、set、map 提供列表、迭代器区间和 from_range 的推导。set 与 map 共用树实现。map 的内部约束排除只供 set 使用的占位类型，因此一组 pair 可以推导出 set<pair<...>> 或 map<K, V>，而一组标量不会误推导为 map。map 从 pair<const K, V> 提取键时去掉 const。区间推导使用默认比较器，若要在这些构造中自定义比较器，可显式写出完整容器类型。回归见 compiler/tests/corpus/tree/alias_deduction.cpp 和 compiler/tests/corpus/tree/alias_deduction_iterators.cpp。
+
 外围类的模板实参已经给定时，也能推导内层类的模板实参。例如 `Team<int>::Slot entry(5, 3.5);` 可以从 `Slot(int, U)` 得到 `U = double`。内层类的可见性与显式写出模板实参时相同。外围类型依赖模板形参时，声明可以写作 `typename Team<T>::Slot entry(score);`。
 
 可以从主模板的直接构造函数、带独立模板头的构造函数和简单聚合成员列表收集隐式候选。直接给类形参起的 using 或 typedef 别名可参与推导。选出类特化后在类内解析构造函数的形参类型，支持私有别名以及依赖嵌套类型的别名，见 compiler/tests/corpus/ctad/class_alias.cpp。构造函数模板的参数参与推导，但只有类模板自身的参数会成为结果类型的一部分。形参 T&& 中的 T 来自类模板时按右值引用处理，来自构造函数模板时支持转发引用。尚未覆盖类参数包后再带单独构造模板头、带基类或复杂声明的聚合、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。

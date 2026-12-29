@@ -1,6 +1,7 @@
 #pragma once
 #include <__adv_from_range>
 #include <__adv_sequence>
+#include <iterator>
 
 namespace std {
 template<class T, size_t N, bool Fixed>
@@ -377,6 +378,12 @@ public:
     T* try_push_back(const T& value) requires Fixed { return try_emplace_back(value); }
     T* try_push_back(T&& value) requires Fixed { return try_emplace_back(std::move(value)); }
 };
+
+template<class I>
+__adv_vector(I, I) -> __adv_vector<iter_value_t<I>, 0, false>;
+template<class R>
+__adv_vector(from_range_t, R&&) ->
+    __adv_vector<iter_value_t<decltype(std::begin(std::declval<R&>()))>, 0, false>;
 
 template<class T, size_t N, bool F>
 void swap(__adv_vector<T,N,F>& a, __adv_vector<T,N,F>& b) { a.swap(b); }
