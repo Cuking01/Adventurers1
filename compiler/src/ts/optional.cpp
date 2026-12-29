@@ -44,9 +44,12 @@ Id Emitter::present(Value value) {
 
 Value Emitter::project(Value value, Ty type, bool checked) {
     if (value.type == type) return value;
-    if (checked && type->tag == Tag::record && type->declaration &&
-        type->declaration != definite(value.type)->declaration &&
-        std::ranges::find(layouts.classTests, type->declaration) != layouts.classTests.end()) {
+    auto nominal = [&](Ty target) {
+        return checked && target->tag == Tag::record && target->declaration &&
+               target->declaration != definite(value.type)->declaration &&
+               std::ranges::find(layouts.classTests, target->declaration) != layouts.classTests.end();
+    };
+    if (nominal(type)) {
         // The stored representation may be a base pointer, structural
         // pair, or tagged union. Revalidate nominal narrowing if an
         // intervening call could have changed it through an alias.
@@ -68,6 +71,14 @@ Value Emitter::project(Value value, Ty type, bool checked) {
         if (type->tag == Tag::missing) guard(compute(Op::NOT, Cell::mask, {present(value)}), 20);
     }
     if (type->tag == Tag::missing) return {type, tag};
+    if (type->tag == Tag::optional && nominal(type->element)) {
+        // A nullable nominal projection may observe a new empty value.
+        // A present value still needs its actual class checked.
+        return choice(
+            present(value), type,
+            [&] { return project(project(value, definite(value.type), false), type->element); },
+            [&] { return Value{&nullishType, tag}; });
+    }
     if (definite(value.type)->tag == Tag::sum && definite(type) != definite(value.type)) {
         auto unbox = [&] { return unpack({definite(value.type), value.id}, definite(type), checked); };
         if (!type->missing) return unbox();

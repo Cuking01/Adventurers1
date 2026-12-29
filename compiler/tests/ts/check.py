@@ -316,9 +316,46 @@ def patterns():
     reject("function main(){const {x}={y:2};return x;}", "no property")
 
 
+def projection_guards():
+    # Optional access accepts a new nullish receiver. It cannot access a
+    # member of an incompatible class or union arm through an old offset.
+    for source in ("""
+        class Unit { id=1; }
+        class Mage extends Unit { mp=42; }
+        function read(x:Unit|null) {
+            const replace=()=>{x=new Unit();};
+            if (!(x instanceof Mage)) return -1;
+            replace();
+            return x?.mp??42;
+        }
+        function main(){return read(new Mage());}
+    """, """
+        type Action={kind:"hit";power:number}|{kind:"wait";turns:number};
+        function read(x:Action|null) {
+            const replace=()=>{x={kind:"wait",turns:1};};
+            if (x?.kind!=="hit") return -1;
+            replace();
+            return x?.power??42;
+        }
+        function main(){return read({kind:"hit",power:1});}
+    """, """
+        function measure(x:number){return x+1;}
+        function read(x:number|null) {
+            const clear=()=>{x=null;};
+            if (x===null) return -1;
+            clear();
+            return measure(x);
+        }
+        function main(){return read(1);}
+    """):
+        (directory / 'stale.ts').write_text(source, encoding='utf-8')
+        for level in LEVELS:
+            invoke(level, '--run', 'stale.ts', error='code 20')
+
+
 def scalar_cases():
     for case in CASES:
-        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts','maybeview.ts'):
+        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts','maybeview.ts','recheck.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             actual=invoke(level,'--run',case.path,'--repeat',str(len(case.results)),
@@ -1717,6 +1754,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='advtsc-') as tmp:
         directory = Path(tmp)
         scalar_cases()
+        projection_guards()
         syntax_boundaries()
         modules()
         patterns()

@@ -235,7 +235,7 @@ bool Checker::block(const S& s) {
 }
 
 bool Checker::switchStatement(const S& s) {
-    auto subject = expr(s->expr);
+    auto subject = inspect(s->expr);
     if (subject == &unit) fail(s->token, "switch requires a value");
     auto incoming = flow, remaining = flow;
     bool fallThrough = false;
@@ -253,7 +253,7 @@ bool Checker::switchStatement(const S& s) {
             auto at = arm->token;
             at.text = "===";
             auto test = std::make_shared<Expression>(Form::binary, at, std::vector<E>{s->expr, arm->expr});
-            auto value = expr(arm->expr, subject);
+            auto value = inspect(arm->expr, subject);
             test->type = arithmetic(*test, "===", subject, value);
             arm->expr = test;
             auto before = flow;
@@ -314,9 +314,23 @@ bool Checker::checkStatement(const S& s) {
     case Stmt::declaration: {
         auto& var = s->var;
         Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
-        auto value = var.name.text == "$for#sequence" ? iterable(var.value, t) : expr(var.value, t);
+        // A temporary from a?.b needs room for undefined even when a was
+        // present at an earlier test. Its nonempty uses remain checked.
+        bool optionalCopy = false;
+        if (fn && var.immutable && !t && var.value->form == Form::optional) {
+            auto& receiver = var.value->args[0];
+            auto before = expr(receiver);
+            if (!before->missing) optionalCopy = inspect(receiver, nullptr, Test::receiver)->missing;
+        }
+        auto value = var.name.text == "$for#sequence" ? iterable(var.value, t) : transfer(var.value, t);
+        if (optionalCopy) {
+            t = value;
+            value = var.value->args[2]->type;
+        }
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
+        if (value != var.value->type)
+            snapshots.emplace(var.binding, optionalCopy ? value : var.binding->type);
         if (var.immutable && !t && value->tag == Tag::callable) var.binding->guard = guardFunction(var.value);
         for (auto& item : s->list)
             statement(item);
@@ -325,7 +339,7 @@ bool Checker::checkStatement(const S& s) {
     }
     case Stmt::return_: {
         if (!fn) fail(s->token, "return outside function");
-        auto result = s->expr ? expr(s->expr, fn->result) : &unit;
+        auto result = s->expr ? transfer(s->expr, fn->result) : &unit;
         if (fn->discardResult) return true;
         if (!fn->result) fn->result = result;
         assignable(result, fn->result, s->token);

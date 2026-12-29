@@ -60,7 +60,7 @@ Ty Checker::library(Expression& e, std::string_view space) {
         if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
             auto expected = i == 1 || !method.first ? method.first : &number;
-            auto actual = expr(e.args[i], expected);
+            auto actual = expected ? expr(e.args[i], expected) : inspect(e.args[i]);
             if (actual == &unit) fail(e.args[i]->token, "expected a value");
             if (expected) assignable(actual, expected, e.args[i]->token);
         }
@@ -146,7 +146,7 @@ Ty Checker::indirect(Expression& e) {
     for (std::size_t i = 0; i < type->parameters.size(); ++i) {
         auto expected = type->parameters[i];
         auto& arg = e.args[i + 1];
-        assignable(expr(arg, expected), expected, arg->token);
+        assignable(transfer(arg, expected), expected, arg->token);
     }
     e.builtin = Builtin::indirect;
     return type->element;
@@ -472,7 +472,7 @@ Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
     for (std::size_t i = 0; i < target.params.size(); ++i) {
         auto type = target.params[i].declared;
         auto arg = e.args[i + first];
-        assignable(expr(arg, type), type, arg->token);
+        assignable(transfer(arg, type), type, arg->token);
     }
     e.callee = &target;
     if (!target.annotation && !target.constructor && target.state != Function::done)

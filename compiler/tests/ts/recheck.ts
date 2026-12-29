@@ -1,0 +1,92 @@
+// Calls and aliases may invalidate a previous refinement. Explicit tests
+// must inspect the current value without using an obsolete object layout.
+interface State { score:number|null }
+function alias(state:State) {
+    const view:Readonly<State>=state;
+    if (view.score===null) return -1;
+    state.score=null;
+    const copy:number|null=view.score;
+    if ((copy??42)!==42) return -2;
+    let stored:number|null=0;
+    stored=copy;
+    if ((stored??42)!==42) return -3;
+    return view.score??42;
+}
+function snapshot(state:{score:number}|null) {
+    const clear=()=>{state=null;};
+    if (!state) return -1;
+    const before=state?.score;
+    clear();
+    const after=state?.score;
+    const read=()=>before+(after??1);
+    gc.collect();
+    return read();
+}
+function present(x:number|null):x is number { return x!==null; }
+function scalar(x:number|null):number {
+    const clear=()=>{x=null;};
+    const check:(v:number|null)=>boolean=v=>v!==null;
+    if (!present(x)) return -1;
+    clear();
+    if (x || present(x) || check(x) || !Object.is(x,null)) return -2;
+    return (x&&7)??42;
+}
+function replace(x:number|null):number {
+    const install=()=>{x=42;};
+    if (x!==null) return -1;
+    install();
+    return x??0;
+}
+function union(x:string|number, y:number[]|number) {
+    const change=()=>{x="gone";y=3;};
+    if (typeof x!=="number" || !Array.isArray(y)) return -1;
+    change();
+    if (typeof x==="number" || Number.isInteger(x) || Array.isArray(y)) return -2;
+    return 42;
+}
+type Action={kind:"hit"; power:number}|{kind:"wait"; turns:number};
+function tag(action:Action|null):number {
+    const change=()=>{action={kind:"wait",turns:1};};
+    if (action?.kind!=="hit") return -1;
+    change();
+    gc.collect();
+    const repeat=action?.kind==="hit";
+    switch(action.kind) { case "hit": return -3; default: return repeat?-2:42; }
+}
+function subset(action:Action|{kind:"end"}) {
+    const finish=()=>{action={kind:"end"};};
+    if (action.kind==="end") return -1;
+    finish();
+    return action.kind==="hit" ? -2 : 42;
+}
+class Unit { id=0; }
+class Mage extends Unit { mp=10; }
+function downcast(x:Unit|null):number|undefined {
+    const clear=()=>{x=null;};
+    if (!(x instanceof Mage)) return -1;
+    clear();
+    return x?.mp;
+}
+function nominal(x:Unit) {
+    const reset=()=>{x=new Unit();};
+    if (!(x instanceof Mage)) return -1;
+    reset();
+    return x instanceof Mage ? -2 : 42;
+}
+function optional(fn:((n:number)=>number)|null) {
+    let calls=0;
+    const clear=()=>{fn=null;};
+    const read=()=>{calls++;return fn;};
+    if (!fn) return -1;
+    clear();
+    const a=fn?.(++calls)??20;
+    const b=read()?.(++calls)??21;
+    return a+b+calls;
+}
+export function decide() {
+    if (alias({score:3})!==42 || scalar(4)!==42 || replace(null)!==42) return -1;
+    if (union(1,[2])!==42 || tag({kind:"hit",power:2})!==42) return -2;
+    if (downcast(new Mage())!==undefined || nominal(new Mage())!==42) return -3;
+    if (snapshot({score:41})!==42 || subset({kind:"hit",power:1})!==42) return -4;
+    return optional(n=>n);
+}

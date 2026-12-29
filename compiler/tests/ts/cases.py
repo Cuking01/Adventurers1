@@ -65,6 +65,7 @@ def cases():
         Case(tests / 'numbers.ts', [], [238462871, 238462871], budget=500000, stack=large),
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'maybeview.ts', [], [42, 42, 42], budget=500000, stack=large),
+        Case(tests / 'recheck.ts', [], [42, 42, 42], budget=500000, stack=large),
         *(Case(path, [], [42, 42], budget=500000, stack=large)
           for path in sorted((tests / 'corpus').glob('*/*.ts'))),
     ]

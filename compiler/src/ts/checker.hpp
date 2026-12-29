@@ -62,9 +62,29 @@ class Checker {
     }
     using Flow = std::map<Access, Ty>;
     Flow flow;
+    // Copies can carry a live optional value while preserving the
+    // narrower source-level type for uses that require projection.
+    std::map<Binding*, Ty> snapshots;
+    Ty snapshot(Binding* root) const {
+        for (auto scope = this; scope; scope = scope->enclosing) {
+            auto it = scope->snapshots.find(root);
+            if (it != scope->snapshots.end()) return it->second;
+        }
+        return nullptr;
+    }
+    bool observable(const Access& key) const {
+        // A readonly view can share a mutable field. A binding itself
+        // can be changed externally only if it is captured or global.
+        auto root = key.root;
+        return root && (!key.fields.empty() || (!root->immutable && (root->captured || root->global)) ||
+                        snapshot(root));
+    }
     Ty current(const Access& value) const {
         auto it = flow.find(value);
-        return it == flow.end() ? value.declared() : it->second;
+        if (it != flow.end()) return it->second;
+        if (value.fields.empty() && value.root->immutable)
+            if (auto type = snapshot(value.root)) return type;
+        return value.declared();
     }
     void assume(const E& e, bool yes);
     // When a test rules out a short circuit, each ?. receiver was
@@ -202,9 +222,14 @@ class Checker {
         }
         return e->type;
     }
+    // Unlike a value use, an explicit test must see what is currently
+    // stored, even if a call or alias invalidated an earlier refinement.
+    enum class Test { any, fallback, receiver };
+    Ty inspect(const E& e, Ty hint = nullptr, Test mode = Test::any);
+    Ty transfer(const E& e, Ty expected);
     Ty condition(const E& e) {
         if (e->form == Form::binary && (e->token.text == "&&" || e->token.text == "||")) e->predicate = true;
-        auto t = expr(e);
+        auto t = inspect(e);
         if (t == &unit) fail(e->token, "expected condition");
         return t;
     }

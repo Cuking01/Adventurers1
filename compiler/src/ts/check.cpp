@@ -136,6 +136,13 @@ bool literal(const E& expr) {
            (expr->form == Form::unary && expr->token.text == "-" && expr->args[0]->form == Form::number);
 }
 
+bool discriminant(Ty type, std::string_view key) {
+    return type->tag == Tag::sum && std::ranges::all_of(type->arms, [&](Ty part) {
+               auto field = part->find(key);
+               return field && !field->restricted && field->type->tag == Tag::literal;
+           });
+}
+
 Ty parseNumber(Expression& expr, Ty hint, bool negative = false) {
     std::string text = expr.token.text;
     const auto prefix = std::string_view(text).substr(0, 2);
@@ -240,19 +247,74 @@ Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
     return type;
 }
 
+Ty Checker::inspect(const E& e, Ty hint, Test mode) {
+    auto tagged = [&](const E& receiver, const E& member) -> Ty {
+        auto key = access(*receiver);
+        if (!observable(key) || receiver->type == key.declared() || receiver->type->tag == Tag::missing)
+            return nullptr;
+        auto type = definite(key.declared());
+        return discriminant(type, member->token.text) ? type : nullptr;
+    };
+    // Type the receiver before the optional access. expr() caches the
+    // result, so neither the receiver nor the arguments are duplicated.
+    if (!e->type && e->form == Form::optional) {
+        auto& args = e->args;
+        auto receiver = inspect(args[0], nullptr, Test::receiver);
+        if (args[2]->form == Form::member && args[2]->args[0] == args[1])
+            if (auto actual = tagged(args[0], args[2]))
+                args[0]->type = program.optional(actual, receiver->missing);
+    }
+    if (!e->type && !e->predicate && e->form == Form::binary && e->token.text == "&&")
+        inspect(e->args[0], hint, Test::fallback);
+    auto type = expr(e, hint);
+    if (e->form == Form::member &&
+        (e->builtin == Builtin::discriminant || (e->field && type->tag == Tag::literal))) {
+        if (auto actual = tagged(e->args[0], e)) {
+            // The discriminator is common to every arm. Use its live tag,
+            // not the offset of the previously selected object layout.
+            e->args[0]->type = actual;
+            e->field = nullptr;
+            e->builtin = Builtin::discriminant;
+            return e->type = &stringType;
+        }
+    }
+    auto key = access(*e);
+    if (!observable(key) || type == key.declared()) return type;
+    if (mode == Test::any || (mode == Test::fallback && type->tag == Tag::missing))
+        return e->type = key.declared();
+    // Optional access and value-producing fallbacks still rely on the
+    // selected arm's layout. Restore nullability only, never reinterpret
+    // an incompatible arm or nominal downcast as its old type.
+    if (type->tag == Tag::missing) return type;
+    return e->type = program.optional(type, key.declared()->missing);
+}
+
+// A copy to a destination accepting the entire storage type must
+// preserve the actual value (e.g. a call to isPresent(x)). Keep the
+// static refinement for checking subsequent direct uses.
+Ty Checker::transfer(const E& e, Ty expected) {
+    auto actual = expr(e, expected);
+    if (expected && actual != expected) {
+        auto key = access(*e);
+        if (observable(key) && key.declared() == expected) e->type = expected;
+    }
+    return actual;
+}
+
 Ty Checker::infer(Expression& e, Ty hint) {
     const auto& op = e.token.text;
     auto& args = e.args;
-    if (e.form != Form::conditional) hint = definite(hint);
+    if (e.form != Form::conditional && e.form != Form::optional) hint = definite(hint);
     switch (e.form) {
     case Form::typeOf:
-        expr(args[0]);
+        inspect(args[0]);
         return &stringType;
     case Form::missing:
         e.bits = op == "null" ? ~Word(0) : 0;
         return op == "null" ? &nullType : &undefinedType;
     case Form::optional: {
-        auto receiver = expr(args[0]);
+        auto receiver = hint && (hint->missing & hasUndefined) ? inspect(args[0], nullptr, Test::receiver)
+                                                               : expr(args[0]);
         if (receiver->tag == Tag::missing) fail(e.token, "optional chain has no value type");
         args[1]->type = definite(receiver);
         if (!receiver->missing) return expr(args[2], hint);
@@ -385,10 +447,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
             e.builtin = Builtin::tupleLength;
             return &number;
         }
-        if (type->tag == Tag::sum && std::ranges::all_of(type->arms, [&](Ty part) {
-                auto field = part->find(op);
-                return field && !field->restricted && field->type->tag == Tag::literal;
-            })) {
+        if (discriminant(type, op)) {
             e.builtin = Builtin::discriminant;
             return &stringType;
         }
@@ -547,15 +606,19 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return result;
         }
         if (op == "=" && target) lhs = target.declared();
-        auto rhs = expr(args[1], lhs);
+        auto rhs = op == "=" ? transfer(args[1], lhs) : expr(args[1], lhs);
         if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
         assignable(rhs, lhs, e.token);
-        if (target && op == "=") assigned(target, rhs);
+        if (target && op == "=") {
+            if (target.fields.empty() && rhs != args[1]->type)
+                snapshots.try_emplace(target.root, target.declared());
+            assigned(target, rhs);
+        }
         return lhs;
     }
     case Form::binary: {
         if (op == "instanceof") {
-            auto lhs = definite(expr(args[0]));
+            auto lhs = definite(inspect(args[0]));
             if (!objectCondition(lhs) &&
                 (lhs->tag != Tag::sum || !std::ranges::any_of(lhs->arms, objectCondition)))
                 fail(e.token, "instanceof requires an object operand");
@@ -573,7 +636,9 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return &boolean;
         }
         if (op == "&&" || op == "||") {
-            auto left = e.predicate ? condition(args[0]) : expr(args[0], hint);
+            auto left = e.predicate  ? condition(args[0])
+                        : op == "||" ? inspect(args[0], hint, Test::fallback)
+                                     : expr(args[0], hint);
             auto old = flow;
             assume(args[0], op == "&&");
             auto right = e.predicate ? condition(args[1])
@@ -591,7 +656,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return program.combine(left, right, e.token);
         }
         if (op == "??") {
-            auto left = expr(args[0], hint);
+            auto left = inspect(args[0], hint, Test::fallback);
             auto before = flow;
             auto right = expr(args[1], hint ? hint : definite(left));
             if (left->tag != Tag::missing) merge(before, e.token);
@@ -603,9 +668,13 @@ Ty Checker::infer(Expression& e, Ty hint) {
                 return common(left, right, e.token);
             return program.combine(left, right, e.token);
         }
-        Ty first = literal(args[0]) && !literal(args[1]) ? expr(args[1], hint) : hint;
-        auto left = expr(args[0], first);
-        auto right = expr(args[1], left);
+        bool equality = op == "==" || op == "!=" || op == "===" || op == "!==";
+        auto operand = [&](const E& term, Ty expected) {
+            return equality ? inspect(term, expected) : expr(term, expected);
+        };
+        Ty first = literal(args[0]) && !literal(args[1]) ? operand(args[1], hint) : hint;
+        auto left = operand(args[0], first);
+        auto right = operand(args[1], left);
         return arithmetic(e, op, left, right);
     }
     case Form::conditional: {

@@ -14,6 +14,15 @@ SYNTAX = {
 }
 
 TYPES = {
+    'recheck_empty_tag': ('function f(x:{kind:"hit"}|{kind:"wait"}|null){'
+                          'const set=()=>{x={kind:"hit"};};if(x!==null)return 0;set();'
+                          'return x?.kind==="hit"?42:0;}', 'optional chain has no value type'),
+    'recheck_readonly': ('function f(x:{score:number|null}){const view:Readonly<{score:number|null}>=x;'
+                         'if(view.score===null)return;x.score=null;if(view.score===null)view.score=1;}',
+                         'cannot assign to readonly field'),
+    'recheck_union': ('function f(x:{kind:"hit";score:number}|{kind:"wait";time:number}|null){'
+                      'const set=()=>{x={kind:"wait",time:1};};if(x?.kind!=="hit")return 0;set();'
+                      'return x?.time??42;}', "no property 'time'"),
     'nullable_view': ('interface Item{score:number}class A{score=1;}'
                       'function f(xs:(A|null)[]):readonly Item[]{return xs;}', 'cannot assign'),
     'predicate_subject': ('function f(x:string|number): y is string{return typeof x==="string";}',
