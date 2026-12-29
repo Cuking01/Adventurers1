@@ -297,3 +297,6 @@ template<class R>
 using borrowed_subrange_t = conditional_t<__adv_borrowed<R>, subrange<iterator_t<R>>, dangling>;
 }
 }
+
+#include <__adv_views>
+#include <__adv_view_slice>

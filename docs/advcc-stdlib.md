@@ -30,7 +30,7 @@
 | numeric | iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
 | queue | queue、priority_queue | 默认使用 deque 与 vector，见 docs/advcc-adapters.md |
-| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型和悬垂标记 | 配合 algorithm 中的 std::ranges 算法，可按成员投影查询或重排目标，见 docs/advcc-range-queries.md 和 docs/advcc-range-editing.md |
+| ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型、悬垂标记和 views | 查询、输出和惰性变换见 docs/advcc-range-queries.md、docs/advcc-range-editing.md 和 docs/advcc-lazy-views.md |
 | set | 唯一键有序集合、边界查找和反向迭代 | 节点保留一个链接单元，见 docs/advcc-tree.md |
 | span | 固定与动态长度的视图、构造、访问、切片 | 无所有权，两个 VM 单元，见 docs/advcc-views.md |
 | stack | 后进先出容器适配器 | 默认使用 deque，见 docs/advcc-adapters.md |

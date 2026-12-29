@@ -1,0 +1,165 @@
+#pragma once
+
+namespace std::ranges {
+// A forward range may be expensive or unbounded. A take view over it
+// stops at either limit without seeking its end up front.
+template<class I>
+struct __adv_take_iter {
+    using reference = iter_reference_t<I>;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = ptrdiff_t;
+    using pointer = I;
+    using iterator_category = conditional_t<__adv_backward<I>::value, bidirectional_iterator_tag,
+                                            forward_iterator_tag>;
+    I current;
+    ptrdiff_t left;
+
+    constexpr I base() const { return current; }
+    constexpr decltype(auto) operator*() const { return *current; }
+    constexpr I operator->() const { return current; }
+    constexpr __adv_take_iter& operator++() { ++current; --left; return *this; }
+    constexpr __adv_take_iter operator++(int) { auto old = *this; ++*this; return old; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_take_iter& operator--() { --current; ++left; return *this; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_take_iter operator--(int) { auto old = *this; --*this; return old; }
+    constexpr bool operator==(const __adv_take_iter& b) const { return current == b.current; }
+    constexpr bool operator!=(const __adv_take_iter& b) const { return !(*this == b); }
+    template<class S> constexpr bool operator==(const __adv_stop<S>& end) const {
+        return left == 0 || current == end.last;
+    }
+    template<class S> constexpr bool operator!=(const __adv_stop<S>& end) const { return !(*this == end); }
+};
+
+template<class B, bool Drop>
+struct __adv_slice_positions {
+    using I = iterator_t<B>;
+    using S = sentinel_t<B>;
+    static constexpr bool infinite = is_same_v<S, unreachable_sentinel_t>;
+    static constexpr bool offsets = __adv_offset_iterator<I>::value && (is_same_v<I, S> || infinite);
+    using Begin = conditional_t<Drop || offsets, I, __adv_take_iter<I>>;
+    using End = conditional_t<Drop, S, conditional_t<offsets, I, __adv_stop<S>>>;
+
+    static constexpr I limit(B& base, ptrdiff_t count) {
+        if constexpr (infinite && offsets) return std::next(std::ranges::begin(base), count);
+        else return std::ranges::next(std::ranges::begin(base), count, std::ranges::end(base));
+    }
+    static constexpr Begin first(B& base, ptrdiff_t count) {
+        if constexpr (Drop) return limit(base, count);
+        else if constexpr (offsets) return std::ranges::begin(base);
+        else return Begin{std::ranges::begin(base), count};
+    }
+    static constexpr End last(B& base, ptrdiff_t count) {
+        if constexpr (Drop) return std::ranges::end(base);
+        else if constexpr (offsets) return limit(base, count);
+        else return End{std::ranges::end(base)};
+    }
+};
+
+template<class V, bool Drop>
+class __adv_slice_view {
+    V base_;
+    ptrdiff_t n_;
+    using Positions = __adv_slice_positions<V, Drop>;
+public:
+    constexpr __adv_slice_view(V base, ptrdiff_t count) : base_(std::move(base)), n_(count) {}
+    constexpr typename Positions::Begin begin() { return Positions::first(base_, n_); }
+    constexpr typename Positions::End end() { return Positions::last(base_, n_); }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr auto begin() const { return __adv_slice_positions<B, Drop>::first(base_, n_); }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr auto end() const { return __adv_slice_positions<B, Drop>::last(base_, n_); }
+
+    template<class B = V, class = enable_if_t<__adv_sized<B>::value || (!Drop && Positions::infinite)>>
+    constexpr size_t size() const {
+        size_t n = static_cast<size_t>(n_);
+        if constexpr (!__adv_sized<B>::value) return n;
+        else {
+            size_t count = std::ranges::size(base_);
+            if constexpr (Drop) return count < n ? 0 : count - n;
+            else return n < count ? n : count;
+        }
+    }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    template<class X = V, class = enable_if_t<is_pointer_v<iterator_t<X>>>>
+    constexpr auto data() { return this->begin(); }
+    template<class X = V, class = enable_if_t<__adv_slice_positions<X, Drop>::offsets>>
+    constexpr decltype(auto) operator[](ptrdiff_t i) { return this->begin()[i]; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V> using take_view = __adv_slice_view<V, false>;
+template<class V> using drop_view = __adv_slice_view<V, true>;
+template<class V, bool D> struct __adv_is_view<__adv_slice_view<V, D>> : true_type {};
+template<class V, bool D>
+struct __adv_view<__adv_slice_view<V, D>> : bool_constant<enable_borrowed_range<V>> {};
+
+template<class V>
+class reverse_view {
+    V base_;
+    using Cursor = reverse_iterator<iterator_t<V>>;
+public:
+    constexpr explicit reverse_view(V base) : base_(std::move(base)) {}
+    constexpr Cursor begin() {
+        if constexpr (is_same_v<iterator_t<V>, sentinel_t<V>>) return Cursor(std::ranges::end(base_));
+        else return Cursor(std::ranges::next(std::ranges::begin(base_), std::ranges::end(base_)));
+    }
+    constexpr Cursor end() { return Cursor(std::ranges::begin(base_)); }
+    template<class B = const V, class = enable_if_t<is_same_v<iterator_t<B>, sentinel_t<B>>>>
+    constexpr auto begin() const { return std::make_reverse_iterator(std::ranges::end(base_)); }
+    template<class B = const V, class = enable_if_t<is_same_v<iterator_t<B>, sentinel_t<B>>>>
+    constexpr auto end() const { return std::make_reverse_iterator(std::ranges::begin(base_)); }
+    template<class B = V, class = enable_if_t<__adv_sized<B>::value>>
+    constexpr auto size() const { return std::ranges::size(base_); }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr decltype(auto) operator[](ptrdiff_t n) { return this->begin()[n]; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V> struct __adv_is_view<reverse_view<V>> : true_type {};
+template<class V> struct __adv_view<reverse_view<V>> : bool_constant<enable_borrowed_range<V>> {};
+
+namespace views {
+template<bool Drop>
+struct __adv_slice {
+    template<class R> constexpr auto operator()(R&& r, ptrdiff_t n) const {
+        auto source = std::ranges::views::all(std::forward<R>(r));
+        return __adv_slice_view<decltype(source), Drop>(std::move(source), n);
+    }
+    constexpr auto operator()(ptrdiff_t n) const { return __adv_closure<__adv_slice, ptrdiff_t>(n); }
+};
+inline constexpr __adv_slice<false> take{};
+inline constexpr __adv_slice<true> drop{};
+
+struct __adv_reverse : __adv_pipe {
+    template<class R, class = enable_if_t<__adv_backward<iterator_t<R>>::value>>
+    constexpr auto operator()(R&& r) const {
+        auto source = std::ranges::views::all(std::forward<R>(r));
+        return reverse_view<decltype(source)>(std::move(source));
+    }
+};
+inline constexpr __adv_reverse reverse{};
+
+template<size_t N>
+struct __adv_element {
+    template<class T> constexpr decltype(auto) operator()(T&& t) const {
+        if constexpr (is_lvalue_reference_v<T>) return std::get<N>(t);
+        else {
+            using Value = remove_cvref_t<decltype(std::get<N>(t))>;
+            return Value(std::get<N>(std::forward<T>(t)));
+        }
+    }
+};
+template<size_t N>
+struct __adv_elements : __adv_pipe {
+    template<class R> constexpr auto operator()(R&& r) const {
+        return std::ranges::views::transform(std::forward<R>(r), __adv_element<N>{});
+    }
+};
+template<size_t N> inline constexpr __adv_elements<N> elements = __adv_elements<N>{};
+inline constexpr __adv_elements<0> keys{};
+inline constexpr __adv_elements<1> values{};
+}
+}

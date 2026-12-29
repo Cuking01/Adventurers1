@@ -1,0 +1,36 @@
+# advcc 惰性视图
+
+`<ranges>` 提供 std::views，也可写 std::ranges::views。筛选和变换只在遍历时求值。视图可以直接交给支持区间的算法。
+
+```cpp
+#include <algorithm>
+#include <ranges>
+
+struct Actor { int id; int hp; };
+
+int main() {
+    Actor team[] = {{1, 0}, {2, 41}, {3, 18}, {4, 30}};
+    auto alive = std::views::filter([](const Actor& x) { return x.hp > 0; });
+    auto ids = alive | std::views::transform(&Actor::id) | std::views::take(2);
+    int result[2]{};
+    auto r = std::ranges::copy(team | ids, result);
+    return r.out == result + 2 ? 10 * result[0] + result[1] : -1;
+}
+```
+
+## 可用操作
+
+- all 借用左值容器，接收右值容器的所有权。已有视图按值复制或移动。single 和 empty 生成单元素与空视图。
+- iota 支持同类型的起点和终点。只给起点时生成无界序列。要求区间递增且运算可表示。对无界序列做全量遍历、排序或翻转前要先限制长度。
+- filter 在 begin 和递增迭代器时查找匹配项。当前没有首个匹配位置缓存，多次获取 begin 可能重复判断。修改筛选结果时要让修改后的元素仍符合谓词。
+- transform 支持函数对象和成员指针，按返回类型保留引用。keys、values 和 elements 按元组位置进行变换。对 map 使用 values 可以直接修改映射值。
+- take 与 drop 要求非负数量，超过长度时按实际区间处理。对可直接偏移的序列使用游标算术，对筛选结果使用计数和终点判断。reverse 要求能反向移动，遇到单独的哨兵时可能先遍历一次以确定终点。
+- 可以预先组合多个适配器，再将组合应用于不同输入。保留函数对象也会保留它捕获的引用。使用前要保证被引用对象仍然存活。
+
+## 生命周期
+
+ref_view 不拥有数据。owning_view 持有传入的临时容器，只能移动。临时 initializer_list 的元素寿命无法通过复制列表描述符延长，因此不能直接交给 all。
+
+filter 和 transform 的迭代器还引用视图中的函数对象。对这种临时视图调用查找算法，返回的位置是 std::ranges::dangling。take、drop 和 reverse 可以保留底层视图的借用属性。需要迭代器时，先保存视图对象再查找。跨越视图的移动或销毁、底层容器重新分配后，都应重新获取迭代器。
+
+首版没有通用 view_interface 基类或任意第三方视图的定制协议。例子位于 compiler/tests/corpus/range_algorithms/v_*.cpp。

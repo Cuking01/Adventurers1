@@ -1,0 +1,387 @@
+#pragma once
+
+namespace std::ranges {
+// A view may own elements or carry the predicate used by its iterators.
+// Such views are still views, but their iterators must not escape.
+template<class T> struct __adv_is_view : __adv_view<T> {};
+template<class T> inline constexpr bool enable_view = __adv_is_view<T>::value;
+template<class T, class = void> struct __adv_sized : is_bounded_array<remove_reference_t<T>> {};
+template<class T>
+struct __adv_sized<T, void_t<decltype(std::declval<T&>().size())>> : true_type {};
+
+template<class R>
+class ref_view {
+    R* target_;
+public:
+    explicit constexpr ref_view(R& r) : target_(std::addressof(r)) {}
+    constexpr R& base() const { return *target_; }
+    constexpr auto begin() const { return std::ranges::begin(*target_); }
+    constexpr auto end() const { return std::ranges::end(*target_); }
+    constexpr bool empty() const { return this->begin() == this->end(); }
+    template<class X = R, class = enable_if_t<__adv_sized<X>::value>>
+    constexpr auto size() const { return std::ranges::size(*target_); }
+    template<class X = R, class = enable_if_t<is_pointer_v<iterator_t<X>>>>
+    constexpr auto data() const { return this->begin(); }
+    constexpr decltype(auto) front() const { return *this->begin(); }
+    template<class X = R, class = enable_if_t<__adv_offset_iterator<iterator_t<X>>::value>>
+    constexpr decltype(auto) operator[](ptrdiff_t n) const { return this->begin()[n]; }
+};
+template<class R> ref_view(R&) -> ref_view<R>;
+template<class R> struct __adv_view<ref_view<R>> : true_type {};
+
+template<class R>
+class owning_view {
+    R value_;
+public:
+    explicit constexpr owning_view(R&& r) : value_(std::move(r)) {}
+    owning_view(const owning_view&) = delete;
+    owning_view(owning_view&&) = default;
+    owning_view& operator=(const owning_view&) = delete;
+    owning_view& operator=(owning_view&&) = default;
+    constexpr R& base() & { return value_; }
+    constexpr const R& base() const& { return value_; }
+    constexpr R&& base() && { return std::move(value_); }
+    constexpr auto begin() { return std::ranges::begin(value_); }
+    constexpr auto end() { return std::ranges::end(value_); }
+    constexpr auto begin() const { return std::ranges::begin(value_); }
+    constexpr auto end() const { return std::ranges::end(value_); }
+    constexpr bool empty() const { return this->begin() == this->end(); }
+    template<class X = R, class = enable_if_t<__adv_sized<X>::value>>
+    constexpr auto size() const { return std::ranges::size(value_); }
+    template<class X = R, class = enable_if_t<is_pointer_v<iterator_t<X>>>>
+    constexpr auto data() { return this->begin(); }
+    template<class X = R, class = enable_if_t<is_pointer_v<iterator_t<X>>>>
+    constexpr auto data() const { return this->begin(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr decltype(auto) front() const { return *this->begin(); }
+};
+template<class R> struct __adv_is_view<owning_view<R>> : true_type {};
+
+template<class T> struct empty_view {
+    constexpr T* begin() const { return nullptr; }
+    constexpr T* end() const { return nullptr; }
+    constexpr T* data() const { return nullptr; }
+    constexpr size_t size() const { return 0; }
+    constexpr bool empty() const { return true; }
+};
+template<class T> struct __adv_view<empty_view<T>> : true_type {};
+template<class T> struct single_view {
+    T value;
+    constexpr T* begin() { return std::addressof(value); }
+    constexpr const T* begin() const { return std::addressof(value); }
+    constexpr T* end() { return this->begin() + 1; }
+    constexpr const T* end() const { return this->begin() + 1; }
+    constexpr T* data() { return this->begin(); }
+    constexpr const T* data() const { return this->begin(); }
+    constexpr size_t size() const { return 1; }
+    constexpr bool empty() const { return false; }
+    constexpr T& front() { return value; }
+    constexpr const T& front() const { return value; }
+};
+template<class T> struct __adv_is_view<single_view<T>> : true_type {};
+
+template<class T> struct __adv_init_source : false_type {};
+template<class T> struct __adv_init_source<initializer_list<T>> : true_type {};
+template<class R>
+inline constexpr bool __adv_can_wrap = __adv_range<R>::value &&
+    (is_lvalue_reference_v<R> || (!is_array_v<remove_reference_t<R>> &&
+                                   !__adv_init_source<remove_cvref_t<R>>::value));
+
+namespace views {
+struct __adv_pipe {};
+template<class R>
+using all_t = conditional_t<enable_view<remove_cvref_t<R>>, remove_cvref_t<R>,
+                            conditional_t<is_lvalue_reference_v<R>, ref_view<remove_reference_t<R>>,
+                                          owning_view<remove_cvref_t<R>>>>;
+struct __adv_all : __adv_pipe {
+    template<class R, class = enable_if_t<__adv_can_wrap<R>>>
+    constexpr all_t<R> operator()(R&& r) const {
+        using T = remove_cvref_t<R>;
+        if constexpr (enable_view<T>) return std::forward<R>(r);
+        else if constexpr (is_lvalue_reference_v<R>) return ref_view<remove_reference_t<R>>(r);
+        else return owning_view<T>(std::forward<R>(r));
+    }
+};
+inline constexpr __adv_all all{};
+template<class T> inline constexpr empty_view<T> empty = empty_view<T>{};
+struct __adv_single {
+    template<class T> constexpr auto operator()(T&& v) const {
+        return single_view<decay_t<T>>{std::forward<T>(v)};
+    }
+};
+inline constexpr __adv_single single{};
+
+// Closures own their arguments. Building a pipeline with a temporary
+// closure transfers that state to the final view.
+template<class Op, class Arg>
+struct __adv_closure : __adv_pipe {
+    Arg arg;
+    constexpr explicit __adv_closure(Arg x) : arg(std::move(x)) {}
+    template<class R> constexpr auto operator()(R&& r) const& {
+        return Op{}(std::forward<R>(r), arg);
+    }
+    template<class R> constexpr auto operator()(R&& r) && {
+        return Op{}(std::forward<R>(r), std::move(arg));
+    }
+};
+template<class L, class R>
+struct __adv_composed : __adv_pipe {
+    L left;
+    R right;
+    constexpr __adv_composed(L l, R r) : left(std::move(l)), right(std::move(r)) {}
+    template<class V> constexpr auto operator()(V&& range) const& {
+        return right(left(std::forward<V>(range)));
+    }
+    template<class V> constexpr auto operator()(V&& range) && {
+        return std::move(right)(std::move(left)(std::forward<V>(range)));
+    }
+};
+template<class T> inline constexpr bool __adv_adaptor = is_base_of_v<__adv_pipe, remove_cvref_t<T>>;
+template<class L, class R, class = enable_if_t<(__adv_can_wrap<L> || __adv_adaptor<L>) && __adv_adaptor<R>>>
+constexpr auto operator|(L&& left, R&& right) {
+    if constexpr (__adv_adaptor<L>)
+        return __adv_composed<decay_t<L>, decay_t<R>>(std::forward<L>(left), std::forward<R>(right));
+    else return std::forward<R>(right)(std::forward<L>(left));
+}
+}
+}
+namespace std { namespace views = ranges::views; }
+
+namespace std {
+struct unreachable_sentinel_t {};
+inline constexpr unreachable_sentinel_t unreachable_sentinel{};
+
+namespace ranges {
+template<class W>
+struct __adv_iota_iter {
+    using value_type = W;
+    using difference_type = ptrdiff_t;
+    using reference = W;
+    using pointer = void;
+    using iterator_category = random_access_iterator_tag;
+
+    W value{};
+    constexpr W operator*() const { return value; }
+    constexpr W operator[](difference_type n) const { return value + n; }
+    constexpr __adv_iota_iter& operator++() { ++value; return *this; }
+    constexpr __adv_iota_iter operator++(int) { auto old = *this; ++value; return old; }
+    constexpr __adv_iota_iter& operator--() { --value; return *this; }
+    constexpr __adv_iota_iter operator--(int) { auto old = *this; --value; return old; }
+    constexpr __adv_iota_iter& operator+=(difference_type n) { value += n; return *this; }
+    constexpr __adv_iota_iter& operator-=(difference_type n) { value -= n; return *this; }
+    constexpr __adv_iota_iter operator+(difference_type n) const { auto it = *this; it += n; return it; }
+    constexpr __adv_iota_iter operator-(difference_type n) const { auto it = *this; it -= n; return it; }
+    constexpr difference_type operator-(const __adv_iota_iter& x) const {
+        return static_cast<difference_type>(value - x.value);
+    }
+    constexpr bool operator==(const __adv_iota_iter& x) const { return value == x.value; }
+    constexpr bool operator!=(const __adv_iota_iter& x) const { return value != x.value; }
+    constexpr bool operator<(const __adv_iota_iter& x) const { return value < x.value; }
+    constexpr bool operator>(const __adv_iota_iter& x) const { return x < *this; }
+    constexpr bool operator<=(const __adv_iota_iter& x) const { return !(x < *this); }
+    constexpr bool operator>=(const __adv_iota_iter& x) const { return !(*this < x); }
+    constexpr bool operator==(unreachable_sentinel_t) const { return false; }
+    constexpr bool operator!=(unreachable_sentinel_t) const { return true; }
+};
+template<class W> constexpr __adv_iota_iter<W> operator+(ptrdiff_t n, const __adv_iota_iter<W>& it) {
+    return it + n;
+}
+template<class W, class Bound = unreachable_sentinel_t>
+struct iota_view {
+    static_assert(is_same_v<W, Bound> || is_same_v<Bound, unreachable_sentinel_t>);
+    W start{};
+    Bound bound{};
+    constexpr iota_view() = default;
+    constexpr explicit iota_view(W a) : start(a) {}
+    constexpr iota_view(W a, Bound b) : start(a), bound(b) {}
+    constexpr auto begin() const { return __adv_iota_iter<W>{start}; }
+    constexpr conditional_t<is_same_v<Bound, W>, __adv_iota_iter<W>, Bound> end() const {
+        if constexpr (is_same_v<Bound, W>) return __adv_iota_iter<W>{bound};
+        else return bound;
+    }
+    constexpr bool empty() const { return this->begin() == this->end(); }
+    constexpr W front() const { return start; }
+    constexpr W operator[](ptrdiff_t n) const { return start + n; }
+    template<class B = Bound, class = enable_if_t<is_same_v<W, B>>>
+    constexpr size_t size() const { return static_cast<size_t>(bound - start); }
+};
+template<class W> iota_view(W) -> iota_view<W>;
+template<class W> iota_view(W, W) -> iota_view<W, W>;
+template<class W, class B> struct __adv_view<iota_view<W, B>> : true_type {};
+
+namespace views {
+struct __adv_iota {
+    template<class W> constexpr auto operator()(W start) const { return iota_view<W>(start); }
+    template<class W> constexpr auto operator()(W start, W stop) const { return iota_view<W, W>(start, stop); }
+};
+inline constexpr __adv_iota iota{};
+}
+}
+template<class W> struct __adv_offset_iterator<ranges::__adv_iota_iter<W>> : true_type {};
+}
+
+namespace std::ranges {
+template<class S> struct __adv_stop { S last; };
+
+template<class I, class S, class F>
+struct __adv_filter_iter {
+    using reference = iter_reference_t<I>;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = ptrdiff_t;
+    using pointer = I;
+    using iterator_category = conditional_t<__adv_backward<I>::value, bidirectional_iterator_tag,
+                                            forward_iterator_tag>;
+    I current;
+    S stop;
+    F* pred;
+
+    constexpr I base() const { return current; }
+    constexpr decltype(auto) operator*() const { return *current; }
+    constexpr I operator->() const { return current; }
+    constexpr void satisfy() {
+        while (current != stop && !std::invoke(*pred, *current)) ++current;
+    }
+    constexpr __adv_filter_iter& operator++() {
+        ++current;
+        satisfy();
+        return *this;
+    }
+    constexpr __adv_filter_iter operator++(int) { auto old = *this; ++*this; return old; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_filter_iter& operator--() {
+        do { --current; } while (!std::invoke(*pred, *current));
+        return *this;
+    }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_filter_iter operator--(int) { auto old = *this; --*this; return old; }
+    constexpr bool operator==(const __adv_filter_iter& other) const { return current == other.current; }
+    constexpr bool operator!=(const __adv_filter_iter& other) const { return !(*this == other); }
+    constexpr bool operator==(const __adv_stop<S>& end) const { return current == end.last; }
+    constexpr bool operator!=(const __adv_stop<S>& end) const { return current != end.last; }
+};
+template<class V, class F>
+class filter_view {
+    V base_;
+    F pred_;
+    using I = iterator_t<V>;
+    using S = sentinel_t<V>;
+    using Cursor = __adv_filter_iter<I, S, F>;
+public:
+    constexpr filter_view(V base, F pred) : base_(std::move(base)), pred_(std::move(pred)) {}
+    constexpr Cursor begin() {
+        Cursor first{std::ranges::begin(base_), std::ranges::end(base_), std::addressof(pred_)};
+        first.satisfy();
+        return first;
+    }
+    constexpr conditional_t<is_same_v<I, S>, Cursor, __adv_stop<S>> end() {
+        auto last = std::ranges::end(base_);
+        if constexpr (is_same_v<I, S>) return Cursor{last, last, std::addressof(pred_)};
+        else return __adv_stop<S>{last};
+    }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr const F& pred() const { return pred_; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V, class F> struct __adv_is_view<filter_view<V, F>> : true_type {};
+
+template<class I, class F>
+struct __adv_transform_iter {
+    using reference = invoke_result_t<F&, iter_reference_t<I>>;
+    using value_type = remove_cvref_t<reference>;
+    using difference_type = ptrdiff_t;
+    using pointer = void;
+    using iterator_category = typename __adv_iter_category<I>::type;
+    I current;
+    F* fn;
+
+    constexpr I base() const { return current; }
+    constexpr decltype(auto) operator*() const { return std::invoke(*fn, *current); }
+    constexpr decltype(auto) operator[](difference_type n) const { return std::invoke(*fn, current[n]); }
+    constexpr __adv_transform_iter& operator++() { ++current; return *this; }
+    constexpr __adv_transform_iter operator++(int) { auto old = *this; ++current; return old; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_transform_iter& operator--() { --current; return *this; }
+    template<class J = I, class = enable_if_t<__adv_backward<J>::value>>
+    constexpr __adv_transform_iter operator--(int) { auto old = *this; --current; return old; }
+    constexpr __adv_transform_iter& operator+=(difference_type n) { if (n) current += n; return *this; }
+    constexpr __adv_transform_iter& operator-=(difference_type n) { if (n) current -= n; return *this; }
+    constexpr __adv_transform_iter operator+(difference_type n) const { auto it = *this; it += n; return it; }
+    constexpr __adv_transform_iter operator-(difference_type n) const { auto it = *this; it -= n; return it; }
+    constexpr difference_type operator-(const __adv_transform_iter& x) const {
+        return current == x.current ? 0 : current - x.current;
+    }
+    constexpr bool operator==(const __adv_transform_iter& x) const { return current == x.current; }
+    constexpr bool operator!=(const __adv_transform_iter& x) const { return current != x.current; }
+    constexpr bool operator<(const __adv_transform_iter& x) const { return current < x.current; }
+    constexpr bool operator>(const __adv_transform_iter& x) const { return x < *this; }
+    constexpr bool operator<=(const __adv_transform_iter& x) const { return !(x < *this); }
+    constexpr bool operator>=(const __adv_transform_iter& x) const { return !(*this < x); }
+    template<class S> constexpr bool operator==(const __adv_stop<S>& end) const { return current == end.last; }
+    template<class S> constexpr bool operator!=(const __adv_stop<S>& end) const { return current != end.last; }
+};
+template<class I, class F>
+constexpr __adv_transform_iter<I, F> operator+(ptrdiff_t n, const __adv_transform_iter<I, F>& it) {
+    return it + n;
+}
+
+template<class V, class F>
+class transform_view {
+    V base_;
+    F fn_;
+    template<class B, class G>
+    using End = conditional_t<is_same_v<iterator_t<B>, sentinel_t<B>>, __adv_transform_iter<iterator_t<B>, G>,
+                              __adv_stop<sentinel_t<B>>>;
+    template<class B, class G>
+    static constexpr End<B, G> finish(B& base, G& fn) {
+        auto last = std::ranges::end(base);
+        if constexpr (is_same_v<iterator_t<B>, sentinel_t<B>>)
+            return __adv_transform_iter<iterator_t<B>, G>{last, std::addressof(fn)};
+        else return __adv_stop<sentinel_t<B>>{last};
+    }
+public:
+    constexpr transform_view(V base, F fn) : base_(std::move(base)), fn_(std::move(fn)) {}
+    constexpr __adv_transform_iter<iterator_t<V>, F> begin() {
+        return __adv_transform_iter<iterator_t<V>, F>{std::ranges::begin(base_), std::addressof(fn_)};
+    }
+    constexpr End<V, F> end() { return finish(base_, fn_); }
+    template<class B = const V, class = enable_if_t<is_invocable_v<const F&, range_reference_t<B>>>>
+    constexpr __adv_transform_iter<iterator_t<B>, const F> begin() const {
+        return __adv_transform_iter<iterator_t<B>, const F>{std::ranges::begin(base_), std::addressof(fn_)};
+    }
+    template<class B = const V, class = enable_if_t<is_invocable_v<const F&, range_reference_t<B>>>>
+    constexpr End<B, const F> end() const { return finish(base_, fn_); }
+    template<class X = V, class = enable_if_t<__adv_sized<X>::value>>
+    constexpr auto size() const { return std::ranges::size(base_); }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr decltype(auto) operator[](ptrdiff_t n) { return this->begin()[n]; }
+    constexpr decltype(auto) operator[](ptrdiff_t n) const { return this->begin()[n]; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V, class F> struct __adv_is_view<transform_view<V, F>> : true_type {};
+
+namespace views {
+template<bool Filter>
+struct __adv_apply {
+    template<class R, class F>
+    constexpr auto operator()(R&& r, F fn) const {
+        auto source = std::ranges::views::all(std::forward<R>(r));
+        using V = decltype(source);
+        if constexpr (Filter) return filter_view<V, F>(std::move(source), std::move(fn));
+        else return transform_view<V, F>(std::move(source), std::move(fn));
+    }
+    template<class F> constexpr auto operator()(F fn) const {
+        return __adv_closure<__adv_apply, F>(std::move(fn));
+    }
+};
+inline constexpr __adv_apply<true> filter{};
+inline constexpr __adv_apply<false> transform{};
+}
+}
+namespace std {
+template<class I, class F>
+struct __adv_offset_iterator<ranges::__adv_transform_iter<I, F>> : __adv_offset_iterator<I> {};
+}
