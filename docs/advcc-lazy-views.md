@@ -38,3 +38,5 @@ filter 和 transform 的迭代器还引用视图中的函数对象。对这种�
 ## 区间约束
 
 可在模板上使用 range、borrowed_range、common_range、sized_range、view 和 viewable_range，或按遍历能力选择 input_range、output_range、forward_range、bidirectional_range、random_access_range 及 contiguous_range。脚本库根据现有端点、解引用、迭代器分类和偏移能力做筛选，连续区间只识别指针迭代器。自定义迭代器应显式提供分类。当前未覆盖标准中所有第三方定制点及语义要求。
+
+对自定义单遍输入，迭代器应声明 iterator_concept 或 iterator_category 为 input_iterator_tag。filter、transform 和 take 会保留这种限制。向 sample 传递经过筛选的单遍输入时，输出需要随机访问，算法只遍历源一次。回归见 compiler/tests/corpus/range_algorithms/v_input.cpp。

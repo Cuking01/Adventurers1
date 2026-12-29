@@ -19,6 +19,21 @@ template<class I>
 struct __adv_iter_category<I, void_t<typename I::iterator_category>> {
     using type = typename I::iterator_category;
 };
+// Preserve an input-only source through view adapters. A multipass
+// algorithm must not count a stream and then read the exhausted iterator.
+template<class I, class = void>
+struct __adv_iter_concept : __adv_iter_category<I> {};
+template<class I>
+struct __adv_iter_concept<I, void_t<typename I::iterator_concept>> {
+    using type = typename I::iterator_concept;
+};
+template<class I>
+inline constexpr bool __adv_forward_iter =
+    is_base_of_v<forward_iterator_tag, typename __adv_iter_concept<I>::type>;
+template<class I>
+using __adv_linear_category = conditional_t<!__adv_forward_iter<I>, input_iterator_tag,
+    conditional_t<__adv_backward<I>::value, bidirectional_iterator_tag, forward_iterator_tag>>;
+
 template<class I, class = void>
 struct __adv_iter_traits {};
 template<class I>
@@ -78,6 +93,7 @@ public:
     using pointer = I;
     using reference = iter_rvalue_reference_t<I>;
     using iterator_category = typename iterator_traits<I>::iterator_category;
+    using iterator_concept = typename __adv_iter_concept<I>::type;
 
     constexpr move_iterator() = default;
     constexpr explicit move_iterator(I it) : current(it) {}

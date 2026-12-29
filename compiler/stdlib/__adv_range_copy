@@ -118,7 +118,7 @@ struct __adv_unique_copy {
              class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_unique_copy_args<I, O, F, P>>
     constexpr unique_copy_result<I, O> operator()(I first, S last, O out, F equal = F{}, P proj = P{}) const {
         if (first == last) return {first, std::move(out)};
-        if constexpr (is_base_of_v<forward_iterator_tag, typename __adv_iter_category<I>::type>) {
+        if constexpr (__adv_forward_iter<I>) {
             I kept = first;
             *out = *kept;
             ++out;

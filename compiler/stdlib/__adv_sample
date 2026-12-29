@@ -57,18 +57,11 @@ constexpr void shuffle(I first, I last, G&& g) {
     }
 }
 
-template<class I, class = void>
-struct __adv_sample_category : __adv_iter_category<I> {};
-template<class I>
-struct __adv_sample_category<I, void_t<typename I::iterator_concept>> {
-    using type = typename I::iterator_concept;
-};
-
 template<class I, class S, class O, class N, class G>
 constexpr O __adv_sample(I first, S last, O out, N n, G& g) {
     if (n <= 0 || first == last) return out;
     uint64_t count = static_cast<uint64_t>(n);
-    if constexpr (is_base_of_v<forward_iterator_tag, typename __adv_sample_category<I>::type>) {
+    if constexpr (__adv_forward_iter<I>) {
         // A multipass input admits a stable selection with sequential output.
         uint64_t left = static_cast<uint64_t>(std::ranges::distance(first, last));
         if (count > left) count = left;
@@ -105,8 +98,8 @@ template<class I, class O, class = void> struct __adv_sample_output : false_type
 template<class I, class O>
 struct __adv_sample_output<I, O, void_t<decltype(++std::declval<I&>()), decltype(++std::declval<O&>()),
                                       decltype(*std::declval<O&>() = *std::declval<I&>())>>
-    : bool_constant<is_base_of_v<forward_iterator_tag, typename __adv_sample_category<I>::type> ||
-                    is_base_of_v<random_access_iterator_tag, typename __adv_sample_category<O>::type>> {};
+    : bool_constant<__adv_forward_iter<I> ||
+                    is_base_of_v<random_access_iterator_tag, typename __adv_iter_concept<O>::type>> {};
 
 struct __adv_shuffle_fn {
     template<class I, class S, class G, class = enable_if_t<__adv_pair<I, S>::value &&
