@@ -1,0 +1,6 @@
+#pragma once
+#include <__adv_tree>
+namespace std {
+template<class Key, class T, class Compare = less<Key>>
+using map = __adv_tree<Key, T, Compare>;
+}

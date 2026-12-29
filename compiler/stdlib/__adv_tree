@@ -1,0 +1,576 @@
+#pragma once
+#include <__adv_reverse_iterator>
+#include <functional>
+#include <initializer_list>
+#include <utility>
+
+namespace std {
+#ifdef __ADVCC__
+// The linker sees this marker on the node allocation path and emits one
+// image-wide check before any user initializer. No per-link range checks.
+inline void __adv_requires_compact_tree() {
+    if (*reinterpret_cast<unsigned*>(2u) > (1u << 21)) __adv_trap(11);
+}
+#endif
+
+inline void __adv_missing_key() {
+#ifdef __ADVCC__
+    __adv_trap(9);
+#else
+    __builtin_trap();
+#endif
+}
+
+// All balancing operations are independent of the key type. Leaves are
+// null, and the red header owns root, minimum and maximum in three links.
+struct __adv_rb_link {
+#ifdef __ADVCC__
+    unsigned links = 0;
+    static constexpr unsigned mask = 0x1fffffu;
+    __adv_rb_link* left() const { return reinterpret_cast<__adv_rb_link*>(links & mask); }
+    __adv_rb_link* right() const { return reinterpret_cast<__adv_rb_link*>((links >> 21) & mask); }
+    __adv_rb_link* parent() const { return reinterpret_cast<__adv_rb_link*>((links >> 42) & mask); }
+    bool red() const { return (links >> 63) != 0; }
+    void set_left(__adv_rb_link* p) { links = (links & ~mask) | reinterpret_cast<unsigned>(p); }
+    void set_right(__adv_rb_link* p) {
+        links = (links & ~(mask << 21)) | (reinterpret_cast<unsigned>(p) << 21);
+    }
+    void set_parent(__adv_rb_link* p) {
+        links = (links & ~(mask << 42)) | (reinterpret_cast<unsigned>(p) << 42);
+    }
+    void paint(bool red) { links = (links & ~(1u << 63)) | (static_cast<unsigned>(red) << 63); }
+#else
+    // Native script-header tests run in a process with full-width addresses.
+    __adv_rb_link* l = nullptr;
+    __adv_rb_link* r = nullptr;
+    __adv_rb_link* p = nullptr;
+    bool color = false;
+    __adv_rb_link* left() const { return l; }
+    __adv_rb_link* right() const { return r; }
+    __adv_rb_link* parent() const { return p; }
+    bool red() const { return color; }
+    void set_left(__adv_rb_link* node) { l = node; }
+    void set_right(__adv_rb_link* node) { r = node; }
+    void set_parent(__adv_rb_link* node) { p = node; }
+    void paint(bool red) { color = red; }
+#endif
+
+    __adv_rb_link* child(bool on_right) const { return on_right ? right() : left(); }
+    void set_child(bool on_right, __adv_rb_link* p) {
+        if (on_right) set_right(p);
+        else set_left(p);
+    }
+    __adv_rb_link* minimum() {
+        __adv_rb_link* node = this;
+        while (node->left()) node = node->left();
+        return node;
+    }
+    __adv_rb_link* maximum() {
+        __adv_rb_link* node = this;
+        while (node->right()) node = node->right();
+        return node;
+    }
+    __adv_rb_link* next() {
+        if (right()) return right()->minimum();
+        __adv_rb_link* node = this;
+        auto up = parent();
+        while (node == up->right()) {
+            node = up;
+            up = up->parent();
+        }
+        // If the root itself is the maximum, we climbed past the header.
+        return node->right() == up ? node : up;
+    }
+    __adv_rb_link* previous() {
+        if (red() && parent()->parent() == this) return right(); // --end()
+        if (left()) return left()->maximum();
+        __adv_rb_link* node = this;
+        auto up = parent();
+        while (node == up->left()) {
+            node = up;
+            up = up->parent();
+        }
+        return up;
+    }
+};
+
+struct __adv_rb_base {
+    using Link = __adv_rb_link;
+    Link head;
+    size_t count = 0;
+
+    __adv_rb_base() { reset(); }
+    void reset() {
+        head.set_parent(nullptr);
+        head.set_left(&head);
+        head.set_right(&head);
+        head.paint(true);
+        count = 0;
+    }
+    Link* root() const { return head.parent(); }
+    Link* end_node() const { return const_cast<Link*>(&head); }
+    static bool black(Link* node) { return !node || !node->red(); }
+
+    // Copy only links, then reparent the incoming root. No element moves.
+    void take(__adv_rb_base& other) {
+        if (other.count) {
+            head = other.head;
+            count = other.count;
+            root()->set_parent(&head);
+            other.reset();
+        } else reset();
+    }
+    void substitute(Link* old, Link* fresh) {
+        Link* up = old->parent();
+        if (up == &head) head.set_parent(fresh);
+        else up->set_child(up->right() == old, fresh);
+        if (fresh) fresh->set_parent(up);
+    }
+    // Raise the selected child by one level. Raising the right child is
+    // a left rotation. The inner subtree changes parent in both cases.
+    void rotate(Link* node, bool raise_right) {
+        Link* pivot = node->child(raise_right);
+        Link* middle = pivot->child(!raise_right);
+        node->set_child(raise_right, middle);
+        if (middle) middle->set_parent(node);
+        substitute(node, pivot);
+        pivot->set_child(!raise_right, node);
+        node->set_parent(pivot);
+    }
+    void attach(Link* node, Link* up, bool on_right) {
+        node->set_parent(up);
+        node->paint(true);
+        if (up == &head) {
+            head.set_parent(node);
+            head.set_left(node);
+            head.set_right(node);
+        } else {
+            up->set_child(on_right, node);
+            if (on_right && up == head.right()) head.set_right(node);
+            if (!on_right && up == head.left()) head.set_left(node);
+        }
+        ++count;
+        while (node != root() && node->parent()->red()) {
+            Link* p = node->parent();
+            Link* g = p->parent();
+            bool side = p == g->right();
+            Link* uncle = g->child(!side);
+            if (!black(uncle)) {
+                p->paint(false);
+                uncle->paint(false);
+                g->paint(true);
+                node = g;
+            } else {
+                if (node == p->child(!side)) {
+                    rotate(p, !side);
+                    node = p;
+                    p = node->parent();
+                }
+                p->paint(false);
+                g->paint(true);
+                rotate(g, side);
+                break;
+            }
+        }
+        root()->paint(false);
+    }
+
+    // node has one fewer black ancestor. Its sibling is non-null by
+    // the pre-erase black-height invariant, even if node itself is null.
+    void fix_erase(Link* node, Link* up) {
+        while (node != root() && black(node)) {
+            bool side = node == up->right();
+            Link* sibling = up->child(!side);
+            if (sibling->red()) {
+                sibling->paint(false);
+                up->paint(true);
+                rotate(up, !side);
+                sibling = up->child(!side);
+            }
+            if (black(sibling->left()) && black(sibling->right())) {
+                sibling->paint(true);
+                node = up;
+                up = node->parent();
+            } else {
+                if (black(sibling->child(!side))) {
+                    sibling->child(side)->paint(false);
+                    sibling->paint(true);
+                    rotate(sibling, side);
+                    sibling = up->child(!side);
+                }
+                sibling->paint(up->red());
+                up->paint(false);
+                sibling->child(!side)->paint(false);
+                rotate(up, !side);
+                return;
+            }
+        }
+        if (node) node->paint(false);
+    }
+
+    // Transplant the successor node itself. Iterators to all other values
+    // remain valid, and a const key is never overwritten.
+    void detach(Link* node) {
+        if (count == 1) {
+            reset();
+            return;
+        }
+        if (head.left() == node) head.set_left(node->next());
+        if (head.right() == node) head.set_right(node->previous());
+        --count;
+        bool was_red = node->red();
+        Link* child;
+        Link* up;
+        if (!node->left() || !node->right()) {
+            child = node->left() ? node->left() : node->right();
+            up = node->parent();
+            substitute(node, child);
+        } else {
+            Link* replacement = node->right()->minimum();
+            was_red = replacement->red();
+            child = replacement->right();
+            if (replacement->parent() == node) up = replacement;
+            else {
+                up = replacement->parent();
+                substitute(replacement, child);
+                replacement->set_right(node->right());
+                replacement->right()->set_parent(replacement);
+            }
+            substitute(node, replacement);
+            replacement->set_left(node->left());
+            replacement->left()->set_parent(replacement);
+            replacement->paint(node->red());
+        }
+        if (!was_red) fix_erase(child, up);
+    }
+};
+
+template<class Value>
+struct __adv_rb_node : __adv_rb_link {
+    Value value;
+    template<class... Args> explicit __adv_rb_node(Args&&... args)
+        : value(std::forward<Args>(args)...) {}
+};
+
+template<class Value, bool Const>
+struct __adv_rb_iter {
+    using value_type = Value;
+    using difference_type = ptrdiff_t;
+    using pointer = conditional_t<Const, const Value*, Value*>;
+    using reference = conditional_t<Const, const Value&, Value&>;
+
+    __adv_rb_link* current = nullptr;
+    __adv_rb_iter() = default;
+    explicit __adv_rb_iter(__adv_rb_link* node) : current(node) {}
+    template<bool C, enable_if_t<Const && !C, int> = 0>
+    __adv_rb_iter(const __adv_rb_iter<Value, C>& it) : current(it.current) {}
+
+    reference operator*() const { return static_cast<__adv_rb_node<Value>*>(current)->value; }
+    pointer operator->() const { return std::addressof(**this); }
+    __adv_rb_iter& operator++() { current = current->next(); return *this; }
+    __adv_rb_iter& operator--() { current = current->previous(); return *this; }
+    __adv_rb_iter operator++(int) { auto before = *this; ++*this; return before; }
+    __adv_rb_iter operator--(int) { auto before = *this; --*this; return before; }
+    template<bool C> bool operator==(const __adv_rb_iter<Value, C>& b) const { return current == b.current; }
+    template<bool C> bool operator!=(const __adv_rb_iter<Value, C>& b) const { return current != b.current; }
+};
+
+struct __adv_no_mapped {};
+
+struct __adv_rb_position {
+    __adv_rb_link* parent;
+    __adv_rb_link* equal;
+    bool right;
+};
+
+template<class Key, class T, class Compare>
+class __adv_tree {
+    static constexpr bool IsSet = is_same_v<T, __adv_no_mapped>;
+
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = conditional_t<IsSet, Key, pair<const Key, T>>;
+    using key_compare = Compare;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = conditional_t<IsSet, const value_type&, value_type&>;
+    using const_reference = const value_type&;
+    using pointer = conditional_t<IsSet, const value_type*, value_type*>;
+    using const_pointer = const value_type*;
+    using iterator = __adv_rb_iter<value_type, IsSet>;
+    using const_iterator = __adv_rb_iter<value_type, true>;
+    using reverse_iterator = std::reverse_iterator<iterator>;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+
+private:
+    using Link = __adv_rb_link;
+    using Node = __adv_rb_node<value_type>;
+    __adv_rb_base tree_;
+    Compare comp_;
+
+    static const Key& key(const value_type& value) {
+        if constexpr (IsSet) return value;
+        else return value.first;
+    }
+    static const Key& key_of(Link* node) { return key(static_cast<Node*>(node)->value); }
+    __adv_rb_position locate(const Key& k) const {
+        Link* parent = tree_.end_node();
+        Link* node = tree_.root();
+        bool right = false;
+        while (node) {
+            parent = node;
+            const Key& item = key_of(node);
+            if (comp_(k, item)) right = false;
+            else if (comp_(item, k)) right = true;
+            else return {parent, node, false};
+            node = node->child(right);
+        }
+        return {parent, nullptr, right};
+    }
+    Link* search(const Key& k) const {
+        Link* node = tree_.root();
+        while (node) {
+            const Key& item = key_of(node);
+            if (comp_(k, item)) node = node->left();
+            else if (comp_(item, k)) node = node->right();
+            else return node;
+        }
+        return tree_.end_node();
+    }
+    Link* bound(const Key& k, bool upper) const {
+        Link* result = tree_.end_node();
+        Link* node = tree_.root();
+        while (node) {
+            const Key& item = key_of(node);
+            if (upper ? comp_(k, item) : !comp_(item, k)) {
+                result = node;
+                node = node->left();
+            } else node = node->right();
+        }
+        return result;
+    }
+
+    template<class... Args>
+    static Node* create(Args&&... args) {
+#ifdef __ADVCC__
+        std::__adv_requires_compact_tree();
+#endif
+        return new Node(std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    pair<iterator, bool> insert_at(const __adv_rb_position& pos, Args&&... args) {
+        if (pos.equal) return {iterator(pos.equal), false};
+        Node* fresh = create(std::forward<Args>(args)...);
+        tree_.attach(fresh, pos.parent, pos.right);
+        return {iterator(fresh), true};
+    }
+
+public:
+    __adv_tree() : comp_() {}
+    explicit __adv_tree(const Compare& compare) : comp_(compare) {}
+    __adv_tree(initializer_list<value_type> items, const Compare& compare = Compare()) : comp_(compare) {
+        this->insert(items.begin(), items.end());
+    }
+    template<class It>
+    __adv_tree(It first, It last, const Compare& compare = Compare()) : comp_(compare) {
+        this->insert(first, last);
+    }
+    __adv_tree(const __adv_tree& other) : comp_(other.comp_) { this->insert(other.begin(), other.end()); }
+    __adv_tree(__adv_tree&& other) : comp_(std::move(other.comp_)) { tree_.take(other.tree_); }
+    ~__adv_tree() { clear(); }
+    __adv_tree& operator=(const __adv_tree& other) {
+        if (this != &other) {
+            clear();
+            comp_ = other.comp_;
+            this->insert(other.begin(), other.end());
+        }
+        return *this;
+    }
+    __adv_tree& operator=(__adv_tree&& other) {
+        if (this != &other) {
+            clear();
+            comp_ = std::move(other.comp_);
+            tree_.take(other.tree_);
+        }
+        return *this;
+    }
+    __adv_tree& operator=(initializer_list<value_type> items) {
+        clear();
+        this->insert(items.begin(), items.end());
+        return *this;
+    }
+    void swap(__adv_tree& other) {
+        if (this == &other) return;
+        __adv_rb_base tmp;
+        tmp.take(tree_);
+        tree_.take(other.tree_);
+        other.tree_.take(tmp);
+        std::__adv_swap_element(comp_, other.comp_);
+    }
+
+    bool empty() const { return tree_.count == 0; }
+    size_type size() const { return tree_.count; }
+    size_type max_size() const { return (1u << 21) / sizeof(Node); }
+    Compare key_comp() const { return comp_; }
+    iterator begin() { return iterator(tree_.head.left()); }
+    const_iterator begin() const { return const_iterator(tree_.head.left()); }
+    iterator end() { return iterator(tree_.end_node()); }
+    const_iterator end() const { return const_iterator(tree_.end_node()); }
+    const_iterator cbegin() const { return this->begin(); }
+    const_iterator cend() const { return this->end(); }
+    reverse_iterator rbegin() { return reverse_iterator(this->end()); }
+    const_reverse_iterator rbegin() const { return const_reverse_iterator(this->end()); }
+    reverse_iterator rend() { return reverse_iterator(this->begin()); }
+    const_reverse_iterator rend() const { return const_reverse_iterator(this->begin()); }
+    const_reverse_iterator crbegin() const { return this->rbegin(); }
+    const_reverse_iterator crend() const { return this->rend(); }
+
+    iterator find(const Key& k) { return iterator(search(k)); }
+    const_iterator find(const Key& k) const { return const_iterator(search(k)); }
+    bool contains(const Key& k) const { return search(k) != tree_.end_node(); }
+    size_type count(const Key& k) const { return contains(k) ? 1 : 0; }
+    iterator lower_bound(const Key& k) { return iterator(bound(k, false)); }
+    const_iterator lower_bound(const Key& k) const { return const_iterator(bound(k, false)); }
+    iterator upper_bound(const Key& k) { return iterator(bound(k, true)); }
+    const_iterator upper_bound(const Key& k) const { return const_iterator(bound(k, true)); }
+    pair<iterator, iterator> equal_range(const Key& k) {
+        return {this->lower_bound(k), this->upper_bound(k)};
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const {
+        return {this->lower_bound(k), this->upper_bound(k)};
+    }
+
+    template<class V, enable_if_t<is_same_v<V, value_type>, int> = 0>
+    pair<iterator, bool> insert(const V& value) { return insert_at(locate(key(value)), value); }
+    pair<iterator, bool> insert(value_type&& value) {
+        return insert_at(locate(key(value)), std::move(value));
+    }
+    template<class It>
+    void insert(It first, It last) {
+        for (; first != last; ++first) this->insert(*first);
+    }
+    void insert(initializer_list<value_type> items) { this->insert(items.begin(), items.end()); }
+
+    template<class... Args>
+    pair<iterator, bool> emplace(Args&&... args) {
+        Node* fresh = create(std::forward<Args>(args)...);
+        auto pos = locate(key(fresh->value));
+        if (pos.equal) {
+            delete fresh;
+            return {iterator(pos.equal), false};
+        }
+        tree_.attach(fresh, pos.parent, pos.right);
+        return {iterator(fresh), true};
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(const Key& k, Args&&... args) requires (!IsSet) {
+        return insert_at(locate(k), __adv_emplace_mapped{}, k, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(Key&& k, Args&&... args) requires (!IsSet) {
+        return insert_at(locate(k), __adv_emplace_mapped{}, std::move(k), std::forward<Args>(args)...);
+    }
+    template<class K, class V>
+    pair<iterator, bool> insert_or_assign(K&& k, V&& v) requires (!IsSet) {
+        auto pos = locate(k);
+        if (pos.equal) {
+            static_cast<Node*>(pos.equal)->value.second = std::forward<V>(v);
+            return {iterator(pos.equal), false};
+        }
+        return insert_at(pos, std::forward<K>(k), std::forward<V>(v));
+    }
+    T& operator[](const Key& k) requires (!IsSet) {
+        return try_emplace(k).first->second;
+    }
+    T& operator[](Key&& k) requires (!IsSet) {
+        return try_emplace(std::move(k)).first->second;
+    }
+    T& at(const Key& k) requires (!IsSet) {
+        auto pos = search(k);
+        if (pos == tree_.end_node()) std::__adv_missing_key();
+        return static_cast<Node*>(pos)->value.second;
+    }
+    const T& at(const Key& k) const requires (!IsSet) {
+        auto pos = search(k);
+        if (pos == tree_.end_node()) std::__adv_missing_key();
+        return static_cast<Node*>(pos)->value.second;
+    }
+
+    iterator erase(const_iterator it) {
+        Link* next = it.current->next();
+        tree_.detach(it.current);
+        delete static_cast<Node*>(it.current);
+        return iterator(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = this->erase(first);
+        return iterator(last.current);
+    }
+    size_type erase(const Key& k) {
+        Link* pos = search(k);
+        if (pos == tree_.end_node()) return 0;
+        tree_.detach(pos);
+        delete static_cast<Node*>(pos);
+        return 1;
+    }
+    void clear() {
+        // Destructive postorder traversal uses the parent links as its
+        // stack. Erasing a whole tree needs no rotations or recursive calls.
+        Link* node = tree_.root();
+        while (node && node != tree_.end_node()) {
+            if (node->left()) node = node->left();
+            else if (node->right()) node = node->right();
+            else {
+                Link* up = node->parent();
+                if (up != tree_.end_node()) up->set_child(up->right() == node, nullptr);
+                delete static_cast<Node*>(node);
+                node = up;
+            }
+        }
+        tree_.reset();
+    }
+};
+
+template<class Key, class T, class Compare>
+void swap(__adv_tree<Key, T, Compare>& a, __adv_tree<Key, T, Compare>& b) { a.swap(b); }
+template<class K, class T, class C>
+bool operator==(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) {
+    if (a.size() != b.size()) return false;
+    auto it = b.begin();
+    for (const auto& item : a) {
+        if (!(item == *it)) return false;
+        ++it;
+    }
+    return true;
+}
+template<class K, class T, class C>
+bool operator!=(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) { return !(a == b); }
+template<class K, class T, class C>
+bool operator<(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) {
+    auto it = b.begin();
+    for (const auto& item : a) {
+        if (it == b.end() || *it < item) return false;
+        if (item < *it) return true;
+        ++it;
+    }
+    return it != b.end();
+}
+template<class K, class T, class C>
+bool operator>(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) { return b < a; }
+template<class K, class T, class C>
+bool operator<=(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) { return !(b < a); }
+template<class K, class T, class C>
+bool operator>=(const __adv_tree<K, T, C>& a, const __adv_tree<K, T, C>& b) { return !(a < b); }
+
+template<class K, class T, class C, class Pred>
+size_t erase_if(__adv_tree<K, T, C>& tree, Pred pred) {
+    size_t before = tree.size();
+    auto it = tree.begin();
+    while (it != tree.end()) {
+        if (pred(*it)) it = tree.erase(it);
+        else ++it;
+    }
+    return before - tree.size();
+}
+}

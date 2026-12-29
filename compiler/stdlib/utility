@@ -101,6 +101,10 @@ struct __adv_pair_init {
     static constexpr bool implicit = is_convertible_v<A, T> && is_convertible_v<B, U>;
 };
 
+// Associative containers know whether the key is new before they need to
+// construct a mapped value. Keep that construction directly in the node.
+struct __adv_emplace_mapped {};
+
 template<class T, class U>
 struct pair {
     using first_type = T;
@@ -109,10 +113,13 @@ struct pair {
     U second;
 
     constexpr pair() : first(), second() {}
+    template<class A, class... Args>
+    constexpr pair(__adv_emplace_mapped, A&& a, Args&&... args)
+        : first(std::forward<A>(a)), second(std::forward<Args>(args)...) {}
     constexpr pair(const pair&) = default;
     constexpr pair(pair&&) = default;
     constexpr pair(const T& a, const U& b) : first(a), second(b) {}
-    template<class A, class B>
+    template<class A, class B, enable_if_t<!is_same_v<remove_cvref_t<A>, __adv_emplace_mapped>, int> = 0>
     constexpr pair(A&& a, B&& b)
         : first(std::forward<A>(a)), second(std::forward<B>(b)) {}
     template<class A, class B, class Init = __adv_pair_init<T, U, const A&, const B&>,
