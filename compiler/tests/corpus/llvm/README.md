@@ -25,5 +25,7 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | copy_if.cpp | libcxx/test/std/algorithms/alg.modifying.operations/alg.copy/ranges.copy_if.pass.cpp | Check projection and predicate counts, member projection and both end positions. Omit the full iterator and concept matrix. |
 | sort_runs.cpp | libcxx/test/std/algorithms/alg.sorting/alg.sort/sort/sort.pass.cpp | Use a fixed permutation with three distinct values. Check the exact expected multiset after sorting, sorting again, reversing and exchanging halves. |
 | stable_sort_runs.cpp | libcxx/test/std/algorithms/alg.sorting/alg.sort/stable.sort/stable_sort.pass.cpp | Use 34 values in 17 tied pairs. Test the sorted, reversed, half-exchanged and reverse-then-exchanged patterns with a fixed array. |
+| owner_cmp.cpp | libcxx/test/std/utilities/smartptr/unique.ptr/unique.ptr.special/cmp.pass.cpp | Use scalar and array pointers into one buffer, including cv-qualified pointees. Check null ordering and pointer hash agreement. Omit three-way comparison. |
+| owner_swap.cpp | libcxx/test/std/utilities/smartptr/unique.ptr/unique.ptr.special/swap.pass.cpp | Use two live entries and stateful deleters. Verify both ownership and deletion state after the swap and after scope exit. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.

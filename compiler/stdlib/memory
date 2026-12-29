@@ -1,5 +1,6 @@
 #pragma once
 #include <__adv_addressof>
+#include <__adv_hash>
 #include <utility>
 
 namespace std {
@@ -149,6 +150,51 @@ template<class T, class D>
 bool operator!=(const unique_ptr<T, D>& a, nullptr_t) { return bool(a); }
 template<class T, class D>
 bool operator!=(nullptr_t, const unique_ptr<T, D>& a) { return bool(a); }
+
+// Convert to the common pointer type before ordering. Base subobjects
+// can require an address adjustment on the way to this type.
+template<class T, class D, class U, class E>
+bool operator<(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) {
+    using P = common_type_t<typename unique_ptr<T, D>::pointer, typename unique_ptr<U, E>::pointer>;
+    P left = a.get();
+    P right = b.get();
+    return reinterpret_cast<uintptr_t>(left) < reinterpret_cast<uintptr_t>(right);
+}
+template<class T, class D>
+bool operator<(const unique_ptr<T, D>& a, nullptr_t) {
+    using P = typename unique_ptr<T, D>::pointer;
+    return reinterpret_cast<uintptr_t>(a.get()) < reinterpret_cast<uintptr_t>(static_cast<P>(nullptr));
+}
+template<class T, class D>
+bool operator<(nullptr_t, const unique_ptr<T, D>& a) {
+    using P = typename unique_ptr<T, D>::pointer;
+    return reinterpret_cast<uintptr_t>(static_cast<P>(nullptr)) < reinterpret_cast<uintptr_t>(a.get());
+}
+template<class T, class D, class U, class E>
+bool operator>(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) { return b < a; }
+template<class T, class D>
+bool operator>(const unique_ptr<T, D>& a, nullptr_t b) { return b < a; }
+template<class T, class D>
+bool operator>(nullptr_t a, const unique_ptr<T, D>& b) { return b < a; }
+template<class T, class D, class U, class E>
+bool operator<=(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) { return !(b < a); }
+template<class T, class D>
+bool operator<=(const unique_ptr<T, D>& a, nullptr_t b) { return !(b < a); }
+template<class T, class D>
+bool operator<=(nullptr_t a, const unique_ptr<T, D>& b) { return !(b < a); }
+template<class T, class D, class U, class E>
+bool operator>=(const unique_ptr<T, D>& a, const unique_ptr<U, E>& b) { return !(a < b); }
+template<class T, class D>
+bool operator>=(const unique_ptr<T, D>& a, nullptr_t b) { return !(a < b); }
+template<class T, class D>
+bool operator>=(nullptr_t a, const unique_ptr<T, D>& b) { return !(a < b); }
+
+template<class T, class D>
+struct hash<unique_ptr<T, D>> {
+    size_t operator()(const unique_ptr<T, D>& value) const {
+        return hash<typename unique_ptr<T, D>::pointer>{}(value.get());
+    }
+};
 
 template<class T, class... Args>
 enable_if_t<!is_array_v<T>, unique_ptr<T>> make_unique(Args&&... args) {
