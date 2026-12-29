@@ -21,6 +21,8 @@ class Loader {
   public:
     Loader(Program& p, const CompileOptions& opts) : program(p), options(opts) {}
     Module& load(const Source& source) {
+        program.collectionsRequested |=
+            source.text.find("Map") != std::string::npos || source.text.find("Set") != std::string::npos;
         if (auto it = loaded.find(source.name); it != loaded.end()) return *it->second;
         if (!loading.insert(source.name).second) throw Error({source.name}, "cyclic module import");
         if (loading.size() > options.limits.maxIncludeDepth)
@@ -130,6 +132,12 @@ class Checker {
     bool callingBase{};
     std::size_t depth;
     Checker* enclosing;
+    void visible(Record* owner, const Token& at) const {
+        if (!owner) return;
+        for (auto checker = this; checker; checker = checker->enclosing)
+            if (checker->fn && checker->fn->owner == owner) return;
+        fail(at, "private member of '" + owner->name.text + "'");
+    }
     using Flow = std::map<Binding*, Ty>;
     Flow flow;
     void assume(const E& e, bool yes);
@@ -398,6 +406,14 @@ Ty Checker::library(Expression& e, std::string_view space) {
 
 Ty Checker::callable(Function& target, Ty hint) {
     std::vector<Ty> types;
+    if (target.lambda && hint && hint->tag == Tag::callable) {
+        while (target.params.size() < hint->parameters.size()) {
+            auto ignored = target.name;
+            ignored.text = "$unused#" + std::to_string(target.params.size());
+            target.params.push_back({ignored, {}, nullptr});
+        }
+        if (!target.annotation && hint->element == &unit) target.discardResult = true;
+    }
     for (auto& param : target.params) {
         if (!param.declared) {
             if (!hint || hint->tag != Tag::callable || hint->parameters.size() <= types.size())
@@ -534,6 +550,9 @@ Ty Checker::invoke(Expression& e) {
         if (stringLike(type)) return library(e, "string");
         auto index = type->method(callee->token.text);
         if (index != none) {
+            auto method = type->methods[index];
+            if (method->restricted) visible(method->owner, callee->token);
+            if (method->getter) return indirect(e);
             e.method = index;
             return arguments(e, *type->methods[index], 1);
         }
@@ -594,6 +613,11 @@ Ty Checker::invoke(Expression& e) {
 }
 
 Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
+    while (e.args.size() < target.params.size() + first && target.params[e.args.size() - first].optional) {
+        auto at = e.token;
+        at.text = "undefined";
+        e.args.push_back(std::make_shared<Expression>(Form::missing, at, std::vector<E>{}));
+    }
     if (target.params.size() + first != e.args.size()) fail(e.token, "wrong number of arguments");
     for (std::size_t i = 0; i < target.params.size(); ++i) {
         auto type = target.params[i].declared;
@@ -630,6 +654,15 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return definite(t);
     }
     case Form::array: {
+        if (hint && hint->tag == Tag::tuple) {
+            if (args.size() != hint->fields.size()) fail(e.token, "wrong tuple length");
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                auto field = hint->fields[i].type;
+                assignable(expr(args[i], field), field, args[i]->token);
+            }
+            e.form = Form::object;
+            return hint;
+        }
         Ty element = hint && hint->tag == Tag::array ? hint->element : nullptr;
         bool infer = !element;
         for (auto& arg : args) {
@@ -708,9 +741,22 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return &number;
         }
         auto type = expr(args[0]);
+        if (auto i = type->method(op); i != none && type->methods[i]->getter) {
+            auto getter = type->methods[i];
+            if (getter->restricted) visible(getter->owner, e.token);
+            auto receiver = std::make_shared<Expression>(e);
+            e.form = Form::call;
+            e.method = i;
+            e.args = {receiver};
+            return arguments(e, *getter, 1);
+        }
+        if (type->tag == Tag::tuple && op == "length") {
+            e.builtin = Builtin::tupleLength;
+            return &number;
+        }
         if (type->tag == Tag::sum && std::ranges::all_of(type->arms, [&](Ty part) {
                 auto field = part->find(op);
-                return field && field->type->tag == Tag::literal;
+                return field && !field->restricted && field->type->tag == Tag::literal;
             })) {
             e.builtin = Builtin::discriminant;
             return &stringType;
@@ -722,6 +768,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (type->tag == Tag::sum) {
             for (auto part : type->arms) {
                 auto field = part->find(op);
+                if (field) visible(field->restricted, e.token);
                 if (!field || (e.field && e.field->type != field->type))
                     fail(e.token, "no property '" + op + "' common to all alternatives");
                 if (!e.field || field->immutable) e.field = field;
@@ -731,10 +778,18 @@ Ty Checker::infer(Expression& e, Ty hint) {
         }
         e.field = type->find(op);
         if (!e.field) fail(e.token, "no property '" + op + "' on '" + type->name + "'");
+        visible(e.field->restricted, e.token);
         return e.field->type;
     }
     case Form::index: {
         auto type = expr(args[0]);
+        if (type->tag == Tag::tuple) {
+            if (args[1]->form != Form::number || expr(args[1], &u64) != &u64 ||
+                args[1]->bits >= type->fields.size())
+                fail(e.token, "expected a valid constant tuple index");
+            e.field = &type->fields[args[1]->bits];
+            return e.field->type;
+        }
         if (type->tag != Tag::array && !stringLike(type)) fail(e.token, "expected array or string");
         if (!numeric(expr(args[1]))) fail(e.token, "expected numeric array index");
         return stringLike(type) ? &stringType : type->element;
@@ -745,8 +800,17 @@ Ty Checker::infer(Expression& e, Ty hint) {
             e.annotation.args.empty() && !e.annotation.concrete && it != module.types.end() &&
             !it->second->generics.empty() && it->second->constructor) {
             auto& pattern = *it->second;
-            auto actual = program.infer(*pattern.module, pattern.generics, pattern.constructor->params, args,
-                                        0, e.token, [&](const E& arg) { return expr(arg); });
+            Types actual;
+            if (hint && hint->declaration && hint->declaration->origin == &pattern)
+                actual = hint->declaration->arguments;
+            else if (pattern.module->library && pattern.name.text == "Map" && args.size() == 1 &&
+                     args[0]->form == Form::array && !args[0]->args.empty() &&
+                     args[0]->args[0]->form == Form::array && args[0]->args[0]->args.size() == 2) {
+                auto& pair = args[0]->args[0]->args;
+                actual = {expr(pair[0]), expr(pair[1])};
+            } else
+                actual = program.infer(*pattern.module, pattern.generics, pattern.constructor->params, args,
+                                       0, e.token, [&](const E& arg) { return expr(arg); });
             t = program.instantiate(pattern, std::move(actual), e.token);
         } else
             t = program.resolve(module, e.annotation);
@@ -935,14 +999,24 @@ bool Checker::statement(const S& s) {
         auto& var = s->var;
         Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
         auto value = expr(var.value, t);
+        if (var.name.text == "$for#sequence" && value->declaration && value->declaration->module->library) {
+            auto member = var.name;
+            member.text = value->declaration->origin->name.text == "Set" ? "values" : "entries";
+            auto receiver = std::make_shared<Expression>(Form::member, member, std::vector<E>{var.value});
+            var.value = std::make_shared<Expression>(Form::call, var.name, std::vector<E>{receiver});
+            value = expr(var.value);
+        }
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
+        for (auto& item : s->list)
+            statement(item);
         if (t && t->missing && !value->missing && !var.binding->global) flow[var.binding] = definite(t);
         break;
     }
     case Stmt::return_: {
         if (!fn) fail(s->token, "return outside function");
         auto result = s->expr ? expr(s->expr, fn->result) : &unit;
+        if (fn->discardResult) return true;
         if (!fn->result) fn->result = result;
         assignable(result, fn->result, s->token);
         return true;
@@ -1012,6 +1086,7 @@ void Checker::function() {
     if (!block(fn->body) && fn->result && fn->result != &unit)
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
+    if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
     fn->state = Function::done;
 }
 } // namespace
@@ -1059,6 +1134,7 @@ void check(Program& program) {
 Object compileObject(Source source, const CompileOptions& options) {
     Program program;
     Loader(program, options).load(source);
+    program.loadCollections();
     check(program);
     return lower(program);
 }

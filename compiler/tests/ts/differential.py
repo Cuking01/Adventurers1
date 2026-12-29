@@ -26,7 +26,8 @@ def check(compiler, tsc, node, sources, tmp):
         oracle = execute(node, '-e', code, str(module), *arguments, cwd=tmp)
         vm_args = [v for value in arguments for v in ('--arg', value)]
         for level in ('-O0', '-O1', '-O2'):
-            actual = execute(compiler, level, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
+            stack = ["--stack-words", "1536"] if level == "-O0" and path.stem == "collections" else []
+            actual = execute(compiler, level, *stack, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
             assert actual == oracle, (path, level, actual, oracle)
 
 
@@ -41,6 +42,7 @@ if __name__ == '__main__':
              (examples / 'inheritance.ts', [], 3), (examples / 'labels.ts', [], 2),
              (examples / 'callbacks.ts', [], 3), (examples / 'views.ts', [], 3),
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
-             (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3)]
+             (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3),
+             (examples / 'collections.ts', [], 2)]
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))

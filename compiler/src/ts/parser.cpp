@@ -105,7 +105,16 @@ class Parser {
         Guard guard(*this);
         auto readOnly = accept("readonly");
         TypeName t;
-        if (at("{")) {
+        if (at("[")) {
+            t.name = take();
+            t.name.text = "$tuple";
+            if (!at("]")) {
+                do
+                    t.args.push_back(type());
+                while (accept(",") && !at("]"));
+            }
+            require("]");
+        } else if (at("{")) {
             t.name = peek();
             t.name.text = "$shape#" + std::to_string(module.records.size());
             record(false, true, t.name);
@@ -141,8 +150,12 @@ class Parser {
             t = std::move(nested);
         }
         if (readOnly) {
-            if (t.name.text != "Array") fail(t.name, "readonly type modifier requires an array");
-            t.name.text = "ReadonlyArray";
+            if (t.name.text == "Array")
+                t.name.text = "ReadonlyArray";
+            else if (t.name.text == "$tuple")
+                t.name.text = "$readonlyTuple";
+            else
+                fail(t.name, "readonly type modifier requires an array or tuple");
         }
         return t;
     }
@@ -155,7 +168,7 @@ class Parser {
     E primary();
     E postfix();
     E postfixTail(E left);
-    Variable variable(bool iterator = false);
+    Variable variable(const S& owner, bool iterator = false);
     S forOf(S loop);
     S block();
     S statement();
@@ -229,9 +242,11 @@ void Parser::record(bool exported, bool shape, Token id) {
     require("{");
     while (!accept("}")) {
         if (accept(";")) continue;
-        if (!shape) accept("public");
+        bool restricted = !shape && accept("private");
+        if (!shape && !restricted) accept("public");
         bool override_ = !shape && accept("override");
         bool readonly = accept("readonly");
+        bool getter = at("get") && tokens[pos + 1].kind == TokenKind::identifier && accept("get");
         auto id = name();
         if (at("(")) {
             if (readonly) fail(id, "readonly is a field modifier");
@@ -241,8 +256,10 @@ void Parser::record(bool exported, bool shape, Token id) {
             fn.pattern = !active.empty();
             fn.owner = &r;
             fn.override_ = override_;
+            fn.restricted = restricted;
+            fn.getter = getter;
             if (!shape && id.text == "constructor") {
-                if (r.constructor || override_) fail(id, "invalid constructor");
+                if (r.constructor || override_ || restricted || getter) fail(id, "invalid constructor");
                 r.constructor = &fn;
                 fn.constructor = true;
             } else {
@@ -251,6 +268,7 @@ void Parser::record(bool exported, bool shape, Token id) {
                 r.methods.push_back(&fn);
             }
             parameters(fn);
+            if (getter && !fn.params.empty()) fail(id, "getter takes no parameters");
             if (!fn.constructor) fn.annotation = annotation();
             if (shape) {
                 if (!fn.annotation) fail(id, "interface method requires a return type");
@@ -259,7 +277,7 @@ void Parser::record(bool exported, bool shape, Token id) {
                 fn.body = block();
             continue;
         }
-        if (override_) fail(id, "override requires a method");
+        if (override_ || getter) fail(id, "expected a method");
         bool optional = accept("?");
         auto t = annotation();
         E init;
@@ -267,6 +285,7 @@ void Parser::record(bool exported, bool shape, Token id) {
         if (!t && !init) fail(id, "field requires a type or initializer");
         r.fields.push_back({id, std::move(t), init, readonly});
         r.fields.back().optional = optional;
+        r.fields.back().restricted = restricted;
         if (!shape || !accept(",")) endStatement();
     }
     if (!shape) constructor(r);
@@ -278,13 +297,19 @@ void Parser::parameters(Function& fn) {
     if (!at(")")) {
         do {
             bool promoted = fn.constructor && accept("public");
+            bool restricted = fn.constructor && !promoted && accept("private");
             bool readonly = fn.constructor && accept("readonly");
             auto id = name();
+            bool optional = accept("?");
+            if (!optional && !fn.params.empty() && fn.params.back().optional)
+                fail(id, "required parameter after an optional parameter");
             require(":");
             fn.params.push_back({id, type(), nullptr});
-            if (promoted || readonly) {
+            fn.params.back().optional = optional;
+            if (promoted || readonly || restricted) {
                 auto member = fn.params.back();
                 member.immutable = readonly;
+                member.restricted = restricted;
                 member.value = node(Form::name, id);
                 fn.owner->fields.push_back(std::move(member));
             }
@@ -456,9 +481,15 @@ bool Parser::genericCall() const {
     for (auto i = pos + 1; i + 1 < tokens.size(); ++i) {
         auto text = std::string_view(tokens[i].text);
         if (text == "(") ++round;
-        if (text == ")" && !round--) return false;
+        if (text == ")") {
+            if (!round) return false;
+            --round;
+        }
         if (text == "{") ++brace;
-        if (text == "}" && !brace--) return false;
+        if (text == "}") {
+            if (!brace) return false;
+            --brace;
+        }
         if ((text == ";" && !brace) || text == "&&" || text == "||" || text == "+" || text == "-" ||
             text == "==" || text == "===")
             return false;
@@ -529,9 +560,29 @@ E Parser::expression(unsigned minimum) {
     }
 }
 
-Variable Parser::variable(bool iterator) {
+Variable Parser::variable(const S& owner, bool iterator) {
     bool immutable = take().text == "const";
-    Variable var{name(), annotation(), nullptr, immutable};
+    Token id;
+    if (at("[")) {
+        id = take();
+        id.text = "$destructure#" + std::to_string(pos);
+        for (unsigned i = 0; !at("]"); ++i) {
+            if (!at(",")) {
+                auto key = name();
+                auto item = std::make_shared<Statement>(Stmt::declaration, key);
+                auto numeral = key;
+                numeral.kind = TokenKind::number;
+                numeral.text = std::to_string(i);
+                auto access = node(Form::index, key, {node(Form::name, id), node(Form::number, numeral)});
+                item->var = {key, {}, access, immutable};
+                owner->list.push_back(std::move(item));
+            }
+            if (!accept(",")) break;
+        }
+        require("]");
+    } else
+        id = name();
+    Variable var{id, annotation(), nullptr, immutable};
     if (accept("=")) var.value = expression();
     if (!var.value && !(iterator && at("of"))) fail(var.name, "binding requires an initializer");
     return var;
@@ -580,7 +631,7 @@ S Parser::statement() {
     if (accept(";")) return s;
     if (at("let") || at("const")) {
         s->form = Stmt::declaration;
-        s->var = variable();
+        s->var = variable(s);
     } else if (accept("switch")) {
         s->form = Stmt::switch_;
         require("(");
@@ -624,7 +675,7 @@ S Parser::statement() {
         require("(");
         if (at("let") || at("const")) {
             s->init = std::make_shared<Statement>(Stmt::declaration, peek());
-            s->init->var = variable(true);
+            s->init->var = variable(s->init, true);
             if (!s->init->var.value && accept("of")) return forOf(s);
         } else if (!at(";")) {
             s->init = std::make_shared<Statement>(Stmt::expression, peek());

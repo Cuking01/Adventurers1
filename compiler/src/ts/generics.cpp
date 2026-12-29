@@ -7,8 +7,10 @@ namespace {
 struct Expansion {
     Program& program;
     Expansion(Program& p, const Token& at) : program(p) {
-        if (++p.instantiations > 1024 || ++p.instantiationDepth > 64)
-            fail(at, "generic instantiation limit exceeded");
+        if (++p.instantiationDepth > 64) fail(at, "generic instantiation limit exceeded");
+    }
+    void count(const Token& at) {
+        if (++program.instantiations > 1024) fail(at, "generic instantiation limit exceeded");
     }
     ~Expansion() { --program.instantiationDepth; }
 };
@@ -90,6 +92,8 @@ class Substitution {
         if (!owner) f.name.text += suffix(args, f.name);
         f.constructor = source.constructor;
         f.override_ = source.override_;
+        f.restricted = source.restricted;
+        f.getter = source.getter;
         f.lambda = source.lambda;
         f.specialized = true;
         for (auto& p : source.params)
@@ -119,6 +123,10 @@ void deduce(const Parameters& params, Types& result, const TypeName& formal, Ty 
                 deduce(params, result, part, definite(actual), at);
     } else if ((name == "Array" || name == "ReadonlyArray") && actual->tag == Tag::array) {
         deduce(params, result, formal.args[0], actual->element, at);
+    } else if ((name == "$tuple" || name == "$readonlyTuple") && actual->tag == Tag::tuple &&
+               formal.args.size() == actual->fields.size()) {
+        for (std::size_t i = 0; i < formal.args.size(); ++i)
+            deduce(params, result, formal.args[i], actual->fields[i].type, at);
     } else if (name == "=>" && actual->tag == Tag::callable &&
                formal.args.size() == 1 + actual->parameters.size()) {
         for (std::size_t i = 0; i < actual->parameters.size(); ++i)
@@ -141,6 +149,7 @@ void Program::signature(Function& fn) {
         if (fn.lambda && !param.annotation) continue;
         param.declared = resolve(*fn.module, param.annotation);
         if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
+        if (param.optional) param.declared = optional(param.declared, hasUndefined);
     }
 }
 
@@ -165,13 +174,15 @@ Types Program::arguments(Module& module, const Parameters& params, Types args, c
 Types Program::infer(Module& module, const Parameters& params, const std::vector<Variable>& formal,
                      const std::vector<E>& args, std::size_t start, const Token& at,
                      const std::function<Ty(const E&)>& getType) {
-    if (formal.size() + start != args.size()) fail(at, "wrong number of arguments");
+    if (formal.size() + start < args.size() ||
+        (formal.size() + start > args.size() && !formal[args.size() - start].optional))
+        fail(at, "wrong number of arguments");
     Types types(params.size());
     Substitution partial(*this, params, types);
     // Infer direct occurrences first, then contextually type arrow inputs
     // from those deductions before inferring a callback's return type.
     for (bool arrows : {false, true}) {
-        for (std::size_t i = 0; i < formal.size(); ++i) {
+        for (std::size_t i = 0; start + i < args.size(); ++i) {
             auto& arg = args[start + i];
             if ((arg->form == Form::closure) != arrows) continue;
             auto& expected = formal[i].annotation;
@@ -191,10 +202,8 @@ Function& Program::instantiate(Function& pattern, Types args, const Token& at) {
     Expansion scope(*this, at);
     args = arguments(*pattern.module, pattern.generics, std::move(args), at);
     for (auto& [key, fn] : pattern.instances)
-        if (key == args) {
-            --instantiations;
-            return *fn;
-        }
+        if (key == args) return *fn;
+    scope.count(at);
     Substitution subst(*this, pattern.generics, args);
     auto& fn = subst.function(pattern, nullptr);
     pattern.instances.emplace_back(std::move(args), &fn);
@@ -205,10 +214,8 @@ Ty Program::instantiate(Alias& pattern, Types args, const Token& at) {
     Expansion scope(*this, at);
     args = arguments(*pattern.module, pattern.generics, std::move(args), at);
     for (auto& [key, type] : pattern.instances)
-        if (key == args) {
-            --instantiations;
-            return type;
-        }
+        if (key == args) return type;
+    scope.count(at);
     Substitution subst(*this, pattern.generics, args);
     auto result = resolve(*pattern.module, subst.type(pattern.definition));
     pattern.instances.emplace_back(std::move(args), result);
@@ -219,10 +226,8 @@ Ty Program::instantiate(Record& pattern, Types args, const Token& at) {
     Expansion scope(*this, at);
     args = arguments(*pattern.module, pattern.generics, std::move(args), at);
     for (auto& [key, record] : pattern.instances)
-        if (key == args) {
-            --instantiations;
-            return record->type;
-        }
+        if (key == args) return record->type;
+    scope.count(at);
     Substitution subst(*this, pattern.generics, args);
     auto& record = pattern.module->records.emplace_back();
     record.name = pattern.name;

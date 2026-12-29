@@ -1,0 +1,4 @@
+#pragma once
+namespace advcc::ts {
+inline constexpr char collectionLibrary[] = R"ADVTS(@ADVTS_COLLECTIONS@)ADVTS";
+}

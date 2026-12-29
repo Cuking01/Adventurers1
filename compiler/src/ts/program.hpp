@@ -19,7 +19,8 @@ enum class Tag {
     optional,
     missing,
     literal,
-    sum
+    sum,
+    tuple
 };
 
 enum Missing : unsigned { hasUndefined = 1, hasNull = 2, both = 3 };
@@ -30,6 +31,7 @@ struct Field {
     bool immutable;
     Id offset;
     bool optional{};
+    Record* restricted{};
 };
 
 struct Type {
@@ -122,6 +124,9 @@ struct Program {
     std::deque<Binding> bindings;
     std::deque<Type> types;
     unsigned aliasDepth{};
+    bool collectionsRequested{};
+    void loadCollections();
+    Ty tupleOf(Types fields, bool readOnly, const Token& at);
     unsigned instantiations{}, instantiationDepth{};
     void signature(Function& fn);
     Types arguments(Module& module, const Parameters& params, Types args, const Token& at);

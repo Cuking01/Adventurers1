@@ -81,6 +81,7 @@ enum class Builtin {
     pop,
     discriminant,
     commonField,
+    tupleLength,
     find,
     indirect,
     map,
@@ -145,6 +146,7 @@ struct Variable {
     Binding* binding{};
     Ty declared{};
     bool optional{};
+    bool restricted{};
 };
 
 enum class Stmt {
@@ -188,6 +190,7 @@ struct Function {
     bool lambda{};
     bool escapes{};
     bool pattern{}, specialized{}, signatureReady{};
+    bool restricted{}, getter{}, discardResult{};
     Parameters generics;
     std::vector<std::pair<Types, Function*>> instances;
     Id callable = none;
@@ -232,6 +235,7 @@ struct Alias {
 
 struct Module {
     std::string name;
+    bool library{};
     std::deque<Function> functions;
     std::deque<Record> records;
     std::map<std::string, Record*> types;

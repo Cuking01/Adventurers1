@@ -18,10 +18,11 @@ def invoke(*args, error=None):
     return run.stdout.splitlines()
 
 
-def expect(source, expected, *args):
+def expect(source, expected, *args, debug_stack=0):
     (directory / 'test.ts').write_text(source, encoding="utf-8")
     for level in LEVELS:
-        actual = invoke(level, "--run", "test.ts", *args)
+        stack = ("--stack-words", str(debug_stack)) if level == "-O0" and debug_stack else ()
+        actual = invoke(level, "--run", "test.ts", *stack, *args)
         assert actual == expected.split(), (level, source, actual, expected)
 
 
@@ -505,6 +506,46 @@ def generics():
     reject('function f<T>(x:T){return x;} function main(){return f<number,string>(3);}', 'too many')
     reject('function f<T>():number{return 2;} function main(){return f();}', 'cannot infer')
 
+
+def collections():
+    expect("""
+        function main(){
+            const items = new Map([['a',1],['b',2],['a',4]]);
+            if (items.size!==2 || items.get('a')!==4 || !items.delete('a')) return -1;
+            if (items.has('a') || items.delete('a') || items.get('a')!==undefined) return -2;
+            items.set('a',5);
+            const [first,second]=items.keys();
+            if (first!=='b' || second!=='a') return -3;
+            const [key,n] = items.entries()[1];
+            items.clear();
+            gc.collect();
+            return n+items.size+key.charCodeAt(0);
+        }
+    ""","102",debug_stack=1536)
+    expect("""
+        function main() {
+            const s=new Set<number>();
+            s.add(NaN).add(NaN).add(-0).add(0);
+            if (!s.has(NaN) || s.size!==2) return -1;
+            let sum=0;
+            s.forEach(v=>{ if (Number.isNaN(v)) {s.clear();s.add(42);} else sum+=v; });
+            return sum;
+        }
+    ""","42",debug_stack=1536)
+    expect("""
+        interface Box { data:number[] }
+        function main(){
+            const map=new Map<number,Box>();
+            for(let i=0; i<10; ++i) map.set(i,{data:[i]});
+            for(let i=0; i<9; ++i) map.delete(i);
+            gc.collect();
+            return map.get(9)!.data[0]+map.size;
+        }
+    ""","10","--budget","500000",debug_stack=1536)
+    reject("function main(){const s=new Set([1]);return s.data.size;}","private")
+    reject("function main(){const s=new Set([1]);s.size=0;}","assignable")
+    reject("function main(){const p:[string,number]=['x',1];return p[2];}","tuple index")
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -562,6 +603,7 @@ if __name__ == '__main__':
         scalar_cases()
         classes()
         callbacks()
+        collections()
         generics()
         switches()
         union_types()

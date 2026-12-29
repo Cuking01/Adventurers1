@@ -1,0 +1,122 @@
+// Built-in advtsc collections. A linear, insertion-ordered table keeps memory
+// use predictable on small VM heaps. Tombstones allow callbacks to erase or
+// append entries while iterating. No cell points into an array's backing store.
+class Entry<K, V> {
+    constructor(public readonly key: K, public value: V) {}
+}
+
+export class Map<K, V> {
+    private rows: (Entry<K, V> | undefined)[] = [];
+    private count = 0;
+    private iterating = 0;
+
+    constructor(entries?: readonly [K, V][]) {
+        if (entries) {
+            for (const row of entries) this.set(row[0], row[1]);
+        }
+    }
+
+    get size(): number { return this.count; }
+
+    private position(key: K): number {
+        for (let i = 0; i < this.rows.length; ++i) {
+            const row = this.rows[i];
+            if (row) {
+                const k = row.key;
+                // SameValueZero includes NaN and either sign of zero.
+                if (k === key || (k !== k && key !== key)) return i;
+            }
+        }
+        return -1;
+    }
+
+    private compact(): void {
+        if (this.iterating || this.rows.length <= this.count * 2 + 8) return;
+        const fresh: (Entry<K, V> | undefined)[] = [];
+        for (const row of this.rows) if (row) fresh.push(row);
+        this.rows = fresh;
+    }
+
+    set(key: K, value: V): Map<K, V> {
+        const i = this.position(key);
+        if (i < 0) {
+            this.rows.push(new Entry<K, V>(key, value));
+            ++this.count;
+        } else this.rows[i]!.value = value;
+        return this;
+    }
+
+    has(key: K): boolean { return this.position(key) >= 0; }
+
+    get(key: K): V | undefined {
+        const i = this.position(key);
+        return i < 0 ? undefined : this.rows[i]!.value;
+    }
+
+    delete(key: K): boolean {
+        const i = this.position(key);
+        if (i < 0) return false;
+        this.rows[i] = undefined;
+        --this.count;
+        this.compact();
+        return true;
+    }
+
+    clear(): void {
+        if (this.iterating) {
+            for (let i = 0; i < this.rows.length; ++i) this.rows[i] = undefined;
+        } else this.rows = [];
+        this.count = 0;
+    }
+
+    forEach(action: (value: V, key: K, map: Map<K, V>) => void): void {
+        ++this.iterating;
+        for (const row of this.rows) if (row) action(row.value, row.key, this);
+        --this.iterating;
+        this.compact();
+    }
+
+    keys(): K[] {
+        const result: K[] = [];
+        for (const row of this.rows) if (row) result.push(row.key);
+        return result;
+    }
+
+    values(): V[] {
+        const result: V[] = [];
+        for (const row of this.rows) if (row) result.push(row.value);
+        return result;
+    }
+
+    entries(): [K, V][] {
+        const result: [K, V][] = [];
+        for (const row of this.rows) if (row) result.push([row.key, row.value]);
+        return result;
+    }
+}
+
+export class Set<T> {
+    private data: Map<T, boolean> = new Map<T, boolean>();
+
+    constructor(items?: readonly T[]) {
+        if (items) for (const item of items) this.add(item);
+    }
+
+    get size(): number { return this.data.size; }
+    add(value: T): Set<T> { this.data.set(value, true); return this; }
+    has(value: T): boolean { return this.data.has(value); }
+    delete(value: T): boolean { return this.data.delete(value); }
+    clear(): void { this.data.clear(); }
+    keys(): T[] { return this.data.keys(); }
+    values(): T[] { return this.data.keys(); }
+
+    forEach(action: (value: T, key: T, set: Set<T>) => void): void {
+        this.data.forEach((ignored, key) => action(key, key, this));
+    }
+
+    entries(): [T, T][] {
+        const result: [T, T][] = [];
+        for (const key of this.data.keys()) result.push([key, key]);
+        return result;
+    }
+}

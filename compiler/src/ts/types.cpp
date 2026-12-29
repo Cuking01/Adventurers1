@@ -27,7 +27,8 @@ Ty primitive(std::string_view name) {
 
 namespace {
 bool matching(const Function& a, const Function& b) {
-    if (a.result != b.result || !a.result) return false;
+    if (a.result != b.result || !a.result || a.getter != b.getter || a.restricted != b.restricted)
+        return false;
     return std::ranges::equal(a.params, b.params,
                               [](const auto& x, const auto& y) { return x.declared == y.declared; });
 }
@@ -39,6 +40,8 @@ bool compatible(Ty src, Ty dest) {
     if (src->missing & ~dest->missing) return false;
     if (src->tag == Tag::missing) return true;
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
+    if (src->tag == Tag::tuple && dest->tag == Tag::tuple && dest->readOnly)
+        return src->parameters == dest->parameters;
     if (dest->tag == Tag::sum) {
         if (src->tag != Tag::sum) return alternative(src, dest) != nullptr;
         return std::ranges::all_of(
@@ -62,7 +65,8 @@ bool compatible(Ty src, Ty dest) {
     for (auto& expected : dest->fields) {
         auto actual = src->find(expected.name);
         // An alias through a writable field can store as well as read.
-        if (!actual || actual->type != expected.type || (actual->immutable && !expected.immutable))
+        if (!actual || actual->restricted || actual->type != expected.type ||
+            (actual->immutable && !expected.immutable))
             return false;
     }
     return true;
@@ -78,6 +82,23 @@ Ty Program::arrayOf(Ty element, bool readOnly) {
     auto name = readOnly ? "ReadonlyArray<" + element->name + ">" : element->name + "[]";
     auto& type = types.emplace_back(Type{Tag::array, ir::Type::pointer, std::move(name), element});
     type.readOnly = readOnly;
+    return &type;
+}
+
+Ty Program::tupleOf(Types elements, bool readOnly, const Token& at) {
+    for (auto& type : types)
+        if (type.tag == Tag::tuple && type.parameters == elements && type.readOnly == readOnly) return &type;
+    auto& type = types.emplace_back(Type{Tag::tuple, ir::Type::pointer, readOnly ? "readonly [" : "["});
+    type.readOnly = readOnly;
+    type.parameters = std::move(elements);
+    for (auto member : type.parameters) {
+        if (member == &unit) fail(at, "tuple field cannot be void");
+        if (!type.fields.empty()) type.name += ", ";
+        type.name += member->name;
+        type.fields.push_back({std::to_string(type.fields.size()), member, readOnly, type.cells});
+        type.cells += member->width();
+    }
+    type.name += "]";
     return &type;
 }
 
@@ -205,6 +226,8 @@ Ty Program::resolve(Module& module, const TypeName& name) {
             actual.push_back(resolve(module, argument));
         return actual;
     };
+    if (name.name.text == "$tuple" || name.name.text == "$readonlyTuple")
+        return tupleOf(args(), name.name.text == "$readonlyTuple", name.name);
     if (auto it = module.aliases.find(name.name.text);
         it != module.aliases.end() && !it->second->generics.empty())
         return instantiate(*it->second, args(), name.name);
@@ -287,7 +310,7 @@ void Program::declare(Record& record, unsigned depth) {
         }
         if (!t || t == &unit) fail(var.name, "field requires a type");
         if (var.optional) t = optional(t, hasUndefined);
-        add(var.name, {var.name.text, t, var.immutable, 0, var.optional});
+        add(var.name, {var.name.text, t, var.immutable, 0, var.optional, var.restricted ? &record : nullptr});
     }
     for (auto method : record.methods) {
         if (type.find(method->name.text)) fail(method->name, "member name already used");
@@ -296,6 +319,7 @@ void Program::declare(Record& record, unsigned depth) {
             if (method->override_) fail(method->name, "no method to override");
             type.methods.push_back(method);
         } else {
+            if (type.methods[slot]->restricted) fail(method->name, "cannot override a private method");
             type.methods[slot]->overridden = true;
             type.methods[slot] = method;
         }

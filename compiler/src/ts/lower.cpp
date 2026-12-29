@@ -169,6 +169,10 @@ Value Emitter::evaluate(const Expression& e) {
     case Form::array:
         return makeArray(e);
     case Form::member:
+        if (e.builtin == Builtin::tupleLength) {
+            expr(args[0]);
+            return {type, constant(std::bit_cast<Word>(double(args[0]->type->fields.size())), Cell::f64)};
+        }
         if (e.builtin == Builtin::discriminant) return discriminate(expr(args[0]), e.token.text);
         if (e.builtin == Builtin::arrayLength) {
             auto receiver = expr(args[0]);
@@ -296,6 +300,8 @@ void Emitter::statement(const S& s) {
     }
     case Stmt::declaration:
         bind(*s->var.binding, completed(s->var.value));
+        for (auto& item : s->list)
+            statement(item);
         break;
     case Stmt::expression:
         completed(s->expr);

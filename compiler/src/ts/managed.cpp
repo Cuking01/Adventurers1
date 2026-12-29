@@ -141,7 +141,7 @@ Id Emitter::fieldAddress(Value object, const Field& member) {
 Place Emitter::place(const Expression& e) {
     if (e.binding) return binding(*e.binding);
     auto object = expr(e.args[0]);
-    if (e.form == Form::index) return {e.type, none, none, object.id, index(expr(e.args[1]))};
+    if (e.form == Form::index && !e.field) return {e.type, none, none, object.id, index(expr(e.args[1]))};
     if (e.builtin == Builtin::commonField) {
         // Only the source object is a root. An interior address never
         // escapes through an expression value or into the collector.
