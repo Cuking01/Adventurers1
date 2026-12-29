@@ -135,6 +135,19 @@ private:
         return *this;
     }
 
+    template<class In>
+    basic_string& edit_range(size_type pos, size_type removed, In first, In last) {
+        if constexpr (is_same_v<In, char*> || is_same_v<In, const char*>) {
+            size_type count = first == last ? 0 : static_cast<size_type>(last - first);
+            return edit(pos, removed, first, count, 0);
+        } else {
+            // A single-pass source or reverse iterator may read this string.
+            // Consume it before changing any of the original storage.
+            basic_string saved(first, last);
+            return edit(pos, removed, saved.data(), saved.size(), 0);
+        }
+    }
+
 public:
     basic_string() = default;
     basic_string(const char* str) { assign(string_view(str)); }
@@ -174,7 +187,8 @@ public:
         return assign(s.substr(pos, n));
     }
     template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
-    basic_string& assign(It first, It last) { return *this = basic_string(first, last); }
+    basic_string& assign(It first, It last) { return edit_range(0, length_, first, last); }
+    basic_string& assign(initializer_list<char> chars) { return assign(chars.begin(), chars.size()); }
 
     operator string_view() const { return view(); }
     size_type size() const { return length_; }
@@ -249,12 +263,17 @@ public:
         return append(s.substr(pos, n));
     }
     template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
-    basic_string& append(It first, It last) { return append(basic_string(first, last)); }
+    basic_string& append(It first, It last) { return edit_range(length_, 0, first, last); }
+    basic_string& append(initializer_list<char> chars) { return append(chars.begin(), chars.size()); }
     basic_string& operator+=(string_view s) { return append(s); }
     basic_string& operator+=(char c) { push_back(c); return *this; }
     basic_string& operator+=(initializer_list<char> chars) { return append(chars.begin(), chars.size()); }
 
     basic_string& insert(size_type pos, string_view s) { return edit(pos, 0, s.data(), s.size(), 0); }
+    basic_string& insert(size_type pos, string_view s, size_type start, size_type count = npos) {
+        if (start > s.size()) std::__adv_string_fail(9);
+        return insert(pos, s.substr(start, count));
+    }
     basic_string& insert(size_type pos, const char* str, size_type n) { return insert(pos, string_view(str, n)); }
     basic_string& insert(size_type pos, size_type n, char c) { return edit(pos, 0, nullptr, n, c); }
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
@@ -264,6 +283,16 @@ public:
         size_type pos = where - data_;
         insert(pos, n, c);
         return data_ + pos;
+    }
+    template<class It, class In, enable_if_t<is_pointer_v<It> && !is_integral_v<In>, int> = 0>
+    iterator insert(It where, In first, In last) {
+        size_type pos = where - data_;
+        edit_range(pos, 0, first, last);
+        return data_ + pos;
+    }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    iterator insert(It where, initializer_list<char> chars) {
+        return insert(where, chars.begin(), chars.end());
     }
     basic_string& erase(size_type pos = 0, size_type n = npos) { return edit(pos, n, nullptr, 0, 0); }
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
@@ -277,6 +306,10 @@ public:
     basic_string& replace(size_type pos, size_type n, string_view s) {
         return edit(pos, n, s.data(), s.size(), 0);
     }
+    basic_string& replace(size_type pos, size_type n, string_view s, size_type start, size_type count = npos) {
+        if (start > s.size()) std::__adv_string_fail(9);
+        return replace(pos, n, s.substr(start, count));
+    }
     basic_string& replace(size_type pos, size_type n, const char* str, size_type count) {
         return edit(pos, n, str, count, 0);
     }
@@ -286,6 +319,22 @@ public:
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
     basic_string& replace(It first, const_iterator last, string_view s) {
         return replace(first - data_, last - first, s);
+    }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    basic_string& replace(It first, const_iterator last, const char* str, size_type count) {
+        return edit(first - data_, last - first, str, count, 0);
+    }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    basic_string& replace(It first, const_iterator last, size_type count, char c) {
+        return edit(first - data_, last - first, nullptr, count, c);
+    }
+    template<class It, class In, enable_if_t<is_pointer_v<It> && !is_integral_v<In>, int> = 0>
+    basic_string& replace(It first, const_iterator last, In from, In to) {
+        return edit_range(first - data_, last - first, from, to);
+    }
+    template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
+    basic_string& replace(It first, const_iterator last, initializer_list<char> chars) {
+        return edit(first - data_, last - first, chars.begin(), chars.size(), 0);
     }
     basic_string substr(size_type pos = 0, size_type n = npos) const {
         check(pos);
@@ -299,6 +348,9 @@ public:
     int compare(size_type pos, size_type n, string_view s) const {
         check(pos);
         return view().compare(pos, n, s);
+    }
+    int compare(size_type pos, size_type n, const char* str, size_type count) const {
+        return compare(pos, n, string_view(str, count));
     }
     int compare(size_type pos, size_type n, string_view s, size_type start, size_type count = npos) const {
         check(pos);
@@ -345,6 +397,23 @@ public:
 
 template<class Char>
 void swap(basic_string<Char>& a, basic_string<Char>& b) { a.swap(b); }
+template<class Char, class Pred>
+size_t erase_if(basic_string<Char>& s, Pred pred) {
+    size_t kept = 0;
+    size_t n = s.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (!pred(s[i])) {
+            if (i != kept) s[kept] = s[i];
+            ++kept;
+        }
+    }
+    s.resize(kept);
+    return n - kept;
+}
+template<class Char, class U>
+size_t erase(basic_string<Char>& s, const U& value) {
+    return std::erase_if(s, [&value](char c) { return c == value; });
+}
 template<class Char>
 basic_string<Char> operator+(basic_string<Char> a, const basic_string<Char>& b) { a += b; return a; }
 template<class Char>
