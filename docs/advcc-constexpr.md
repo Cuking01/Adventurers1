@@ -236,6 +236,8 @@ int main() { return *best + int(skill.size()); }
 
 自动局部对象与临时对象的地址不能写进常量表。这个规则也适用于具有自动存储期的局部 constexpr 变量。暂不支持常量表内的自引用和循环引用。
 
+在运行时函数内求常量表达式时，已知类型的局部对象可直接绑定引用形参。例如 `std::size(items)` 可以从数组类型取得长度，固定容量容器的 `size()` 也可以返回模板参数。若求值需要读取该局部对象的运行时数据、修改它或保留其地址，编译器会拒绝。此规则还没有扩展到引用本身的值未知的引用形参。回归见 compiler/tests/corpus/constants/local_array.cpp 和 compiler/tests/corpus/constants/local_parameter.cpp。
+
 可变全局对象的地址也可以写入常量表，包括通过 extern 导入的数组。求值器允许取地址、选取子对象、计算同一数组中的距离和检查边界。读取可变对象或修改全局存储必须等到运行期。即使 const int 由动态初始化得到，取地址时也不会执行初始化函数。
 
 运行样例在 compiler/tests/corpus/constant_addresses。

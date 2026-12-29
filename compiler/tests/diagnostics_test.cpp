@@ -377,6 +377,16 @@ constexpr Invalid cases[] = {
      "using F=int(A::*)()const;constexpr F f=static_cast<F>(&D::get);constexpr A a{3};"
      "static_assert((a.*f)());int main(){}",
      "invalid base subobject"},
+    {"constexpr int read(const int& n){return n;}int f(int n){constexpr int x=read(n);return x;}",
+     "non-constant local variable"},
+    {"constexpr int consume(int){return 42;}int f(int n){constexpr int x=consume(n);return x;}",
+     "non-constant local variable"},
+    {"struct S{int n;constexpr int get()const{return n;}};"
+     "int f(int n){S s{n};constexpr int x=s.get();return x;}",
+     "non-constant local variable"},
+    {"int f(int n){constexpr int* p=&n;return *p;}", "address of non-constant object"},
+    {"constexpr int mutate(int& n){return ++n;}int f(int n){constexpr int x=mutate(n);return x;}",
+     "constant expression may only modify local variables"},
     {"int main(){return const_cast<int>(2);}", "const_cast requires"},
     {"int main(){auto p=const_cast<int*>(nullptr);}", "const_cast requires"},
     {"int main(){int n=3;auto p=const_cast<double*>(&n);}", "const_cast requires"},

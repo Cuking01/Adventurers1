@@ -14,6 +14,7 @@
 | 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |
 | 枚举和存储说明符 | 枚举定义后可以声明对象和别名。匿名枚举紧跟的直接 typedef 名在跨单元链接时保持一致。支持 const static 等顺序 | compiler/tests/corpus/objects/enum_objects.cpp、compiler/tests/corpus/objects/enum_typedef.cpp、compiler/tests/corpus/globals/const_static.cpp、compiler/tests/archive.py |
 | 丢弃值的常量表达式 | 显式转为 void 的操作数仍会执行，保留副作用。条件表达式中只有实际执行的 __adv_trap 会阻止常量求值 | compiler/tests/corpus/constants/discarded.cpp |
+| 未读取值的常量表达式 | 运行时局部数组可以通过常量求值调用 std::size，固定大小的类对象也可以在不读数据的前提下提供大小 | compiler/tests/corpus/constants/local_array.cpp、compiler/tests/corpus/constants/local_parameter.cpp |
 | 别名模板推导 | 支持固定参数、换序、作用域内的默认实参和约束过滤。脚本容器覆盖 vector、set 和 map | docs/advcc-templates.md |
 | 成员类型与签名 | 布局前确定数据成员的 decltype。若某个成员的返回类型要查询另一类尚未处理的重载，按声明顺序先补齐该组签名 | compiler/tests/corpus/decltype/field_layout.cpp、compiler/tests/corpus/decltype/pending_operator.cpp、compiler/tests/corpus/decltype/pending_overloads.cpp、compiler/tests/corpus/tree/reverse_lookup.cpp |
 | 右值引用重载 | const T& 与 T&& 同时接收可构造 T 的列表时出现歧义。可直接绑定临时对象的右值引用优先 | compiler/tests/corpus/overloads/list_temporary.cpp |
@@ -59,5 +60,6 @@ compiler/tests/trait_differential.py 另有两组按需运行的类型检查。�
 ## 尚有限制和取舍
 
 - 部分支持。完整模板两阶段查找、任意层次声明符、深层约束偏序和复杂嵌套推导指引仍有限制。构造失败时可优先显式给出模板实参。见 docs/advcc-templates.md、docs/advcc-sfinae.md 和 docs/advcc-constraints.md。
+- 枚举暂不支持前置声明。跨单元链接要检查同名枚举的项名和数值，可以将完整定义放在共享头文件中。若要支持只有底层类型的声明，还需要明确它与完整定义的接口校验方式。
 - 有意排除。暂不提供虚基类、通用 dynamic_cast、throw、try、catch、noexcept、C 风格变长参数、线程局部存储和宿主汇编。整数宽度、字符、对齐、指针和故障处理均按脚本 VM 的规则解释。
 - 不同于原生实现。GCC 13 配合 UBSan 会拒绝在 static_assert 中比较两个不同类型的 type_info 地址。本轮把同一类型的 constexpr 相等判断保留在三方用例中，不同类型的运行时比较同样三方执行，编译期不等判断单独放在 compiler/tests/archive.py。

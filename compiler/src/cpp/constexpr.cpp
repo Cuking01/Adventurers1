@@ -67,6 +67,9 @@ struct Place {
     Word function{};
     BitField bits{};
     bool conditionalField{};
+    // A local from the surrounding runtime function can bind to a reference
+    // without reading it. No storage or constant address is available here.
+    bool runtimeLocal{};
     bool promotesToInt() const {
         return bits && !conditionalField && bits.width < 64 && type->tag == Tag::UInt;
     }
@@ -813,6 +816,7 @@ Place Evaluator::part(Place base, Ty type, Index offset, const Token& at) {
     result.viaReference = base.viaReference;
     result.constObject = base.constObject;
     result.lifetime = base.lifetime;
+    result.runtimeLocal = base.runtimeLocal;
     return result;
 }
 
@@ -835,6 +839,7 @@ Place Evaluator::baseView(Place object, Ty type, Signed adjustment, const Token&
     if (object.first == none && object.frozen.empty() && !object.declaration) {
         Place view{type};
         view.category = object.category;
+        view.runtimeLocal = object.runtimeLocal;
         return view; // type probe
     }
     auto root = completeObject(object, at);
@@ -1371,11 +1376,20 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             }
         }
         if (auto local = e->local) {
-            if (!execute && local->type && !local->type->undeduced() && !local->type->needsLookup())
-                return {local->type->reference() ? local->type->sub : local->type};
-            if (!local->integer)
-                fail(at, "non-constant local variable '" + name + "' in constant expression");
-            return {local->type, none, {&*local->integer, 1}};
+            if (local->integer) return {local->type, none, {&*local->integer, 1}};
+            auto type = local->type;
+            if (type && !type->undeduced() && !type->needsLookup()) {
+                if (!execute) return {type->reference() ? type->sub : type};
+                // A function such as std::size can use an array's bound
+                // without reading an element or taking a persistent address.
+                // An unknown reference would itself need to be evaluated.
+                if (!type->reference()) {
+                    Place place{type};
+                    place.runtimeLocal = true;
+                    return place;
+                }
+            }
+            fail(at, "non-constant local variable '" + name + "' in constant expression");
         }
         if (!execute) {
             if (auto found = unit.qualifiedField(at, frame.active, frame.context(), substituting)) {
@@ -1401,6 +1415,7 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) {
         return {t.pointer(src.type), execute ? src.function : 0};
     }
     if (!execute) return {t.plain(src.type), 0};
+    if (src.runtimeLocal) fail(at, "read of non-constant local variable in constant expression");
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
     if (!active(src)) fail(at, "read of inactive union member");
@@ -1587,6 +1602,7 @@ void Evaluator::relocate(Place dest, Place source, Index width, const Token& at)
 // temporary already constructed for this destination can be copied raw.
 void Evaluator::transferCells(Place dest, Place src, const Token& at, bool elide) {
     if (!active(src)) fail(at, "copy of inactive union member");
+    if (src.runtimeLocal) fail(at, "copy of non-constant local variable in constant expression");
     if (src.first == none && src.frozen.empty())
         fail(at, "read of non-constant global in constant expression");
     auto width = unit.cells(dest.type, at.location);
