@@ -147,14 +147,9 @@ struct __adv_bucket_iter : __adv_hash_iter<V, Const> {
 
 struct __adv_hash_set_marker {};
 
-struct __adv_hash_transfer {
-    template<class Container>
-    static __adv_hash_base& from(Container& source) { return source.table_; }
-};
-
 template<class Key, class T, class Hash, class Equal>
 class __adv_unordered {
-    friend struct __adv_hash_transfer;
+    template<class, class, class, class> friend class __adv_unordered;
     static constexpr bool IsSet = is_same_v<T, __adv_hash_set_marker>;
     static constexpr bool Heterogeneous = __adv_transparent<Hash>::value && __adv_transparent<Equal>::value;
 
@@ -287,7 +282,7 @@ public:
     }
     template<class H, class E>
     void merge(__adv_unordered<Key, T, H, E>& source) {
-        auto& other = __adv_hash_transfer::from(source);
+        auto& other = source.table_;
         if (&other == &table_) return;
         Link* prev = &other.head;
         while (prev->next) {
