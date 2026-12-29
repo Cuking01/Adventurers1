@@ -146,6 +146,23 @@ python3 tools/test-advcc-targets.py --android-only --android-dir build/android/a
 
 --device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。外部用例按 compiler/tests/ts/corpus 下的原始目录传输，包括 Test262 和 TypeScript 编译器的改编组。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
 
+### 跨平台检查 C++ 语料
+
+各平台另外构建 advcc_corpus。下列命令分别运行共同输入的跨平台检查和仅设备检查。
+
+~~~bash
+python3 -B tools/test-advcc-targets.py --tests --skip-cli \
+  --compare-corpus llvm_kernels bit ownership --corpus-report build/cpp-targets.json
+python3 -B tools/test-advcc-targets.py --tests --skip-cli --android-only \
+  --compare-corpus all --corpus-report build/cpp-arm.json
+python3 -B compiler/tests/differential.py --suite bit --cxx g++ --cxx clang++ \
+  --corpus-results build/cpp-targets.json --jobs 1
+~~~
+
+--compare-corpus 接收套件名或 all。只打包一次实际使用的脚本头、源文件、栈大小和分配库，桌面与设备使用相同的相对路径。每个目标只启动一次编译进程。每份源文件写出一个 ADVO 和三档 ADVM，逐文件比较 SHA-256，另核对返回值、静态指令数、最大函数帧、初始化与决策费用。可用 --peer-dir 增加第二份 Linux 构建。差异按源文件和优化档报告，设备只回传摘要和测量值，临时文件统一清理。
+
+报告与 --device-batch 的费用工具兼容，新增 targets、每个用例的 advo 和每档的 advm。--corpus-results 与 --device-results 读取同一格式，旧版未记录目标的结果按 Android 处理。仅在单个目标执行可以验证三档结果并保留快照，不能单独证明平台一致性。只测数值和预算时仍可用 --device-suites 加 --device-batch，省去落盘和计算摘要。
+
 ### 跨平台检查托管程序
 
 ~~~bash

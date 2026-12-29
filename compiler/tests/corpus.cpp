@@ -12,6 +12,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 namespace fs = std::filesystem;
@@ -29,6 +30,16 @@ class Corpus {
     // owns its include guards, preprocessor state and source locations.
     std::map<fs::path, Source> headers;
     std::vector<Archive> runtime;
+    fs::path artifacts;
+    std::size_t sequence = 0;
+
+    void save(const std::string& suffix, auto write) const {
+        const fs::path path = artifacts / (std::to_string(sequence) + suffix);
+        std::ofstream out(path, std::ios::binary);
+        out.exceptions(std::ios::failbit | std::ios::badbit);
+        write(out);
+        out.close();
+    }
 
     std::optional<Source> include(std::string_view name, std::string_view from, bool angled) {
         auto path = fs::path("stdlib") / name;
@@ -50,6 +61,11 @@ class Corpus {
     }
 
   public:
+    explicit Corpus(fs::path output) : artifacts(std::move(output)) {
+        if (!artifacts.empty() && !fs::create_directory(artifacts))
+            throw std::runtime_error("expected a new artifact directory");
+    }
+
     void run(const std::string& name, vm::Index stack, bool allocation) {
         if (allocation && runtime.empty()) {
             std::ifstream lib("libnew.a", std::ios::binary);
@@ -59,11 +75,14 @@ class Corpus {
         CompileOptions options;
         options.include = [this](auto file, auto from, bool angled) { return include(file, from, angled); };
         const auto object = compileObject(load(name), options);
+        if (!artifacts.empty()) save(".o", [&](auto& out) { writeObject(out, object); });
         for (unsigned level = 0; level <= 2; ++level) {
             try {
                 const auto program = advcc::link(std::span(&object, 1), {"", level},
                                                  std::span(runtime).first(allocation ? 1 : 0));
                 auto image = buildImage(program, level != 0, stack);
+                if (!artifacts.empty())
+                    save("." + std::to_string(level) + ".advm", [&](auto& out) { writeImage(out, image); });
                 const auto instructions = image.program.code.size();
                 const auto slots = std::ranges::max_element(image.program.functions, {},
                                                              &vm::Function::slots)->slots;
@@ -77,6 +96,7 @@ class Corpus {
                 throw std::runtime_error("-O" + std::to_string(level) + ": " + error.what());
             }
         }
+        ++sequence;
     }
 };
 } // namespace
@@ -84,10 +104,11 @@ class Corpus {
 int main(int argc, char** argv) {
     std::string name;
     try {
-        if (argc != 2) throw std::runtime_error("expected a fixture list");
+        if (argc != 2 && (argc != 4 || std::string_view(argv[2]) != "--artifacts" || !*argv[3]))
+            throw std::runtime_error("usage: advcc_corpus LIST [--artifacts NEW_DIRECTORY]");
         std::ifstream list(argv[1]);
         if (!list) throw std::runtime_error("cannot read fixture list");
-        Corpus corpus;
+        Corpus corpus(argc == 4 ? argv[3] : "");
         std::string line;
         while (std::getline(list, line)) {
             std::istringstream row(line);

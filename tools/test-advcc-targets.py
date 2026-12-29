@@ -105,8 +105,8 @@ def binaries(build: Path, names: list[str], suffix: str = "") -> dict[str, Path]
 def linux(build: Path, names: list[str], tmp: Path) -> Invoke:
     paths = binaries(build, names)
 
-    def invoke(name, *args, stats=False):
-        return run(paths[name], *args, cwd=tmp, stats=stats)
+    def invoke(name, *args, stats=False, timeout=90):
+        return run(paths[name], *args, cwd=tmp, stats=stats, timeout=timeout)
 
     return invoke
 
@@ -126,8 +126,8 @@ def windows(build: Path, names: list[str], tmp: Path, tools: Path | None) -> Inv
     else:
         wine = os.getenv("WINE") or shutil.which("wine64") or "wine"
 
-    def invoke(name, *args, stats=False):
-        return run(wine, paths[name], *args, env=env, cwd=tmp, stats=stats)
+    def invoke(name, *args, stats=False, timeout=90):
+        return run(wine, paths[name], *args, env=env, cwd=tmp, stats=stats, timeout=timeout)
 
     return invoke
 
@@ -288,7 +288,7 @@ def corpus_module():
         sys.path.pop(0)
 
 
-def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
+def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artifacts=False):
     """Pack fixtures and the exact standard library used on the tablet."""
     diff = corpus_module()
 
@@ -321,7 +321,12 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
     with script.open("w", encoding="utf-8") as out:
         print("set -eu", "tar -xf cases.tar", sep="\n", file=out)
         if batch:
-            print(f"exec timeout {max(90, len(cases))} ./advcc_corpus cases.txt", file=out)
+            command = f"timeout {max(90, len(cases))} ./advcc_corpus cases.txt"
+            if artifacts:
+                print(command + " --artifacts images", "cd images", "find . -type f | xargs sha256sum",
+                      sep="\n", file=out)
+            else:
+                print("exec " + command, file=out)
             return binary, [bundle, script], cases
         for case in cases:
             stack, libs = diff.vm_flags(case)
@@ -361,7 +366,22 @@ def describe_inputs(bundle: Path, checked: dict, batch: bool) -> str:
     return hashlib.sha256(json.dumps(support, sort_keys=True).encode()).hexdigest()
 
 
-def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: Path | None) -> None:
+def write_report(output: Path, data: dict, *, indent=None) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        path = Path(directory) / "results.json"
+        path.write_text(json.dumps(data, sort_keys=True, indent=indent) + "\n", encoding="utf-8")
+        path.replace(output)
+
+
+def save_corpus(output: Path, bundle: Path, checked: dict, batch: bool, targets=("Android",)) -> None:
+    # Hash the exact payload. Fixtures may have changed during a long batch.
+    support = describe_inputs(bundle, checked, batch)
+    write_report(output, {"schema": 1, "targets": targets, "support": support, "cases": checked})
+
+
+def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: Path | None,
+                 label="android") -> dict:
     assertion_suites = corpus_module().ASSERTION_SUITES
     if len(results) != len(cases) * 3:
         raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
@@ -382,16 +402,9 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
                 raise RuntimeError(f"{case.name}: invalid cost data: {rows!r}")
             checked[case.name]["levels"] = [dict(zip(fields, map(int, row[1:]))) for row in rows]
     if output:
-        # Hash the exact bytes sent to the tablet. A fixture may have been
-        # edited locally during a long run. Publish only completed batches.
-        support = describe_inputs(bundle, checked, batch)
-        data = {"schema": 1, "support": support, "cases": checked}
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
-            path = Path(directory) / "results.json"
-            path.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-            path.replace(output)
-    print(f"android: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)")
+        save_corpus(output, bundle, checked, batch)
+    print(f"{label}: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)", flush=True)
+    return checked
 
 
 def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None, batch: bool) -> None:
@@ -400,6 +413,98 @@ def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None
     with android(build, [binary], tmp, payload) as (invoke, _):
         results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases)) + 30).splitlines()
     check_corpus(payload[0], cases, results, batch, output)
+
+
+def attach_artifacts(checked: dict, digests) -> None:
+    """Join a potentially unordered directory listing to the fixed input order."""
+    files = {}
+    for filename, digest in digests:
+        if filename in files or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise RuntimeError(f"invalid or duplicate artifact digest for {filename}")
+        files[filename] = digest
+    for index, (name, record) in enumerate(checked.items()):
+        try:
+            record["advo"] = files.pop(f"{index}.o")
+            for level, row in enumerate(record["levels"]):
+                row["advm"] = files.pop(f"{index}.{level}.advm")
+        except KeyError as error:
+            raise RuntimeError(f"{name}: missing artifact {error}") from error
+    if files:
+        raise RuntimeError(f"unexpected corpus artifact {next(iter(files))}")
+
+
+def android_digests(lines: list[str]):
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 2:
+            raise RuntimeError(f"bad sha256sum output: {line!r}")
+        yield fields[1].removeprefix("./"), fields[0]
+
+
+def compare_artifacts(label: str, reference: dict, current: dict) -> None:
+    if current.keys() != reference.keys():
+        raise RuntimeError(f"{label}: different C++ corpus case list")
+    errors = []
+    for name, left in reference.items():
+        right = current[name]
+        fields = [key for key in ("advo", "value") if left[key] != right[key]]
+        for level in LEVELS:
+            a, b = left["levels"][level], right["levels"][level]
+            fields += [f"-O{level} {key}" for key in a if a[key] != b[key]]
+        if fields:
+            errors.append(f"{name}: {', '.join(fields)}")
+    if errors:
+        raise RuntimeError(f"{label}: {len(errors)} C++ cases differ from Linux\n" + "\n".join(errors[:20]))
+    print(f"{label}: {len(reference)} C++ objects and {3 * len(reference)} images, results and costs "
+          "match Linux", flush=True)
+
+
+def cross_corpus(options, tmp: Path) -> None:
+    """Compile one fixed input bundle everywhere. Only transfer hashes back from the tablet."""
+    tmp.mkdir()
+    build = options.android_dir if options.android_only else options.host_dir
+    binary, payload, cases = prepare_corpus(build, tmp, options.compare_corpus, True, artifacts=True)
+    timeout = max(180, len(cases) + 90)
+    verified = []
+
+    def desktop(label, invoke):
+        rows = invoke(binary, "cases.txt", "--artifacts", label, timeout=timeout).splitlines()
+        checked = check_corpus(payload[0], cases, rows, True, None, label)
+        folder = tmp / label
+        attach_artifacts(checked, ((f.name, hashlib.sha256(f.read_bytes()).hexdigest())
+                                   for f in folder.iterdir()))
+        verified.append({"linux": "Linux", "peer": "peer", "windows": "Wine"}[label])
+        return checked
+
+    def tablet():
+        with android(options.android_dir, [binary], tmp, payload) as (invoke, _):
+            lines = invoke("/system/bin/sh", "corpus.sh", timeout=timeout).splitlines()
+        count = 3 * len(cases)
+        checked = check_corpus(payload[0], cases, lines[:count], True, None)
+        attach_artifacts(checked, android_digests(lines[count:]))
+        verified.append("Android")
+        return checked
+
+    if options.android_only:
+        reference = tablet()
+    else:
+        # Expand our own trusted bundle in this private directory. It also
+        # contains the one archive used by all targets, including Android.
+        with tarfile.open(payload[0]) as archive:
+            for member in archive:
+                if member.isfile():
+                    archive.extract(member, tmp)
+        reference = desktop("linux", linux(options.host_dir, [binary], tmp))
+        if options.peer_dir:
+            peer = linux(options.peer_dir, [binary], tmp)
+            compare_artifacts("peer", reference, desktop("peer", peer))
+        if not options.skip_windows:
+            wine = windows(options.win_dir, [binary], tmp, options.wine_tools)
+            compare_artifacts("windows", reference, desktop("windows", wine))
+        if not options.skip_android:
+            compare_artifacts("android", reference, tablet())
+    if options.device_output:
+        save_corpus(options.device_output, payload[0], reference, True, verified)
 
 
 def device_codegen(build: Path, tmp: Path) -> None:
@@ -622,13 +727,7 @@ def check_managed(options, tmp: Path) -> None:
         if not options.skip_android:
             compare("android", device_typescript(options.android_dir, tmp, checks))
     if options.ts_report:
-        output = options.ts_report
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
-            path = Path(directory) / "results.json"
-            path.write_text(json.dumps({"schema": 1, "images": reference}, sort_keys=True, indent=2)
-                            + "\n", encoding="utf-8")
-            path.replace(output)
+        write_report(options.ts_report, {"schema": 1, "images": reference}, indent=2)
 
 
 def main() -> None:
@@ -643,8 +742,10 @@ def main() -> None:
                         help="run Android checks locally on the device, no host build or Wine")
     parser.add_argument("--device-suites", nargs="+", metavar="SUITE",
                         help="with --android-only, also compare corpus optimization levels (or all)")
-    parser.add_argument("--device-output", type=Path,
-                        help="save verified tablet outputs for differential.py --device-results")
+    parser.add_argument("--compare-corpus", nargs="+", metavar="SUITE",
+                        help="compare C++ objects, images, results and costs across targets (or all suites)")
+    parser.add_argument("--device-output", "--corpus-report", type=Path,
+                        help="save a verified corpus batch for cost and differential checks")
     parser.add_argument("--device-batch", action="store_true",
                         help="use advcc_corpus to link all levels in one device process and collect costs")
     parser.add_argument("--device-codegen", action="store_true",
@@ -666,8 +767,12 @@ def main() -> None:
         parser.error("--android-only cannot be combined with --skip-android or --peer-dir")
     if options.device_suites and not options.android_only:
         parser.error("--device-suites requires --android-only")
-    if (options.device_output or options.device_batch) and not options.device_suites:
-        parser.error("--device-output and --device-batch require --device-suites")
+    if options.compare_corpus and options.device_suites:
+        parser.error("choose --device-suites or --compare-corpus")
+    if options.device_batch and not options.device_suites:
+        parser.error("--device-batch requires --device-suites")
+    if options.device_output and not (options.device_suites or options.compare_corpus):
+        parser.error("a corpus report requires --device-suites or --compare-corpus")
     if options.device_ts and not options.android_only:
         parser.error("--device-ts requires --android-only")
     if options.ts_report and not (options.ts or options.device_ts):
@@ -677,8 +782,8 @@ def main() -> None:
         parser.error("--ts-report and --device-output must refer to different files")
     if options.device_codegen and not options.android_only:
         parser.error("--device-codegen requires --android-only")
-    if options.skip_cli and not any((options.tests, options.device_suites, options.device_ts, options.ts,
-                                     options.device_codegen)):
+    if options.skip_cli and not any((options.tests, options.device_suites, options.compare_corpus,
+                                     options.device_ts, options.ts, options.device_codegen)):
         parser.error("no checks selected")
 
     names = [command(name)[0] for name in options.tests]
@@ -690,6 +795,8 @@ def main() -> None:
             device_codegen(options.android_dir, tmp)
         if options.device_ts or options.ts:
             check_managed(options, tmp)
+        if options.compare_corpus:
+            cross_corpus(options, tmp / "parity")
         if options.device_suites:
             device_corpus(options.android_dir, tmp, options.device_suites, options.device_output,
                           options.device_batch)

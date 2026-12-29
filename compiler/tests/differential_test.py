@@ -220,12 +220,14 @@ class RunnerTests(unittest.TestCase):
         path = self.corpus / "basic/a.cpp"
         results = self.corpus / "arm.json"
 
-        def run(value):
+        def run(value, **metadata):
             record = {"source": fingerprint(path), "value": value}
-            results.write_text(json.dumps({"schema": 1, "cases": {"basic/a.cpp": record}}))
+            results.write_text(json.dumps({"schema": 1, "cases": {"basic/a.cpp": record}, **metadata}))
             return self.invoke(1, "--device-results", str(results))
 
         self.assertEqual(run(path.stat().st_size)[0], 0)
+        self.assertIn("Linux/Wine", run(path.stat().st_size, targets=["Linux", "Wine"])[1])
+        self.assertIn("invalid target list", run(-1, targets=[])[2])
         self.assertIn("Android disagrees", run(-1)[2])
         path.write_text("int main() {return 1;}")
         self.assertIn("stale Android", self.invoke(1, "--device-results", str(results))[2])

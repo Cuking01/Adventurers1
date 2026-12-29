@@ -77,6 +77,25 @@ class CorpusCosts(unittest.TestCase):
             self.assertTrue(cost["report"](updated, original, names, 1))
         self.assertIn("+1 basic/b.cpp", output.getvalue())
 
+    def test_ordered_images_with_unordered_file_listing(self):
+        rows = self.capture()["cases"]
+        files = [f"{i:064x}  ./{i}.o" for i in range(2)]
+        files += [f"{10 * i + level + 16:064x}  ./{i}.{level}.advm"
+                  for i in range(2) for level in range(3)]
+        targets["attach_artifacts"](rows, targets["android_digests"](reversed(files)))
+        self.assertEqual(rows["basic/b.cpp"]["advo"], f"{1:064x}")
+        self.assertEqual(rows["basic/b.cpp"]["levels"][2]["advm"], f"{28:064x}")
+        other = deepcopy(rows)
+        with redirect_stdout(io.StringIO()):
+            targets["compare_artifacts"]("peer", rows, other)
+        other["basic/b.cpp"]["levels"][1]["advm"] = "f" * 64
+        other["basic/a.cpp"]["advo"] = "f" * 64
+        with self.assertRaisesRegex(RuntimeError, r"(?s)basic/a.cpp: advo.*basic/b.cpp: -O1 advm"):
+            targets["compare_artifacts"]("peer", rows, other)
+        for broken in (files[:-1], files + [files[0]], files + ["a" * 64 + "  ./extra.o"], ["bad data"]):
+            with self.subTest(lines=len(broken)), self.assertRaises(RuntimeError):
+                targets["attach_artifacts"](rows, targets["android_digests"](broken))
+
     def test_invalid_metrics(self):
         original = self.capture()
         self.rows[1] = "42 14 3 0 -1"

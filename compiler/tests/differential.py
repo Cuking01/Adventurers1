@@ -291,10 +291,10 @@ def check(args: argparse.Namespace, temp: Path, drivers: list[Driver], case: Fix
                 record = args.device_cases.get(case.name)
                 if (not isinstance(record, dict) or type(record.get("value")) is not int or
                         record.get("source") != native_cache.fingerprint(case.path)):
-                    raise RuntimeError("missing, malformed or stale Android result")
-                result.outputs["Android -O0/-O1/-O2"] = record["value"]
+                    raise RuntimeError(f"missing, malformed or stale {args.targets} result")
+                result.outputs[f"{args.targets} -O0/-O1/-O2"] = record["value"]
                 if len(set(result.outputs.values())) != 1:
-                    raise RuntimeError("Android disagrees with native result")
+                    raise RuntimeError(f"{args.targets} disagrees with native result")
             elif not args.native_only:
                 compare_vm(args, work, result)
     except (OSError, RuntimeError) as e:
@@ -330,9 +330,14 @@ def run(args: argparse.Namespace, temp: Path) -> int:
             data = json.loads(args.device_results.read_text(encoding="utf-8"))
             if data["schema"] != 1 or not isinstance(data["cases"], dict):
                 raise ValueError("invalid schema")
+            targets = data.get("targets", ["Android"])  # Original schema-1 reports were tablet only.
+            if (not isinstance(targets, list) or not targets or
+                    any(t not in ("Linux", "peer", "Wine", "Android") for t in targets)):
+                raise ValueError("invalid target list")
+            args.targets = "/".join(targets)
             args.device_cases = data["cases"]
         except (KeyError, ValueError, TypeError) as e:
-            raise RuntimeError(f"invalid Android results: {e}") from e
+            raise RuntimeError(f"invalid corpus results: {e}") from e
     worker = partial(check, args, temp, prepare(args, temp))
     cases = fixtures(args.suite, temp, args.seed, args.generated)
     if args.case:
@@ -370,7 +375,7 @@ def run(args: argparse.Namespace, temp: Path) -> int:
         print(f"{cached} native results reused from cache")
     mode = "native-only" if args.native_only else "advcc -O0, -O1, -O2"
     if args.device_results:
-        mode = "Android -O0, -O1, -O2"
+        mode = f"{args.targets} -O0, -O1, -O2"
     if skipped:
         print(f"Skipped without a compatible native compiler: {skipped}")
     if vm_only:
@@ -397,8 +402,8 @@ def main() -> int:
                         help="select a fixed corpus file instead of a suite (repeatable)")
     parser.add_argument("--native-only", action="store_true", help="validate only the native oracles")
     parser.add_argument("--native-cache", type=Path, help="cache integer native results with compiler dependencies")
-    parser.add_argument("--device-results", type=Path,
-                        help="compare saved Android results instead of running local advcc")
+    parser.add_argument("--device-results", "--corpus-results", type=Path,
+                        help="compare saved VM results instead of running local advcc")
     parser.add_argument("--compare-advcc", "--peer-advcc", metavar="EXE",
                         help="also compare each ADVM image against a second build of the compiler")
     parser.add_argument("--check-headers", action="store_true",
