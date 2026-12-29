@@ -44,6 +44,17 @@ Id Emitter::present(Value value) {
 
 Value Emitter::project(Value value, Ty type, bool checked) {
     if (value.type == type) return value;
+    if (checked && type->tag == Tag::record && type->declaration &&
+        type->declaration != definite(value.type)->declaration &&
+        std::ranges::find(layouts.classTests, type->declaration) != layouts.classTests.end()) {
+        // The stored representation may be a base pointer, structural
+        // pair, or tagged union. Revalidate nominal narrowing if an
+        // intervening call could have changed it through an alias.
+        guard(instance(value, type->declaration).id, 20);
+        auto data =
+            definite(value.type)->tag == Tag::sum ? read(offset(value.id, 1), Cell::pointer) : value.id;
+        return {type, data};
+    }
     if (value.type->tag == Tag::sum) return unpack(value, type, checked);
     if (!value.type->missing) return adapt(value, type);
     auto tag = marker(value);

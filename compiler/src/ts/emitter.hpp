@@ -79,6 +79,8 @@ struct Layouts {
     };
     std::map<Ty, Summary> summaries;
     std::set<Ty> origins;
+    std::vector<Record*> classTests;
+    Id classWords() const { return Id((classTests.size() + 63) / 64); }
     const Summary& summary(Ty view);
     Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
@@ -134,6 +136,7 @@ class Emitter {
     Value compareUnion(std::string_view op, Value lhs, Value rhs);
     Value canonicalKey(Value value);
     Value predicate(Builtin operation, Value value);
+    Value instance(Value value, Record* target);
     Value sameValue(Value lhs, Value rhs);
     Value compareOptional(std::string_view op, Value lhs, Value rhs, Ty operands);
     Value pop(const Expression& e);

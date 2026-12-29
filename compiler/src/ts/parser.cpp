@@ -16,7 +16,9 @@ unsigned precedence(std::string_view op) {
     if (op == "^") return 6;
     if (op == "&") return 7;
     if (op == "==" || op == "!=" || op == "===" || op == "!==") return 8;
-    if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "as" || op == "satisfies") return 9;
+    if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "as" || op == "satisfies" ||
+        op == "instanceof")
+        return 9;
     if (op == "<<" || op == ">>" || op == ">>>") return 10;
     if (op == "+" || op == "-") return 11;
     if (op == "*" || op == "/" || op == "%") return 12;

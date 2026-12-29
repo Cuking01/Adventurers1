@@ -1080,6 +1080,46 @@ def reachability():
 
 
 def classes():
+    example = ROOT / 'examples/ts/classguard.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect("""
+        class A { n=1; }
+        class B extends A { extra=41; }
+        function check(value:A|null){
+            if(!value) return -1;
+            if(value instanceof B) value.n+=value.extra;
+            return value.n;
+        }
+        function main(){return check(new B());}
+    """, '42')
+    expect("""
+        class Base { constructor(public n:number){} }
+        class Derived extends Base { x=2; }
+        function check(v:Base|string){
+            if(v instanceof Derived) return v.x+v.n;
+            return -1;
+        }
+        function main(){return check(new Derived(40));}
+    """,'42')
+    (directory/'stale.ts').write_text("""
+        class Base { n=10; }
+        class Derived extends Base { x=42; }
+        function check(v:Base){
+            const reset=()=>{v=new Base();};
+            if(v instanceof Derived){reset();return v.x;}
+            return -1;
+        }
+        function main(){return check(new Derived());}
+    """, encoding='utf-8')
+    for level in LEVELS:
+        invoke(level,'--run','stale.ts',error='code 20')
+    # Two mask words, identity checks above and below the boundary.
+    many = 'class Base{}' + ''.join(f'class C{i} extends Base{{}}' for i in range(68))
+    many += 'function check(x:Base){let total=0;'
+    many += ''.join(f'if(x instanceof C{i}) total+={i};' for i in range(68))
+    many += 'return total;} function main(){return check(new C64())+check(new C3());}'
+    expect(many,'67',debug_stack=1536)
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example, '--repeat', '2') == ['66', '66']

@@ -25,6 +25,7 @@ def cases():
         Case(examples / 'patterns.ts', [], [42, 42, 42]),
         Case(examples / 'defaults.ts', [], [42, 42, 42]),
         Case(examples / 'inheritance.ts', [], [66, 66, 66]),
+        Case(examples / 'classguard.ts', [], [42, 42, 42]),
         Case(examples / 'labels.ts', [], [49, 49]),
         Case(examples / 'callbacks.ts', [], [22, 44, 66]),
         Case(examples / 'predicates.ts', [], [42, 42, 42]),

@@ -123,6 +123,7 @@ enum class Builtin {
     integer,
     safeInteger,
     isArray,
+    instance,
     sameValue,
     sign,
     slice,
@@ -150,6 +151,7 @@ struct Expression {
     Ty operands{}; // common numeric type or type of an assignment's destination
     Binding* binding{};
     Function* callee{};
+    Record* classTest{};
     Id method = none;
     bool direct{};
     bool predicate{};

@@ -9,6 +9,8 @@ https://github.com/microsoft/TypeScript/tree/v5.9.3/tests/cases/compiler.
 
 | Adaptation | Source | Git blob |
 | --- | --- | --- |
+| instance.ts | narrowTypeByInstanceof.ts | 6fe6693dd96d817ab6cd3c6fb928836564c92530 |
+| instance.ts | controlFlowInstanceof.ts | b032fb708dc584db9b4d05a23ccad7569a0f7369 |
 | flow.ts | controlFlowNullTypeAndLiteral.ts | ee66f441f14271d36c19351878cebf15a76d5daa |
 | flow.ts | narrowingOfQualifiedNames.ts | e74da83c954a3ea77b3e7ac949147f1d5ee32bc9 |
 | flow.ts | narrowingTypeofParenthesized1.ts | abdc5b4bc685143588aad6c4e5ff75feb3f3a834 |
@@ -32,6 +34,9 @@ They cover selected examples within the language subset, including changes
 to declarations and values. They do not claim parity with all cases in the
 source files.
 
+- instance.ts checks two simultaneous nominal tests and assignment to
+  one arm of a generic Set union. Concrete results replace any and the
+  unsupported Promise checks are omitted.
 - flow.ts tests optional and nested properties, explicit null constants,
   parenthesized typeof, callable values and truthiness. It uses closed
   unions in place of intersections and unknown. It omits local type aliases.

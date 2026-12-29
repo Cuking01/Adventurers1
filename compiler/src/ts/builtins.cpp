@@ -34,6 +34,33 @@ Value Emitter::canonicalKey(Value value) {
         [&] { return value; });
 }
 
+Value Emitter::instance(Value value, Record* target) {
+    if (!target) return predicate(Builtin::isArray, value);
+    auto no = [&] { return Value{&boolean, constant(0, Cell::mask)}; };
+    auto type = value.type;
+    if (type->tag == Tag::optional)
+        return choice(
+            present(value), &boolean, [&] { return instance(project(value, type->element, false), target); },
+            no);
+    if (type->tag == Tag::sum)
+        return visit(value, &boolean, [&](Value arm) { return instance(arm, target); });
+    if (instanceOf(type, target)) return {&boolean, constant(~Word(0), Cell::mask)};
+    auto test = [&] {
+        auto it = std::ranges::find(layouts.classTests, target);
+        auto index = Id(it - layouts.classTests.begin());
+        auto table = read(value.id, Cell::pointer);
+        auto slot = compute(Op::SUB, Cell::pointer, {table, constant(layouts.classWords() - index / 64)});
+        auto bits = compute(Op::AND, Cell::u64, {read(slot, Cell::u64), constant(Word(1) << (index % 64))});
+        return Value{&boolean, compute(Op::NE, Cell::mask, {bits, constant(0)})};
+    };
+    if (type->tag == Tag::shape) {
+        auto flag = read(offset(value.extra, Id(1 + type->fields.size() + type->methods.size())), Cell::mask);
+        return choice(flag, &boolean, test, no);
+    }
+    if (type->tag == Tag::record && type->declaration) return test();
+    return no();
+}
+
 Value Emitter::predicate(Builtin op, Value value) {
     auto no = [&] { return Value{&boolean, constant(0, Cell::mask)}; };
     auto type = value.type;

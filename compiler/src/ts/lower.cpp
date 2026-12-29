@@ -231,6 +231,7 @@ Value Emitter::evaluate(const Expression& e) {
         return value;
     }
     case Form::binary: {
+        if (e.builtin == Builtin::instance) return instance(expr(args[0]), e.classTest);
         if (op == "||" || op == "&&" || op == "??") return select(e);
         auto lhs = expr(args[0]);
         auto rhs = expr(args[1]);
@@ -413,6 +414,8 @@ class Reachability {
     }
     void scan(const E& e, bool immediate = false) {
         if (!e) return;
+        if (e->classTest && std::ranges::find(classTests, e->classTest) == classTests.end())
+            classTests.push_back(e->classTest);
         // Include every mutable array type that can flow to a readonly view.
         // Object shapes are always backed by a literal or a new instance.
         if (e->type &&
@@ -449,6 +452,7 @@ class Reachability {
     std::set<Function*> live, namedValues;
     std::set<std::string> dynamic;
     std::set<Ty> origins;
+    std::vector<Record*> classTests;
     explicit Reachability(Program& program) {
         for (auto module : program.order)
             for (auto& fn : module->functions) {
@@ -517,6 +521,7 @@ Object lower(Program& program) {
     }
     Layouts layouts(out);
     layouts.origins = std::move(reachable.origins);
+    layouts.classTests = std::move(reachable.classTests);
     layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);

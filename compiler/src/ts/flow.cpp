@@ -50,6 +50,28 @@ void Checker::match(const E& value, const E& literal, bool yes) {
 void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
+    if (e->builtin == Builtin::instance) {
+        auto key = access(*args[0]);
+        if (!key) return;
+        auto target = e->classTest;
+        auto actual = definite(current(key));
+        auto downcast = [&](Ty part) {
+            if (!target || instanceOf(part, target)) return false;
+            if (part->tag == Tag::shape) return true;
+            if (part->tag != Tag::record || !part->declaration) return false;
+            return !target->type || instanceOf(target->type, part->declaration);
+        };
+        if (yes && target && target->type &&
+            (downcast(actual) || (actual->tag == Tag::sum && std::ranges::any_of(actual->arms, downcast)))) {
+            flow[key] = target->type;
+        } else {
+            narrow(key, e->token, [&](Ty part) {
+                auto known = instanceOf(part, target);
+                return yes ? known || downcast(part) : !known;
+            });
+        }
+        return;
+    }
     if (e->builtin == Builtin::isArray) {
         narrow(access(*args[1]), e->token, [&](Ty part) { return arrayLike(part) == yes; });
         return;

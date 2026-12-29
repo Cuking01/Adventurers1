@@ -37,6 +37,14 @@ class Checker {
             return root == other.root && fields.size() <= other.fields.size() &&
                    std::equal(fields.begin(), fields.end(), other.fields.begin());
         }
+        bool representable(Ty narrowed) const {
+            auto source = definite(declared());
+            auto part = definite(narrowed);
+            if (part->tag == Tag::missing || source == part) return true;
+            if (source->tag != Tag::sum) return false;
+            auto includes = [&](Ty t) { return std::ranges::find(source->arms, t) != source->arms.end(); };
+            return part->tag == Tag::sum ? std::ranges::all_of(part->arms, includes) : includes(part);
+        }
     };
     static Access access(const Expression& e) {
         if (e.binding) return e.binding;
@@ -60,10 +68,18 @@ class Checker {
         // that was already excluded before evaluating the expression.
         for (auto i = flow.begin(); i != flow.end();) {
             auto j = other.find(i->first);
+            // A nominal downcast can refine a base-class reference even
+            // without a union box. Never invent a new physical union tag
+            // for the subclass when merging that refinement.
             if (j == other.end())
                 i = flow.erase(i);
             else {
-                i->second = program.combine(i->second, j->second, at);
+                if (i->second != j->second &&
+                    (!i->first.representable(i->second) || !i->first.representable(j->second))) {
+                    auto base = definite(i->first.declared());
+                    i->second = program.optional(base, i->second->missing | j->second->missing);
+                } else
+                    i->second = program.combine(i->second, j->second, at);
                 ++i;
             }
         }

@@ -14,6 +14,8 @@ SYNTAX = {
 }
 
 TYPES = {
+    'interface_instance': ('interface T{x:number} function f(x:T){return x instanceof T;}', 'class constructor'),
+    'invalid_instance': ('class A{} function f(x:number){return x instanceof A;}', 'object operand'),
     'const_field': ('function main(){const x={a:{b:1}} as const; x.a.b=2;}', 'readonly'),
     'const_tuple': ('function main(){const x=[1,2] as const; x[0]=2;}', 'readonly'),
     'const_variable': ('function main(){const x=1;return x as const;}', 'requires a literal'),

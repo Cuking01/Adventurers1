@@ -77,16 +77,31 @@ Id Layouts::adapter(Ty src, Ty dest) {
             words.push_back(src->find(field.name)->offset);
         for (auto* method : dest->methods)
             words.push_back(src->method(method->name.text));
+        // A structural view can also be backed by an anonymous object,
+        // which has no class header to inspect.
+        if (!classTests.empty()) words.push_back(src->declaration ? ~Word(0) : 0);
     }
     return it->second;
 }
 
 Id Layouts::vtable(Ty src) {
-    if (std::ranges::none_of(src->methods, [&](auto fn) { return dynamicMethods.contains(fn->name.text); }))
-        return 0;
+    bool methods =
+        std::ranges::any_of(src->methods, [&](auto fn) { return dynamicMethods.contains(fn->name.text); });
+    if (!methods && classTests.empty()) return 0;
     auto& words = object.module.globals;
-    auto [it, fresh] = vtables.emplace(src, Id(words.size()) + 1);
+    auto [it, fresh] = vtables.emplace(src, Id(words.size()) + 1 + classWords());
     if (fresh) {
+        // Only referenced constructors get a bit. The runtime test is
+        // independent of the depth and width of the hierarchy. Keep the
+        // vtable pointer on slot zero, including method-free classes.
+        auto start = words.size();
+        words.resize(start + classWords());
+        for (std::size_t i = 0; i < classTests.size(); ++i)
+            if (instanceOf(src, classTests[i])) words[start + i / 64] |= Word(1) << (i % 64);
+        if (!methods) {
+            words.push_back(0);
+            return it->second;
+        }
         for (auto fn : src->methods) {
             if (!dynamicMethods.contains(fn->name.text)) {
                 words.push_back(0);

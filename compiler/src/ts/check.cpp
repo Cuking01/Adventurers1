@@ -497,6 +497,25 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return lhs;
     }
     case Form::binary: {
+        if (op == "instanceof") {
+            auto lhs = definite(expr(args[0]));
+            auto object = [](Ty type) {
+                return type->tag == Tag::record || type->tag == Tag::shape || arrayLike(type) ||
+                       type->tag == Tag::callable;
+            };
+            if (!object(lhs) && (lhs->tag != Tag::sum || !std::ranges::any_of(lhs->arms, object)))
+                fail(e.token, "instanceof requires an object operand");
+            auto& target = args[1]->token;
+            if (args[1]->form != Form::name || lookup(target) || module.names.contains(target.text))
+                fail(target, "instanceof requires a class constructor");
+            auto found = module.types.find(target.text);
+            if (found != module.types.end() && !found->second->isInterface)
+                e.classTest = found->second;
+            else if (target.text != "Array")
+                fail(target, "instanceof requires a class constructor");
+            e.builtin = Builtin::instance;
+            return &boolean;
+        }
         if (op == "&&" || op == "||") {
             auto left = e.predicate ? condition(args[0]) : expr(args[0], hint);
             auto old = flow;
