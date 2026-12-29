@@ -312,3 +312,9 @@ compiler/examples/ts/forward.ts 将另一个模块的默认函数作为 decide �
 ## 2026-12-30　上游编译器回归扩充
 
 compiler/tests/ts/corpus/typescript/README.md 新增 8 份 Microsoft TypeScript v5.9.3 上游来源与改编说明。params.ts 覆盖剩余形参、泛型对象剩余字段和回调解构。keys.ts 对照 keyof 上下文、只读复制和派生类数组视图。缺失必选参数、Pick 排除的属性及反向数组变型作为独立拒绝例运行。
+
+## 2026-12-30　解构与闭包的根存活检查
+
+compiler/tests/ts/retention.ts 在两种对象头和三个优化等级下检查实际回收的格数。解构来源、默认值的暂存引用在读取完毕后清除，包括模块顶层和参数解构。用户声明的变量仍按词法作用域保留，离开代码块、break 和 continue 都会撤销对应的根。
+
+compiler/tests/ts/escape.ts 对照 Node，覆盖实参求值期间替换接口接收者、闭包交替读写、复合赋值只计算一次接收者，以及 for 头部解构产生的多个独立捕获。for 更新式和 do-while 测试的赋值不能提前收窄第一次进入循环体时的类型。当前共享集合含 49 个可执行程序、80 个拒绝案例，另有只适用于 VM 的回收计数和故障用例。

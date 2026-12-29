@@ -56,8 +56,15 @@ class Parser {
     void require(std::string_view s) {
         if (!accept(s)) fail(peek(), "expected '" + std::string(s) + "', got '" + peek().text + "'");
     }
+    // Static member names may come from escaped strings in bracket access.
+    // Ask for the standard library after decoding them, not by source text.
+    void noteName(std::string_view key) {
+        if (key == "Map" || key == "Set" || key == "sort" || key == "toSorted")
+            module.needsCollections = true;
+    }
     Token name() {
         if (peek().kind != TokenKind::identifier) fail(peek(), "expected identifier");
+        noteName(peek().text);
         return take();
     }
     Token property() {
@@ -682,6 +689,7 @@ E Parser::postfixTail(E left) {
             auto key = expression();
             if (key->form == Form::string) {
                 token.text = propertyText(decodeString(key->token));
+                noteName(token.text);
                 left = node(Form::member, token, {left});
             } else
                 left = node(Form::index, token, {left, key});
@@ -730,6 +738,7 @@ Token Parser::pattern(const S& owner, bool immutable) {
     bool object = at("{");
     auto id = take();
     id.text = "$destructure#" + std::to_string(pos);
+    owner->temporary = Statement::pattern;
     auto end = object ? "}" : "]";
     std::vector<std::string> extracted;
     for (unsigned i = 0; !at(end); ++i) {
@@ -775,6 +784,7 @@ Token Parser::pattern(const S& owner, bool immutable) {
             auto temporary = target;
             temporary.text = "$default#" + std::to_string(pos);
             auto saved = std::make_shared<Statement>(Stmt::declaration, target);
+            saved->temporary = Statement::savedDefault;
             saved->var = {temporary, {}, access, true};
             owner->list.push_back(std::move(saved));
             access = defaultValue(temporary, expression());

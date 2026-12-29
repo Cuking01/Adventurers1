@@ -3,7 +3,7 @@
 
 namespace advcc::ts {
 void Program::loadCollections() {
-    if (!collectionsRequested) return;
+    if (std::ranges::none_of(order, [](auto m) { return m->needsCollections; })) return;
     auto& module = modules.emplace_back();
     collectionModule = &module;
     module.name = "<advts/collections.ts>";

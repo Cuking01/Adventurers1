@@ -297,12 +297,20 @@ bool Checker::statement(const S& s) {
         // A loop header has a second predecessor through its back edge.
         // Facts about mutable bindings from before the loop do not hold there.
         std::erase_if(flow, [](const auto& item) { return !item.first.immutable(); });
-        if (s->expr) condition(s->expr);
-        if (s->step) expr(s->step);
-        if (s->expr && s->form != Stmt::do_) assume(s->expr, true);
+        if (s->expr && s->form != Stmt::do_) {
+            condition(s->expr);
+            assume(s->expr, true);
+        }
         ++loops;
         nested(s->body);
         --loops;
+        // Neither a for-update nor a do-while condition has run on first
+        // entry. A continue can also skip assignments late in the body.
+        if (s->step || s->form == Stmt::do_) {
+            std::erase_if(flow, [](const auto& item) { return !item.first.immutable(); });
+            if (s->step) expr(s->step);
+            if (s->form == Stmt::do_) condition(s->expr);
+        }
         scopes.pop_back();
         flow.clear();
         break;

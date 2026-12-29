@@ -164,6 +164,7 @@ class Emitter {
     Id reserve();
     Id protect(Id object);
     void release(Id mark);
+    void dropTemporary(const Binding& b);
     void frame(Id globals = 0);
     void bind(Binding& b, Value value);
     Id box(const Binding& b);

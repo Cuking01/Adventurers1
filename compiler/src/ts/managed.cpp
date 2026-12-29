@@ -26,6 +26,13 @@ void Emitter::release(Id mark) {
     roots = mark;
 }
 
+// Destructuring temporaries are interleaved with user-visible bindings.
+// They cannot rewind the root stack, but can clear their individual slots
+// as soon as every member and default has been read, even at module scope.
+void Emitter::dropTemporary(const Binding& b) {
+    if (b.type->managed() && !b.captured) write(slot(b.global, b.slot), constant(0, Cell::pointer));
+}
+
 void Emitter::frame(Id globals) {
     if (!high && !globals) return;
     Id base = f.locals;

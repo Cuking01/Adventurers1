@@ -73,8 +73,6 @@ class Loader {
         program.initialization.push_back(&module);
     }
     Module& load(const Source& source) {
-        program.collectionsRequested |= source.text.contains("Map") || source.text.contains("Set") ||
-                                        source.text.contains("sort") || source.text.contains("toSorted");
         if (auto it = loaded.find(source.name); it != loaded.end()) return *it->second;
         if (!loading.insert(source.name).second) throw Error({source.name}, "cyclic module import");
         if (loading.size() > options.limits.maxIncludeDepth)

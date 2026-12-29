@@ -16,6 +16,7 @@ void Emitter::emit(Function& fn) {
         auto value = params[i++];
         bind(b, {b.type, value, b.type->pair() ? params[i++] : none});
         statement(parameter.setup);
+        if (parameter.setup) dropTemporary(b);
     }
     statement(fn.body);
     if (block != none) f.ret(block);
@@ -319,6 +320,11 @@ void Emitter::statement(const S& s) {
         bind(*s->var.binding, completed(s->var.value));
         for (auto& item : s->list)
             statement(item);
+        if (s->temporary == Statement::pattern) {
+            for (auto& item : s->list)
+                if (item->temporary == Statement::savedDefault) dropTemporary(*item->var.binding);
+            dropTemporary(*s->var.binding);
+        }
         break;
     case Stmt::expression:
         completed(s->expr);
@@ -373,9 +379,14 @@ void Emitter::statement(const S& s) {
         Id oldLoopRoots = std::exchange(loopRoots, roots);
         Id oldBreakRoots = std::exchange(breakRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
-        auto counter = s->init && s->init->form == Stmt::declaration ? s->init->var.binding : nullptr;
-        bool copyCounter = counter && counter->boxed();
-        auto step = s->step || copyCounter ? f.addBlock() : head;
+        std::vector<Binding*> counters;
+        auto collect = [&](auto&& self, const S& declaration) -> void {
+            if (auto b = declaration->var.binding; b->boxed()) counters.push_back(b);
+            for (auto& item : declaration->list)
+                self(self, item);
+        };
+        if (s->init && s->init->form == Stmt::declaration) collect(collect, s->init);
+        auto step = s->step || !counters.empty() ? f.addBlock() : head;
         auto [outerLeave, outerNext] = std::pair{leave, next};
         leave = exit;
         next = step;
@@ -393,7 +404,8 @@ void Emitter::statement(const S& s) {
             block = step;
             // Each iteration of a captured let gets its own lexical binding,
             // including the increment expression of the next iteration.
-            if (copyCounter) replaceBox(*counter, load(binding(*counter)));
+            for (auto counter : counters)
+                replaceBox(*counter, load(binding(*counter)));
             if (s->step) completed(s->step);
             jump(head);
         }

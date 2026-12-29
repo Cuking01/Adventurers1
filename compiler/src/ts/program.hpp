@@ -146,7 +146,6 @@ struct Program {
     std::deque<Binding> bindings;
     std::deque<Type> types;
     unsigned aliasDepth{};
-    bool collectionsRequested{};
     Module* collectionModule{};
     void loadCollections();
     Ty tupleOf(Types fields, bool readOnly, const Token& at);

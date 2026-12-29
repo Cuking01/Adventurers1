@@ -223,6 +223,7 @@ struct Statement {
     Variable var;
     S init, body, alternate;
     std::vector<S> list;
+    enum Temporary { ordinary, pattern, savedDefault } temporary = ordinary;
     Statement(Stmt form, const Token& at) : form(form), token(at) {}
 };
 
@@ -308,6 +309,7 @@ struct Export {
 
 struct Module {
     std::string name;
+    bool needsCollections{};
     bool library{};
     bool runtime{};
     std::deque<Function> functions;

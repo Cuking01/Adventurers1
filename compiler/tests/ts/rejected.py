@@ -14,6 +14,9 @@ SYNTAX = {
 }
 
 TYPES = {
+    'for_first': ('function f(x:string|null){for(let i=0;i<1;x="hi"){return x.length;}return 0;}',
+                  'no property'),
+    'do_first': ('function f(x:string|null){do{x.length;}while((x="hi").length);}', 'no property'),
     'expression_name': ('function f(){const g=function inner(){return 1;};return inner();}',
                         'unknown function'),
     'expression_self': ('function f(){const g=function inner():number{inner=()=>0;return 1;};}',

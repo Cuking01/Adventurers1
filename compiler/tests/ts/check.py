@@ -416,6 +416,8 @@ def managed_cases(advcc):
     assert invoke('--run', '--words', '65536', 'combat.o', '-lgc16') == ['141']
     assert invoke('--run', '--words', '70000', 'combat.o', '-lgc32') == ['141']
     invoke('-c', Path(__file__).with_name('roots.ts'), '-o', 'roots.o')
+    invoke('-c', Path(__file__).with_name('retention.ts'), '-o', 'retention.o')
+    invoke('-c', Path(__file__).with_name('escape.ts'), '-o', 'escape.o')
     graph = next(case for case in CASES if case.path.name == 'graph.ts')
     invoke('-c', graph.path, '-o', 'graph.o')
     invoke('-c', Path(__file__).with_name('high.ts'), '-o', 'high.o')
@@ -427,6 +429,12 @@ def managed_cases(advcc):
             assert actual == list(map(str,graph.results)), (level,lib,actual)
             invoke(level, 'roots.o', lib, '--stack-words', '1536', '-o', 'roots.advm')
             actual = invoke('--run', 'roots.advm', '--words', '4096', '--repeat', '3', '--budget', '3000000')
+            assert actual == ['42', '43', '44'], (level, lib, actual)
+            actual = invoke(level, 'retention.o', lib, '--run', '--words', '4096',
+                            '--stack-words', '1536', '--budget', '1000000')
+            assert actual == ['42'], (level, lib, actual)
+            actual = invoke(level, 'escape.o', lib, '--run', '--words', '4096', '--repeat', '3',
+                            '--stack-words', '1536', '--budget', '1000000')
             assert actual == ['42', '43', '44'], (level, lib, actual)
             invoke('--run', 'roots.advm', '--words', '4096', '--budget', '10000',
                    '--init-budget', '100000', error='budget exhausted')
@@ -1389,6 +1397,8 @@ def ordering():
 
 
 def collections():
+    expect(r'''function main(){const items=[42,10];return items["\u0073ort"]((a,b)=>a-b)[1];}''',
+           "42", debug_stack=1536)
     corpus = Path(__file__).resolve().parent / 'corpus'
     for path in sorted(corpus.glob('*/*.ts')):
         for level in LEVELS:
