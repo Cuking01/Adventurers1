@@ -327,6 +327,45 @@ void displacements() {
     CHECK(execute(grouped, {vm::globalBase, vm::globalBase + 1}) == 24);
 }
 
+void indexedAddresses() {
+    using enum Type;
+    for (bool frame : {false, true}) {
+        for (bool subtract : {false, true}) {
+            for (bool shared : {false, true}) {
+                Module m;
+                auto& f = m.functions.emplace_back("indexed load", u64);
+                if (frame)
+                    f.locals = 16;
+                else
+                    m.globals.resize(16);
+                const Id row = f.parameter(0, u64);
+                auto cell = [&](Word i) {
+                    return frame ? f.emit(0, {Kind::local, pointer, i})
+                                 : f.emit(0, {Kind::global, pointer, i + 1});
+                };
+                const Id object = cell(0);
+                const Id fixed = cell(subtract ? 7 : 9);
+                const Id scale = f.compute(0, Op::MUL, u64, {row, f.constant(0, 4, u64)});
+                const Id start = frame ? f.compute(0, Op::ADD, pointer, {object, scale})
+                                       : f.compute(0, Op::ADD, pointer, {scale, object});
+                const Id column = f.constant(0, 1, u64);
+                const Id address = subtract ? f.compute(0, Op::SUB, pointer, {start, column})
+                                            : f.compute(0, Op::ADD, pointer, {column, start});
+                f.emit(0, {Kind::store, unit, 0, {address, column}});
+                const Id value = f.emit(0, {Kind::load, u64, 0, {fixed}});
+                f.ret(0, shared ? f.compute(0, Op::ADD, u64, {value, scale}) : value);
+                std::vector<PassReport> reports;
+                combine(m, reports);
+                verify(m);
+                auto p = lower(m);
+                CHECK(std::ranges::count(p.code, Op::IMAD, &vm::Instruction::op) == !shared);
+                vm::Machine machine(p);
+                CHECK(execute(machine, {2}) == (shared ? 9 : 1));
+            }
+        }
+    }
+}
+
 void offsetAndShift() {
     std::mt19937_64 rng(5915);
     for (Type type : {Type::i64, Type::u64}) {
@@ -535,6 +574,7 @@ int main() {
     packedOperations();
     arithmetic();
     displacements();
+    indexedAddresses();
     offsetAndShift();
     pairedSums();
     costDecisions();

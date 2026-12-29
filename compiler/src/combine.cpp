@@ -110,6 +110,32 @@ bool combineDisplacements(Function& f, const Uses& uses, Id id, std::vector<bool
     return true;
 }
 
+// &array[row][column] can use IMAD(row, stride, &array[0][column]).
+// Keep the global/local base symbolic until lowering. The offset literal
+// may follow the inner ADD or have unrelated uses, so use the original
+// MUL's position to hold its signed displacement.
+bool combineIndexedAddress(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) {
+    auto& sum = f.nodes[id];
+    if (sum.type != Type::pointer) return false;
+    const auto offset = displacement(f, id);
+    if (offset.base == none || !uses.canFold(offset.base, id)) return false;
+    auto& inner = f.nodes[offset.base];
+    if (inner.op != Op::ADD) return false;
+    auto object = inner.inputs[0], index = inner.inputs[1];
+    if (f.nodes[index].op != Op::MUL) std::swap(object, index);
+    const auto kind = f.nodes[object].kind;
+    if (kind != Kind::global && kind != Kind::local) return false;
+    auto& scale = f.nodes[index];
+    if (scale.op != Op::MUL || !uses.canFold(index, id)) return false;
+    sum.op = Op::IMAD;
+    sum.inputs = {scale.inputs[0], scale.inputs[1], offset.base};
+    scale = {Kind::constant, Type::u64, offset.amount};
+    inner.type = Type::pointer;
+    inner.inputs = {object, index};
+    if (uses.canFold(offset.literal, id)) erase[offset.literal] = true;
+    return true;
+}
+
 // Materialize a new immediate in the absorbed node. The original literal
 // can have other uses (even in other blocks) and must not be changed.
 bool combineOffset(Function& f, const Uses& uses, Id id) {
@@ -583,7 +609,8 @@ void combine(Module& m, std::vector<PassReport>& reports) {
                         f.nodes[base.inputs[1]].kind == Kind::load)
                         continue;
                 }
-                if ((op == Op::ADD || op == Op::SUB) && combineOffset(f, uses, id)) {
+                if ((op == Op::ADD || op == Op::SUB) &&
+                    (combineIndexedAddress(f, uses, id, erase) || combineOffset(f, uses, id))) {
                     rewritten = true;
                     continue;
                 }

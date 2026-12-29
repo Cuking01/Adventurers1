@@ -123,6 +123,10 @@ def probes() -> list[Probe]:
     probe("int cells[64]; int decide(int target) { cells[target] = 1;"
           " for (int i = 3; i < 64; ++i) if (cells[i]) return 1; return 0; }",
           "JNE", 10, [((0,), 0, 188), ((3,), 1, 6), ((63,), 1, 186)])
+    # The fixed column belongs in the base address of a scaled index.
+    probe("int board[16][16]; int decide(int row, int n) { board[row][1] = n;"
+          " board[15][15] += n * 2; return board[15][1] + board[15][15]; }",
+          "IMAD IMAD", 5, [((15, 7), 21, 5), ((0, 7), 14, 5)])
     return cases
 
 
