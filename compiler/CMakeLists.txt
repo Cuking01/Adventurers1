@@ -209,7 +209,7 @@ if(BUILD_TESTING)
     advcc_test(dispatch advcc_cpp)
     advcc_test(scalarize advcc_ir)
     advcc_test(runtime advcc_runtime)
-    add_executable(advcc_corpus EXCLUDE_FROM_ALL tests/corpus.cpp)
+    add_executable(advcc_corpus tests/corpus.cpp)
     target_link_libraries(advcc_corpus PRIVATE advcc_cpp advcc_runtime)
     add_dependencies(advcc_corpus advcc)
     advcc_target(advcc_corpus)
@@ -234,6 +234,8 @@ if(BUILD_TESTING)
         if(Python3_Interpreter_FOUND)
             add_test(NAME advcc_bench_images COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_images.py" $<TARGET_FILE:advcc_bench>)
+            add_test(NAME advcc_corpus_cli COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus_cli.py" $<TARGET_FILE:advcc_corpus>)
             add_test(NAME advcc_archive COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/archive.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_compact_tree COMMAND "${Python3_EXECUTABLE}" -B

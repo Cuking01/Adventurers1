@@ -18,6 +18,17 @@ runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/test-ad
 
 
 class CorpusTests(unittest.TestCase):
+    def test_continue_after_failure_is_opt_in_for_batches(self):
+        for artifacts in (False, True):
+            for keep in (False, True):
+                with self.subTest(artifacts=artifacts, keep=keep), tempfile.TemporaryDirectory() as directory:
+                    tmp = Path(directory)
+                    _, files, _ = runner["prepare_corpus"](tmp, tmp, ["basic"], True, artifacts,
+                                                            keep_going=keep)
+                    script = files[1].read_text(encoding="utf-8")
+                    self.assertEqual("--keep-going" in script, keep)
+                    self.assertEqual("--artifacts" in script, artifacts)
+
     def test_three_matching_wrong_results_still_fail(self):
         diff = runner["corpus_module"]()
         source, expected = diff.generated_program(17)

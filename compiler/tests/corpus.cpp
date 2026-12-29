@@ -34,10 +34,8 @@ class Corpus {
     std::map<fs::path, Source> headers;
     std::vector<Archive> runtime;
     fs::path artifacts;
-    std::size_t sequence = 0;
-
-    void save(const std::string& suffix, auto write) const {
-        const fs::path path = artifacts / (std::to_string(sequence) + suffix);
+    void save(std::size_t index, const std::string& suffix, auto write) const {
+        const fs::path path = artifacts / (std::to_string(index) + suffix);
         std::ofstream out(path, std::ios::binary);
         out.exceptions(std::ios::failbit | std::ios::badbit);
         write(out);
@@ -71,7 +69,7 @@ class Corpus {
             throw std::runtime_error("expected a new artifact directory");
     }
 
-    void run(const std::string& name, vm::Index stack, bool allocation, vm::Index repeat) {
+    void run(std::size_t index, const std::string& name, vm::Index stack, bool allocation, vm::Index repeat) {
         if (allocation && runtime.empty()) {
             std::ifstream lib("libnew.a", std::ios::binary);
             if (!lib) throw std::runtime_error("cannot open libnew.a");
@@ -80,14 +78,15 @@ class Corpus {
         CompileOptions options;
         options.include = [this](auto file, auto from, bool angled) { return include(file, from, angled); };
         const auto object = compileObject(load(name), options);
-        if (!artifacts.empty()) save(".o", [&](auto& out) { writeObject(out, object); });
+        if (!artifacts.empty()) save(index, ".o", [&](auto& out) { writeObject(out, object); });
         for (unsigned level = 0; level <= 2; ++level) {
             try {
                 const auto program = advcc::link(std::span(&object, 1), {"", level},
                                                  std::span(runtime).first(allocation ? 1 : 0));
                 auto image = buildImage(program, level != 0, stack);
                 if (!artifacts.empty())
-                    save("." + std::to_string(level) + ".advm", [&](auto& out) { writeImage(out, image); });
+                    save(index, "." + std::to_string(level) + ".advm",
+                         [&](auto& out) { writeImage(out, image); });
                 const auto instructions = image.program.code.size();
                 const auto slots = std::ranges::max_element(image.program.functions, {},
                                                              &vm::Function::slots)->slots;
@@ -105,7 +104,6 @@ class Corpus {
                 throw std::runtime_error("-O" + std::to_string(level) + ": " + error.what());
             }
         }
-        ++sequence;
     }
 };
 } // namespace
@@ -113,13 +111,20 @@ class Corpus {
 int main(int argc, char** argv) {
     std::string name;
     try {
-        constexpr auto usage = "usage: advcc_corpus LIST [--artifacts NEW_DIRECTORY] [--repeat COUNT]";
-        if (argc < 2 || argc % 2) throw std::runtime_error(usage);
+        constexpr auto usage =
+            "usage: advcc_corpus LIST [--artifacts NEW_DIRECTORY] [--repeat COUNT] [--keep-going]";
+        if (argc < 2) throw std::runtime_error(usage);
         fs::path output;
         vm::Index repeat = 1;
-        bool repeated = false;
-        for (int i = 2; i < argc; i += 2) {
-            const std::string_view option = argv[i], argument = argv[i + 1];
+        bool repeated = false, keepGoing = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string_view option = argv[i];
+            if (option == "--keep-going" && !keepGoing) {
+                keepGoing = true;
+                continue;
+            }
+            if (++i == argc) throw std::runtime_error(usage);
+            const std::string_view argument = argv[i];
             if (option == "--artifacts" && output.empty() && !argument.empty()) {
                 output = argument;
             } else if (option == "--repeat" && !repeated) {
@@ -136,15 +141,33 @@ int main(int argc, char** argv) {
         if (!list) throw std::runtime_error("cannot read fixture list");
         Corpus corpus(std::move(output));
         std::string line;
+        std::size_t count = 0, failed = 0;
         while (std::getline(list, line)) {
             std::istringstream row(line);
             vm::Index stack;
             bool allocation;
             if (!(row >> stack >> allocation) || !std::getline(row >> std::ws, name) || name.empty())
                 throw std::runtime_error("invalid fixture list");
-            corpus.run(name, stack, allocation, repeat);
+            // Keep artifact indices tied to input order even if an earlier
+            // fixture failed partway through writing its three images.
+            try {
+                corpus.run(count++, name, stack, allocation, repeat);
+                continue;
+            } catch (const Error& error) {
+                const auto& loc = error.location;
+                std::cerr << name << ": " << loc.file << ':' << loc.line << ':' << loc.column << ": "
+                          << error.what() << '\n';
+            } catch (const std::exception& error) {
+                std::cerr << name << ": " << error.what() << '\n';
+            }
+            if (!keepGoing) return 1;
+            ++failed;
         }
         if (!list.eof() || name.empty()) throw std::runtime_error("incomplete fixture list");
+        if (failed) {
+            std::cerr << failed << " of " << count << " fixtures failed\n";
+            return 1;
+        }
     } catch (const std::exception& error) {
         std::cerr << name << ": " << error.what() << '\n';
         return 1;

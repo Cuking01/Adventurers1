@@ -289,7 +289,7 @@ def corpus_module():
 
 
 def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artifacts=False,
-                   *, generated=0, seed=None):
+                   *, generated=0, seed=None, keep_going=False):
     """Pack fixtures and the exact standard library used on the tablet."""
     diff = corpus_module()
 
@@ -328,6 +328,8 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artif
         print("set -eu", "tar -xf cases.tar", sep="\n", file=out)
         if batch:
             command = f"timeout {max(90, len(cases))} ./advcc_corpus cases.txt"
+            if keep_going:
+                command += " --keep-going"
             if artifacts:
                 print(command + " --artifacts images", "cd images", "find . -type f | xargs sha256sum",
                       sep="\n", file=out)
@@ -421,9 +423,10 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
 
 
 def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None, batch: bool,
-                  *, generated=0, seed=None) -> None:
+                  *, generated=0, seed=None, keep_going=False) -> None:
     """Batch trusted fixtures on the tablet without a native compiler or Python there."""
-    binary, payload, cases = prepare_corpus(build, tmp, suites, batch, generated=generated, seed=seed)
+    binary, payload, cases = prepare_corpus(build, tmp, suites, batch, generated=generated, seed=seed,
+                                            keep_going=keep_going)
     with android(build, [binary], tmp, payload) as (invoke, _):
         results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases)) + 30).splitlines()
     check_corpus(payload[0], cases, results, batch, output)
@@ -478,12 +481,14 @@ def cross_corpus(options, tmp: Path) -> None:
     tmp.mkdir()
     build = options.android_dir if options.android_only else options.host_dir
     binary, payload, cases = prepare_corpus(build, tmp, options.compare_corpus, True, artifacts=True,
-                                           generated=options.generated, seed=options.seed)
+                                           generated=options.generated, seed=options.seed,
+                                           keep_going=options.keep_going)
     timeout = max(180, len(cases) + 90)
     verified = []
 
     def desktop(label, invoke):
-        rows = invoke(binary, "cases.txt", "--artifacts", label, timeout=timeout).splitlines()
+        flags = ("--keep-going",) if options.keep_going else ()
+        rows = invoke(binary, "cases.txt", "--artifacts", label, *flags, timeout=timeout).splitlines()
         checked = check_corpus(payload[0], cases, rows, True, None, label)
         folder = tmp / label
         attach_artifacts(checked, ((f.name, hashlib.sha256(f.read_bytes()).hexdigest())
@@ -813,7 +818,7 @@ def main() -> None:
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--keep-going", action="store_true",
-                        help="run all independent units and CLI on the current target before failing")
+                        help="report independent failures within a unit/CLI run or advcc_corpus batch")
     parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
                         help="unit tests to run (empty for CLI only)")
     options = parser.parse_args()
@@ -857,7 +862,8 @@ def main() -> None:
             cross_corpus(options, tmp / "parity")
         if options.device_suites:
             device_corpus(options.android_dir, tmp, options.device_suites, options.device_output,
-                          options.device_batch, generated=options.generated, seed=options.seed)
+                          options.device_batch, generated=options.generated, seed=options.seed,
+                          keep_going=options.keep_going)
         if not names:
             return
         host = None if options.android_only else linux(options.host_dir, names, tmp)
