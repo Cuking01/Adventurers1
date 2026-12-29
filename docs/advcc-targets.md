@@ -206,6 +206,6 @@ python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
 
 opt 组在 VM 端把 C 链接的 abort 换成失败宏，fold2.C 唯一的 exit(0) 在 main 末尾，改为返回 0。call3.C、inline9.C、nrv4.C 和 enum1.C 使用能精确保存测试数据的脚本整型替代 short 与 unsigned char，保留数值和控制流断言，不测宿主窄整数 ABI。vrp2.C 将 GNU 的 __null 换为 nullptr。nrv2.C 要求具名返回值优化，属于 C++17 的可选行为，只验证原生结果。nrv6.C 在两端都验证提前返回时构造与析构配对。
 
-默认检查 69 份源码，其中 62 份同时适用于 VM。另有一份 `--case cpp1z/elide2.C` 单独检查聚合中右值引用绑定的临时量寿命。相同的发行版原文用 GCC 13.3 通过，用 Clang 18.1 触发其断言。显式选择时保留断言失败的退出状态。
+默认检查 71 份源码，其中 64 份同时适用于 VM。另有一份 `--case cpp1z/elide2.C` 单独检查聚合中右值引用绑定的临时量寿命。相同的发行版原文用 GCC 13.3 通过，用 Clang 18.1 触发其断言。显式选择时保留断言失败的退出状态。
 
 Android 选项会把适配后的适用样例、脚本头及设备版库临时传到当前选中的设备，退出时删除该次传输的目录。三种模式可单独运行或合用。

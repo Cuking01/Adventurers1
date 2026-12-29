@@ -164,7 +164,7 @@ O0/O1/O2 结果全部对齐，初始化费用不变。unions/one_word.cpp 的最
 
 - 55a6436 和 745205a 后扩展 GCC 14.2.0 样本。默认 41 份上游源码在 GCC 13.3 和 Clang 18.1 上各自通过。去除 6 份已知不适用项后，35 份适配输入在 Linux 版 advcc 的 O0、O1、O2 共 105 次运行均通过。新增样本中 decomp1、decomp5、decomp7 暴露的类定义后直接声明变量问题已修复。没有把有宿主分歧的 elide2.C 算进通过率，手动选择该样本时 GCC 和 VM 通过，Clang 18 触发上游断言。
 
-- 新增 GCC 14.2.0 的 opt 组，含位域截断、别名、虚调用、临时对象、赋值、静态初始化和析构顺序。28 份上游原文分别通过 GCC 13.3 与 Clang 18.1，其中 27 份通过 Linux 版 advcc 三档共 81 次执行。nrv2.C 要求可选 NRVO，单列为 VM 排除。初筛中的 fold3.C、static5.C 还需要匿名枚举别名和说明符顺序支持。使用 compiler/tests/gcc_cases.py --manifest 可查含单独探针在内的完整文件摘要。
+- 新增 GCC 14.2.0 的 opt 组，含位域截断、别名、虚调用、临时对象、赋值、静态初始化和析构顺序。28 份上游原文分别通过 GCC 13.3 与 Clang 18.1，其中 27 份通过 Linux 版 advcc 三档共 81 次执行。nrv2.C 要求可选 NRVO，单列为 VM 排除。9fbcaee 另修复了初筛中的 fold3.C、static5.C。两例已通过 GCC、Clang 和 VM 三档。当前默认共 71 例，其中 64 例适用于 VM。使用 compiler/tests/gcc_cases.py --manifest 可查含单独探针在内的完整文件摘要。
 
 ## 设备快照
 
