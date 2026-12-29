@@ -18,6 +18,7 @@ int decide() {
 - 表头缓存根、最小及最大节点。双向迭代器仅保存一个节点地址。删除两个孩子的节点时移植后继，不赋值覆盖键，其他元素的地址保持不变。clear 使用父链接执行无递归的后序遍历。
 - 支持插入、删除、边界与区间查询、正反遍历、关系比较和 erase_if。map 还提供下标、at、try_emplace 和 insert_or_assign。at 查不到键触发 TRAP 9。try_emplace 重复键时不构造新值。
 - 比较器提供 is_transparent 类型时，find、count、contains、lower_bound、upper_bound 和 equal_range 可以直接接收另一种查询类型。用 std::less<> 的 string 集合可用 string_view 查找，不必先构造临时字符串。key_comp 和 value_comp 分别比较键和容器元素。
+- merge 按接收方的比较器转移节点，保留元素地址，冲突键仍在来源容器内。两个容器可以使用不同的比较器。
 - insert 和 emplace_hint，以及 map 的 try_emplace 和 insert_or_assign 接受提示位置，目前仍按普通插入查找。暂无多重键容器和节点句柄。
 
 ## 验证

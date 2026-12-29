@@ -147,8 +147,14 @@ struct __adv_bucket_iter : __adv_hash_iter<V, Const> {
 
 struct __adv_hash_set_marker {};
 
+struct __adv_hash_transfer {
+    template<class Container>
+    static __adv_hash_base& from(Container& source) { return source.table_; }
+};
+
 template<class Key, class T, class Hash, class Equal>
 class __adv_unordered {
+    friend struct __adv_hash_transfer;
     static constexpr bool IsSet = is_same_v<T, __adv_hash_set_marker>;
     static constexpr bool Heterogeneous = __adv_transparent<Hash>::value && __adv_transparent<Equal>::value;
 
@@ -279,6 +285,26 @@ public:
         this->insert(items.begin(), items.end());
         return *this;
     }
+    template<class H, class E>
+    void merge(__adv_unordered<Key, T, H, E>& source) {
+        auto& other = __adv_hash_transfer::from(source);
+        if (&other == &table_) return;
+        Link* prev = &other.head;
+        while (prev->next) {
+            Link* node = prev->next;
+            const Key& k = key(static_cast<Node*>(node)->value);
+            // The destination hash can carry different state, even with
+            // the same type. Preserve the old code until source detachment.
+            size_t h = code(k);
+            if (previous(k, h)) prev = node;
+            else {
+                other.detach(prev);
+                table_.insert(node, h);
+            }
+        }
+    }
+    template<class H, class E>
+    void merge(__adv_unordered<Key, T, H, E>&& source) { this->merge(source); }
     void swap(__adv_unordered& other) {
         if (this == &other) return;
         table_.swap(other.table_);

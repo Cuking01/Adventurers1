@@ -25,6 +25,7 @@ int decide() {
 - 重建目录时只重新链接节点。原有迭代器可能失效，指针和引用仍然指向原来的对象。遍历顺序不承诺与宿主实现一致。
 - 支持桶内迭代、查找、插入、删除、erase_if 及相等比较。unordered_map 还提供下标、at、try_emplace 与 insert_or_assign。at 查不到键或设置非法负载因子时触发 TRAP 9。
 - 散列函数和等价谓词都提供 is_transparent 类型时，find、count、contains 和 equal_range 可以直接接收另一种查询类型。两种表示应使用一致的等价规则和散列结果。用 string_view 查询 string 键的示例见 compiler/tests/corpus/hash/transparent.cpp。
+- merge 复用被转移的节点，并根据接收方的散列函数和等价谓词重新判断冲突、计算散列码。冲突键留在来源容器内。若容量不足，接收方会扩充目录。
 - insert 和 emplace_hint，以及 unordered_map 的 try_emplace 和 insert_or_assign 接受提示位置，目前仍按普通插入查找。暂无多重键容器和节点句柄。
 
 用例位于 compiler/tests/corpus/hash。下面的测试用刻意聚集的键交替执行插入、删除和目录重建，并逐步对照固定数组。

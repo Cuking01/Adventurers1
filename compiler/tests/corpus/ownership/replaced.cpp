@@ -40,7 +40,7 @@ struct Large {
     int items[6]{};
     int operator()() const { return items[0]; }
 };
-int main() {
+int check_ownership() {
     {
         std::set<int> ids;
         std::map<int, int> scores;
@@ -78,5 +78,33 @@ int main() {
 #ifdef __ADVCC__
     if (live) return -9;
 #endif
-    return 42;
+    return 0;
+}
+
+int check_merge() {
+    {
+        std::set<int> dst{1, 2}, src{2, 3};
+        std::unordered_set<int> keys{2, 6}, more{4, 6, 8};
+        keys.reserve(12);
+#ifdef __ADVCC__
+        const unsigned count = calls, outstanding = live;
+#endif
+        dst.merge(src);
+        keys.merge(more);
+        if (src.size() != 1 || dst.size() != 3 || keys.size() != 4 || more.size() != 1)
+            return -10;
+#ifdef __ADVCC__
+        if (calls != count || live != outstanding) return -11;
+#endif
+    }
+#ifdef __ADVCC__
+    if (live) return -12;
+#endif
+    return 0;
+}
+
+int main() {
+    int code = check_ownership();
+    if (!code) code = check_merge();
+    return code ? code : 42;
 }

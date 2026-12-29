@@ -291,8 +291,14 @@ struct __adv_rb_position {
     bool right;
 };
 
+struct __adv_rb_transfer {
+    template<class Container>
+    static __adv_rb_base& from(Container& source) { return source.tree_; }
+};
+
 template<class Key, class T, class Compare>
 class __adv_tree {
+    friend struct __adv_rb_transfer;
     static constexpr bool IsSet = is_same_v<T, __adv_no_mapped>;
     static constexpr bool Heterogeneous = __adv_transparent<Compare>::value;
 
@@ -421,6 +427,25 @@ public:
         this->insert(items.begin(), items.end());
         return *this;
     }
+    template<class C>
+    void merge(__adv_tree<Key, T, C>& source) {
+        auto& other = __adv_rb_transfer::from(source);
+        if (tree_.end_node() == other.end_node()) return;
+        Link* cursor = other.head.left();
+        while (cursor != other.end_node()) {
+            Link* node = cursor;
+            cursor = node->next();
+            auto pos = locate(key_of(node));
+            if (!pos.equal) {
+                other.detach(node);
+                node->set_left(nullptr);
+                node->set_right(nullptr);
+                tree_.attach(node, pos.parent, pos.right);
+            }
+        }
+    }
+    template<class C>
+    void merge(__adv_tree<Key, T, C>&& source) { this->merge(source); }
     void swap(__adv_tree& other) {
         if (this == &other) return;
         __adv_rb_base tmp;
