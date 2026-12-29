@@ -96,6 +96,7 @@ O0/O1/O2 结果全部对齐，初始化费用不变。unions/one_word.cpp 的最
 - 7b18fec 在旧 chibicc 算术测试之外引入九个改编程序。两个套件共 10/10 通过 GCC 和 Clang 原生、适用的脚本头以及 advcc 三档对照。具体来源、裁剪与 GCC 后置自增位域的差异见 compiler/tests/corpus/llvm/README.md 与 compiler/tests/corpus/chibicc 下的文件头。复测用 compiler/tests/differential.py --suite chibicc --suite llvm --check-headers --cxx g++ --cxx clang++，另指定 --advcc。
 - f837f1c、7761428 增加原生参考结果缓存、设备结果比对和批量链接入口。在上述固定的 1,768 个程序上，逐次调用 CLI 和每个程序编译一次、再独立链接三档的 5,304 个结果均相符。批处理的设备侧耗时为 19.46 秒。缓存与批处理的复测入口见 docs/advcc-targets.md。
 - 6e80625 补充 5 组 LLVM SimplifyCFG 和 InstCombine 用例。Linux 上的 GCC、Clang 及 advcc 三档通过，平板上启用比较跳转的三档结果与 10 份原生参考输出一致。用 --suite llvm_opt 复测，来源见 compiler/tests/corpus/llvm_opt/README.md。对返回失败行号的套件，即使各实现得到同一个非零值也报告失败。
+- compiler/tests/clang_diagnostics.py 从 llvmorg-18.1.8 的 clang/test/SemaCXX 取 15 组诊断，分别配一个可接受的近邻写法。覆盖引用绑定、重载、继承、条件表达式、位域取地址和 decltype。只在错误指向目标行时记作正确拒绝。GCC 13、Clang 18 和 advcc 都通过 15 对。许可和声明见 compiler/tests/corpus/llvm/LICENSE.TXT 与 compiler/tests/corpus/llvm/clang-notice。复测用 `python3 -B compiler/tests/clang_diagnostics.py --advcc build/compiler/advcc --cxx g++ --cxx clang++`。
 
 ## 待继续验证
 
