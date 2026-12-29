@@ -162,6 +162,8 @@ class Checker {
         return t;
     }
     Ty infer(Expression& e, Ty hint);
+    Ty object(Expression& e, Ty hint);
+    Ty assertion(Expression& e);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
     Ty indirect(Expression& e);

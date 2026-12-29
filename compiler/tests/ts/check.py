@@ -129,6 +129,39 @@ def defaults():
 
 
 def patterns():
+    example = ROOT / 'examples/ts/literals.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect("""
+        interface Named { label:string; score:number }
+        function copy(x:Named) {
+            const result = {...x, label:x.label.length};
+            gc.collect();
+            return result.score + result.label;
+        }
+        function main(){
+            return copy({label:'abc', score:17})+copy({score:20,label:'ab'});
+        }
+    """,'42')
+    expect("""
+        class Unit { private secret=5; constructor(public hp=40){} }
+        function main(){
+            let hits=0;
+            const make=()=>{++hits;return new Unit();};
+            const data={...make(),...make()};
+            gc.collect();
+            return data.hp+hits;
+        }
+    """,'42')
+    expect("""
+        function main(){
+            const frozen={x:1,nested:[1,2]} as const;
+            const mutable={x:1,nested:[1,2]};
+            mutable.x=40;
+            return mutable.x+frozen.nested[1];
+        }
+    """,'42')
+    reject("function main(){const x={...42};}","object spread")
     example = ROOT / 'examples/ts/patterns.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example) == ['42']

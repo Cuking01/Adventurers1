@@ -16,7 +16,7 @@ unsigned precedence(std::string_view op) {
     if (op == "^") return 6;
     if (op == "&") return 7;
     if (op == "==" || op == "!=" || op == "===" || op == "!==") return 8;
-    if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "as") return 9;
+    if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "as" || op == "satisfies") return 9;
     if (op == "<<" || op == ">>" || op == ">>>") return 10;
     if (op == "+" || op == "-") return 11;
     if (op == "*" || op == "/" || op == "%") return 12;
@@ -528,6 +528,13 @@ E Parser::primary() {
         auto object = node(Form::object, take());
         if (!at("}")) {
             do {
+                if (at("...")) {
+                    object->keys.push_back(take());
+                    auto value = expression();
+                    value->spread = true;
+                    object->args.push_back(std::move(value));
+                    continue;
+                }
                 auto key = name();
                 object->keys.push_back(key);
                 object->args.push_back(accept(":") ? expression() : node(Form::name, key));
@@ -631,7 +638,7 @@ E Parser::expression(unsigned minimum) {
             auto yes = expression();
             require(":");
             left = node(Form::conditional, op, {left, yes, expression()});
-        } else if (op.text == "as") {
+        } else if (op.text == "as" || op.text == "satisfies") {
             left = node(Form::cast, op, {left});
             left->annotation = type();
         } else {

@@ -1,7 +1,7 @@
 add_library(advcc_ts STATIC
     lexer.cpp parser.cpp check.cpp lower.cpp runtime.cpp types.cpp layout.cpp managed.cpp
     builtins.cpp closures.cpp callbacks.cpp optional.cpp unions.cpp generics.cpp library.cpp
-    calls.cpp flow.cpp array.cpp)
+    calls.cpp flow.cpp array.cpp literals.cpp)
 set(collections "${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ts/collections.ts")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${collections}")
 file(READ "${collections}" ADVTS_COLLECTIONS)

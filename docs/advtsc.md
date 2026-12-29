@@ -232,3 +232,9 @@ compiler/tests/ts/corpus/typescript/README.md 列出 Microsoft TypeScript v5.9.3
 compiler/examples/ts/spread.ts 验证数组字面量中的 ...、解构末尾的剩余数组、Array.from、concat、flat 和 flatMap。展开与 Array.from 可接收数组、只读视图、元组和字符串。字面量在下一项表达式求值前复制当前展开项，concat 在所有参数求值之后复制各项。两者都浅拷贝，元素引用保持对象身份。
 
 flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议、函数实参的通用展开和 Array.from 的映射函数。剩余数组通过复制后切片生成，长序列上还可减少一次复制。
+
+## 2026-12-30　对象复制与字面量检查
+
+compiler/examples/ts/literals.ts 演示对象展开、as const 和 satisfies。对象展开复制静态类型中声明的公开数据字段。它保留求值次序和最后一次写入的值，覆盖类型不同时只写入最终布局。方法、getter、私有字段和接口隐藏的属性不复制。可选槽位缺失和显式 undefined 使用相同表示，因此可选展开项覆盖已有属性时报错。
+
+as const 让内嵌的对象字段与元组只读，字符串保留字面量类型。未提供数字或布尔字面量类型，也不提供含动态展开的只读元组推断。satisfies 验证可赋值性并保留原始具体类型。把窄字面量复制到可写宽字段时可显式标注接收类型，保持可写字段的双向兼容要求。

@@ -256,11 +256,23 @@ Value Emitter::makeArray(const Expression& e) {
 Value Emitter::makeObject(const Expression& e) {
     auto ptr = invoke(Service::allocate, {constant(e.type->cells), descriptor(e.type)});
     protect(ptr);
+    // The last writer determines each member's type and layout. Still
+    // evaluate overridden inputs in source order, keeping individual
+    // property reads before any later expression can mutate the source.
+    std::vector<std::vector<const Field*>> writes(e.args.size());
+    for (std::size_t i = 0; i < e.type->fields.size(); ++i)
+        writes[e.initializers.empty() ? i : e.initializers.at(i)].push_back(&e.type->fields[i]);
     for (std::size_t i = 0; i < e.args.size(); ++i) {
         auto mark = roots;
         auto value = expr(e.args[i]);
-        auto& member = e.type->fields[i];
-        store(field(member.type, offset(ptr, member.offset)), value);
+        for (auto dest : writes[i]) {
+            auto item = value;
+            if (e.args[i]->spread) {
+                auto source = value.type->find(dest->name);
+                item = load(field(source->type, fieldAddress(value, *source)));
+            }
+            store(field(dest->type, offset(ptr, dest->offset)), item);
+        }
         release(mark);
     }
     return {e.type, ptr};

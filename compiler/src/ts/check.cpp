@@ -232,6 +232,16 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return definite(t);
     }
     case Form::array: {
+        if (e.frozen) {
+            Types members;
+            for (auto& item : args) {
+                if (item->spread) fail(item->token, "cannot infer a const tuple from a spread");
+                item->frozen = true;
+                members.push_back(expr(item));
+            }
+            e.form = Form::object;
+            return program.tupleOf(std::move(members), true, e.token);
+        }
         if (hint && hint->tag == Tag::tuple) {
             if (args.size() != hint->fields.size()) fail(e.token, "wrong tuple length");
             for (std::size_t i = 0; i < args.size(); ++i) {
@@ -270,55 +280,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (!element || element == &unit) fail(e.token, "array requires an element type");
         return program.arrayOf(element);
     }
-    case Form::object: {
-        if (hint && hint->tag == Tag::sum) {
-            for (auto variant : hint->arms) {
-                if (variant->tag != Tag::shape) continue;
-                bool matches = true;
-                for (auto& field : variant->fields) {
-                    auto it = std::ranges::find(e.keys, field.name, &Token::text);
-                    if (it == e.keys.end()) {
-                        if (!field.optional) matches = false;
-                        continue;
-                    }
-                    auto arg = args[it - e.keys.begin()];
-                    if (field.type->tag == Tag::literal &&
-                        (arg->form != Form::string || decodeString(arg->token) != field.type->text))
-                        matches = false;
-                }
-                if (matches) {
-                    hint = variant;
-                    break;
-                }
-            }
-        }
-        std::vector<Field> fields;
-        std::set<std::string> seen;
-        if (hint)
-            for (const auto& field : hint->fields) {
-                if (!field.optional ||
-                    std::ranges::any_of(e.keys, [&](const auto& key) { return key.text == field.name; }))
-                    continue;
-                auto key = e.token;
-                key.text = field.name;
-                e.keys.push_back(key);
-                key.text = "undefined";
-                args.push_back(std::make_shared<Expression>(Form::missing, key, std::vector<E>{}));
-            }
-        for (std::size_t i = 0; i < e.keys.size(); ++i) {
-            const auto& key = e.keys[i];
-            if (!seen.insert(key.text).second) fail(key, "duplicate field");
-            auto expected = hint ? hint->find(key.text) : nullptr;
-            Ty field = expr(args[i], expected ? expected->type : nullptr);
-            if (field == &unit) fail(key, "field cannot have type void");
-            if (expected) {
-                assignable(field, expected->type, key);
-                field = expected->type;
-            }
-            fields.push_back({key.text, field, false, 0});
-        }
-        return program.literal(std::move(fields));
-    }
+    case Form::object:
+        return object(e, hint);
     case Form::member: {
         if (args[0]->form == Form::name && args[0]->token.text == "Number" && !lookup(args[0]->token)) {
             double constant;
@@ -473,6 +436,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return parseNumber(e, hint);
     case Form::string:
         e.characters = decodeString(e.token);
+        if (e.frozen) return program.stringLiteral(e.token);
         if (hint && hint->tag == Tag::literal && hint->text == e.characters) return hint;
         if (hint && hint->tag == Tag::sum)
             for (auto t : hint->arms)
@@ -576,11 +540,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
     }
     case Form::call:
         return invoke(e);
-    case Form::cast: {
-        auto t = program.resolve(module, e.annotation);
-        assignable(expr(args[0], t), t, e.token);
-        return t;
-    }
+    case Form::cast:
+        return assertion(e);
     default:
         fail(e.token, "unsupported TS expression");
     }

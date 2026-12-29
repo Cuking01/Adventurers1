@@ -140,7 +140,8 @@ struct Expression {
     Form form;
     Token token;
     std::vector<E> args;
-    std::vector<Token> keys; // object literal, in evaluation order
+    std::vector<Token> keys;      // object literal, in evaluation order
+    std::vector<Id> initializers; // last writer for each physical field
     TypeName annotation;
     std::vector<TypeName> typeArguments;
     // Populated by the type checker.
@@ -155,6 +156,7 @@ struct Expression {
     bool grouped{};
     bool defaulted{};
     bool spread{};
+    bool frozen{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};

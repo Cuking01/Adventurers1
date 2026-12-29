@@ -14,6 +14,11 @@ SYNTAX = {
 }
 
 TYPES = {
+    'const_field': ('function main(){const x={a:{b:1}} as const; x.a.b=2;}', 'readonly'),
+    'const_tuple': ('function main(){const x=[1,2] as const; x[0]=2;}', 'readonly'),
+    'const_variable': ('function main(){const x=1;return x as const;}', 'requires a literal'),
+    'excess_satisfies': ('function main(){const x={a:1,b:2} satisfies {a:number};}', 'excess property'),
+    'invalid_satisfies': ('function main(){const x={a:1} satisfies {a:string};}', 'cannot assign'),
     # Adapted and modified from Microsoft TypeScript v5.9.3 under Apache-2.0.
     # Source paths, Git blobs and license in corpus/typescript.
     'upstream_generic': ('function pair<T>(obj:{x:T,y:T},z:T){return z;}'

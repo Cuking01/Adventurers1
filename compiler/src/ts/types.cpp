@@ -192,13 +192,15 @@ Ty Program::literal(std::vector<Field> fields) {
     for (auto& t : types)
         if (t.tag == Tag::record && !t.declaration &&
             std::ranges::equal(t.fields, fields, [](const auto& a, const auto& b) {
-                return a.name == b.name && a.type == b.type;
+                return a.name == b.name && a.type == b.type && a.immutable == b.immutable &&
+                       a.optional == b.optional;
             }))
             return &t;
     auto& type = types.emplace_back(Type{Tag::record, ir::Type::pointer, "{"});
     type.fields = std::move(fields);
     for (auto& field : type.fields) {
         if (type.cells) type.name += ", ";
+        if (field.immutable) type.name += "readonly ";
         type.name += field.name + ": " + field.type->name;
         field.offset = type.cells;
         type.cells += field.type->width();
