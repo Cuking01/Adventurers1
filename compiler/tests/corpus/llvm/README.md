@@ -22,5 +22,6 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | rotate_copy.cpp | libcxx/test/std/algorithms/alg.modifying.operations/alg.rotate/rotate_copy.pass.cpp | Sweep all cuts for zero through four inputs with pointer iterators. Check the returned position, contents and adjacent guard. |
 | unique_copy.cpp | libcxx/test/std/algorithms/alg.modifying.operations/alg.unique/unique_copy.pass.cpp | Check the output end and adjacent run collapse on an input with repeated values, plus empty and short prefixes. |
 | search_n.cpp | libcxx/test/std/algorithms/alg.nonmodifying/alg.search/ranges.search_n.pass.cpp | Use raw and whole ranges for empty patterns and ranges, oversized matches, multiple hits, a custom relation, and a projection. |
+| copy_if.cpp | libcxx/test/std/algorithms/alg.modifying.operations/alg.copy/ranges.copy_if.pass.cpp | Check projection and predicate counts, member projection and both end positions. Omit the full iterator and concept matrix. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.
