@@ -79,15 +79,14 @@ void Parser::instantiateGuide() {
         auto& primary = unit.classTemplates.at(pattern->deductionTarget);
         auto arguments = instance->arguments;
         if (!primary.variadic()) arguments.resize(primary.parameters.size());
-        result = instantiate(unit, primary, std::move(arguments)).type;
-        // A constructor parameter may name a private alias or a dependent
-        // nested type. Resolve it inside the concrete class, just as the
-        // constructor declaration itself does after deduction.
-        unit.record(result);
+        // A losing guide must not instantiate its result's definition.
+        // Enter the specialization's scope, but only complete the shell
+        // on demand, e.g. when a parameter actually uses a private alias.
+        result = instantiate(unit, primary, std::move(arguments), substituting, true).type;
         Scope owner(*this, result);
         args = parameters();
     }
-    if (!result || result->tag != Tag::Record || unit.record(result).primary != pattern->deductionTarget)
+    if (!result || result->tag != Tag::Record || unit.declaration(result).primary != pattern->deductionTarget)
         fail(pattern->name, "invalid deduction guide result");
     std::vector<Ty> signature;
     for (auto& arg : args)
