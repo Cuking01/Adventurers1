@@ -174,12 +174,32 @@ def command(name: str) -> tuple[str, ...]:
 
 
 def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, pull=None) -> None:
-    for name in options.tests:
-        invoke(*command(name))
-        print(f"{label}: {name} passed", flush=True)
-    if options.skip_cli:
-        return
+    failures = []
 
+    def attempt(name, test, *args):
+        try:
+            test(*args)
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as error:
+            if not options.keep_going:
+                raise
+            failures.append(name)
+            print(f"{label}: {name} failed: {error}", file=sys.stderr, flush=True)
+        else:
+            return True
+        return False
+
+    for name in options.tests:
+        if attempt(name, invoke, *command(name)):
+            print(f"{label}: {name} passed", flush=True)
+    if not options.skip_cli:
+        # Within the CLI suite later checks depend on earlier outputs. Do
+        # not compare stale or partial files if a compiler invocation fails.
+        attempt("cli", check_cli, label, invoke, host, tmp, pull)
+    if failures:
+        raise RuntimeError(f"{label} failed {len(failures)} suites: " + ", ".join(failures))
+
+
+def check_cli(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, pull) -> None:
     def execute(runner, stem, *args):
         expected = CASES[stem][1]
         inputs = () if stem in ("rescue", "salvo") else ("--arg", "5")
@@ -483,6 +503,8 @@ def main() -> None:
                         help="also run managed TS examples and both GC layouts on Android")
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
+    parser.add_argument("--keep-going", action="store_true",
+                        help="run all independent units and CLI on the current target before failing")
     parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
                         help="unit tests to run (empty for CLI only)")
     options = parser.parse_args()

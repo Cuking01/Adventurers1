@@ -243,6 +243,8 @@ if(BUILD_TESTING)
             if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/test-advcc-targets.py")
                 add_test(NAME advcc_corpus_costs COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus_costs_test.py")
+                add_test(NAME advcc_targets_runner COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/targets_test.py")
             endif()
             add_test(NAME advcc_clang_diagnostics COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/clang_diagnostics.py" --advcc $<TARGET_FILE:advcc>)
