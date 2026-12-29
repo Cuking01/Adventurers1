@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <set>
 
 namespace advcc::ts {
@@ -142,7 +143,10 @@ class Checker {
             if (lhs->field->immutable) fail(lhs->token, "cannot assign to readonly field");
             return;
         }
-        if (lhs->form == Form::index) return;
+        if (lhs->form == Form::index) {
+            if (lhs->args[0]->type == &stringType) fail(lhs->token, "strings are immutable");
+            return;
+        }
         if (!lhs->binding) fail(lhs->token, "expected assignable expression");
         if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
     }
@@ -162,6 +166,7 @@ class Checker {
     Ty infer(Expression& e, Ty hint);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    Ty library(Expression& e, std::string_view space);
     Ty arguments(Expression& e, Function& target, std::size_t first);
     bool block(const S& s);
     bool statement(const S& s);
@@ -183,6 +188,11 @@ class Checker {
 };
 
 Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
+    if (lhs == &stringType || rhs == &stringType) {
+        if (lhs != rhs || (!compare(op) && op != "+")) fail(e.token, "expected string operands");
+        e.operands = lhs;
+        return compare(op) ? &boolean : lhs;
+    }
     if (lhs->managed() && rhs->managed() && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
         e.operands = lhs;
         return &boolean;
@@ -197,15 +207,63 @@ Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
     }
     if (!numeric(type)) fail(e.token, "expected numeric operands");
     if (bitwise(op) && type == &number) type = &i64;
-    if (op == "%" && type == &number) fail(e.token, "remainder requires integer operands");
     e.operands = type;
     return type;
+}
+
+Ty Checker::library(Expression& e, std::string_view space) {
+    struct Method {
+        std::string_view receiver, key;
+        Builtin op;
+        Ty result;
+        std::size_t lo = 1, hi = 1;
+        Ty first = &number;
+    };
+    static constexpr Method methods[] = {
+        {"Math", "abs", Builtin::abs, &number},
+        {"Math", "sqrt", Builtin::sqrt, &number},
+        {"Math", "trunc", Builtin::trunc, &number},
+        {"Math", "ceil", Builtin::ceil, &number},
+        {"Math", "floor", Builtin::floor, &number},
+        {"Math", "round", Builtin::round, &number},
+        {"Math", "min", Builtin::min, &number, 0, none},
+        {"Math", "max", Builtin::max, &number, 0, none},
+        {"Number", "isNaN", Builtin::nan, &boolean},
+        {"Number", "isInteger", Builtin::integer, &boolean},
+        {"Number", "isFinite", Builtin::finite, &boolean},
+        {"String", "fromCodePoint", Builtin::fromCodePoint, &stringType},
+        {"string", "slice", Builtin::slice, &stringType, 0, 2},
+        {"string", "substring", Builtin::substring, &stringType, 1, 2},
+        {"string", "charAt", Builtin::charAt, &stringType, 0, 1},
+        {"string", "charCodeAt", Builtin::charCodeAt, &number, 0, 1},
+        {"string", "indexOf", Builtin::indexOf, &number, 1, 2, &stringType},
+        {"string", "includes", Builtin::includes, &boolean, 1, 2, &stringType},
+        {"string", "startsWith", Builtin::startsWith, &boolean, 1, 2, &stringType},
+        {"string", "endsWith", Builtin::endsWith, &boolean, 1, 2, &stringType},
+    };
+    auto& key = e.args[0]->token;
+    for (auto& method : methods) {
+        if (space != method.receiver || key.text != method.key) continue;
+        auto count = e.args.size() - 1;
+        if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
+        for (std::size_t i = 1; i <= count; ++i) {
+            auto expected = i == 1 ? method.first : &number;
+            assignable(expr(e.args[i], expected), expected, e.args[i]->token);
+        }
+        e.builtin = method.op;
+        return method.result;
+    }
+    fail(key, "unknown method '" + key.text + "'");
 }
 
 Ty Checker::invoke(Expression& e) {
     const auto& callee = e.args[0];
     if (callee->form == Form::member) {
         const auto& receiver = callee->args.front();
+        if (receiver->form == Form::name && !lookup(receiver->token)) {
+            auto& name = receiver->token.text;
+            if (name == "Math" || name == "String" || name == "Number") return library(e, name);
+        }
         if (receiver->form == Form::name && receiver->token.text == "gc" && !lookup(receiver->token) &&
             callee->token.text == "collect") {
             if (e.args.size() != 1) fail(callee->token, "collect takes no arguments");
@@ -221,6 +279,7 @@ Ty Checker::invoke(Expression& e) {
             e.direct = true;
         } else
             type = expr(receiver);
+        if (type == &stringType) return library(e, "string");
         auto index = type->method(callee->token.text);
         if (index != none) {
             e.method = index;
@@ -253,7 +312,8 @@ Ty Checker::invoke(Expression& e) {
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
         auto from = expr(e.args[1]);
-        if (from == &unit || (from->managed() && target != &boolean)) fail(token, "unsupported conversion");
+        if (from == &unit || target->managed() || (from->managed() && target != &boolean))
+            fail(token, "unsupported conversion");
         return target;
     }
     auto found = module.names.find(token.text);
@@ -306,8 +366,22 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return program.literal(std::move(fields));
     }
     case Form::member: {
+        if (args[0]->form == Form::name && args[0]->token.text == "Math" && !lookup(args[0]->token)) {
+            double constant;
+            if (op == "PI")
+                constant = std::numbers::pi;
+            else if (op == "E")
+                constant = std::numbers::e;
+            else if (op == "SQRT2")
+                constant = std::numbers::sqrt2;
+            else
+                fail(e.token, "unknown Math property");
+            e.form = Form::number;
+            e.bits = std::bit_cast<Word>(constant);
+            return &number;
+        }
         auto type = expr(args[0]);
-        if (type->tag == Tag::array && op == "length") {
+        if ((type->tag == Tag::array || type == &stringType) && op == "length") {
             e.builtin = Builtin::arrayLength;
             return &number;
         }
@@ -317,9 +391,9 @@ Ty Checker::infer(Expression& e, Ty hint) {
     }
     case Form::index: {
         auto type = expr(args[0]);
-        if (type->tag != Tag::array) fail(e.token, "expected array");
+        if (type->tag != Tag::array && type != &stringType) fail(e.token, "expected array or string");
         if (!numeric(expr(args[1]))) fail(e.token, "expected numeric array index");
-        return type->element;
+        return type == &stringType ? type : type->element;
     }
     case Form::construct: {
         auto t = program.resolve(module, e.annotation);
@@ -336,12 +410,21 @@ Ty Checker::infer(Expression& e, Ty hint) {
     }
     case Form::number:
         return parseNumber(e, hint);
+    case Form::string:
+        e.characters = decodeString(e.token);
+        return &stringType;
     case Form::boolean:
         e.bits = op == "true" ? ~Word(0) : 0;
         return &boolean;
     case Form::name:
         if (callingBase && op == "this") fail(e.token, "cannot use this before calling super()");
         e.binding = lookup(e.token);
+        if (!e.binding && (op == "Infinity" || op == "NaN")) {
+            e.form = Form::number;
+            e.bits = std::bit_cast<Word>(op == "Infinity" ? std::numeric_limits<double>::infinity()
+                                                          : std::numeric_limits<double>::quiet_NaN());
+            return &number;
+        }
         if (!e.binding) fail(e.token, "unknown binding '" + op + "'");
         return e.binding->type;
     case Form::postfix:

@@ -51,4 +51,16 @@ python3 -B compiler/tests/ts/differential.py build/advcc/advtsc
 
 - 支持 public 字段、readonly、构造参数属性、字段初值、this、单继承、implements、override 和 super。派生类显式构造函数首句必须是 super(...)，省略构造函数时转发基类参数。标量字段默认零值，非空对象字段必须有初始化或在构造函数顶层明确写入。构造过程回调或全局初始化提前读取非空引用会触发 TRAP 18。
 - 类引用占一个 VM 单元。派生类保留基类的字段偏移和方法槽。类到接口使用结构化匹配，接口中的方法槽映射到实际虚表，不复制对象。super、已知新建实例和没有派生覆盖的方法使用直接调用，其余经 VM 间接调用。方法参数与返回类型要求相同，类到类赋值只允许沿继承链向上转换。
-- 暂无 private、protected、静态成员、存取器、抽象类、装饰器和方法重载。尚未覆盖可空类型、联合类型、闭包、泛型用户类型、字符串运算及集合库。支持范围和与 TypeScript 的差异会随各阶段验收更新。
+- 暂无 private、protected、静态成员、存取器、抽象类、装饰器和方法重载。尚未覆盖可空类型、联合类型、闭包、泛型用户类型、完整集合库。支持范围和与 TypeScript 的差异会随各阶段验收更新。
+
+## 2026-12-29　字符串和数值库
+
+```sh
+build/advcc/advtsc --run --stats compiler/examples/ts/labels.ts
+```
+
+示例遍历字符串和数组，输出 49。支持 for...of 遍历数组与字符串。序列表达式只求值一次，每次迭代重新读长度。字符串按 Unicode 标量索引，每格一个字符，允许内嵌零。源文件使用 UTF-8，识别双引号或单引号、常用转义、十六进制、Unicode 和合法代理对，拒绝孤立代理项。对非 BMP 字符，length、charCodeAt、比较、切片与索引按标量计算，和 JS 的 UTF-16 码元规则有区别。字符串不可写，索引越界按数组规则故障，charAt 和 charCodeAt 则返回空串和 NaN。
+
+- 支持同类型字符串的 +、+=、相等和字典序比较，length、slice、substring、charAt、charCodeAt、indexOf、includes、startsWith、endsWith 和单个标量的 String.fromCodePoint。暂不做隐式数值格式化、插值和正则表达式。字面量静态共享，拼接和切片的结果由托管库分配或复用。
+- 支持 Math.abs、sqrt、min、max、floor、ceil、trunc、round、PI、E、SQRT2，Number.isNaN、isFinite、isInteger，NaN 与 Infinity。min/max 显式传播 NaN，round 恰好半整数时向正无穷舍入。浮点 % 用按二进制位减去倍数的算法，保留零的符号，商很大时会多花 VM 预算。
+- 两个归档都包含独立的 ts_math.o 与 ts_text.o，链接时按需提取。只使用浮点余数或舍入的程序无需引入回收器。

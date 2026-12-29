@@ -1,4 +1,4 @@
-add_library(advcc_ts STATIC lexer.cpp parser.cpp check.cpp lower.cpp runtime.cpp types.cpp layout.cpp managed.cpp)
+add_library(advcc_ts STATIC lexer.cpp parser.cpp check.cpp lower.cpp runtime.cpp types.cpp layout.cpp managed.cpp builtins.cpp)
 target_link_libraries(advcc_ts PUBLIC advcc_ir advcc_source)
 advcc_target(advcc_ts)
 add_executable(advtsc ../main.cpp)
@@ -34,17 +34,23 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
     else()
         set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${script_cc}" "${script_ar}")
     endif()
-    set(gc_source "${CMAKE_CURRENT_SOURCE_DIR}/../../lib/ts_gc.cpp")
-    set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${gc_source}")
+    set(runtime "${CMAKE_CURRENT_SOURCE_DIR}/../../lib")
+    set(gc_source "${runtime}/ts_gc.cpp")
+    set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS
+        "${gc_source}" "${runtime}/ts_math.cpp" "${runtime}/ts_text.cpp")
     set(dir "$<TARGET_FILE_DIR:advtsc>/lib")
+    add_custom_command(TARGET advtsc POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
+        COMMAND "${script_cc}" -c "${runtime}/ts_math.cpp" -o "${dir}/ts_math.o"
+        COMMAND "${script_cc}" -c "${runtime}/ts_text.cpp" -o "${dir}/ts_text.o"
+        VERBATIM)
     foreach(bits IN ITEMS 16 32)
         set(obj "${dir}/gc${bits}.o")
         set(lib "${dir}/libgc${bits}.a")
         add_custom_command(TARGET advtsc POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
             COMMAND "${script_cc}" "-DADVTS_BITS=${bits}" -c "${gc_source}" -o "${obj}"
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${lib}"
-            COMMAND "${script_ar}" rcs "${lib}" "${obj}"
+            COMMAND "${script_ar}" rcs "${lib}" "${dir}/ts_math.o" "${dir}/ts_text.o" "${obj}"
             VERBATIM)
         install(FILES "${lib}" DESTINATION share/advcc/lib COMPONENT advtsc)
     endforeach()

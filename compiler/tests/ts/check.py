@@ -19,14 +19,14 @@ def invoke(*args, error=None):
 
 
 def expect(source, expected, *args):
-    (directory / 'test.ts').write_text(source)
+    (directory / 'test.ts').write_text(source, encoding="utf-8")
     for level in LEVELS:
         actual = invoke(level, "--run", "test.ts", *args)
         assert actual == expected.split(), (level, source, actual, expected)
 
 
 def reject(source, error):
-    (directory / 'bad.ts').write_text(source)
+    (directory / 'bad.ts').write_text(source, encoding="utf-8")
     invoke('bad.ts', error=error)
 
 
@@ -165,6 +165,52 @@ def managed_cases(advcc):
         (directory / 'trap.ts').write_text('function main() {return ' + source + ';}')
         invoke('--run', 'trap.ts', error='trap')
 
+
+def text_math():
+    expect(r'''
+        function main() {
+            const t = "A\u{1F31E}冰\x00!";
+            let count = 0;
+            for (const c of t) {
+                if (c === '\0') break;
+                ++count;
+            }
+            if (t[1] !== '\ud83c\udf1e' || t[1] !== String.fromCodePoint(127774)) return -1;
+            if (t.slice(-2) !== "\0!" || !t.includes('冰') || t.charAt(-1) !== '') return -2;
+            if (t.length !== 5 || t.charCodeAt(3) !== 0 || !Number.isNaN(t.charCodeAt(20))) return -3;
+            if (t.substring(3,1) !== '🌞冰' || t.indexOf('A', 1) !== -1) return -4;
+            if (!t || !!'' || !('a' < 'b') || !('\\' > '"')) return -5;
+            return count;
+        }
+    ''', '3')
+    expect('''
+        function main() {
+            if (Math.round(-2.5) !== -2 || Math.floor(-0.5) !== -1 || Math.ceil(-0.5) !== 0) return -1;
+            if (Math.sqrt(16) !== 4 || Math.abs(-2) !== 2 || Math.max() !== -Infinity) return -2;
+            if (!Number.isNaN(Math.min(1,NaN)) || Number.isFinite(Infinity)) return -3;
+            if (Number.isInteger(NaN) || !Number.isInteger(7) || Number.isInteger(7.4)) return -4;
+            if (!Number.isNaN(1%0) || !Number.isNaN(Infinity%2) || 1%Infinity !== 1) return -5;
+            if (1 / (-10%5) !== -Infinity || 1 / Math.round(-0.25) !== -Infinity) return -6;
+            return -12345.5 % 10 + Math.trunc(0.5) + Math.min(9, 4, 7);
+        }
+    ''', '-1.5')
+    expect('''
+        function main() {
+            const values: Array<Array<number>> = [[1, 2], [3, 4]];
+            let sum = 0;
+            for (const row of values) for (let v of row) sum += v;
+            return sum;
+        }
+    ''', '10')
+    reject('function main() { const s="x"; s[0]="y"; }', 'immutable')
+    reject('function main() { return string(3); }', 'unsupported conversion')
+    reject(r'function main() { return "\ud800".length; }', 'Unicode')
+    reject(r'function main() { return "\xF".length; }', 'escape')
+    reject('function main() { return Math.sqrt("2"); }', 'cannot assign')
+    for value in ('"x"[1]', 'String.fromCodePoint(0xD800)'):
+        (directory/'trap.ts').write_text('function main() { return ' + value + '.length; }')
+        invoke('--run', 'trap.ts', error='trap')
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -198,7 +244,7 @@ def classes():
         }
         function main() { return new B().data[0]; }
     '''
-    (directory / 'trap.ts').write_text(source)
+    (directory / 'trap.ts').write_text(source, encoding="utf-8")
     for level in LEVELS:
         invoke(level, '--run', 'trap.ts', error='trap')
     reject('class A { constructor(public readonly hp:number) {} } function main(){new A(1).hp=2;}', 'readonly')
@@ -221,4 +267,5 @@ if __name__ == '__main__':
         directory = Path(tmp)
         scalar_cases()
         classes()
+        text_math()
         managed_cases(args.advcc.resolve() if args.advcc else None)

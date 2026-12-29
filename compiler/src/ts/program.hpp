@@ -4,7 +4,7 @@
 
 namespace advcc::ts {
 
-enum class Tag { unit, number, i64, u64, boolean, record, shape, array };
+enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array };
 
 struct Field {
     std::string name;
@@ -43,6 +43,7 @@ inline const Type number{Tag::number, ir::Type::f64, "number"};
 inline const Type i64{Tag::i64, ir::Type::i64, "i64"};
 inline const Type u64{Tag::u64, ir::Type::u64, "u64"};
 inline const Type boolean{Tag::boolean, ir::Type::mask, "boolean"};
+inline const Type stringType{Tag::string, ir::Type::pointer, "string"};
 
 inline bool integer(Ty t) {
     return t == &i64 || t == &u64;

@@ -28,6 +28,7 @@ void Emitter::initialize(const Program& program) {
 
 Id Emitter::truth(Value value) {
     if (value.type == &boolean) return value.id;
+    if (value.type == &stringType) value = {&u64, read(value.id, Cell::u64)};
     // Both signs of zero and all NaNs are false in numeric conditions.
     if (value.type == &number) {
         auto isZero = compute(Op::FEQ, Cell::mask, {value.id, constant(0, Cell::f64)});
@@ -54,6 +55,12 @@ Value Emitter::binary(std::string_view op, Value lhs, Value rhs, Ty type) {
     Id a = convert(lhs, type);
     Id b = convert(rhs, type);
     bool fp = type == &number, sign = type == &i64;
+    if (fp && op == "%") return {&number, invoke(Service::remainder, {a, b})};
+    if (type == &stringType) {
+        if (op == "+") return {&stringType, invoke(Service::concat, {a, b})};
+        a = invoke(Service::compare, {a, b});
+        b = constant(1);
+    }
     Op code;
     if (compare(op)) {
         if (op == ">" || op == ">=") std::swap(a, b);
@@ -165,7 +172,16 @@ Value Emitter::evaluate(const Expression& e) {
         [[fallthrough]];
     case Form::name:
     case Form::index:
+        if (e.form == Form::index && args[0]->type == &stringType) {
+            auto text = expr(args[0]);
+            auto i = index(expr(args[1]));
+            guard(compute(Op::ULT, Cell::mask, {i, read(text.id, Cell::u64)}), 17);
+            auto at = compute(Op::U2F, Cell::f64, {i});
+            return {type, invoke(Service::slice, {text.id, at, at, constant(2)})};
+        }
         return load(place(e));
+    case Form::string:
+        return {type, slot(true, layouts.string(e.characters))};
     case Form::number:
     case Form::boolean:
         return {type, constant(e.bits, type->abi)};
@@ -193,6 +209,7 @@ Value Emitter::evaluate(const Expression& e) {
             return value;
         }
         auto old = load(target);
+        if (old.type->managed()) protect(old.id);
         auto rhs = expr(args[1]);
         auto value = adapt(binary(op.substr(0, op.size() - 1), old, rhs, e.operands), type);
         store(target, value);

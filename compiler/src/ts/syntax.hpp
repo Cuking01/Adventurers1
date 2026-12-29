@@ -19,6 +19,7 @@ using namespace std::string_view_literals;
 }
 
 std::vector<Token> lex(const Source& source, const SourceLimits& limits);
+std::vector<Word> decodeString(const Token& token);
 
 struct Module;
 struct Function;
@@ -57,7 +58,32 @@ enum class Form {
     cast
 };
 
-enum class Builtin { none, collect, arrayLength, arrayPush };
+enum class Builtin {
+    none,
+    collect,
+    arrayLength,
+    arrayPush,
+    abs,
+    sqrt,
+    min,
+    max,
+    trunc,
+    floor,
+    ceil,
+    round,
+    finite,
+    nan,
+    integer,
+    slice,
+    substring,
+    charAt,
+    charCodeAt,
+    fromCodePoint,
+    indexOf,
+    includes,
+    startsWith,
+    endsWith
+};
 
 struct Expression {
     Form form;
@@ -76,6 +102,7 @@ struct Expression {
     const Field* field{};
     Builtin builtin{};
     Word bits{};
+    std::vector<Word> characters;
 
     Expression(Form form, Token token, std::vector<E> args)
         : form(form), token(std::move(token)), args(std::move(args)) {}

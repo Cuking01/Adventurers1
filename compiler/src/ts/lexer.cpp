@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 
 namespace advcc::ts {
 namespace {
@@ -12,6 +13,68 @@ bool identifierStart(unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 || c == '$' || c == '_';
 }
 } // namespace
+
+// Canonicalize the TS escapes into fixed-width scalar escapes and let
+// the shared source library validate UTF-8 and reject lone surrogates.
+std::vector<Word> decodeString(const Token& token) {
+    auto text = std::string_view(token.text).substr(1, token.text.size() - 2);
+    Token normalized{TokenKind::string, "\"", token.location};
+    auto& out = normalized.text;
+    auto hex = [&](std::size_t n) {
+        if (n == 0 || n > 6 || n > text.size()) fail(token, "invalid hexadecimal escape");
+        unsigned value;
+        auto end = text.data() + n;
+        auto result = std::from_chars(text.data(), end, value, 16);
+        if (result.ec != std::errc{} || result.ptr != end) fail(token, "invalid hexadecimal escape");
+        text.remove_prefix(n);
+        return value;
+    };
+    while (!text.empty()) {
+        char c = text.front();
+        text.remove_prefix(1);
+        if (c != '\\') {
+            if (c == '"') out += '\\';
+            out += c;
+            continue;
+        }
+        if (text.empty()) fail(token, "incomplete escape sequence");
+        char mode = text.front();
+        text.remove_prefix(1);
+        if ("\\'\"bfnrtv"sv.contains(mode)) {
+            out += '\\';
+            out += mode;
+            continue;
+        }
+        if (mode == '/') {
+            out += '/';
+            continue;
+        }
+        unsigned value = 0;
+        if (mode == 'x')
+            value = hex(2);
+        else if (mode == 'u') {
+            if (text.starts_with('{')) {
+                text.remove_prefix(1);
+                value = hex(text.find('}'));
+                text.remove_prefix(1);
+            } else {
+                value = hex(4);
+                if (value >= 0xd800 && value <= 0xdbff && text.starts_with("\\u")) {
+                    text.remove_prefix(2);
+                    auto low = hex(4);
+                    if (low < 0xdc00 || low > 0xdfff) fail(token, "expected low surrogate");
+                    value = 0x10000 + (value - 0xd800) * 1024 + (low - 0xdc00);
+                }
+            }
+        } else if (mode != '0' || (!text.empty() && digit(text.front())))
+            fail(token, "unsupported string escape");
+        out += "\\U";
+        for (int shift = 28; shift >= 0; shift -= 4)
+            out += "0123456789abcdef"[(value >> shift) & 15];
+    }
+    out += '"';
+    return decodeLiteral(normalized);
+}
 
 std::vector<Token> lex(const Source& source, const SourceLimits& limits) {
     Location loc{source.name};

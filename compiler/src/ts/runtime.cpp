@@ -17,6 +17,22 @@ Runtime::Import Runtime::signature(Service s) {
         return {"__ts_append", T::pointer, {T::pointer, T::u64, T::pointer}};
     case Service::collect:
         return {"__ts_collect", T::u64, {}};
+    case Service::remainder:
+        return {"__ts_mod", T::f64, {T::f64, T::f64}};
+    case Service::round:
+        return {"__ts_round", T::f64, {T::f64, T::u64}};
+    case Service::concat:
+        return {"__ts_concat", T::pointer, {T::pointer, T::pointer}};
+    case Service::compare:
+        return {"__ts_compare", T::u64, {T::pointer, T::pointer}};
+    case Service::slice:
+        return {"__ts_slice", T::pointer, {T::pointer, T::f64, T::f64, T::u64}};
+    case Service::code:
+        return {"__ts_code", T::f64, {T::pointer, T::f64}};
+    case Service::scalar:
+        return {"__ts_scalar", T::pointer, {T::f64}};
+    case Service::search:
+        return {"__ts_search", T::f64, {T::pointer, T::pointer, T::f64, T::u64}};
     }
     throw std::logic_error("unknown TS runtime function");
 }
@@ -40,6 +56,8 @@ void Runtime::finish(Object& object) {
             return "(*(unsigned))";
         case ir::Type::u64:
             return "(unsigned)";
+        case ir::Type::f64:
+            return "(double)";
         default:
             throw std::logic_error("invalid runtime ABI type");
         }

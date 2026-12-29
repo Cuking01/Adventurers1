@@ -1,6 +1,15 @@
 #include "emitter.hpp"
 
 namespace advcc::ts {
+Id Layouts::string(const std::vector<Word>& text) {
+    auto& words = object.module.globals;
+    auto [it, fresh] = strings.emplace(text, Id(words.size()) + 1);
+    if (fresh) {
+        words.push_back(text.size());
+        words.insert(words.end(), text.begin(), text.end());
+    }
+    return it->second;
+}
 
 // A VM global address in the object file is one-based. Relocations rebase
 // pointers at link time. Data offsets and descriptor strides remain literal.

@@ -218,6 +218,7 @@ Value Emitter::call(const Expression& e) {
         }
         return {&number, compute(Op::U2F, Cell::f64, {read(array.id, Cell::u64)})};
     }
+    if (e.builtin != Builtin::none) return builtin(e);
     if (!e.callee) return {e.type, convert(expr(e.args[1]), e.type)};
     std::vector<Id> inputs;
     Id second = none;

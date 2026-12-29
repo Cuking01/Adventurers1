@@ -4,7 +4,22 @@
 
 namespace advcc::ts {
 
-enum class Service { push, pop, allocate, collect, array, append };
+enum class Service {
+    push,
+    pop,
+    allocate,
+    collect,
+    array,
+    append,
+    remainder,
+    round,
+    concat,
+    compare,
+    slice,
+    code,
+    scalar,
+    search
+};
 
 // Runtime declarations are appended only after every user function has
 // finished lowering. This keeps references into the IR function vector stable.

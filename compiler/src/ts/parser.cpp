@@ -67,13 +67,20 @@ class Parser {
             do
                 t.args.push_back(type());
             while (accept(","));
-            require(">");
+            if (!at(">") && peek().text.starts_with('>')) {
+                tokens[pos].text.erase(0, 1);
+                ++tokens[pos].location.column;
+            } else
+                require(">");
         }
-        while (at("[")) {
+        for (unsigned n = 0; at("["); ++n) {
+            if (n > 96) fail(peek(), "array nesting limit exceeded");
             Token array = take();
             require("]");
             array.text = "Array";
-            t = {array, {t}};
+            TypeName nested{array, {}};
+            nested.args.push_back(std::move(t));
+            t = std::move(nested);
         }
         return t;
     }
@@ -82,7 +89,8 @@ class Parser {
     E expression(unsigned minimum = 1);
     E primary();
     E postfix();
-    Variable variable();
+    Variable variable(bool iterator = false);
+    S forOf(S loop);
     S block();
     S statement();
     void function(bool exported);
@@ -345,12 +353,40 @@ E Parser::expression(unsigned minimum) {
     }
 }
 
-Variable Parser::variable() {
+Variable Parser::variable(bool iterator) {
     bool immutable = take().text == "const";
     Variable var{name(), annotation(), nullptr, immutable};
     if (accept("=")) var.value = expression();
-    if (!var.value) fail(var.name, "binding requires an initializer");
+    if (!var.value && !(iterator && at("of"))) fail(var.name, "binding requires an initializer");
     return var;
+}
+
+// Translate for-of over an array or string into the ordinary checked indexing
+// and loop paths. The handle is evaluated once, its length at each iteration.
+S Parser::forOf(S loop) {
+    auto token = [&](std::string text) {
+        auto id = loop->token;
+        id.text = std::move(text);
+        return id;
+    };
+    auto iterator = loop->init;
+    auto iterable = std::make_shared<Statement>(Stmt::declaration, loop->token);
+    auto sequence = token("$for#sequence"), index = token("$for#index");
+    iterable->var = {sequence, {}, expression(), true};
+    require(")");
+    loop->init = std::make_shared<Statement>(Stmt::declaration, loop->token);
+    loop->init->var = {index, {}, node(Form::number, token("0"))};
+    auto seq = node(Form::name, sequence);
+    auto i = node(Form::name, index);
+    auto len = node(Form::member, token("length"), {seq});
+    loop->expr = node(Form::binary, token("<"), {i, len});
+    loop->step = node(Form::unary, token("++"), {i});
+    iterator->var.value = node(Form::index, token("["), {seq, i});
+    loop->body = std::make_shared<Statement>(Stmt::block, loop->token);
+    loop->body->list = {iterator, statement()};
+    auto result = std::make_shared<Statement>(Stmt::block, loop->token);
+    result->list = {iterable, loop};
+    return result;
 }
 
 S Parser::block() {
@@ -390,7 +426,8 @@ S Parser::statement() {
         require("(");
         if (at("let") || at("const")) {
             s->init = std::make_shared<Statement>(Stmt::declaration, peek());
-            s->init->var = variable();
+            s->init->var = variable(true);
+            if (!s->init->var.value && accept("of")) return forOf(s);
         } else if (!at(";")) {
             s->init = std::make_shared<Statement>(Stmt::expression, peek());
             s->init->expr = expression();

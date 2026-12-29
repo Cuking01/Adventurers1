@@ -32,6 +32,8 @@ struct Layouts {
     Runtime runtime;
     Id globalRoots = 0;
     std::map<std::vector<Word>, Id> descriptors;
+    std::map<std::vector<Word>, Id> strings;
+    Id string(const std::vector<Word>& text);
     std::map<std::pair<Ty, Ty>, Id> adapters;
     std::vector<Ty> conversions;
     std::vector<Ty> concrete;
@@ -89,6 +91,7 @@ class Emitter {
     Value makeArray(const Expression& e);
     Value call(const Expression& e);
     Value construct(const Expression& e);
+    Value builtin(const Expression& e);
     Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
     Value select(const Expression& e);
     Value evaluate(const Expression& e);

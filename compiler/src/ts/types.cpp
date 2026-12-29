@@ -4,7 +4,7 @@
 
 namespace advcc::ts {
 Ty primitive(std::string_view name) {
-    for (Ty type : {&unit, &number, &i64, &u64, &boolean})
+    for (Ty type : {&unit, &number, &i64, &u64, &boolean, &stringType})
         if (type->name == name) return type;
     return nullptr;
 }
@@ -131,6 +131,7 @@ void Program::declare(Record& record, unsigned depth) {
         else if (var.value) {
             if (var.value->form == Form::number) t = &number;
             if (var.value->form == Form::boolean) t = &boolean;
+            if (var.value->form == Form::string) t = &stringType;
         }
         if (!t || t == &unit) fail(var.name, "field requires a type");
         add(var.name, {var.name.text, t, var.immutable, 0});
