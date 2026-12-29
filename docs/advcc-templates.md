@@ -369,4 +369,4 @@ static_assert(weight.value == 7.0);
 
 成员函数模板可以在形参列表展开外层类已经绑定的参数包，例如在 `template<class F>` 成员中写 `void* state, Args&&... args`。推导时使用展开后的固定参数，解析函数体时保留原参数包名字以便转发。尚未覆盖任意层次的函数声明符、带限定的成员函数类型或非尾部待推导参数包。
 
-验证见 compiler/tests/corpus/packs/function_signatures.cpp 和 compiler/tests/corpus/packs/callback_signatures.cpp。
+验证见 compiler/tests/corpus/packs/function_signatures.cpp、compiler/tests/corpus/packs/callback_signatures.cpp 和 compiler/tests/corpus/packs/member_thunk.cpp。
