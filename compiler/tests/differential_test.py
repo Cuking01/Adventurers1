@@ -59,7 +59,7 @@ class RunnerTests(unittest.TestCase):
         path.write_text("#include <array>\nint main() {return 3;}\n", encoding="utf-8")
 
     def command(self, args, *, timeout, **kwargs):
-        """Pretend each compiler returns the source length. Never share outputs."""
+        """Return the seed oracle or the source length. Never share outputs."""
         self.assertEqual(timeout, 9)
         tool = args[0]
         if "-fsyntax-only" in args:
@@ -76,6 +76,8 @@ class RunnerTests(unittest.TestCase):
         source = Path(args[-4] if native else next(x for x in args if x.endswith(".cpp")))
         text = source.read_text(encoding="utf-8")
         value = str(len(text))
+        if source.stem.startswith("generated_"):
+            value = str(diff.generated_program(int(source.stem.split("_")[1]))[1])
         if native:
             self.native_variants.append((source.name, tool, "-nostdinc++" in args))
             self.assertEqual(Path(args[-3]).read_text(encoding="ascii"), tool)
@@ -231,6 +233,20 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("Android disagrees", run(-1)[2])
         path.write_text("int main() {return 1;}")
         self.assertIn("stale Android", self.invoke(1, "--device-results", str(results))[2])
+
+    def test_device_seed_replay(self):
+        self.fixture("basic", "a.cpp")
+        report = self.corpus / "arm.json"
+        with tempfile.TemporaryDirectory() as directory, patch.object(diff, "CORPUS", self.corpus):
+            cases = {f.name: {"source": fingerprint(f.path),
+                              "value": f.expected if f.expected is not None else len(f.path.read_text())}
+                     for f in diff.fixtures(["basic"], Path(directory), 18, 2)}
+        report.write_text(json.dumps({"schema": 1, "cases": cases}))
+        options = ("--device-results", str(report), "--generated", "2")
+        status, out, _ = self.invoke(1, *options, "--seed", "0x12")
+        self.assertEqual(status, 0)
+        self.assertIn("3/3 cases passed", out)
+        self.assertIn("generated_20.cpp", self.invoke(1, *options, "--seed", "19")[2])
 
     def test_agreement_does_not_hide_failed_assertions(self):
         for suite in diff.ASSERTION_SUITES:

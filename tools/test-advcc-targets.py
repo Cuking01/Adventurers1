@@ -288,7 +288,8 @@ def corpus_module():
         sys.path.pop(0)
 
 
-def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artifacts=False):
+def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artifacts=False,
+                   *, generated=0, seed=None):
     """Pack fixtures and the exact standard library used on the tablet."""
     diff = corpus_module()
 
@@ -296,7 +297,7 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artif
     missing = set(suites) - set(diff.SUITES)
     if missing:
         raise RuntimeError(f"Unknown corpus suites: {sorted(missing)}")
-    cases = list(diff.fixtures(suites, tmp, 0, 0))
+    cases = list(diff.fixtures(suites, tmp, diff.DEFAULT_SEED if seed is None else seed, generated))
     if not cases:
         raise RuntimeError("No fixed fixtures selected")
     bundle = tmp / "cases.tar"
@@ -305,6 +306,11 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool, artif
         archive.add(diff.LIBRARY, "stdlib")
         for suite in suites:
             archive.add(diff.CORPUS / suite, "corpus/" + suite)
+        # The generator writes into our private directory. Keep the exact
+        # same names for the desktop inputs, device inputs and source hashes.
+        for case in cases:
+            if case.path.parent == tmp:
+                archive.add(case.path, "corpus/" + case.name)
         if any(suite in diff.NEW_SUITES for suite in suites):
             archive.add(binaries(build, [binary])[binary].parent / "lib/libnew.a", "libnew.a")
         if batch:
@@ -386,6 +392,7 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
     if len(results) != len(cases) * 3:
         raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
     checked = {}
+    evaluated = 0
     for i, case in enumerate(cases):
         rows = [line.split() for line in results[i * 3:i * 3 + 3]]
         if any(len(row) != (5 if batch else 1) for row in rows):
@@ -395,6 +402,10 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
             raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
         if case.path.parent.name in assertion_suites and int(values[0]):
             raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
+        if case.expected is not None:
+            if int(values[0]) != case.expected:
+                raise RuntimeError(f"{case.name}: expected {case.expected} from Python, got {values[0]}")
+            evaluated += 1
         checked[case.name] = {"value": int(values[0])}
         if batch:
             fields = ["instructions", "max_slots", "init_cost", "decision_cost"]
@@ -404,12 +415,15 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
     if output:
         save_corpus(output, bundle, checked, batch)
     print(f"{label}: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)", flush=True)
+    if evaluated:
+        print(f"{label}: {evaluated} generated results also match Python", flush=True)
     return checked
 
 
-def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None, batch: bool) -> None:
+def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None, batch: bool,
+                  *, generated=0, seed=None) -> None:
     """Batch trusted fixtures on the tablet without a native compiler or Python there."""
-    binary, payload, cases = prepare_corpus(build, tmp, suites, batch)
+    binary, payload, cases = prepare_corpus(build, tmp, suites, batch, generated=generated, seed=seed)
     with android(build, [binary], tmp, payload) as (invoke, _):
         results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases)) + 30).splitlines()
     check_corpus(payload[0], cases, results, batch, output)
@@ -460,10 +474,11 @@ def compare_artifacts(label: str, reference: dict, current: dict) -> None:
 
 
 def cross_corpus(options, tmp: Path) -> None:
-    """Compile one fixed input bundle everywhere. Only transfer hashes back from the tablet."""
+    """Compile one input bundle everywhere. Only transfer hashes back from the tablet."""
     tmp.mkdir()
     build = options.android_dir if options.android_only else options.host_dir
-    binary, payload, cases = prepare_corpus(build, tmp, options.compare_corpus, True, artifacts=True)
+    binary, payload, cases = prepare_corpus(build, tmp, options.compare_corpus, True, artifacts=True,
+                                           generated=options.generated, seed=options.seed)
     timeout = max(180, len(cases) + 90)
     verified = []
 
@@ -779,6 +794,10 @@ def main() -> None:
                         help="with --android-only, also compare corpus optimization levels (or all)")
     parser.add_argument("--compare-corpus", nargs="+", metavar="SUITE",
                         help="compare C++ objects, images, results and costs across targets (or all suites)")
+    parser.add_argument("--generated", type=int, default=0, metavar="COUNT",
+                        help="include COUNT seeded expression programs in basic (default 0)")
+    parser.add_argument("--seed", type=lambda s: int(s, 0),
+                        help="first generated seed, as in compiler/tests/differential.py")
     parser.add_argument("--device-output", "--corpus-report", type=Path,
                         help="save a verified corpus batch for cost and differential checks")
     parser.add_argument("--device-batch", action="store_true",
@@ -804,6 +823,10 @@ def main() -> None:
         parser.error("--device-suites requires --android-only")
     if options.compare_corpus and options.device_suites:
         parser.error("choose --device-suites or --compare-corpus")
+    if options.generated < 0 or (options.seed is not None and not options.generated):
+        parser.error("use a positive --generated count with --seed")
+    if options.generated and not {"basic", "all"}.intersection(options.compare_corpus or options.device_suites or []):
+        parser.error("--generated requires basic or all with --compare-corpus or --device-suites")
     if options.device_batch and not options.device_suites:
         parser.error("--device-batch requires --device-suites")
     if options.device_output and not (options.device_suites or options.compare_corpus):
@@ -834,7 +857,7 @@ def main() -> None:
             cross_corpus(options, tmp / "parity")
         if options.device_suites:
             device_corpus(options.android_dir, tmp, options.device_suites, options.device_output,
-                          options.device_batch)
+                          options.device_batch, generated=options.generated, seed=options.seed)
         if not names:
             return
         host = None if options.android_only else linux(options.host_dir, names, tmp)

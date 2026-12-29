@@ -16,6 +16,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from functools import partial
 import math
+import operator
 import os
 from pathlib import Path
 import random
@@ -25,11 +26,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import native_cache
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
+DEFAULT_SEED = 0xADCC
 ASSERTION_SUITES = {"chibicc", "llvm", "llvm_opt", "llvm_kernels"}
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
               "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms", "range_reductions",
@@ -48,35 +50,53 @@ int main() {
 """
 
 
-def generate(seed: int) -> str:
-    """Every subtree is bounded and pure. No assumption about int width."""
+def generated_program(seed: int) -> tuple[str, int]:
+    """Generate bounded, pure C++ expressions and evaluate the same tree in Python."""
     rng = random.Random(seed)
+    ops = {"+": operator.add, "*": operator.mul, "&": operator.and_, "|": operator.or_,
+           "^": operator.xor, "/": operator.floordiv, "%": operator.mod,
+           "<<": operator.lshift, ">>": operator.rshift, "-": operator.sub}
 
-    def expr(depth: int) -> str:
+    def expr(depth: int) -> tuple[str, Callable[[int, int], int]]:
         if depth == 0 or rng.randrange(6) == 0:
-            return rng.choice(("x", "y", str(rng.randrange(127))))
-        left, right = expr(depth - 1), expr(depth - 1)
-        op = rng.choice(("+", "*", "&", "|", "^", "/", "%", "<<", ">>", "-"))
+            term = rng.choice(("x", "y", str(rng.randrange(127))))
+            return term, lambda x, y: x if term == "x" else y if term == "y" else int(term)
+        left, a = expr(depth - 1)
+        right, b = expr(depth - 1)
+        op = rng.choice(tuple(ops))
         if op in ("/", "%"):
             right = f"({right} + 1)"
         elif op in ("<<", ">>"):
             right = f"({right} & 7)"
         elif op == "-":
             left = f"({left} + 127)"
-        return f"(({left} {op} {right}) % 127)"
+
+        def evaluate(x, y):
+            lhs, rhs = a(x, y), b(x, y)
+            if op in ("/", "%"):
+                rhs += 1
+            elif op in ("<<", ">>"):
+                rhs &= 7
+            elif op == "-":
+                lhs += 127
+            return ops[op](lhs, rhs) % 127
+
+        return f"(({left} {op} {right}) % 127)", evaluate
 
     # x and y are 0..126 at each iteration. The largest shift is 126 << 7.
-    return f"""\
+    left, right, yes, no = expr(2), expr(2), expr(3), expr(3)
+    x, y, count = rng.randrange(127), rng.randrange(127), rng.randrange(5, 16)
+    source = f"""\
 int step(int x, int y) {{
-    if ({expr(2)} < {expr(2)}) return {expr(3)};
-    return {expr(3)};
+    if ({left[0]} < {right[0]}) return {yes[0]};
+    return {no[0]};
 }}
 
 int main() {{
-    int x = {rng.randrange(127)};
-    int y = {rng.randrange(127)};
+    int x = {x};
+    int y = {y};
     int i = 0;
-    while (i < {rng.randrange(5, 16)}) {{
+    while (i < {count}) {{
         int next = step(x, y);
         y = (x + y + i) % 127;
         x = next;
@@ -85,6 +105,14 @@ int main() {{
     return x * 127 - y;
 }}
 """
+    for i in range(count):
+        step = yes if left[1](x, y) < right[1](x, y) else no
+        x, y = step[1](x, y), (x + y + i) % 127
+    return source, x * 127 - y
+
+
+def generate(seed: int) -> str:
+    return generated_program(seed)[0]
 
 
 def invoke(args: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -114,6 +142,7 @@ class Fixture(NamedTuple):
     name: str
     path: Path
     standard: str
+    expected: Optional[int] = None
 
 
 def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterator[Fixture]:
@@ -131,8 +160,9 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
         if suite == "basic":
             for i in range(generated):
                 path = temp / f"generated_{seed + i}.cpp"
-                path.write_text(generate(seed + i), encoding="utf-8")
-                yield Fixture(path.name, path, "c++17")
+                source, expected = generated_program(seed + i)
+                path.write_bytes(source.encode("utf-8"))
+                yield Fixture(path.name, path, "c++17", expected)
 
 
 class Driver(NamedTuple):
@@ -207,7 +237,7 @@ class Result:
 
 
 def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers: list[Driver]) -> None:
-    _, path, standard = result.case
+    path, standard = result.case.path, result.case.standard
     # Native <new> supplies the platform allocation operators. Keep all
     # script headers out of the driver's own translation unit.
     check_headers = bool(
@@ -248,8 +278,10 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
             result.outputs[cxx + label] = output([native], args.timeout)
             if oracle:
                 oracle.write(depfile, result.outputs[cxx + label])
+    if result.case.expected is not None:
+        result.outputs["Python"] = result.case.expected
     if len(set(result.outputs.values())) > 1:
-        raise RuntimeError("native compilers disagree")
+        raise RuntimeError("reference results disagree")
     if path.parent.name in ASSERTION_SUITES and any(result.outputs.values()):
         raise RuntimeError("native result failed an upstream assertion")
 
@@ -346,7 +378,7 @@ def run(args: argparse.Namespace, temp: Path) -> int:
     failed = total = checked = cached = skipped = vm_only = 0
     with closing(ordered(cases, worker, args.jobs)) as results:
         for result in results:
-            name, path, _ = result.case
+            name, path = result.case.name, result.case.path
             total += 1
             checked += result.checked_headers
             cached += result.cached
@@ -409,8 +441,9 @@ def main() -> int:
     parser.add_argument("--check-headers", action="store_true",
                         help="also test script library headers under each native compiler")
     parser.add_argument("--ubsan", action="store_true", help="instrument the native fixtures for UB")
-    parser.add_argument("--seed", type=lambda x: int(x, 0), default=0xADCC, help="first generator seed")
-    parser.add_argument("--generated", type=int, default=8, help="number of generated cases in basic")
+    parser.add_argument("--seed", type=lambda x: int(x, 0), default=DEFAULT_SEED, help="first generator seed")
+    parser.add_argument("--generated", type=int,
+                        help="extra cases in basic (default 8, or 0 with --device-results or --case)")
     parser.add_argument("--jobs", type=int, default=default_jobs(), metavar="N",
                         help="parallel fixtures (default %(default)s, 1 runs serially)")
     parser.add_argument("--timeout", type=float, default=20.0, help="seconds per subprocess")
@@ -419,13 +452,15 @@ def main() -> int:
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
+    if args.generated is None:
+        args.generated = 0 if args.device_results or args.case else 8
+    elif args.generated and (args.case or (args.suite and not {"basic", "all"}.intersection(args.suite))):
+        parser.error("--generated requires the basic suite and cannot be used with --case")
     if not math.isfinite(args.timeout) or args.timeout <= 0 or args.generated < 0:
         parser.error("timeout must be positive and generated count must be nonnegative")
     args.cxx = list(dict.fromkeys(args.cxx or ["g++"]))
     if args.device_results and (args.compare_advcc or args.native_only):
         parser.error("--device-results is incompatible with --compare-advcc and --native-only")
-    if args.device_results:
-        args.generated = 0  # the tablet runner packages only fixed fixtures
     if args.compare_advcc and args.native_only:
         parser.error("--compare-advcc/--peer-advcc requires advcc execution")
     tools = [] if args.native_only or args.device_results else [args.advcc]
@@ -437,7 +472,6 @@ def main() -> int:
     if args.case:
         if args.suite:
             parser.error("--case and --suite cannot be combined")
-        args.generated = 0
         args.suite = []
         for name in args.case:
             suite, _, file = name.partition("/")

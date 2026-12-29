@@ -124,7 +124,22 @@ python3 compiler/tests/differential.py --suite chibicc --suite llvm --check-head
   --cxx g++ --cxx clang++ --jobs 1
 ~~~
 
-设备结果保存实际传输的每个测试源文件的 SHA-256 和三档一致的数值。输出描述该次运行，设备二进制或头文件更新后需重新采样。原生对照可以选同一批中的子集。指定 --device-results 会关闭随机生成，缺失样例、主源文件内容变化和结果不同均报错。只有设备自差分时不会宣称验证过原生结果。
+设备结果保存实际传输的每个测试源文件的 SHA-256 和三档一致的数值。输出描述该次运行，设备二进制或头文件更新后需重新采样。原生对照可以选同一批中的子集。指定 --device-results 默认只验证固定样例，缺失样例、主源文件内容变化和结果不同均报错。只有设备自差分时不会宣称验证过原生结果。
+
+### 按种子复测表达式
+
+选择 basic 或 all 时，--device-suites 和 --compare-corpus 还可指定 --generated 和 --seed。主机生成有界整数表达式和分支循环，把源码放进同一输入包。Python 直接计算表达式树和每轮变量值。三档输出相同但偏离参考值也会失败。实测可先在平板广泛取样，再选其中一段使用原生编译器复核。
+
+~~~bash
+python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
+  --skip-cli --tests --device-suites basic --device-batch --seed 0xA017 --generated 1024 \
+  --corpus-report build/expressions-arm.json
+python3 compiler/tests/differential.py --suite basic --seed 0xA017 --generated 16 --ubsan \
+  --device-results build/expressions-arm.json --native-cache build/native-oracles \
+  --cxx g++ --cxx clang++ --jobs 1
+~~~
+
+generated_40983.cpp 对应十进制种子 40983。用 --seed 40983 --generated 1 复测它及 basic 的固定样例。复测时会重新生成该文件，核对源码摘要。生成器、Python 随机序列或源文件变化都可能要求重新采样。
 
 --native-cache 也可用于普通差分或 --native-only。目录只放原生执行结果及依赖记录。键覆盖测试名和源码内容、编译器可执行文件与版本、目标、驱动代码、选项和搜索环境。每次重用均按内容检查 GCC 或 Clang 通过 -MD 列出的头文件，包括系统头文件。更换同版本系统运行库、修改工具链内部文件或改变头文件遮蔽关系后请用新的缓存目录。此机制供受信任的本地测试使用。最终验证可省略 --native-cache 强制重算。
 

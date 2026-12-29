@@ -1,13 +1,47 @@
 """Check the target runner without starting device or compiler processes."""
 from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 from io import StringIO
 from pathlib import Path
 import runpy
 import subprocess
+import tarfile
+import tempfile
 from types import SimpleNamespace
 import unittest
 
 runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/test-advcc-targets.py"))
+
+
+class CorpusTests(unittest.TestCase):
+    def test_three_matching_wrong_results_still_fail(self):
+        diff = runner["corpus_module"]()
+        source, expected = diff.generated_program(17)
+        case = diff.Fixture("generated_17.cpp", Path("generated_17.cpp"), "c++17", expected)
+        self.assertEqual(source, diff.generate(17))
+        with self.assertRaisesRegex(RuntimeError, "generated_17.cpp.*from Python"):
+            runner["check_corpus"](Path(), [case], [str(expected + 1)] * 3, False, None)
+
+    def test_generated_sources_and_hashes(self):
+        diff = runner["corpus_module"]()
+        for batch in (False, True):
+            with self.subTest(batch=batch), tempfile.TemporaryDirectory() as directory:
+                tmp = Path(directory)
+                _, files, cases = runner["prepare_corpus"](tmp, tmp, ["basic"], batch,
+                                                          seed=8191, generated=2)
+                checked = {c.name: {} for c in cases}
+                runner["describe_inputs"](files[0], checked, batch)
+                with tarfile.open(files[0]) as archive:
+                    listing = archive.extractfile("cases.txt").read() if batch else files[1].read_bytes()
+                    for seed in (8191, 8192):
+                        name = f"generated_{seed}.cpp"
+                        path = "corpus/" + name
+                        data = diff.generate(seed).encode()
+                        self.assertEqual(archive.extractfile(path).read(), data)
+                        self.assertIn(path.encode(), listing)
+                        self.assertEqual(checked[name]["source"], hashlib.sha256(data).hexdigest())
+                        if batch:
+                            self.assertEqual((checked[name]["stack_words"], checked[name]["new"]), (0, False))
 
 
 class TargetTests(unittest.TestCase):
