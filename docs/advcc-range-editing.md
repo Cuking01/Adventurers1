@@ -53,3 +53,9 @@ merge 保留相同排序键的相对顺序，两端键相同时先输出左侧�
 includes、set_union、set_intersection、set_difference 和 set_symmetric_difference 对重复元素按次数配对。例如某个键在两个输入分别出现三次和两次，对应的并集、交集、左差集和对称差集会分别保留三次、两次、一次和一次。投影只影响比较，输出仍是原元素。交集对匹配项取左侧元素。
 
 区间版本可以分别投影两个输入。set_difference 返回左侧终点和输出位置，其余合并输出操作返回两个输入终点和输出位置。普通迭代器与末尾哨兵类型不同时，交集仍会把两个输入推进到各自终点。
+
+## 取排序后的前若干项
+
+std::ranges::partial_sort_copy 在输出区间中维护一个堆。输入和输出可分别指定投影。与候选值比较时，输入投影读取候选，输出投影读取堆顶。建堆、调整和最终排序只使用输出投影，因此源记录和目标记录可以有不同的成员布局。
+
+结果的 in 到达输入末尾，即使输出区间为空也一样。out 指向实际写入位置之后的首个元素。输入或输出是不可借用的临时区间时，相应结果是 dangling。固定容量输出的剩余部分保持原值。验证见 compiler/tests/corpus/range_algorithms/r_partial_copy.cpp 和 compiler/tests/corpus/llvm/partial_sort_copy.cpp。

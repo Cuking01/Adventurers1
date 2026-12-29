@@ -34,5 +34,6 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | callback_type.cpp | libcxx/test/std/utilities/function.objects/func.wrap/func.wrap.func/func.wrap.func.targ/target_type.pass.cpp | Check an inline object and the empty state, with a copy followed by reset. |
 | any_pointer.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_pointer.pass.cpp | Check result types for cv-qualified values, null and mismatched lookups, aliasing and function pointer access. Omit exception-specification assertions. |
 | any_reference.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_reference.pass.cpp | Compare mutable, const and rvalue references to the original object. Check that reference casts neither copy nor move the stored object. |
+| partial_sort_copy.cpp | libcxx/test/std/algorithms/alg.sorting/alg.sort/partial.sort.copy/ranges_partial_sort_copy.pass.cpp | Check every output prefix through one longer than the input. Use raw pointers and array ranges, repeated keys, reverse ordering and a nonidentity projection. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.

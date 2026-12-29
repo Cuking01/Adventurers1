@@ -795,8 +795,8 @@ constexpr void partial_sort(It first, It middle, It last) {
     std::partial_sort(first, middle, last, [](const auto& a, const auto& b) { return a < b; });
 }
 
-template<class It, class Out, class Less>
-constexpr Out partial_sort_copy(It first, It last, Out out, Out end, Less less) {
+template<class It, class S, class Out, class End, class Less, class Cross>
+constexpr Out __adv_partial_sort_copy(It& first, S last, Out out, End end, Less& less, Cross& before) {
     // Only the populated prefix of the destination is a heap. The input
     // can be a read-only range and the unused output suffix is untouched.
     Out written = out;
@@ -809,12 +809,17 @@ constexpr Out partial_sort_copy(It first, It last, Out out, Out end, Less less) 
     ptrdiff_t k = written - out;
     std::__adv_build_heap(out, k, less);
     for (; first != last; ++first) {
-        if (!less(*first, *out)) continue;
+        if (!before(*first, *out)) continue;
         *out = *first;
         std::__adv_sift_down<false>(out, 0, k, less);
     }
     std::__adv_sort_heap(out, k, less);
     return written;
+}
+
+template<class It, class Out, class Less>
+constexpr Out partial_sort_copy(It first, It last, Out out, Out end, Less less) {
+    return std::__adv_partial_sort_copy(first, last, out, end, less, less);
 }
 
 template<class It, class Out>

@@ -153,4 +153,46 @@ struct __adv_unique_copy {
     }
 };
 inline constexpr __adv_unique_copy unique_copy{};
+
+// The heap holds output values. Only the replacement decision compares
+// an input projection against an output projection.
+template<class C, class P, class Q>
+struct __adv_cross_order {
+    C& comp;
+    P& input;
+    Q& output;
+
+    template<class A, class B>
+    constexpr bool operator()(A&& a, B&& b) const {
+        return std::invoke(comp, std::ranges::__adv_key(input, std::forward<A>(a)),
+                           std::ranges::__adv_key(output, std::forward<B>(b)));
+    }
+};
+
+template<class I, class O> using partial_sort_copy_result = in_out_result<I, O>;
+struct __adv_partial_sort_copy {
+    template<class I, class S, class O, class T, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_pair<I, S>::value && __adv_pair<O, T>::value>, class = __adv_reorder<O>>
+    constexpr partial_sort_copy_result<I, O>
+    operator()(I first, S last, O out, T stop, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        if (out == stop)
+            return {std::ranges::__adv_end_position(std::move(first), last), out};
+        auto order = std::ranges::__adv_order(comp, q);
+        __adv_cross_order<C, P, Q> before{comp, p, q};
+        O written = std::__adv_partial_sort_copy(first, last, out, stop, order, before);
+        return {std::move(first), written};
+    }
+    template<class R, class U, class C = less, class P = identity, class Q = identity,
+             class = enable_if_t<__adv_range<R>::value && __adv_range<U>::value>,
+             class = __adv_reorder<iterator_t<U>>>
+    constexpr partial_sort_copy_result<borrowed_iterator_t<R>, borrowed_iterator_t<U>>
+    operator()(R&& r, U&& u, C comp = C{}, P p = P{}, Q q = Q{}) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r),
+                              std::ranges::begin(u), std::ranges::end(u),
+                              std::move(comp), std::move(p), std::move(q));
+        return {std::ranges::__adv_borrow_iter<R>(std::move(result.in)),
+                std::ranges::__adv_borrow_iter<U>(result.out)};
+    }
+};
+inline constexpr __adv_partial_sort_copy partial_sort_copy{};
 }
