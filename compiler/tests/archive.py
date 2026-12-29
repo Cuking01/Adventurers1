@@ -125,6 +125,18 @@ def test(cc, ar):
             if expected is not None:
                 assert output.splitlines() == expected.split(), (first, second, output)
 
+    # The same structural argument appears in different global slots.
+    # Independent templates refer to the same parameter object. A sibling
+    # with a different field value must select a distinct overload.
+    coordinates = 'struct Cell { int x,y; }; template<Cell P> struct Tag {};'
+    pair(coordinates + 'template<Cell P> const Cell* first(){return &P;}'
+         'const Cell* get(Tag<Cell{4,2}>); int pick(Tag<Cell{4,2}>); int pick(Tag<Cell{2,4}>);'
+         'int decide(){const Cell* p=first<Cell{4,2}>();'
+         'return p==get({}) && p!=first<Cell{2,4}>() ? pick(Tag<Cell{4,2}>{})+pick(Tag<Cell{2,4}>{}):0;}',
+         coordinates + 'int padding[3]; template<Cell P> const Cell* second(){return &P;}'
+         'int pick(Tag<Cell{2,4}>){return 12;} int pick(Tag<Cell{4,2}>){return 30;}'
+         'const Cell* get(Tag<Cell{4,2}>){return second<Cell{4,2}>();}', '42 42')
+
     # The defining object need not include <typeinfo>. The secondary vptr
     # resolves to the same nominal identity as a query in the other object.
     info = '#include <typeinfo>\n'

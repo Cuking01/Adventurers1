@@ -8,6 +8,8 @@
 |---|---|---|
 | 位域、空成员 | 原来只有普通字段和空基类优化。新增位域打包、读改写、初始化、常量求值及空成员地址冲突检测 | docs/advcc-bit-fields.md |
 | 函数签名模板 | 原来无法从 R(A...) 直接推导返回和形参。补足函数、函数指针、函数引用、内层成员模板展开外层包 | compiler/tests/corpus/packs/member_thunk.cpp |
+| 包后默认形参 | 函数模板可在参数包之后按顺序绑定带默认值的形参，检测依赖整组实参的 SFINAE 条件 | compiler/tests/corpus/packs/tail_sfinae.cpp |
+| 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导 | compiler/tests/corpus/ctad/class_alias.cpp |
 | 右值引用重载 | const T& 与 T&& 同时接收可构造 T 的列表时出现歧义。可直接绑定临时对象的右值引用优先 | compiler/tests/corpus/overloads/list_temporary.cpp |
 | 数组引用重载 | 直接绑定数组时错误地偏好先退化再增加元素 const 的指针候选 | compiler/tests/corpus/clang_sema/array_reference.cpp |
 | 聚合初始化 | 过去只支持数组的部分省略花括号形式。现在可以递归跨基类、普通字段及数组匹配，保留整对象转换 | compiler/tests/corpus/clang_sema/braces.cpp |
@@ -27,6 +29,7 @@
 | P1 | 可用 | C++17 参数包、指引与隐式类模板推导、重载和引用、匿名命名空间 | packs、ctad、overloads、namespaces |
 | P1 | 部分支持 | 依赖名查找和模板约束偏序。深层模式的匹配有边界 | sfinae、constraints、template_template |
 | P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
+| P2 | 部分支持 | C++20 结构化类模板实参及跨单元对象同一性。暂未处理指针、联合体、闭包和转换构造 | modern/class_argument.cpp、modern/class_argument_nested.cpp、compiler/tests/archive.py |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
 | P3 | 部分支持 | 具名联合体允许用户管理非平凡成员的生命周期。暂未提供匿名联合体 | unions、constant_unions |
 | P3 | 部分支持 | 三路比较和直接、反向关系重写。暂未合并所有候选做统一排名 | modern/three_way.cpp、docs/advcc-comparisons.md |

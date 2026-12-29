@@ -1,3 +1,4 @@
+#include "template_object.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
 
@@ -41,12 +42,15 @@ struct EnclosingNames {
 std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const Pattern& to,
                           EnclosingNames outer = {}) {
     auto replace = [](Token& token, const TemplateEnvironment& a, const TemplateEnvironment& b) {
-        for (std::size_t i = 0; i < a.parameters.size(); ++i) {
-            if (token.text != a.parameters[i].name.text) continue;
-            token.text = b.parameters[i].name.text;
-            return true;
-        }
-        return false;
+        auto renameParameter = [&](const Parameters& first, const Parameters& second) {
+            for (std::size_t i = 0; i < first.size(); ++i) {
+                if (token.text != first[i].name.text) continue;
+                token.text = second[i].name.text;
+                return true;
+            }
+            return false;
+        };
+        return renameParameter(a.parameters, b.parameters) || renameParameter(a.afterPack, b.afterPack);
     };
     bool qualified = false;
     for (auto& token : tokens) {
@@ -58,8 +62,8 @@ std::vector<Token> rename(std::vector<Token> tokens, const Pattern& from, const 
 }
 
 bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true, EnclosingNames outer = {}) {
-    if (a.parameters.size() != b.parameters.size() || a.parameterPack != b.parameterPack ||
-        a.formals.size() != b.formals.size())
+    if (a.parameters.size() != b.parameters.size() || a.afterPack.size() != b.afterPack.size() ||
+        a.parameterPack != b.parameterPack || a.formals.size() != b.formals.size())
         return false;
     auto equal = [&](const auto& x, const auto& y) {
         return std::ranges::equal(rename(x, a, b, outer), y, {}, &Token::text, &Token::text);
@@ -67,6 +71,11 @@ bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true, Encl
     for (std::size_t i = 0; i < a.parameters.size(); ++i) {
         auto& x = a.parameters[i];
         auto& y = b.parameters[i];
+        if (!x.sameKind(y) || !equal(x.dependentType, y.dependentType)) return false;
+    }
+    for (std::size_t i = 0; i < a.afterPack.size(); ++i) {
+        auto& x = a.afterPack[i];
+        auto& y = b.afterPack[i];
         if (!x.sameKind(y) || !equal(x.dependentType, y.dependentType)) return false;
     }
     if (!checkFormals) return true;
@@ -77,6 +86,15 @@ bool sameHead(const Pattern& a, const Pattern& b, bool checkFormals = true, Encl
 }
 
 void mergeDefaults(Pattern& to, const Pattern* from, bool sequential = true, EnclosingNames outer = {}) {
+    if (from) {
+        for (std::size_t i = 0; i < to.afterPack.size(); ++i) {
+            auto& param = to.afterPack[i];
+            auto& prior = from->afterPack[i];
+            if (prior.fallback.empty()) continue;
+            if (!param.fallback.empty()) fail(param.name, "duplicate template parameter default");
+            param.fallback = rename(prior.fallback, *from, to, outer);
+        }
+    }
     bool hasDefault = false;
     for (std::size_t i = 0; i < to.parameters.size(); ++i) {
         auto& param = to.parameters[i];
@@ -470,14 +488,16 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
         }
         // Substituting the new names in default expressions would capture
         // unrelated globals or fields shadowed only by the definition.
-        if (primary.required + primary.parameterPack < primary.formals.size() ||
+        if (primary.required + primary.parameterPack < primary.formals.size() || !primary.afterPack.empty() ||
             std::ranges::any_of(primary.parameters, [](auto& p) { return !p.fallback.empty(); }))
             primary.defaults = std::make_shared<TemplateEnvironment>(
-                primary.name, primary.space, std::move(primary.context), std::move(primary.parameters));
+                primary.name, primary.space, std::move(primary.context), std::move(primary.parameters),
+                std::move(primary.afterPack));
         primary.head = decl.head;
         primary.leadingConstraint = std::move(decl.leadingConstraint);
         primary.context = std::move(decl.context);
         primary.parameters = std::move(decl.parameters);
+        primary.afterPack = std::move(decl.afterPack);
         primary.formals = std::move(decl.formals);
         primary.required = decl.required;
         primary.tokens = std::move(decl.tokens);
@@ -502,6 +522,8 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
         return;
     }
     if (outOfClass) fail(decl.name, "no matching member function template declaration");
+    for (const auto& param : decl.afterPack)
+        if (param.fallback.empty()) fail(param.name, "template parameter after a pack requires a default");
     group.push_back(std::move(decl));
 }
 
@@ -714,6 +736,7 @@ void Parser::memberTemplateDefinition(Pattern outer, const Token& start) {
 
 void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                            std::vector<TemplateArgument> arguments) {
+    if (!decl.afterPack.empty()) fail(start, "template parameter pack must be last");
     auto key = decl.name.text;
     auto found = unit.classTemplates.find(key);
     if (!explicitSpecialization && decl.formals.empty()) {
@@ -836,6 +859,7 @@ void Parser::templateHead(Pattern& decl) {
             if (at(">") || at(">>")) fail(peek(), "empty template parameter list");
             Pattern inner;
             templateHead(inner);
+            if (!inner.afterPack.empty()) fail(start, "template parameter pack must be last");
             if (!inner.leadingConstraint.empty())
                 fail(start, "constrained template template parameter is not supported");
             closeAngle();
@@ -853,6 +877,7 @@ void Parser::templateHead(Pattern& decl) {
             for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
                 const auto& prior = decl.parameters[i];
                 if (!prior.valueType && !prior.head && at(prior.name.text)) {
+                    if (prior.pack) fail(peek(), "template parameter type contains an unexpanded pack");
                     dependent = i;
                     take();
                     break;
@@ -867,11 +892,13 @@ void Parser::templateHead(Pattern& decl) {
                 expect("*");
                 type = types.memberPointer(owner, type);
             }
-            if (!type->integral() && !type->memberPointer() && !type->functionPointer() &&
-                type->tag != Tag::Auto && type->tag != Tag::Enum)
-                fail(start, "expected an integral, function pointer or member pointer template parameter");
+            if (type->tag == Tag::Record)
+                checkStructuralType(unit, type, start);
+            else if (!type->integral() && !type->memberPointer() && !type->functionPointer() &&
+                     type->tag != Tag::Auto && type->tag != Tag::Enum)
+                fail(start, "expected an integral, function pointer or member pointer template parameter, "
+                            "or a structural class");
         }
-        if (decl.variadic()) fail(peek(), "template parameter pack must be last");
         bool pack = eat("...");
         auto param = peek();
         if (at(",") || at(">") || at(">>") || at("=")) {
@@ -905,6 +932,13 @@ void Parser::templateHead(Pattern& decl) {
             slot.fallback.push_back({TokenKind::end, {}, param.location});
         }
     } while (eat(","));
+    auto pack = std::ranges::find(decl.parameters, true, &TemplateParameter::pack);
+    if (pack == decl.parameters.end() || ++pack == decl.parameters.end()) return;
+    for (auto it = pack; it != decl.parameters.end(); ++it)
+        if (it->pack)
+            fail(it->name, "template parameter pack must be last except for defaulted function parameters");
+    decl.afterPack.assign(std::make_move_iterator(pack), std::make_move_iterator(decl.parameters.end()));
+    decl.parameters.erase(pack, decl.parameters.end());
 }
 
 } // namespace advcc::cpp

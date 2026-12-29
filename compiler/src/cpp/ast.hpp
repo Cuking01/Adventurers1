@@ -182,6 +182,8 @@ inline constexpr std::size_t maxPackSize = 256;
 
 struct TemplateArgument {
     Ty type = nullptr;
+    // For a class parameter this is the unit-local index of one
+    // canonical global object. External names encode its contents.
     std::optional<Word> value{};
     const Pattern* primary{}; // a class or alias template, not a specialization
     bool bound() const { return type || primary; }
@@ -550,6 +552,9 @@ struct Instance {
     Function* function{};
     bool rejected{};  // cached failure of a dependent signature or alias
     bool satisfied{}; // value of a completed concept-id
+    // Defaulted function-template arguments following a pack cannot
+    // be supplied explicitly. They do not affect instance identity.
+    std::vector<TemplateArgument> afterPack{};
 };
 // Function templates can participate in overload resolution even when
 // their bodies are ill-formed for the deduced arguments. Keep the lexical
@@ -573,6 +578,9 @@ struct TemplateEnvironment {
     std::string space;
     std::vector<Names> context;
     std::vector<TemplateParameter> parameters;
+    // Keep deduction and explicit template arguments in their source
+    // slots. Trailing defaults are evaluated with the completed pack.
+    std::vector<TemplateParameter> afterPack{};
     bool variadic() const { return !parameters.empty() && parameters.back().pack; }
     std::size_t fixed() const { return parameters.size() - variadic(); }
     const TemplateParameter& parameter(std::size_t i) const {
@@ -691,6 +699,7 @@ struct Unit {
     std::deque<Lambda> lambdas;
     std::deque<Pattern> lambdaTemplates;
     std::deque<Variable> globals;
+    std::unordered_map<std::string, Word> templateObjects;
     // One immutable address per type. Descriptor storage is allocated
     // on demand, and shared across objects by a nominal type key.
     std::map<Ty, Variable*> typeDescriptors;

@@ -16,7 +16,7 @@ int main() {
 }
 ```
 
-参数包可包含零个元素。类型、整型和 auto 非类型模板形参支持尾部参数包。函数形参可用值、指针和引用形式，包括 `Ts&&... args` 加 `std::forward<Ts>(args)...`。也可用 C++20 的 `auto&... args`。支持从函数尾部形参、类模板实参列表推导包，以及类模板偏特化中的尾部展开。函数参数列表、调用实参、列表初始化和模板实参可以展开。用 `sizeof...(T)` 或 `sizeof...(entries)` 读取数量。
+参数包可包含零个元素。类型、整型、结构化类和 auto 非类型模板形参支持参数包。函数形参可用值、指针和引用形式，包括 `Ts&&... args` 加 `std::forward<Ts>(args)...`。也可用 C++20 的 `auto&... args`。支持从函数尾部形参、类模板实参列表推导包，以及类模板偏特化中的尾部展开。函数参数列表、调用实参、列表初始化和模板实参可以展开。用 `sizeof...(T)` 或 `sizeof...(entries)` 读取数量。
 
 折叠表达式支持一元和带初值的二元左右折叠。比如 `(... - x)` 对三个元素求 `(x0 - x1) - x2`，`(x - ...)` 则求 `x0 - (x1 - x2)`。内建逻辑运算保留短路，逗号从左到右求值。空包的一元折叠只支持逻辑与、逻辑或和逗号，依次得到 true、false 和 void。算术折叠若允许空包，请写成 `(0 + ... + x)` 一类带初值的形式。
 
@@ -24,7 +24,20 @@ int main() {
 
 模板定义保留词法作用域和令牌，选定类型或数值后重新解析并缓存实例。每个包元素对应一个内部类型别名、常量或形参名，包括引用折叠后的完整类型。展开时优先处理内层展开所属的名字。折叠按指定结合顺序生成普通二元表达式树，沿用已有短路、重载及常量求值逻辑。相关实现位于 compiler/src/cpp/templates.cpp、compiler/src/cpp/deduction.cpp 和 compiler/src/cpp/packs.cpp。
 
-每组模板形参和函数形参只支持一个末尾参数包。同一模式里同时展开的包必须等长。模板模板形参和对应推导见 docs/advcc-template-template.md。尚未覆盖完整的重载偏序和任意表达式的 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
+每组形参最多一个参数包。函数形参包、类模板和别名模板的参数包仍须位于末尾。函数模板允许在模板参数包之后声明带默认实参的形参。例如下面的 R 在确定 Args 后推导，SFINAE 条件可以检查整组参数。
+
+```cpp
+#include <type_traits>
+template<class T, class... Args, class R = std::decay_t<T>,
+         std::enable_if_t<std::is_constructible_v<R, Args...>, int> = 0>
+R construct(Args&&... args) {
+    return R(static_cast<Args&&>(args)...);
+}
+```
+
+调用者显式给出的剩余模板实参仍属于包。编译器先绑定包，再按声明顺序求出后面的默认实参。后者允许出现在返回类型、默认值和函数体中，暂不支持由函数形参反推。验证见 compiler/tests/corpus/packs/tail_defaults.cpp、compiler/tests/corpus/packs/tail_sfinae.cpp 和 compiler/tests/corpus/packs/tail_redeclare.cpp。
+
+同一模式里同时展开的包必须等长。模板模板形参和对应推导见 docs/advcc-template-template.md。尚未覆盖完整的重载偏序和任意表达式的 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
 
 每个包最多 256 个元素，单个翻译单元最多生成 100 万个展开令牌、4096 个模板实例，模板实例化深度上限为 64。普通解析、常量求值以及最终 VM 程序仍有各自的限制。回归样例位于 compiler/tests/corpus/packs 和 compiler/tests/corpus/modern/auto_pack.cpp。
 
@@ -42,9 +55,28 @@ python3 compiler/tests/operator_differential.py --advcc build/advcc/advcc --cxx 
 
 ## 依赖前序类型的数值参数
 
-支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 需解析为允许的整型或枚举。显式实参和推导结果均按 T 转换，再查找已缓存的特化。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
+支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 可以是允许的整型、枚举、函数指针、成员指针或结构化类。显式实参和推导结果均按 T 转换，再查找已缓存的特化。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
 
 utility 中的 std::integer_sequence 和 std::index_sequence 使用这些规则。make_integer_sequence、make_index_sequence 递归生成前半段，再复制并平移得到后半段，奇数长度再补最后一个下标。这样 256 项也能在模板深度限制内生成。index_sequence_for 以给定类型数为长度。
+
+## 结构化类作非类型模板实参
+
+```cpp
+struct Pos { int row, col; };
+template<Pos P> struct Cell {
+    static constexpr int score() { return P.row * 10 + P.col; }
+    static constexpr const Pos* address() { return &P; }
+};
+static_assert(Cell<Pos{4, 2}>::score() == 42);
+```
+
+支持显式类类型、auto、依赖先前类型的形参及参数包。实参可以是已有的编译期对象，也可以是明确写出类型的花括号表达式。要求类型精确匹配，尚未实现从字符串字面量等其他类型隐式转换为模板形参对象，也不对这里的形参类型做类模板实参推导。
+
+可使用具有公开基类和公开非 mutable 字段的字面量类。字段允许数值、枚举、位域、嵌套的这类对象及其定长数组。闭包、联合体、多态类型、带显式析构函数的类以及含指针或引用的对象暂不接受。这个子集让对象的值可直接从常量求值结果恢复，不依赖重定位地址或活跃成员。
+
+形参代表静态存储期的 const 对象。相同类型和值共享对象，即使来自不同模板、不同表达式或不同翻译单元。常量计算无需分配 VM 存储。运行时使用时按需生成全局对象，外部符号包含类型及全部规范化单元值。合并不依赖指针、哈希或翻译单元内的声明顺序。含内部链接类型的对象保留在各自的翻译单元。
+
+实现和验证见 compiler/src/cpp/template_object.hpp、compiler/src/cpp/constexpr.cpp、compiler/src/cpp/object_file.cpp、compiler/tests/corpus/modern/class_argument.cpp、compiler/tests/corpus/modern/class_argument_nested.cpp、compiler/tests/corpus/modern/class_argument_text.cpp 和 compiler/tests/archive.py。
 
 ## 类模板实参推导
 
@@ -67,7 +99,7 @@ int main() {
 
 外围类的模板实参已经给定时，也能推导内层类的模板实参。例如 `Team<int>::Slot entry(5, 3.5);` 可以从 `Slot(int, U)` 得到 `U = double`。内层类的可见性与显式写出模板实参时相同。外围类型依赖模板形参时，声明可以写作 `typename Team<T>::Slot entry(score);`。
 
-可以从主模板的直接构造函数、带独立模板头的构造函数和简单聚合成员列表收集隐式候选。构造函数模板的参数参与推导，但只有类模板自身的参数会成为结果类型的一部分。形参 T&& 中的 T 来自类模板时按右值引用处理，来自构造函数模板时支持转发引用。尚未覆盖类参数包后再带单独构造模板头、带基类或复杂声明的聚合、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。
+可以从主模板的直接构造函数、带独立模板头的构造函数和简单聚合成员列表收集隐式候选。直接给类形参起的 using 或 typedef 别名可参与推导。选出类特化后在类内解析构造函数的形参类型，支持私有别名以及依赖嵌套类型的别名，见 compiler/tests/corpus/ctad/class_alias.cpp。构造函数模板的参数参与推导，但只有类模板自身的参数会成为结果类型的一部分。形参 T&& 中的 T 来自类模板时按右值引用处理，来自构造函数模板时支持转发引用。尚未覆盖类参数包后再带单独构造模板头、带基类或复杂声明的聚合、限定别名模板推导、嵌套裸花括号实参及完整的指引偏序。遇到这些形式请给出明确的类型参数或推导指引。实现位于 compiler/src/cpp/ctad.cpp，验证见 compiler/tests/corpus/ctad、compiler/tests/corpus/modern/ctad_aggregate.cpp 和 compiler/tests/corpus/modern/ctad_span.cpp。
 
 ## 依赖表达式类型的模板实参
 

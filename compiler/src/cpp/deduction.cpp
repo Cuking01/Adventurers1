@@ -574,7 +574,8 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
             return std::nullopt;
         }
         auto& concrete = args.arguments[i];
-        if (probe.value && concrete.value) {
+        if (probe.value && concrete.value && probe.type->tag != Tag::Record &&
+            concrete.type->tag != Tag::Record) {
             auto converted =
                 castConstant(unit.types, pattern.name, {probe.type, *probe.value}, concrete.type);
             if (converted.bits != *concrete.value) return std::nullopt;

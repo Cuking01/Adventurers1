@@ -1,3 +1,4 @@
+#include "template_object.hpp"
 #include "generator.hpp"
 
 #include <algorithm>
@@ -23,7 +24,13 @@ class InterfaceType {
                 key += "template(" + arg.primary->name.text + ")";
             else
                 append(arg.type);
-            if (arg.value && *arg.value && arg.type->codePointer()) {
+            if (arg.value && arg.type->tag == Tag::Record) {
+                const auto& name = unit.globals.at(*arg.value).name.text;
+                key += "={";
+                for (Word cell : unit.constantObjects.at(name).cells)
+                    key += std::to_string(cell) + ",";
+                key += "}";
+            } else if (arg.value && *arg.value && arg.type->codePointer()) {
                 const auto& fn = unit.symbolicFunction(*arg.value, site);
                 local |= (fn.flags.internal && !fn.owner) || fn.templateInstance;
                 key += "=function:" + fn.name.text;
@@ -208,6 +215,22 @@ bool privateName(const std::string& name) {
            name.contains("$inherited") || name.starts_with("$");
 }
 } // namespace
+
+// Names carry the nominal class and every canonical word, in declaration
+// layout order. No source spelling, address, hash or allocation order can
+// distinguish equal parameter objects in different translation units.
+std::string structuralName(Unit& unit, const ConstantObject& image, const Token& at) {
+    InterfaceType identity(unit, at);
+    auto type = identity.descriptor(unit.types.plain(image.type));
+    std::string key = identity.internal() ? "$object$" : "__adv$object$";
+    const char digits[] = "0123456789abcdef";
+    for (unsigned char c : type) {
+        key += digits[c >> 4];
+        key += digits[c & 15];
+    }
+    for (Word cell : image.cells) key += "$" + std::to_string(cell);
+    return key;
+}
 
 // Work on exactly one already type-checked, straight-line initializer.
 // A call, a read of other storage or a write outside the declaration must

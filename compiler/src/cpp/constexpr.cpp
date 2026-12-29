@@ -1,3 +1,4 @@
+#include "template_object.hpp"
 #include "explicit_object.hpp"
 #include "comparison.hpp"
 #include "array_init.hpp"
@@ -524,6 +525,39 @@ class Evaluator {
         }
     }
 
+    Literal asTemplateArgument(E expr, Ty context) {
+        Frame frame;
+        frame.staticContext = context;
+        auto value = argument(expr, frame, true);
+        const auto& at = expr->token;
+        if (value.type()->tag != Tag::Record) {
+            auto result = scalar(converted(value, frame, at, true, nullptr), at, true);
+            if (result.type->dataPointer() && result.bits)
+                fail(at, "non-null pointer cannot escape constant evaluation");
+            return result;
+        }
+        auto type = t.plain(value.type());
+        checkStructuralType(unit, type, at);
+        auto image = freezeObject(byValue(type, value, at, frame), at);
+        if (!image.pointers.empty() || !image.members.empty())
+            fail(at, "unsupported structural template argument representation");
+        image.type = t.qualified(type);
+        auto key = structuralName(unit, image, at);
+        if (auto it = unit.templateObjects.find(key); it != unit.templateObjects.end())
+            return {type, it->second};
+        auto index = Word(unit.globals.size());
+        auto name = at;
+        name.kind = TokenKind::identifier;
+        name.text = key;
+        Flags flags;
+        flags.constant = true;
+        flags.inlined = true;
+        unit.globals.emplace_back(name, image.type, nullptr, flags);
+        unit.names.insert(key);
+        saveObject(unit, name, std::move(image));
+        unit.templateObjects.emplace(std::move(key), index);
+        return {type, index};
+    }
     Literal run(E e, Ty context = nullptr, const Function* active = nullptr, Ty target = nullptr,
                 bool allowExplicit = false) {
         Frame frame;
@@ -4250,6 +4284,13 @@ Literal evaluateConstant(Unit& unit, E expr, Ty context, const Function* active,
 Ty Parser::resolveDeclaredType(Ty type, const Token& at) const {
     if (!type->needsLookup()) return type;
     return Evaluator(unit, substituting).resolve(type, at, enclosingClass());
+}
+
+Literal templateOperand(Unit& unit, E expr, Ty context, Ty expected, bool substituting) {
+    Evaluator evaluator(unit, substituting);
+    if (expected && expected->tag != Tag::Auto && expected->tag != Tag::Record)
+        return evaluator.run(expr, context);
+    return evaluator.asTemplateArgument(expr, context);
 }
 
 Literal Parser::templateValue(E expression) const {

@@ -104,7 +104,7 @@ Action decide() {
 | RTTI、typeid、dynamic_cast | 支持 typeid、type_info 和 type_index。类型身份跨翻译单元合并，多态对象可查询当前动态类型。暂未提供 dynamic_cast。见 docs/advcc-rtti.md |
 | Lambda、初始化捕获、泛型 Lambda、捕获 *this | 保留。闭包表示为含捕获字段的对象，直接调用或传给模板无需间接 CALL。引用捕获不延长对象寿命，复制 *this 需先实现相应拷贝语义 |
 | 函数模板、类模板、别名模板、非类型参数、if constexpr | 优先保留。覆盖定长数组、按谓词筛选、不同英雄共用策略。未选分支不实例化，仍要通过语法检查 |
-| 参数包、折叠表达式、类模板实参推导 CTAD | 保留。用于组合多个评分器和构造库对象。支持普通构造、构造函数模板、显式给出的推导指引和简单聚合。见 docs/advcc-templates.md |
+| 参数包、折叠表达式、类模板实参推导 CTAD | 保留。用于组合多个评分器和构造库对象。支持普通构造、构造函数模板、显式给出的推导指引和简单聚合。函数模板参数包之后可带有默认值的模板形参。见 docs/advcc-templates.md |
 | 特化、偏特化、依赖名、ADL、SFINAE | 支持常见特化排序、依赖名查找、关联命名空间和声明位置的替换失败。完整两阶段查找和任意表达式代换仍有限制，见 docs/advcc-templates.md、docs/advcc-namespaces.md 和 docs/advcc-sfinae.md |
 | 异常、栈展开、noexcept | 禁用 throw、try、catch 和 noexcept，保留这些关键字。VM 故障使实例永久失效，不展开脚本栈。正常离开作用域仍执行析构 |
 
@@ -121,6 +121,7 @@ Action decide() {
 | 来源 | 建议保留 | 直接用途 |
 |---|---|---|
 | C++20 | 具名概念、requires 表达式、模板约束与偏序 | 支持按候选类型和可用操作选择实现，复杂参数映射和部分成员约束仍有限制。见 docs/advcc-constraints.md |
+| C++20 | 结构化类作非类型模板实参 | 支持带公开字段、公开基类、数组和位域的数值记录，含跨单元形参对象合并。见 docs/advcc-templates.md |
 | C++20 | 指定初始化器 | 构造含多个同类型字段的提议，按声明顺序指定，避免混淆目标与优先级 |
 | C++20 | 默认化 operator==、按相等比较生成 != | 比较句柄或缓存键。先限制为可逐成员比较的记录 |
 | C++20 | 范围 for 初始化语句、using enum | 限制临时集合的寿命，简化状态机分支 |

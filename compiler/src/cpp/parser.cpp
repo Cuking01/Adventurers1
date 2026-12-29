@@ -468,7 +468,9 @@ Variable Parser::parameter() {
             chargeExpansion(peek(), instance->arguments.size());
             auto bodyScope = std::move(names);
             auto bodySpace = std::move(space);
-            bindParameters(*pattern->defaults, Instance{instance->arguments, instance->name + "$default"});
+            Instance original{instance->arguments, instance->name + "$default"};
+            original.afterPack = instance->afterPack;
+            bindParameters(*pattern->defaults, original);
             init = expr(2);
             names = std::move(bodyScope);
             space = std::move(bodySpace);

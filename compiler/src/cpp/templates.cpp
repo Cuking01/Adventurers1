@@ -1,3 +1,4 @@
+#include "template_object.hpp"
 #include "numeric.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
@@ -48,15 +49,45 @@ TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param
     if (!type) return arg;
     if (param.typeParameter) {
         type = previous[*param.typeParameter].type;
-        if (!type->integral() && !type->memberPointer() && !type->functionPointer() && type->tag != Tag::Enum)
+        if (!type->integral() && !type->memberPointer() && !type->functionPointer() &&
+            type->tag != Tag::Enum && type->tag != Tag::Record)
             fail(param.name,
-                 "dependent template parameter requires integral type, function pointer or member pointer");
+                 "dependent template parameter requires integral type, function pointer, member pointer "
+                 "or structural class");
     }
     if (type->tag == Tag::Auto) return arg;
+    if (type->tag == Tag::Record || arg.type->tag == Tag::Record) {
+        if (types.plain(type) != arg.type) fail(param.name, "mismatched structural template argument");
+        return arg;
+    }
     auto converted = castConstant(types, param.name, {arg.type, *arg.value}, type);
     return {converted.type, converted.bits};
 }
 } // namespace
+
+void checkStructuralType(Unit& unit, Ty type, const Token& at) {
+    while (type->tag == Tag::Array)
+        type = type->sub;
+    if (type->numeric() || type->tag == Tag::Enum) return;
+    if (type->tag != Tag::Record)
+        fail(at, "structural template arguments cannot contain pointers or references");
+    const auto& rec = unit.record(type);
+    if (!rec.size || rec.polymorphic || rec.union_ || rec.lambda || rec.destructor ||
+        (rec.constructors && std::ranges::none_of(rec.methods, [](const Function* fn) {
+            return fn->special == Special::constructor && !fn->flags.deleted &&
+                   (fn->flags.constant || fn->flags.defaulted);
+        })))
+        fail(at, "expected a structural literal class for a template argument");
+    for (auto base : rec.bases) {
+        if (base.access != Access::public_) fail(at, "structural template arguments require public bases");
+        checkStructuralType(unit, base.type, at);
+    }
+    for (auto& field : rec.fields) {
+        if (field.var.flags.access != Access::public_ || field.var.flags.mutable_)
+            fail(at, "structural template arguments require public non-mutable fields");
+        checkStructuralType(unit, field.var.type, at);
+    }
+}
 
 void Parser::closeAngle() {
     if (at(">>")) {
@@ -67,17 +98,25 @@ void Parser::closeAngle() {
         expect(">");
 }
 
-TemplateArgument Parser::templateArgument(bool expectsTemplate) {
+TemplateArgument Parser::templateArgument(bool expectsTemplate, Ty expectedType) {
     if (auto decl = templateReference(expectsTemplate)) return {nullptr, {}, decl};
-    if (startsType()) return {typeId()};
-    auto save = std::exchange(angle, true);
-    auto operand = expr(2);
-    angle = save;
+    E operand = nullptr;
+    if (startsType()) {
+        auto type = typeId();
+        if (!at("{") || type->tag != Tag::Record) return {type};
+        auto open = take();
+        operand = unit.make(Form::construct, open, arguments("}"), type);
+    } else {
+        auto save = std::exchange(angle, true);
+        operand = expr(2);
+        angle = save;
+    }
     if (discarded) return {types.integer, 0};
-    auto value = templateValue(operand);
+    auto value = templateOperand(unit, operand, enclosingClass(), expectedType, substituting);
     if (!value.type->integral() && !value.type->memberPointer() && !value.type->functionPointer() &&
-        value.type->tag != Tag::Enum && value.type != types.null)
-        fail(peek(), "expected an integral, function pointer or member pointer template argument");
+        value.type->tag != Tag::Enum && value.type != types.null && value.type->tag != Tag::Record)
+        fail(peek(), "expected an integral, function pointer or member pointer template argument, "
+                     "or a structural class");
     return {value.type, value.bits};
 }
 
@@ -87,9 +126,9 @@ std::vector<TemplateArgument> Parser::templateArguments(const Pattern* expected)
     std::vector<TemplateArgument> args;
     if (!at(">") && !at(">>")) {
         auto append = [&](Parser& item) {
-            bool wantsTemplate = expected && (args.size() < expected->fixed() || expected->variadic()) &&
-                                 expected->parameter(args.size()).head;
-            args.push_back(item.templateArgument(wantsTemplate));
+            auto param = expected && (args.size() < expected->fixed() || expected->variadic())
+                             ? &expected->parameter(args.size()) : nullptr;
+            args.push_back(item.templateArgument(param && param->head, param ? param->valueType : nullptr));
         };
         do {
             if (!expand(PackUse::templateArgument, append)) append(*this);
@@ -128,6 +167,7 @@ std::vector<std::vector<Token>> Parser::specializationArguments() {
 // Alias templates store just the type-id. Variable templates replay the
 // original declaration so initialization and storage follow normal rules.
 void Parser::valueTemplate(Pattern decl, std::size_t first) {
+    if (!decl.afterPack.empty()) fail(decl.name, "template parameter pack must be last");
     auto key = decl.name.text = (decl.owner ? decl.owner->name + "::" : space) + decl.name.text;
     int depth = 0;
     while (depth || !at(";")) {
@@ -272,6 +312,9 @@ void Parser::templateFormals(Pattern& decl) {
             }
             if (invented) constrainParameter(decl, std::move(restriction));
             if (formal.empty()) fail(peek(), "empty template function parameter");
+            for (const auto& param : decl.afterPack)
+                if (std::ranges::find(formal, param.name.text, &Token::text) != formal.end())
+                    fail(param.name, "deduction of parameters after a pack is not supported");
             if ((decl.parameterPack || enclosingPack) && defaulted)
                 fail(peek(), "a parameter pack cannot have a default");
             // The enclosing class's pack is already fixed. Expand only the
@@ -290,6 +333,10 @@ void Parser::templateFormals(Pattern& decl) {
         } while (eat(","));
         expect(")");
     }
+    if (!decl.deductionTarget.empty() ||
+        (!unit.lambdaTemplates.empty() && &unit.lambdaTemplates.back() == &decl))
+        for (const auto& param : decl.afterPack)
+            if (param.fallback.empty()) fail(param.name, "template parameter after a pack requires a default");
 }
 
 void Parser::templateBody(const Token& start, bool record) {
@@ -812,9 +859,10 @@ void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& arg
         if (!last.valueType) scope.typePack = last.name.text;
         if (last.head) scope.templateHeads[last.name.text] = last.head;
     }
-    for (std::size_t i = 0; i < args.arguments.size(); ++i) {
-        const auto& param = decl.parameter(i);
-        const auto& arg = args.arguments[i];
+    auto count = args.arguments.size();
+    for (std::size_t i = 0; i < count + args.afterPack.size(); ++i) {
+        const auto& param = i < count ? decl.parameter(i) : decl.afterPack[i - count];
+        const auto& arg = i < count ? args.arguments[i] : args.afterPack[i - count];
         auto name = param.name.text;
         if (param.pack) {
             name = "$pack" + std::to_string(unit.uniqueName++);
@@ -823,6 +871,8 @@ void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& arg
         if (arg.primary) {
             scope.imports[name] = arg.primary->name.text;
             scope.templateHeads[name] = param.head;
+        } else if (arg.value && arg.type->tag == Tag::Record) {
+            scope.imports[name] = unit.globals.at(*arg.value).name.text;
         } else if (arg.value) {
             // Template parameters are lexical bindings, never members
             // of the specialization. In particular an out-of-class member
@@ -839,10 +889,15 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
                           bool substituting) {
     Instance item{{}, source.name.text + "$" + std::to_string(unit.instanceCount)};
     const auto slots = std::max(source.fixed(), arguments.size());
-    for (std::size_t i = 0; i < slots; ++i) {
-        const TemplateEnvironment& decl =
-            source.defaults && !source.defaults->parameter(i).fallback.empty() ? *source.defaults : source;
-        auto& param = decl.parameter(i);
+    for (std::size_t i = 0; i < slots + source.afterPack.size(); ++i) {
+        bool trailing = i >= slots;
+        auto parameter = [&](const TemplateEnvironment& env) -> const TemplateParameter& {
+            return trailing ? env.afterPack[i - slots] : env.parameter(i);
+        };
+        const TemplateEnvironment& decl = source.defaults && !parameter(*source.defaults).fallback.empty()
+                                              ? *source.defaults : source;
+        const auto& param = parameter(decl);
+        auto& result = trailing ? item.afterPack : item.arguments;
         TemplateArgument arg;
         if (i < arguments.size() && arguments[i].bound()) {
             arg = arguments[i];
@@ -851,11 +906,17 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
             Parser defaults(unit, param.fallback);
             defaults.substituting = substituting;
             defaults.bindParameters(decl, item);
-            arg = defaults.templateArgument(bool(param.head));
+            arg = defaults.templateArgument(bool(param.head), param.valueType);
             if (!defaults.end()) fail(defaults.peek(), "unexpected template default suffix");
         }
         if (param.dependentType.empty()) {
-            item.arguments.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
+            if (trailing && param.typeParameter && *param.typeParameter >= source.parameters.size()) {
+                auto resolved = param;
+                resolved.valueType = item.afterPack.at(*param.typeParameter - source.parameters.size()).type;
+                resolved.typeParameter.reset();
+                result.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
+            } else
+                result.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
         } else {
             Parser type(unit, param.dependentType);
             type.substituting = substituting;
@@ -864,10 +925,11 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
             resolved.valueType = type.typeId();
             if (!type.end()) fail(type.peek(), "unexpected template parameter type suffix");
             if (!resolved.valueType->integral() && !resolved.valueType->memberPointer() &&
-                !resolved.valueType->functionPointer() && resolved.valueType->tag != Tag::Enum)
-                fail(param.name, "dependent template parameter requires integral type, function pointer or "
-                                 "member pointer");
-            item.arguments.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
+                !resolved.valueType->functionPointer() && resolved.valueType->tag != Tag::Enum &&
+                resolved.valueType->tag != Tag::Record)
+                fail(param.name, "dependent template parameter requires integral type, function pointer, "
+                                 "member pointer or structural class");
+            result.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
         }
     }
     return item;

@@ -187,7 +187,9 @@ Shape concrete(Unit& unit, Ty type, unsigned depth = 0) {
             result.name = "<>";
             result.children.push_back({record.name.text});
             for (auto& arg : record.arguments) {
-                if (arg.value)
+                if (arg.value && arg.type->tag == Tag::Record)
+                    result.children.push_back({unit.globals.at(*arg.value).name.text});
+                else if (arg.value)
                     result.children.push_back({std::to_string(*arg.value)});
                 else if (arg.primary)
                     result.children.push_back({arg.primary->name.text});
@@ -229,13 +231,14 @@ bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count
 // Unknown dependent forms must not cause a spurious redeclaration error.
 bool sameTemplateParameters(const Pattern& a, const Pattern& b) {
     if (a.parameters.size() != b.parameters.size() || a.formals.size() != b.formals.size() ||
-        a.parameterPack != b.parameterPack)
+        a.afterPack.size() != b.afterPack.size() || a.parameterPack != b.parameterPack)
         return false;
-    for (std::size_t i = 0; i < a.parameters.size(); ++i) {
-        auto& x = a.parameters[i];
-        auto& y = b.parameters[i];
-        if (!x.sameKind(y) || !x.dependentType.empty() || !y.dependentType.empty()) return false;
-    }
+    auto simple = [](const TemplateParameter& x, const TemplateParameter& y) {
+        return x.sameKind(y) && x.dependentType.empty() && y.dependentType.empty();
+    };
+    if (!std::ranges::equal(a.parameters, b.parameters, simple) ||
+        !std::ranges::equal(a.afterPack, b.afterPack, simple))
+        return false;
     for (std::size_t i = 0; i < a.formals.size(); ++i) {
         auto x = Reader(a, 0, true).formal(a.formals[i], true);
         auto y = Reader(b, 0, true).formal(b.formals[i], true);
