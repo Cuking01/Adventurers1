@@ -31,7 +31,9 @@ int main() {
 
 ## 构造顺序
 
-ranges::to<C>(source, args...) 先尝试普通构造，再尝试 from_range 标签构造和同型迭代器对。直接转换同类型的右值容器可以接管原有存储。需要逐个追加时，有 size 和 reserve 接口便预留容量，按顺序尝试 emplace_back、push_back、emplace_hint、insert。对嵌套范围，输入行不能隐式转换为目标行时，先根据目标元素类型逐行收集。
+ranges::to<C>(source, args...) 先尝试普通构造，再尝试 from_range 标签构造和同型迭代器对。直接转换同类型的右值容器可以接管原有存储。需要逐个追加时，有 size 和 reserve 接口便预留容量，按顺序尝试 emplace_back、push_back、emplace_hint、insert。
+
+对嵌套范围，输入行不能隐式转换为目标行时，先根据目标元素类型逐行收集。外层转换通过 ref_view 借用输入，整个过程在 to 返回前完成。因此即使输入本身是只能移动的 owning_view，也能直接传入它的左值和常量引用。示例见 compiler/tests/corpus/range_containers/nested_owner.cpp。
 
 `source | ranges::to<C>()` 可以放在过滤、映射等视图的末尾。传入的比较器等附加参数按值保存在闭包里，重复应用可复用它们。仅可移动的参数应将整个闭包作为右值传给管道。
 

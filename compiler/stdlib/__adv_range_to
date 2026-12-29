@@ -34,7 +34,10 @@ constexpr C to(R&& source, Args&&... args) {
         auto convert = [](auto&& values) {
             return std::ranges::to<Inner>(std::forward<decltype(values)>(values));
         };
-        return std::ranges::to<C>(std::views::transform(source, convert), std::forward<Args>(args)...);
+        // This transform is consumed synchronously. Borrow even when source
+        // is itself a view, since an owning_view cannot be copied.
+        using Rows = ref_view<remove_reference_t<R>>;
+        return std::ranges::to<C>(std::views::transform(Rows(source), convert), std::forward<Args>(args)...);
     } else if constexpr (is_constructible_v<C, R&&, Args&&...>) {
         return C(std::forward<R>(source), std::forward<Args>(args)...);
     } else if constexpr (is_constructible_v<C, from_range_t, R&&, Args&&...>) {
