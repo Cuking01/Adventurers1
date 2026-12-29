@@ -19,6 +19,8 @@ struct Rank {
     Grade trailing{};
     bool initializerList{};
     Function* constructor{};
+    bool listTemporary{};
+    bool qualificationConversion{};
 };
 
 std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
@@ -65,9 +67,10 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
             (readOnly(from->sub) && !readOnly(to->sub)))
             return {};
         result.addsConst |= readOnly(to->sub) && !readOnly(from->sub);
-        if (from->name == to->name)
+        if (from->name == to->name) {
             result.grade = Grade::exact;
-        else if (!unit.base(unit.memberClass(to), unit.memberClass(from)))
+            result.qualificationConversion = from != to;
+        } else if (!unit.base(unit.memberClass(to), unit.memberClass(from)))
             return {};
         return result;
     }
@@ -82,6 +85,7 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
     result.addsConst |= readOnly(to->sub) && !readOnly(from->sub);
     if (cv.similar) {
         result.addsConst |= from != to;
+        result.qualificationConversion = from != to;
         result.grade = Grade::exact;
     } else if (!unit.base(from->sub, to->sub) &&
                (t.plain(to->sub) != t.unit || from->sub->tag == Tag::Function))
@@ -113,10 +117,12 @@ std::optional<Rank> rankList(Unit& unit, const BracedElements& elements, Ty para
         if (target->tag != Tag::Record || unit.base(item.type, target)) return rank(unit, item, parameter);
     }
     if (parameter->tag == Tag::Reference && !readOnly(target)) return {};
+    result.addsConst = result.reference && readOnly(target);
     if (!element) {
         if (target->tag == Tag::Record) {
             if (!acceptsList(unit, unit.record(target), elements)) return {};
             result.grade = Grade::user;
+            result.listTemporary = true;
         } else if (!items.empty())
             return {};
         return result;
@@ -143,6 +149,7 @@ std::optional<Rank> rank(Unit& unit, ArgumentType arg, Ty parameter) {
     if (fn->special == Special::constructor) {
         Rank result{Grade::user, target, parameter->reference(), parameter->tag == Tag::RReference};
         result.constructor = fn;
+        result.addsConst = result.reference && readOnly(target);
         return result;
     }
     auto type = fn->type->sub;
@@ -162,16 +169,22 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
         unit.types.plain(a.target->sub) == unit.types.plain(b.target->sub))
         return a.target->count < b.target->count ? -1 : 1;
     if (a.grade == Grade::user) {
-        // Converting through the same constructor yields one temporary.
-        // Its binding to T&& beats binding to const T&, just as a
-        // conversion operator's result uses the trailing standard rank.
+        // A braced argument can construct the same temporary for T&& and
+        // const T&, even if the class is an aggregate with no constructor.
+        // Distinct list targets still tie on the user-defined conversion.
+        bool sameList =
+            a.listTemporary && b.listTemporary && unit.types.plain(a.target) == unit.types.plain(b.target);
         bool sameConstructor = a.constructor && a.constructor == b.constructor;
-        if (!sameConstructor && (!a.conversion || a.conversion != b.conversion)) return 0;
+        if (!sameList && !sameConstructor && (!a.conversion || a.conversion != b.conversion)) return 0;
         auto first = a, second = b;
         first.grade = first.trailing;
         second.grade = second.trailing;
         return compare(unit, first, second);
     }
+    // Binding a mutable array to const T(&)[N] is direct. Decaying that
+    // array to T* and then qualifying the pointee takes an extra conversion.
+    if (a.grade == Grade::exact && a.qualificationConversion != b.qualificationConversion)
+        return a.qualificationConversion ? 1 : -1;
     if (a.reference && b.reference && a.rvalueBinding != b.rvalueBinding) {
         // Function expressions are always lvalues, even through F&&.
         if (a.target->tag == Tag::Function && b.target->tag == Tag::Function) return a.rvalueBinding ? 1 : -1;

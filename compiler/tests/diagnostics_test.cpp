@@ -560,6 +560,8 @@ constexpr Invalid cases[] = {
     {"struct A{[[no_unique_address]] static int n;}; int main(){}", "requires a non-static data member"},
     {"struct A{[[no_unique_address]] void f();}; int main(){}", "requires a non-static data member"},
     {"struct A{[[no_unique_address,no_unique_address]] int n;}; int main(){}", "duplicate attribute"},
+    {"int measure(const int(&)[4]); int measure(const int*); int main(){const int a[4]{};return measure(a);}",
+     "ambiguous call to 'measure'"},
     {"[[nodiscard,nodiscard]] int f(){return 1;} int main(){}", "duplicate attribute"},
     {"[[fallthrough]] int f(){return 1;} int main(){}", "fallthrough requires"},
     {"int main(){[[fallthrough]];return 1;}", "fallthrough must precede"},
