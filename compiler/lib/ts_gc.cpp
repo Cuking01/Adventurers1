@@ -41,18 +41,23 @@ unsigned flags(unsigned* p) {
 unsigned* next(unsigned* p) {
     return pointer((p[header - 1] >> (64 - 2 * bits)) & maxField);
 }
-void state(unsigned* p, unsigned* link, unsigned value) {
-    unsigned mask = bits == 16 ? 0xffffffffu : 0u;
-    p[header - 1] = (p[header - 1] & mask) | (word(link) << (64 - 2 * bits)) | (value << (64 - bits));
+void linkFree(unsigned* p, unsigned* link) {
+    constexpr unsigned shift = 64 - 2 * bits;
+    p[header - 1] = (p[header - 1] & ~(maxField << shift)) | ((word(link) & maxField) << shift);
 }
 void create(unsigned* p, unsigned n, unsigned* descriptor, unsigned* link, unsigned flag) {
-    p[0] = n | (word(descriptor) << bits);
-    state(p, link, flag);
+    // Store every header cell once. Allocation never inherits list links.
+    if constexpr (bits == 16) {
+        p[0] = n | (word(descriptor) << 16) | (word(link) << 32) | (flag << 48);
+    } else {
+        p[0] = n | (word(descriptor) << 32);
+        p[1] = word(link) | (flag << 32);
+    }
 }
 
 void visit(unsigned addr) {
     // Null and non-heap constants (notably immutable strings) have no children.
-    if (addr < word(heap) + header || addr >= word(top)) return;
+    if (addr <= word(heap) + (header - 1) || addr >= word(top)) return;
     unsigned* p = pointer(addr - header);
     if (flags(p) & marked) return;
     // Strings and raw scalar buffers have no outgoing references. Keep
@@ -61,7 +66,9 @@ void visit(unsigned addr) {
         p[header - 1] |= marked << (64 - bits);
         return;
     }
-    state(p, pending, flags(p) | marked);
+    // An unmarked allocated block has a zero link: create installs it
+    // and sweep removes it. Preserve padding and install the mark once.
+    p[header - 1] |= (word(pending) << (64 - 2 * bits)) | (marked << (64 - bits));
     pending = p;
 }
 
@@ -116,7 +123,7 @@ unsigned sweep() {
         }
         create(begin, word(p) - word(begin), nullptr, nullptr, freeBlock);
         if (tail)
-            state(tail, begin, freeBlock);
+            linkFree(tail, begin);
         else
             freeList = begin;
         tail = begin;
@@ -133,7 +140,7 @@ unsigned* takeHole(unsigned need, unsigned* descriptor) {
     }
     if (!p) return nullptr;
     unsigned available = size(p);
-    unsigned extra = available - need < header ? available - need : 0u;
+    unsigned extra = header == 2 && available - need == 1 ? 1u : 0u;
     need += extra;
     unsigned* rest = next(p);
     if (available > need) {
@@ -141,10 +148,10 @@ unsigned* takeHole(unsigned need, unsigned* descriptor) {
         rest = p + need;
     }
     if (previous)
-        state(previous, rest, freeBlock);
+        linkFree(previous, rest);
     else
         freeList = rest;
-    create(p, need, descriptor, nullptr, extra ? padded : 0u);
+    create(p, need, descriptor, nullptr, extra * padded);
     return p;
 }
 
@@ -155,11 +162,11 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
         // The trailing free space has no header or list entry.
         unsigned available = word(end) - word(top);
         if (available < need) return nullptr;
-        unsigned extra = available - need < header ? available - need : 0u;
+        unsigned extra = header == 2 && available - need == 1 ? 1u : 0u;
         need += extra;
         p = top;
         top += need;
-        create(p, need, descriptor, nullptr, extra ? padded : 0u);
+        create(p, need, descriptor, nullptr, extra * padded);
     }
     unsigned* value = p + header;
     // The VM clears memory on creation. Only the part below the highest
@@ -167,7 +174,17 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
     if (value < highWater) {
         unsigned used = word(highWater) - word(value);
         if (used > payload) used = payload;
-        for (unsigned i = 0; i < used; ++i)
+        // Clear only complete groups, then the final 0..7 cells. A hole
+        // may end immediately before another live object's header.
+        unsigned bulk = used & ~7u;
+        auto cursor = value;
+        auto stop = value + bulk;
+        while (cursor != stop) {
+            cursor[0] = cursor[1] = cursor[2] = cursor[3] =
+                cursor[4] = cursor[5] = cursor[6] = cursor[7] = 0;
+            cursor += 8;
+        }
+        for (unsigned i = bulk; i < used; ++i)
             value[i] = 0;
     }
     if (top > highWater) highWater = top;

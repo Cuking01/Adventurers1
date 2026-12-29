@@ -101,3 +101,44 @@ int fragments() {
     __ts_collect();
     return 42;
 }
+
+// Reuse dirty holes of every size near the clearing loop's block boundaries.
+// A one-cell remainder is a free header on gc16 and padding on gc32. Its
+// stale contents must never keep another allocation alive.
+unsigned dense[] = {1, 1, 0};
+int recycled() {
+    __ts_allocate(1, nullptr);
+    unsigned header = __ts_collect() - 1;
+    if (header != 1 && header != 2) return -1;
+    unsigned frame[3];
+    __ts_push(frame, 1);
+    for (unsigned n = 1; n <= 33; ++n) {
+        auto hole = __ts_allocate(n + 1, nullptr);
+        auto guard = __ts_allocate(2, node);
+        auto other = __ts_allocate(3, nullptr);
+        roots[2] = reinterpret_cast<unsigned>(guard);
+        guard[0] = n;
+        guard[1] = roots[2];
+        frame[2] = reinterpret_cast<unsigned>(other);
+        for (unsigned i = 0; i < n; ++i)
+            hole[i] = 100 + i;
+        hole[n] = frame[2];
+        if (__ts_collect() != header + n + 1) return -2;
+
+        auto refs = __ts_allocate(n, dense);
+        if (refs != hole) return -3;
+        for (unsigned i = 0; i < n; ++i) {
+            if (refs[i]) return -4;
+            refs[i] = roots[2];
+        }
+        frame[2] = 0;
+        roots[2] = reinterpret_cast<unsigned>(refs);
+        if (__ts_collect() != header + 3) return -5;
+        if (__ts_collect() != 0) return -6;
+        if (guard[0] != n || guard[1] != reinterpret_cast<unsigned>(guard)) return -7;
+        roots[2] = 0;
+        if (__ts_collect() != n + 2 + 2 * header + (header == 2)) return -8;
+    }
+    __ts_pop();
+    return 42;
+}

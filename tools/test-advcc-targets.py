@@ -709,7 +709,8 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             expect(f"high -O{level}", f"./advtsc -O{level} high.o -L. -lgc32 --run --words 70000 "
                    "--init-budget 5000000", [42])
             for width in (16, 32):
-                for entry, words in (("decide", 1024), ("chain", 4096), ("fragments", 1024)):
+                for entry, words in (("decide", 1024), ("chain", 4096), ("fragments", 1024),
+                                     ("recycled", 1024)):
                     expect(f"{entry} -O{level} gc{width}",
                            f"./advcc -O{level} --run --words {words} --budget 3000000 --entry {entry} "
                            f"--repeat 2 -L. gc.cpp -lgc{width}", [42, 42])
