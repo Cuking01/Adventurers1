@@ -74,6 +74,11 @@ Value Emitter::makeClosure(const Expression& e) {
     auto p = invoke(Service::allocate,
                     {constant(width), descriptor ? slot(true, descriptor) : constant(0, Cell::pointer)});
     write(p, f.emit(block, {Kind::function, Cell::pointer, fn.id}));
+    capture(fn, p);
+    return {e.type, p};
+}
+
+void Emitter::capture(const Function& fn, Id p) {
     Id at = 1;
     for (auto b : fn.captures) {
         if (b->boxed())
@@ -85,24 +90,42 @@ Value Emitter::makeClosure(const Expression& e) {
         }
         at += b->captureWidth();
     }
-    return {e.type, p};
 }
 
-Value Emitter::indirect(Value closure, std::vector<Value> args) {
+Emitter::Callback Emitter::callback(const E& e) {
+    if (e->form != Form::closure) return {expr(e)};
+    auto& fn = *e->callee;
+    if (!fn.lambda || fn.captures.empty()) return {{e->type, constant(0, Cell::pointer)}, &fn};
+    // Immediate arrows never expose the environment's address. Every
+    // captured reference stays rooted in the enclosing activation or
+    // its own live environment. Nested escaping arrows copy values and
+    // shared boxes, never a pointer into this stack-allocated record.
+    auto p = slot(false, f.locals);
+    ++f.locals; // Preserve the offset convention of ordinary environments.
+    for (auto* b : fn.captures)
+        f.locals += b->captureWidth();
+    capture(fn, p);
+    return {{e->type, p}, &fn};
+}
+
+Value Emitter::apply(Callback callback, std::vector<Value> args) {
+    auto [closure, target] = callback;
     auto type = closure.type->element;
-    std::vector<Id> inputs{read(closure.id, Cell::pointer)};
+    std::vector<Id> inputs;
+    if (!target) inputs.push_back(read(closure.id, Cell::pointer));
     Id second = none;
     if (type->pair()) {
         second = slot(false, f.locals++);
         inputs.push_back(second);
     }
-    inputs.push_back(closure.id);
+    if (!target || target->lambda) inputs.push_back(closure.id);
     for (std::size_t i = 0; i < closure.type->parameters.size(); ++i) {
         auto value = adapt(args[i], closure.type->parameters[i]);
         inputs.push_back(value.id);
         if (value.type->pair()) inputs.push_back(value.extra);
     }
-    auto result = f.emit(block, {Kind::callIndirect, type->abi, 0, std::move(inputs)});
+    auto result = f.emit(block, {target ? Kind::call : Kind::callIndirect, type->abi, target ? target->id : 0,
+                                 std::move(inputs)});
     return {type, result, second == none ? none : read(second, Cell::pointer)};
 }
 } // namespace advcc::ts

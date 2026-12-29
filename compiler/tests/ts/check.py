@@ -356,6 +356,33 @@ def text_math():
 
 
 def callbacks():
+    example = ROOT / 'examples/ts/immediate.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3
+    expect("""
+        interface Stat { value:number }
+        function make(target: Stat) {
+            let count = 0;
+            const get = (()=>[1,2].map(n=>{
+                gc.collect();
+                return ()=>target.value + n + ++count;
+            }))();
+            return get[1];
+        }
+        function main(){
+            const read = make({value:39});
+            gc.collect();
+            return read();
+        }
+    """, '42')
+    expect("""
+        function inc(n:number){return n+1;}
+        function main(){
+            const read = inc;
+            const mapped = [40].map(inc);
+            return read(mapped[0]);
+        }
+    """, '42')
     example = ROOT / 'examples/ts/captures.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example, '--repeat', '3') == ['36', '72', '108']

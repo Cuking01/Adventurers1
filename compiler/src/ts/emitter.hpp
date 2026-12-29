@@ -16,6 +16,29 @@ inline bool virtualCall(const Expression& e) {
            e.args[0]->args[0]->form != Form::construct;
 }
 
+// Only these operations consume a callback synchronously, without storing
+// or exposing the function object. Other arguments keep full identity.
+inline Id immediateCallback(Builtin op) {
+    switch (op) {
+    case Builtin::indirect:
+        return 0;
+    case Builtin::filter:
+    case Builtin::map:
+    case Builtin::reduce:
+    case Builtin::reduceRight:
+    case Builtin::findLast:
+    case Builtin::findLastIndex:
+    case Builtin::some:
+    case Builtin::every:
+    case Builtin::findIndex:
+    case Builtin::find:
+    case Builtin::forEach:
+        return 1;
+    default:
+        return none;
+    }
+}
+
 struct Value {
     Ty type;
     Id id;
@@ -144,8 +167,14 @@ class Emitter {
     Value arraySearch(Builtin op, Value array, Value needle, Id start, Id length);
     enum class Position { start, exact, through, count };
     Id position(Value value, Id length, Position mode);
+    struct Callback {
+        Value closure;
+        Function* target{};
+    };
+    void capture(const Function& fn, Id destination);
     Value makeClosure(const Expression& e);
-    Value indirect(Value closure, std::vector<Value> args);
+    Callback callback(const E& expression);
+    Value apply(Callback callback, std::vector<Value> args);
     Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
     Value select(const Expression& e);
     Value evaluate(const Expression& e);

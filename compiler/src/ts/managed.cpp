@@ -280,6 +280,7 @@ Value Emitter::construct(const Expression& e) {
 }
 
 Value Emitter::call(const Expression& e) {
+    if (immediateCallback(e.builtin) == 1) return arrayMethod(e);
     switch (e.builtin) {
     case Builtin::arrayAt:
     case Builtin::arrayShift:
@@ -296,24 +297,12 @@ Value Emitter::call(const Expression& e) {
     case Builtin::pop:
         return pop(e);
     case Builtin::indirect: {
-        auto callee = expr(e.args[0]);
+        auto callee = callback(e.args[0]);
         std::vector<Value> args;
         for (std::size_t i = 1; i < e.args.size(); ++i)
             args.push_back(expr(e.args[i]));
-        return indirect(callee, std::move(args));
+        return apply(callee, std::move(args));
     }
-    case Builtin::filter:
-    case Builtin::map:
-    case Builtin::reduce:
-    case Builtin::reduceRight:
-    case Builtin::findLast:
-    case Builtin::findLastIndex:
-    case Builtin::some:
-    case Builtin::every:
-    case Builtin::findIndex:
-    case Builtin::find:
-    case Builtin::forEach:
-        return arrayMethod(e);
     default:
         break;
     }

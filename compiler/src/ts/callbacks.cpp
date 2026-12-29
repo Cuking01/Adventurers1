@@ -10,7 +10,7 @@ namespace advcc::ts {
 Value Emitter::arrayMethod(const Expression& e) {
     auto operation = e.builtin;
     auto receiver = expr(e.args[0]->args[0]);
-    auto callback = expr(e.args[1]);
+    auto callee = callback(e.args[1]);
     auto element = receiver.type->element;
     Value initial{&unit, none};
     bool reduce = operation == Builtin::reduce || operation == Builtin::reduceRight;
@@ -57,7 +57,7 @@ Value Emitter::arrayMethod(const Expression& e) {
     if (reduce) inputs.push_back(load(binding(state)));
     auto index = compute(Op::U2F, Cell::f64, {i});
     inputs.insert(inputs.end(), {item, Value{&number, index}, receiver});
-    auto value = indirect(callback, std::move(inputs));
+    auto value = apply(callee, std::move(inputs));
     if (map) {
         store({e.type->element, none, none, initial.id, i}, value);
     } else if (reduce) {

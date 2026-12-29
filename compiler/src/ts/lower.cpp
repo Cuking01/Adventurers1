@@ -411,7 +411,7 @@ class Reachability {
     void include(Function* fn) {
         if (fn->body && !fn->pattern && live.insert(fn).second) pending.push_back(fn);
     }
-    void scan(const E& e) {
+    void scan(const E& e, bool immediate = false) {
         if (!e) return;
         // Include every mutable array type that can flow to a readonly view.
         // Object shapes are always backed by a literal or a new instance.
@@ -427,10 +427,11 @@ class Reachability {
                         include(candidate);
             } else
                 include(e->callee);
-            if (e->form == Form::closure && !e->callee->lambda) namedValues.insert(e->callee);
+            if (e->form == Form::closure && !e->callee->lambda && !immediate) namedValues.insert(e->callee);
         }
-        for (auto& child : e->args)
-            scan(child);
+        auto direct = immediateCallback(e->builtin);
+        for (std::size_t i = 0; i < e->args.size(); ++i)
+            scan(e->args[i], i == direct);
     }
     void scan(const S& stmt) {
         if (!stmt) return;
