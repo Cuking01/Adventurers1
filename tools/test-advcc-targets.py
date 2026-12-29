@@ -340,16 +340,23 @@ def device_typescript(build: Path, tmp: Path) -> None:
         ("inheritance", [], [66, 66]),
         ("labels", [], [49, 49]),
         ("callbacks", [], [22, 44, 66]),
+        ("captures", [], [36, 72, 108]),
         ("views", [], [47, 47]),
         ("nullable", [], [35, 35, 35]),
         ("union", [], [9, 9, 9]),
         ("switch", [], [26, 26, 26]),
         ("generics", [], [46, 46, 46]),
         ("collections", [], [42, 42]),
+        ("arrays", [], [42, 42]),
         ("uniform", [], [850, 850]),
     ]
     directory = ROOT / "compiler/examples/ts"
     tests = ROOT / "compiler/tests/ts"
+    upstream = tests / "corpus/test262"
+    suites = [(f"test262/{p.stem}", ["--budget", "500000"], [42, 42])
+              for p in sorted(upstream.glob("*.ts"))]
+    if not suites:
+        raise RuntimeError("missing Test262 suites")
     lib = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
     script = tmp / "typescript.sh"
     labels = []
@@ -363,16 +370,18 @@ def device_typescript(build: Path, tmp: Path) -> None:
             print(f"if {command} >log 2>&1; then exit 1; fi", file=out)
             print(f"grep -Fq {shlex.quote(reason)} log || {{ cat log >&2; exit 1; }}", file=out)
 
-        for name, flags, expected in cases + [("roots", ["--words", "4096", "--budget", "3000000"],
-                                               [42, 43, 44])]:
-            src = "roots.ts" if name == "roots" else f"ts/{name}.ts"
-            print(f"./advtsc -c {src} -o {name}.o", file=out)
+        roots = ("roots", ["--words", "4096", "--budget", "3000000"], [42, 43, 44])
+        for name, flags, expected in cases + suites + [roots]:
+            external = name.startswith("test262/")
+            src = name + ".ts" if name == "roots" or external else f"ts/{name}.ts"
+            obj = shlex.quote(name.replace("/", "-") + ".o")
+            print(f"./advtsc -c {shlex.quote(src)} -o {obj}", file=out)
             for level in range(3):
                 for width in (16, 32):
                     tag = f"{name} -O{level} gc{width}"
-                    larger = name == "roots" or (name == "collections" and level == 0)
+                    larger = external or name == "roots" or (name in ("collections", "arrays") and level == 0)
                     stack = "--stack-words 1536" if larger else ""
-                    print(f"./advtsc -O{level} {name}.o -L. -lgc{width} {stack} -o output.advm", file=out)
+                    print(f"./advtsc -O{level} {obj} -L. -lgc{width} {stack} -o output.advm", file=out)
                     expect(tag, f"./advtsc --run output.advm --repeat {len(expected)} {shlex.join(flags)}",
                            expected)
                     if name == "roots":
@@ -394,7 +403,7 @@ def device_typescript(build: Path, tmp: Path) -> None:
             expect(f"gc{width} {words} cells", f"./advtsc --run combat.o -L. -lgc{width} --words {words}",
                    [141])
         reject("./advtsc --run combat.o -L. -lgc16 --words 65537", "code 16")
-    files = [directory, script, lib / "libgc16.a", lib / "libgc32.a",
+    files = [directory, upstream, script, lib / "libgc16.a", lib / "libgc32.a",
              tests / "roots.ts", tests / "high.ts", tests / "gc.cpp"]
     with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
         lines = invoke("/system/bin/sh", "typescript.sh", timeout=180).splitlines()
@@ -404,7 +413,8 @@ def device_typescript(build: Path, tmp: Path) -> None:
             raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
     if lines:
         raise RuntimeError(f"unexpected advtsc output: {lines!r}")
-    print(f"android: {len(cases)} TS examples at -O0/-O1/-O2 with gc16 and gc32, "
+    print(f"android: {len(cases)} TS examples and {len(suites)} Test262 suites "
+          "at -O0/-O1/-O2 with gc16 and gc32, "
           "GC stress, budget and layout limits passed")
 
 
