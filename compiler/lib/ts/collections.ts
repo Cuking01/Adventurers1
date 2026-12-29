@@ -122,3 +122,49 @@ export class Set<T> {
         return result;
     }
 }
+
+// Stable bottom-up merge sort over a private snapshot. A comparator can
+// mutate the source or allocate; neither affects the pending merge runs.
+function __tsCompareText(a: string, b: string): number {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function __tsSorted<T>(items: readonly T[], compare: (a:T, b:T) => number): T[] {
+    let active = items.slice();
+    const n = active.length;
+    if (n < 2) return active;
+    let scratch = active.slice();
+    for (let width = 1; width < n; width *= 2) {
+        for (let first = 0; first < n; first += 2*width) {
+            const middle = Math.min(first + width, n);
+            const end = Math.min(middle + width, n);
+            let left = first;
+            let right = middle;
+            for (let k = first; k < end; ++k) {
+                let takeLeft = right >= end;
+                if (!takeLeft && left < middle) {
+                    const a = active[left];
+                    const b = active[right];
+                    // Undefined sorts last without calling user code.
+                    // A NaN comparison result counts as a tie.
+                    takeLeft = b === undefined || (a !== undefined && !(compare(a,b) > 0));
+                }
+                if (takeLeft) scratch[k] = active[left++];
+                else scratch[k] = active[right++];
+            }
+        }
+        const tmp = active;
+        active = scratch;
+        scratch = tmp;
+    }
+    return active;
+}
+
+function __tsSort<T>(items: T[], compare: (a:T, b:T) => number): T[] {
+    const sorted = __tsSorted<T>(items, compare);
+    for (let i = 0; i < sorted.length; ++i) {
+        if (i < items.length) items[i] = sorted[i];
+        else items.push(sorted[i]);
+    }
+    return items;
+}

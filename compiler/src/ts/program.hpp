@@ -128,6 +128,7 @@ struct Program {
     std::deque<Type> types;
     unsigned aliasDepth{};
     bool collectionsRequested{};
+    Module* collectionModule{};
     void loadCollections();
     Ty tupleOf(Types fields, bool readOnly, const Token& at);
     unsigned instantiations{}, instantiationDepth{};

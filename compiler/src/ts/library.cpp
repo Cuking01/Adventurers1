@@ -5,6 +5,7 @@ namespace advcc::ts {
 void Program::loadCollections() {
     if (!collectionsRequested) return;
     auto& module = modules.emplace_back();
+    collectionModule = &module;
     module.name = "<advts/collections.ts>";
     module.library = true;
     parse(module, Source{module.name, collectionLibrary}, SourceLimits{});

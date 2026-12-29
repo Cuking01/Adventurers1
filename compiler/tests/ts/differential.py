@@ -39,7 +39,7 @@ def check(compiler, tsc, node, sources, tmp):
     # the program-visible state, so JS can use a no-op collection request.
     declaration = tmp / 'runtime.d.ts'
     declaration.write_text('declare const gc: {collect(): number};', encoding='utf-8')
-    execute(tsc, '--strict', '--skipLibCheck', '--target', 'es2020', '--lib', 'es2022', '--module', 'commonjs',
+    execute(tsc, '--strict', '--skipLibCheck', '--target', 'es2020', '--lib', 'es2023', '--module', 'commonjs',
             '--rootDir', base, '--outDir', tmp, declaration, *paths, cwd=tmp)
     for path, arguments, count in sources:
         module = tmp / path.relative_to(base).with_suffix('.js')
@@ -55,6 +55,10 @@ def check(compiler, tsc, node, sources, tmp):
                 flags = ['--stack-words', '1536', '--budget', '3000000', '--words', '4096']
             elif path.parent.name == 'test262':
                 flags = ['--stack-words', '1536', '--budget', '500000']
+            elif path.stem == 'ordering':
+                flags = ['--budget', '500000']
+                if level == '-O0':
+                    flags += ['--stack-words', '1536']
             elif level == '-O0' and path.stem in ('collections', 'arrays'):
                 flags = ['--stack-words', '1536']
             actual = execute(compiler, level, *flags, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
@@ -74,6 +78,7 @@ if __name__ == '__main__':
              (examples / 'uniform.ts', [], 3),
              (examples / 'arrays.ts', [], 3),
              (examples / 'captures.ts', [], 3),
+             (examples / 'ordering.ts', [], 3),
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
              (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3),
              (examples / 'collections.ts', [], 2), (Path(__file__).resolve().with_name('roots.ts'), [], 3)]

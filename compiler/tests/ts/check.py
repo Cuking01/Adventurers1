@@ -701,6 +701,47 @@ def arrays():
     reject('function f(x:number[]){x.includes(true);}', 'cannot assign')
 
 
+def ordering():
+    example = ROOT / 'examples/ts/ordering.ts'
+    for level in LEVELS:
+        stack = ("--stack-words", "1536") if level == "-O0" else ()
+        actual = invoke(level, *stack, "--run", example, "--budget", "500000")
+        assert actual == ['42'], (level, actual)
+    expect("""
+        function main(){
+            const a=[3,1,2];
+            let calls=0;
+            const b=a.sort((u,v)=>{
+                if(++calls===1){a.pop(); a.pop();}
+                gc.collect();
+                return u-v;
+            });
+            if(a!==b || a.length!==3 || a.reduce((n,x)=>n*10+x)!==123)return -1;
+            return a.reduceRight((n,x)=>n-x,48);
+        }
+    """, "42", "--budget", "500000", debug_stack=1536)
+    expect("""
+        function main(){
+            const a:(number|undefined)[]=[undefined,3,undefined,2];
+            let invalid=0;
+            const sorted=a.toSorted((x,y)=>{
+                if(x===undefined || y===undefined){++invalid;return 0;}
+                return x-y;
+            });
+            if(invalid || sorted[0]!==2 || sorted[1]!==3 || sorted[2]!==undefined) return -1;
+            if(a.findLastIndex(x=>x===undefined)!==2) return -2;
+            return [42].reduce((n,x)=>n+x);
+        }
+    """, "42", "--budget", "500000", debug_stack=1536)
+    reject("function f(a:number[]){a.sort();}", "comparator")
+    reject("function f(a:readonly number[]){a.sort((x,y)=>x-y);}", "readonly")
+    reject("function f(a:number[]){a.sort((x,y)=>true);}", "cannot assign")
+    (directory / 'empty.ts').write_text(
+        'function main(){const xs:number[]=[];return xs.reduce((x,y)=>x+y);}')
+    for level in LEVELS:
+        invoke(level, '--run', 'empty.ts', error='code 21')
+
+
 def collections():
     corpus = Path(__file__).resolve().parent / 'corpus' / 'test262'
     for path in sorted(corpus.glob('*.ts')):
@@ -845,6 +886,7 @@ if __name__ == '__main__':
         classes()
         callbacks()
         arrays()
+        ordering()
         collections()
         reachability()
         generics()

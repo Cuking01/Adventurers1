@@ -76,7 +76,7 @@ build/advcc/advtsc -O2 --run compiler/examples/ts/views.ts
 
 - 函数可以作为参数、结果、对象字段和数组元素。支持箭头函数、具名函数值、嵌套捕获、参数类型的上下文推断，以及在方法中捕获 this。具名函数直接调用保留原签名，作为值使用时共享静态包装器。每次创建箭头函数都得到独立身份。
 - 被捕获且可能重新赋值的绑定放在堆上，多个闭包共享该绑定。跨多层函数时传递堆地址，无需保留外层栈帧。普通局部变量不受影响。for 循环的 let 在递增前建立下一轮绑定，for...of 每轮重新绑定。回调方法和传出的闭包都走相同的 VM 间接调用与 GC 约定。
-- 数组增加 map、filter、reduce、some、every、findIndex 和 forEach。reduce 要求初始值。按需接收元素、下标和原数组。遍历以开始时的长度为限，每次调用前重新读取后备块，回调内允许 push、修改元素和收集垃圾。
+- 数组增加 map、filter、reduce、some、every、findIndex 和 forEach。reduce 的无初值形式见后续条目。按需接收元素、下标和原数组。遍历以开始时的长度为限，每次调用前重新读取后备块，回调内允许 push、修改元素和收集垃圾。
 - 支持 readonly T[] 与 ReadonlyArray<T>。可写数组仍不协变。只读视图在引用元素符合结构化接口或类继承关系时可协变，与原数组共用句柄。接口元素的只读视图额外保存一格信息，区分每个元素一格的具体数组和每个元素两格的异构接口数组。读取时转换到目标接口。视图只限制槽位的写入，元素对象本身仍遵循各自的 readonly 约束。
 - 函数值按完整签名匹配，尚无剩余参数、函数重载、匿名 function 表达式、显式 this 参数或绑定方法抽取。普通对象可用箭头函数字段，接口方法需要实现类提供。
 
@@ -182,3 +182,11 @@ compiler/examples/ts/arrays.ts 依次插入、删除、重叠拷贝、反向、�
 检查完全部函数后，只有实际被重新赋值的捕获绑定需要共享可写存储。其余绑定直接复制进闭包环境，值为对象时仍保留原对象身份。多层捕获对接口、可空标量和只读视图保留完整两格表示，扫描表只追踪托管地址。循环中可能重新赋值的 let 仍按迭代建立独立绑定。
 
 compiler/examples/ts/captures.ts 三次运行依次输出 36、72、108。相同本机开发版后端的 -O2 单次决策费用从 535 降至 291，callbacks.ts 从 4506 降至 4377，collections.ts 从 8673 降至 8542。views.ts 和 arrays.ts 费用未变。
+
+## 2026-12-30　稳定排序与逆向回调
+
+compiler/examples/ts/ordering.ts 以不同字段布局的对象演示按优先级稳定排序、逆向查找与折叠，输出 42。-O0 可指定 --stack-words 1536 --budget 500000。差分测试新增 ES2023 类型声明，要求 Node 提供 Array.toSorted、findLast 和 findLastIndex。
+
+- sort 与 toSorted 的稳定归并排序在 compiler/lib/ts/collections.ts 中实现。排序前复制元素序列，比较器可分配、收集或修改原数组。相等及比较结果 NaN 保持原相对顺序。undefined 放在最后并跳过比较器。sort 写回原数组并返回原句柄，toSorted 总是产生独立数组。
+- 默认比较仅支持 string，采用项目的 Unicode 标量顺序。其他元素要求显式比较器，避免隐含 JS 数值转字符串规则。比较器须遵守通常的排序一致性，调用次数与调用次序由实现决定。
+- 新增 findLast、findLastIndex、reduceRight。reduce 与 reduceRight 均可省略初值，这时用第一个或最后一个元素作为起始累积值，空数组触发 TRAP 21。

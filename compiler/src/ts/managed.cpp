@@ -305,6 +305,9 @@ Value Emitter::call(const Expression& e) {
     case Builtin::filter:
     case Builtin::map:
     case Builtin::reduce:
+    case Builtin::reduceRight:
+    case Builtin::findLast:
+    case Builtin::findLastIndex:
     case Builtin::some:
     case Builtin::every:
     case Builtin::findIndex:

@@ -13,12 +13,22 @@ Value Emitter::arrayMethod(const Expression& e) {
     auto callback = expr(e.args[1]);
     auto element = receiver.type->element;
     Value initial{&unit, none};
-    if (operation == Builtin::reduce) initial = expr(e.args[2]);
+    bool reduce = operation == Builtin::reduce || operation == Builtin::reduceRight;
+    bool back = operation == Builtin::reduceRight || operation == Builtin::findLast ||
+                operation == Builtin::findLastIndex;
+    if (reduce && e.args.size() == 3) initial = expr(e.args[2]);
     auto length = read(receiver.id, Cell::u64);
+    auto start = back ? length : constant(0);
+    if (reduce && e.args.size() == 2) {
+        guard(compute(Op::NE, Cell::mask, {length, constant(0)}), 21);
+        if (back) start = compute(Op::SUB, Cell::u64, {length, constant(1)});
+        initial = arrayRead(receiver, start);
+        if (!back) start = constant(1);
+    }
     bool map = operation == Builtin::map, filter = operation == Builtin::filter;
     bool some = operation == Builtin::some, every = operation == Builtin::every;
-    bool findIndex = operation == Builtin::findIndex;
-    bool find = operation == Builtin::find;
+    bool findIndex = operation == Builtin::findIndex || operation == Builtin::findLastIndex;
+    bool find = operation == Builtin::find || operation == Builtin::findLast;
     Binding state{e.type, false, false};
     if (map || filter)
         initial = allocateArray(e.type, map ? length : constant(0));
@@ -31,24 +41,26 @@ Value Emitter::arrayMethod(const Expression& e) {
     if (e.type != &unit) bind(state, initial);
 
     auto head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
-    auto i = f.parameter(head, Cell::u64);
-    f.jump(block, head, {constant(0)});
+    auto cursor = f.parameter(head, Cell::u64);
+    f.jump(block, head, {start});
     block = head;
-    auto remaining = compute(Op::UMIN, Cell::u64, {length, read(receiver.id, Cell::u64)});
-    auto more = compute(Op::ULT, Cell::mask, {i, remaining});
+    auto remaining = compute(Op::UMIN, Cell::u64, {back ? cursor : length, read(receiver.id, Cell::u64)});
+    auto more = back ? compute(Op::NE, Cell::mask, {remaining, constant(0)})
+                     : compute(Op::ULT, Cell::mask, {cursor, remaining});
     f.branch(block, more, {body}, {done});
     block = body;
+    auto i = back ? compute(Op::SUB, Cell::u64, {remaining, constant(1)}) : cursor;
     auto mark = roots;
     auto item = arrayRead(receiver, i);
     if (item.type->managed()) protect(item.id);
     std::vector<Value> inputs;
-    if (operation == Builtin::reduce) inputs.push_back(load(binding(state)));
+    if (reduce) inputs.push_back(load(binding(state)));
     auto index = compute(Op::U2F, Cell::f64, {i});
     inputs.insert(inputs.end(), {item, Value{&number, index}, receiver});
     auto value = indirect(callback, std::move(inputs));
     if (map) {
         store({e.type->element, none, none, initial.id, i}, value);
-    } else if (operation == Builtin::reduce) {
+    } else if (reduce) {
         store(binding(state), value);
     } else if (filter) {
         auto keep = f.addBlock(), next = f.addBlock();
@@ -77,10 +89,10 @@ Value Emitter::arrayMethod(const Expression& e) {
         block = next;
     }
     release(mark);
-    auto increment = compute(Op::ADD, Cell::u64, {i, constant(1)});
+    auto increment = back ? i : compute(Op::ADD, Cell::u64, {i, constant(1)});
     f.jump(block, head, {increment});
     block = done;
-    if (map) write(initial.id, i);
+    if (map) write(initial.id, cursor);
     if (e.type == &unit) return {&unit, none};
     return load(binding(state));
 }

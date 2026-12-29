@@ -89,6 +89,25 @@ Ty Checker::indirect(Expression& e) {
 Ty Checker::arrayMethod(Expression& e, Ty array) {
     auto& at = e.args[0]->token;
     const auto& name = at.text;
+    if (name == "sort" || name == "toSorted") {
+        if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
+        if (name == "sort" && array->readOnly) fail(at, "cannot sort a readonly array");
+        auto& functions = program.collectionModule->names;
+        if (e.args.size() == 1) {
+            if (array->element != &stringType) fail(at, "sort requires a comparator for non-string elements");
+            auto* compare = functions.at("__tsCompareText");
+            auto comparator = std::make_shared<Expression>(Form::closure, compare->name, std::vector<E>{});
+            comparator->callee = compare;
+            e.args.push_back(comparator);
+        }
+        if (e.args.size() != 2) fail(at, "wrong number of arguments");
+        auto& target = *functions.at(name == "sort" ? "__tsSort" : "__tsSorted");
+        auto& instance = program.instantiate(target, {array->element}, at);
+        auto receiver = e.args.front()->args.front();
+        e.args.front() = std::make_shared<Expression>(Form::name, target.name, std::vector<E>{});
+        e.args.insert(e.args.begin() + 1, receiver);
+        return arguments(e, instance, 1);
+    }
     struct Method {
         std::string_view name;
         Builtin operation;
@@ -144,24 +163,30 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         e.builtin = Builtin::find;
     else if (name == "findIndex")
         e.builtin = Builtin::findIndex;
+    else if (name == "findLast")
+        e.builtin = Builtin::findLast;
+    else if (name == "findLastIndex")
+        e.builtin = Builtin::findLastIndex;
     else if (name == "forEach")
         e.builtin = Builtin::forEach;
     else if (name == "reduce")
         e.builtin = Builtin::reduce;
+    else if (name == "reduceRight")
+        e.builtin = Builtin::reduceRight;
     else
         fail(at, "unknown array method '" + name + "'");
-    bool reduce = e.builtin == Builtin::reduce;
-    if (e.args.size() != (reduce ? 3u : 2u)) fail(at, "wrong number of arguments");
+    bool reduce = e.builtin == Builtin::reduce || e.builtin == Builtin::reduceRight;
+    if (e.args.size() != 2 && (!reduce || e.args.size() != 3)) fail(at, "wrong number of arguments");
     Ty requested = nullptr;
     if (!e.typeArguments.empty()) {
-        if (e.typeArguments.size() != 1 || (!reduce && e.builtin != Builtin::map))
+        if (e.typeArguments.size() != 1 || ((!reduce || e.args.size() != 3) && e.builtin != Builtin::map))
             fail(at, "unexpected type arguments");
         requested = program.resolve(module, e.typeArguments[0]);
         if (requested == &unit) fail(at, "expected a result type");
     }
     std::vector<Ty> available;
     if (reduce) {
-        auto initial = expr(e.args[2], requested);
+        auto initial = e.args.size() == 2 ? array->element : expr(e.args[2], requested);
         if (requested) {
             assignable(initial, requested, e.args[2]->token);
             initial = requested;
@@ -193,8 +218,9 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         return program.arrayOf(requested ? requested : type->element);
     }
     if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
-    if (e.builtin == Builtin::findIndex) return &number;
-    if (e.builtin == Builtin::find) return program.optional(array->element, hasUndefined);
+    if (e.builtin == Builtin::findIndex || e.builtin == Builtin::findLastIndex) return &number;
+    if (e.builtin == Builtin::find || e.builtin == Builtin::findLast)
+        return program.optional(array->element, hasUndefined);
     return &boolean;
 }
 
