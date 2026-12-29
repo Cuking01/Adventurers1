@@ -412,6 +412,12 @@ class Reachability {
     }
     void scan(const E& e) {
         if (!e) return;
+        // Include every mutable array type that can flow to a readonly view.
+        // Object shapes are always backed by a literal or a new instance.
+        if (e->type &&
+            ((e->type->tag == Tag::array && !e->type->readOnly) ||
+             (e->type->tag == Tag::record && (e->form == Form::object || e->form == Form::construct))))
+            origins.insert(e->type);
         if (e->callee) {
             if (virtualCall(*e)) {
                 auto& name = e->callee->name.text;
@@ -440,6 +446,7 @@ class Reachability {
   public:
     std::set<Function*> live, namedValues;
     std::set<std::string> dynamic;
+    std::set<Ty> origins;
     explicit Reachability(Program& program) {
         for (auto module : program.order)
             for (auto& fn : module->functions) {
@@ -505,6 +512,7 @@ Object lower(Program& program) {
         m.functions.emplace_back("$ts.init");
     }
     Layouts layouts(out);
+    layouts.origins = std::move(reachable.origins);
     layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);

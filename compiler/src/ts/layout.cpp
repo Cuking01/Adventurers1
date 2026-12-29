@@ -1,6 +1,44 @@
 #include "emitter.hpp"
 
 namespace advcc::ts {
+
+const Layouts::Summary& Layouts::summary(Ty view) {
+    auto [it, fresh] = summaries.try_emplace(view);
+    auto& out = it->second;
+    if (!fresh) return out;
+    out.offsets.resize(view->fields.size(), none);
+    out.methods.resize(view->methods.size());
+    bool first = true;
+    for (auto origin : origins) {
+        if (!compatible(origin, view)) continue;
+        if (view->tag == Tag::array) {
+            auto stride = origin->element->width();
+            if (first)
+                out.stride = stride;
+            else if (out.stride != stride)
+                out.stride = 0;
+        } else {
+            out.exact = first ? origin : nullptr;
+            for (Id i = 0; i < view->fields.size(); ++i) {
+                auto delta = origin->find(view->fields[i].name)->offset;
+                if (first)
+                    out.offsets[i] = delta;
+                else if (out.offsets[i] != delta)
+                    out.offsets[i] = none;
+            }
+            for (Id i = 0; i < view->methods.size(); ++i) {
+                auto method = origin->methods[origin->method(view->methods[i]->name.text)];
+                if (first)
+                    out.methods[i] = method;
+                else if (out.methods[i] != method)
+                    out.methods[i] = nullptr;
+            }
+        }
+        first = false;
+    }
+    return out;
+}
+
 Id Layouts::string(const std::vector<Word>& text) {
     auto& words = object.module.globals;
     auto [it, fresh] = strings.emplace(text, Id(words.size()) + 1);

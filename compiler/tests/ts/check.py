@@ -295,6 +295,11 @@ def callbacks():
 
 
 def readonly_arrays():
+    example = ROOT / 'examples/ts/uniform.ts'
+    ir = '\n'.join(invoke('-O0', '--emit-ir', example))
+    assert 'call.indirect' not in ir, ir
+    for level in LEVELS:
+        assert invoke(level, '--run', example) == ['850']
     expect("""
         interface A { x: number }
         interface B extends A { y: number }
@@ -317,6 +322,35 @@ def readonly_arrays():
     reject('function main() { const xs:readonly number[] = [1]; xs[0]++; }', 'readonly')
     reject('function main() { const xs:readonly number[] = [1]; let ys:number[]=xs; }', 'cannot assign')
     reject('function main() { const xs:i64[] = [1]; let ys:readonly number[]=xs; }', 'cannot assign')
+    # Method bodies may be shared while unrelated object layouts still
+    # require indirect offsets. Include classes through erased base types.
+    expect("""
+        interface Counter { n:number; read():number; }
+        class Base { constructor(public n:number) {} read(){return this.n;} }
+        class Child extends Base { override read(){return this.n+10;} }
+        class Other { a=22; n=2; read(){return this.a;} }
+        function view(a:Base):Counter { return a; }
+        function get(list:readonly Counter[]){
+            const a=list[0]; ++a.n;
+            return a.read()+list[1].read();
+        }
+        function main(){
+            const a:Base = new Child(9);
+            const b=new Other();
+            const list:Counter[]=[view(a),b];
+            return get(list);
+        }
+    """, "42")
+    # A single object layout can occur in both one-cell and two-cell arrays.
+    expect("""
+        interface Counter { n:number }
+        function get(list:readonly Counter[]) {return ++list[1].n;}
+        function main(){
+            const a={n:1}; const b={n:19};
+            const list:Counter[]=[a,b];
+            const direct=[a,b]; return get(direct) + get(list) + a.n;
+        }
+    """, "42")
 
 
 def optional_values():

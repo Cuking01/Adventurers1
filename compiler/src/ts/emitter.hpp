@@ -45,6 +45,17 @@ struct Layouts {
     std::vector<Ty> concrete;
     std::map<Ty, Id> vtables;
     std::set<std::string> dynamicMethods;
+    // A managed object can originate only in this module graph. Keep the
+    // common facts of *every* compatible allocation, including subclasses.
+    struct Summary {
+        Ty exact{};
+        std::vector<Id> offsets;
+        std::vector<Function*> methods;
+        Id stride{};
+    };
+    std::map<Ty, Summary> summaries;
+    std::set<Ty> origins;
+    const Summary& summary(Ty view);
     Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);

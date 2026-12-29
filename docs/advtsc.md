@@ -147,3 +147,9 @@ compiler/tests/ts/high.ts 先分配 65536 格后备区，强制数组句柄及�
 ```sh
 build/advcc/advtsc -O2 compiler/tests/ts/roots.ts -lgc32 --run --repeat 3 --words 4096 --stack-words 1536 --budget 3000000
 ```
+
+## 2026-12-30　结构化访问优化
+
+用户模块的托管对象均来自同一编译单元内可达的对象字面量或构造表达式。前端检查所有与目标视图兼容的对象类型，只有字段偏移一致时才改用固定偏移，所有可能的接收者具有相同方法实现时才改为直接调用。即使经过基类形参，也要计入实际分配的派生类。只读接口数组另外检查底层元素步长是否唯一，保留单格、双格混合情况下的运行时分派。
+
+compiler/examples/ts/uniform.ts 的 -O2 决策费用在相同开发版后端上从 6679 降至 6099，静态指令从 509 降至 487，输出仍为 850。views.ts、inheritance.ts 和 combat.ts 的费用与结果保持不变。compiler/tests/ts/check.py 还检查未优化 IR 中单实现不再间接调用，并验证有覆盖方法、异构布局和混合步长时仍正确。

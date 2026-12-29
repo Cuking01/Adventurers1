@@ -83,6 +83,8 @@ Value Emitter::adapt(Value value, Ty to) {
     if (to->tag != Tag::shape) return {to, convert(value, to)};
     Id table;
     if (value.type->tag == Tag::shape) {
+        if (auto exact = layouts.summary(to).exact)
+            return {to, value.id, slot(true, layouts.adapter(exact, to))};
         auto row = read(value.extra, Cell::pointer);
         table = read(offset(row, layouts.conversion(to)), Cell::pointer);
     } else
@@ -132,6 +134,8 @@ Id Emitter::index(Value v) {
 Id Emitter::fieldAddress(Value object, const Field& member) {
     auto at = member.offset;
     if (object.type->tag == Tag::shape) {
+        auto fixed = layouts.summary(object.type).offsets[at];
+        if (fixed != none) return offset(object.id, fixed);
         auto delta = read(offset(object.extra, at + 1), Cell::u64);
         return compute(Op::ADD, Cell::pointer, {object.id, delta});
     }
@@ -200,19 +204,29 @@ Value Emitter::arrayRead(Value array, Id index) {
     auto n = read(array.id, Cell::u64);
     guard(compute(Op::ULT, Cell::mask, {index, n}), 17);
     auto data = read(offset(array.id, 2), Cell::pointer);
-    auto direct = compute(Op::NE, Cell::mask, {array.extra, constant(0, Cell::pointer)});
-    auto stride = compute(Op::SEL, Cell::u64, {direct, constant(1), constant(2)});
+    auto fixed = layouts.summary(array.type).stride;
+    auto direct = fixed ? none : compute(Op::NE, Cell::mask, {array.extra, constant(0, Cell::pointer)});
+    auto stride = fixed ? constant(fixed) : compute(Op::SEL, Cell::u64, {direct, constant(1), constant(2)});
     auto address = compute(Op::IMAD, Cell::pointer, {index, stride, data});
     auto object = read(address, Cell::pointer);
     guard(compute(Op::NE, Cell::mask, {object, constant(0, Cell::pointer)}), 18);
+    if (auto exact = layouts.summary(element).exact)
+        return {element, object, slot(true, layouts.adapter(exact, element))};
     // Do not touch address+1 on the single-cell path, even for the final
     // element in a block at the end of memory.
-    auto pair = f.addBlock(), join = f.addBlock();
-    f.branch(block, direct, {join, {array.extra}}, {pair});
-    block = pair;
-    f.jump(block, join, {read(offset(address, 1), Cell::pointer)});
-    block = join;
-    auto table = f.parameter(block, Cell::pointer);
+    Id table;
+    if (fixed == 1)
+        table = array.extra;
+    else if (fixed == 2)
+        table = read(offset(address, 1), Cell::pointer);
+    else {
+        auto pair = f.addBlock(), join = f.addBlock();
+        f.branch(block, direct, {join, {array.extra}}, {pair});
+        block = pair;
+        f.jump(block, join, {read(offset(address, 1), Cell::pointer)});
+        block = join;
+        table = f.parameter(block, Cell::pointer);
+    }
     auto row = read(table, Cell::pointer);
     auto result = read(offset(row, layouts.conversion(element)), Cell::pointer);
     return {element, object, result};
@@ -311,9 +325,16 @@ Value Emitter::call(const Expression& e) {
         inputs.push_back(second);
     }
     bool dynamic = virtualCall(e);
+    Function* target = e.callee;
     if (e.callee->owner) {
         const auto& callee = e.args[0];
         auto receiver = expr(e.method == none ? callee : callee->args[0]);
+        if (dynamic) {
+            if (auto actual = layouts.summary(receiver.type).methods[e.method]) {
+                target = actual;
+                dynamic = false;
+            }
+        }
         if (dynamic) {
             auto table = read(receiver.id, Cell::pointer);
             Id address;
@@ -333,7 +354,7 @@ Value Emitter::call(const Expression& e) {
         if (input.type->pair()) inputs.push_back(input.extra);
     }
     auto kind = dynamic ? Kind::callIndirect : Kind::call;
-    auto result = f.emit(block, {kind, e.type->abi, dynamic ? 0 : e.callee->id, std::move(inputs)});
+    auto result = f.emit(block, {kind, e.type->abi, dynamic ? 0 : target->id, std::move(inputs)});
     return {e.type, result, second == none ? none : read(second, Cell::pointer)};
 }
 } // namespace advcc::ts
