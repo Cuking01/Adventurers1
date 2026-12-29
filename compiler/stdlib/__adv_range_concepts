@@ -1,0 +1,20 @@
+#pragma once
+namespace std::ranges {
+template<class R> using range_rvalue_reference_t = iter_rvalue_reference_t<iterator_t<R>>;
+#if defined(__ADVCC__) || __cplusplus >= 202002L
+template<class R> concept range = __adv_range<R>::value;
+template<class R> concept borrowed_range = range<R> && __adv_borrowed<R>;
+template<class R> concept common_range = range<R> && is_same_v<iterator_t<R>, sentinel_t<R>>;
+template<class R> concept sized_range = range<R> && __adv_sized<R>::value;
+template<class R> concept view = range<R> && enable_view<R>;
+template<class R> concept viewable_range = __adv_can_wrap<R>;
+template<class R> concept input_range = range<R> && requires(iterator_t<R>& it) { *it; ++it; };
+template<class R, class T>
+concept output_range = range<R> && requires(iterator_t<R>& it, T&& v) { *it = std::forward<T>(v); };
+template<class R> concept forward_range = input_range<R> &&
+    is_base_of_v<forward_iterator_tag, typename __adv_iter_category<iterator_t<R>>::type>;
+template<class R> concept bidirectional_range = forward_range<R> && __adv_backward<iterator_t<R>>::value;
+template<class R> concept random_access_range = bidirectional_range<R> && __adv_offset_iterator<iterator_t<R>>::value;
+template<class R> concept contiguous_range = random_access_range<R> && is_pointer_v<iterator_t<R>>;
+#endif
+}

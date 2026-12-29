@@ -34,3 +34,7 @@ ref_view 不拥有数据。owning_view 持有传入的临时容器，只能移�
 filter 和 transform 的迭代器还引用视图中的函数对象。对这种临时视图调用查找算法，返回的位置是 std::ranges::dangling。take、drop 和 reverse 可以保留底层视图的借用属性。需要迭代器时，先保存视图对象再查找。跨越视图的移动或销毁、底层容器重新分配后，都应重新获取迭代器。
 
 首版没有通用 view_interface 基类或任意第三方视图的定制协议。例子位于 compiler/tests/corpus/range_algorithms/v_*.cpp。
+
+## 区间约束
+
+可在模板上使用 range、borrowed_range、common_range、sized_range、view 和 viewable_range，或按遍历能力选择 input_range、output_range、forward_range、bidirectional_range、random_access_range 及 contiguous_range。脚本库根据现有端点、解引用、迭代器分类和偏移能力做筛选，连续区间只识别指针迭代器。自定义迭代器应显式提供分类。当前未覆盖标准中所有第三方定制点及语义要求。
