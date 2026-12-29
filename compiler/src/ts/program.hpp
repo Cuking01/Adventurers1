@@ -4,12 +4,31 @@
 
 namespace advcc::ts {
 
-enum class Tag { unit, number, i64, u64, boolean };
+enum class Tag { unit, number, i64, u64, boolean, record, shape, array };
+
+struct Field {
+    std::string name;
+    Ty type;
+    bool immutable;
+    Id offset;
+};
 
 struct Type {
     Tag tag;
     ir::Type abi;
     std::string name;
+    Ty element{};
+    std::vector<Field> fields{};
+    Id cells = 0;
+    Record* declaration{};
+    const Field* find(std::string_view key) const {
+        for (auto& field : fields)
+            if (field.name == key) return &field;
+        return nullptr;
+    }
+    bool managed() const { return abi == ir::Type::pointer; }
+    bool pair() const { return tag == Tag::shape; }
+    Id width() const { return pair() ? 2 : 1; }
 };
 
 inline const Type unit{Tag::unit, ir::Type::unit, "void"};
@@ -37,14 +56,23 @@ struct Binding {
     bool immutable;
     bool global;
     Id slot = none;
+    Id extra = none;
 };
 
 struct Program {
     std::deque<Module> modules;
     std::vector<Module*> order;
     std::deque<Binding> bindings;
+    std::deque<Type> types;
+    Ty arrayOf(Ty element);
+    Ty literal(std::vector<Field> fields);
+    Ty resolve(Module& module, const TypeName& name);
+    void declare(Record& record);
 };
 
+Ty primitive(std::string_view name);
+bool compatible(Ty src, Ty dest);
+void assignable(Ty src, Ty dest, const Token& at);
 void check(Program& program);
 Object lower(Program& program);
 

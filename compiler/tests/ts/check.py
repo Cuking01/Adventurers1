@@ -101,10 +101,78 @@ def scalar_cases():
     reject('function main() { return ' + '(' * 500 + '3' + ')' * 500 + '; }', 'nesting limit')
 
 
+
+def managed_cases(advcc):
+    example = ROOT / 'examples/ts/combat.ts'
+    invoke('-c', example, '-o', 'combat.o')
+    for level in LEVELS:
+        for bits in ('16', '32'):
+            lib = '-lgc' + bits
+            invoke(level, 'combat.o', lib, '-o', 'combat.advm')
+            actual = invoke('--run', '--repeat', '3', 'combat.advm')
+            assert actual == ['141', '132', '123'], (level, lib, actual)
+            if advcc:
+                program = ROOT / 'tests/ts/gc.cpp'
+                run = subprocess.run([advcc, level, '--run', '--words', '1024', '--budget', '500000',
+                                      '--repeat', '2', '-L', compiler.parent / 'lib', program, lib],
+                                     capture_output=True, text=True, timeout=30)
+                assert run.returncode == 0 and run.stdout.split() == ['42', '42'], (run.stdout, run.stderr)
+    invoke('--run', '--words', '65537', 'combat.o', '-lgc16', error='code 16')
+    assert invoke('--run', '--words', '65536', 'combat.o', '-lgc16') == ['141']
+    assert invoke('--run', '--words', '70000', 'combat.o', '-lgc32') == ['141']
+    expect('''
+        interface Target {hp: number}
+        function choose(x: Target, y: Target, n: boolean): Target {
+            gc.collect();
+            return n ? x : y;
+        }
+        function main() {
+            const a = {mp: 10, hp: 42};
+            const b = {hp: 1};
+            const x: Target = choose(a, b, true);
+            x.hp++;
+            gc.collect();
+            return a.hp;
+        }
+    ''', '43')
+    expect('''
+        function main() {
+            let a: number[] = [];
+            for (let i = 0; i < 10; i++) a.push(i);
+            let b = { a: a };
+            for (let i = 0; i < 40; ++i) {
+                const v = new Array<number>(24);
+                v[1] = 83;
+                if (v[1] !== 83 || v[0] !== 0) return -1;
+            }
+            gc.collect();
+            return b.a.length + b.a[9];
+        }
+    ''', '19 19', '--words', '1024', '--budget', '500000', '--repeat', '2')
+    expect('''
+        function main() {
+            const a = [22];
+            a[0] += a.push(3,4);
+            gc.collect();
+            return a[0] + a[2];
+        }
+    ''', '29')
+    reject('interface T {readonly hp:number} function bad(t:T){ t.hp++; }', 'readonly')
+    reject('interface T {hp:number} function bad(){ let t:T = {mp:4}; }', 'cannot assign')
+    reject('interface T {hp:number} function bad(){ let xs:T[] = new Array<T>(42); }', 'non-null')
+    reject('interface T {hp:number} function bad(){ const a=[{hp:2,id:3}]; let t:T[]=a; }', 'cannot assign')
+    for source in ('[1][4]', '[2][0.5]', 'new Array<number>(50000).length'):
+        (directory / 'trap.ts').write_text('function main() {return ' + source + ';}')
+        invoke('--run', 'trap.ts', error='trap')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('compiler', type=Path)
-    compiler = parser.parse_args().compiler.resolve()
+    parser.add_argument('--advcc', type=Path)
+    args = parser.parse_args()
+    compiler = args.compiler.resolve()
     with tempfile.TemporaryDirectory(prefix='advtsc-') as tmp:
         directory = Path(tmp)
         scalar_cases()
+        managed_cases(args.advcc.resolve() if args.advcc else None)

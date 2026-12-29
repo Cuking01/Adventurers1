@@ -167,7 +167,7 @@ Command parse(const std::vector<std::string>& argv) {
             if (path.extension() == ".a")
                 cmd.libraries.push_back({path, false});
             else {
-                if (!cmd.libraries.empty())
+                if (!driver::typescript && !cmd.libraries.empty())
                     throw std::invalid_argument("object and source inputs must precede libraries");
                 cmd.inputs.push_back(path);
             }
@@ -260,10 +260,15 @@ Command parse(const std::vector<std::string>& argv) {
          cmd.action == Action::ir))
         throw std::invalid_argument("this option requires C++ source input");
     if constexpr (driver::typescript) {
-        if (cmd.inputs.size() != 1 || !cmd.libraries.empty() || cmd.action == Action::preprocess ||
-            !cmd.compile.preamble.empty() || cmd.noStdInc || cmd.noStdLib || !cmd.search.empty() ||
+        if (cmd.inputs.size() != 1 || cmd.libraries.size() > 1 || cmd.action == Action::preprocess ||
+            !cmd.compile.preamble.empty() || cmd.noStdInc || cmd.noStdLib ||
             cmd.compile.extraWarnings || cmd.quiet || cmd.warningsAsErrors)
             throw std::invalid_argument("expected one TS module, object or image (see --help)");
+        if (!cmd.libraries.empty()) {
+            auto& lib = cmd.libraries.front();
+            if (!lib.search || (lib.path != "libgc16.a" && lib.path != "libgc32.a"))
+                throw std::invalid_argument("only -lgc16 and -lgc32 are supported by advtsc");
+        }
         const auto ext = cmd.input.extension();
         if (ext != ".ts" && ext != ".o" && ext != ".advm")
             throw std::invalid_argument("expected .ts, .o or .advm input");
@@ -425,7 +430,7 @@ void addLibrary(Command& cmd, std::string_view invocation) {
         cmd.search.push_back(bin.parent_path() / "share" / "advcc" / "lib");
         cmd.search.push_back(bin / "lib");
     }
-    if (cmd.noStdInc) return;
+    if (cmd.noStdInc || driver::typescript) return;
     if (!bin.empty()) {
         // Pick a single library root so an installed distribution cannot
         // accidentally mix headers with the source tree it was built from.
@@ -449,7 +454,7 @@ int mainImpl(const std::vector<std::string>& argv) {
         if (!in) throw std::runtime_error("cannot open " + utf8(cmd.input));
         image = readImage(in, cmd.limits);
     } else {
-        if constexpr (!driver::typescript) addLibrary(cmd, argv.front());
+        addLibrary(cmd, argv.front());
         bool warningFailure = false;
         if (!cmd.quiet)
             cmd.compile.onWarning = [&](const Warning& warning) {
@@ -502,6 +507,11 @@ int mainImpl(const std::vector<std::string>& argv) {
             for (std::size_t i = 0; i < outputs.size(); ++i)
                 save(outputs[i], "ADVO", [&](auto& stream) { writeObject(stream, objects[i]); });
             return 0;
+        }
+        if constexpr (driver::typescript) {
+            if (cmd.libraries.empty() &&
+                std::ranges::any_of(objects.front().symbols, [](const auto& s) { return s.imported; }))
+                cmd.libraries.push_back({"libgc16.a", true});
         }
         std::vector<Archive> libraries;
         for (auto& lib : cmd.libraries) {

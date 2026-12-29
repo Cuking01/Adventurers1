@@ -1,0 +1,102 @@
+#pragma once
+
+#include "program.hpp"
+#include "runtime.hpp"
+
+#include <algorithm>
+
+namespace advcc::ts {
+using ir::Kind;
+using ir::Op;
+using Cell = ir::Type;
+
+struct Value {
+    Ty type;
+    Id id;
+    Id extra = none; // immutable dispatch table for an interface
+};
+
+struct Place {
+    Ty type;
+    Id address;
+    Id extra = none;
+    // An indexed lvalue keeps the handle and index, not a pointer into
+    // the backing store. The RHS of a compound assignment may grow it.
+    Id array = none;
+    Id index = none;
+};
+
+struct Layouts {
+    Object& object;
+    Runtime runtime;
+    Id globalRoots = 0;
+    std::map<std::vector<Word>, Id> descriptors;
+    std::map<std::pair<Ty, Ty>, Id> adapters;
+    std::vector<Ty> conversions;
+    std::vector<Ty> concrete;
+    explicit Layouts(Object& object) : object(object), runtime(object) {}
+    Id descriptor(Ty type, bool array);
+    Id adapter(Ty src, Ty dest);
+    Id conversion(Ty dest);
+    void finish();
+};
+
+class Emitter {
+    Layouts& layouts;
+    ir::Function& f;
+    Id block = 0;
+    Id leave = none, next = none, loopRoots = 0;
+    Id roots = 0, high = 0;
+    Id secondResult = none;
+    Ty result;
+
+    Id constant(Word word, Cell type = Cell::u64) { return f.constant(block, word, type); }
+    Id compute(Op op, Cell type, std::initializer_list<Id> args) { return f.compute(block, op, type, args); }
+    Id slot(bool global, Id offset) {
+        return f.emit(block, {global ? Kind::global : Kind::local, Cell::pointer, offset});
+    }
+    Id offset(Id base, Id n) { return n ? compute(Op::ADD, Cell::pointer, {base, constant(n)}) : base; }
+    Id read(Id address, Cell type) { return f.emit(block, {Kind::load, type, 0, {address}}); }
+    void write(Id address, Id value) { f.emit(block, {Kind::store, Cell::unit, 0, {address, value}}); }
+    Id invoke(Service service, std::vector<Id> args = {}) {
+        return layouts.runtime.invoke(f, block, service, std::move(args));
+    }
+    void jump(Id to) {
+        if (block != none) f.jump(block, to);
+    }
+    void guard(Id valid, Word code);
+    Id truth(Value value);
+    Id convert(Value value, Ty to);
+    Value adapt(Value value, Ty to);
+    Id reserve();
+    Id protect(Id object);
+    void release(Id mark);
+    void frame(Id globals = 0);
+    void bind(Binding& b, Value value);
+    Place binding(const Binding& b);
+    Place field(Ty type, Id data);
+    Place place(const Expression& expr);
+    Place resolve(Place p);
+    Value load(Place p);
+    void store(Place p, Value value);
+    Id index(Value v);
+    Id descriptor(Ty type, bool array = false);
+    Value allocateArray(Ty type, Id length);
+    Value makeObject(const Expression& e);
+    Value makeArray(const Expression& e);
+    Value call(const Expression& e);
+    Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
+    Value select(const Expression& e);
+    Value evaluate(const Expression& e);
+    Value expr(const E& expression);
+    Value completed(const E& expression);
+    void statement(const S& s);
+    void scoped(const S& s);
+
+  public:
+    Emitter(Layouts& layouts, Id id, Ty result)
+        : layouts(layouts), f(layouts.object.module.functions[id]), result(result) {}
+    void emit(Function& fn);
+    void initialize(const Program& program);
+};
+} // namespace advcc::ts

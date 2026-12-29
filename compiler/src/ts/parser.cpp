@@ -86,6 +86,7 @@ class Parser {
     S block();
     S statement();
     void function(bool exported);
+    void shape(bool exported);
     void imports();
 
   public:
@@ -99,8 +100,10 @@ class Parser {
             bool exported = accept("export");
             if (accept("function"))
                 function(exported);
+            else if (accept("interface"))
+                shape(exported);
             else {
-                if (exported) fail(peek(), "expected exported function");
+                if (exported) fail(peek(), "expected exported declaration");
                 module.statements.push_back(statement());
             }
         }
@@ -115,7 +118,41 @@ E node(Form form, Token token, std::vector<E> args = {}) {
     return e;
 }
 
+void Parser::shape(bool exported) {
+    auto& record = module.records.emplace_back();
+    record.name = name();
+    record.module = &module;
+    record.exported = exported;
+    record.isInterface = true;
+    if (!module.types.emplace(record.name.text, &record).second) fail(record.name, "duplicate interface");
+    if (accept("extends")) {
+        do
+            record.bases.push_back(name());
+        while (accept(","));
+    }
+    require("{");
+    while (!accept("}")) {
+        bool readonly = accept("readonly");
+        auto id = name();
+        require(":");
+        record.fields.push_back({id, type(), nullptr, readonly});
+        if (!accept(",")) endStatement();
+    }
+}
+
 E Parser::primary() {
+    if (at("new")) {
+        auto e = node(Form::construct, take());
+        e->annotation = type();
+        require("(");
+        if (!at(")")) {
+            do
+                e->args.push_back(expression());
+            while (accept(",") && !at(")"));
+        }
+        require(")");
+        return e;
+    }
     if (accept("(")) {
         E inner = expression();
         require(")");

@@ -1,79 +1,43 @@
-#include "program.hpp"
+#include "emitter.hpp"
 
-#include <algorithm>
 #include <bit>
 
 namespace advcc::ts {
-namespace {
-using ir::Kind;
-using ir::Op;
-using Cell = ir::Type;
+void Emitter::emit(Function& fn) {
+    auto params = f.blocks[0].parameters;
+    Id i = 0;
+    if (fn.result->pair()) secondResult = params[i++];
+    for (auto& parameter : fn.params) {
+        auto& b = *parameter.binding;
+        auto value = params[i++];
+        bind(b, {b.type, value, b.type->pair() ? params[i++] : none});
+    }
+    statement(fn.body);
+    if (block != none) f.ret(block);
+    frame();
+}
 
-struct Value {
-    Ty type;
-    Id id;
-};
+void Emitter::initialize(const Program& program) {
+    for (auto* module : program.order)
+        for (auto& s : module->statements)
+            statement(s);
+    f.ret(block);
+    frame(layouts.globalRoots);
+}
 
-class Emitter {
-    Object& object;
-    ir::Function& f;
-    Id block = 0;
-    Id leave = none, next = none;
-    Ty result;
-
-    Id constant(Word word, Cell type = Cell::u64) { return f.constant(block, word, type); }
-    Id compute(Op op, Cell type, std::initializer_list<Id> args) { return f.compute(block, op, type, args); }
-    Id address(const Binding& b) {
-        return f.emit(block, {b.global ? Kind::global : Kind::local, Cell::pointer, b.slot});
+Id Emitter::truth(Value value) {
+    if (value.type == &boolean) return value.id;
+    // Both signs of zero and all NaNs are false in numeric conditions.
+    if (value.type == &number) {
+        auto isZero = compute(Op::FEQ, Cell::mask, {value.id, constant(0, Cell::f64)});
+        auto ordered = compute(Op::FEQ, Cell::mask, {value.id, value.id});
+        return compute(Op::AND, Cell::mask, {compute(Op::NOT, Cell::mask, {isZero}), ordered});
     }
-    Id read(Id address, Cell type) { return f.emit(block, {Kind::load, type, 0, {address}}); }
-    void write(Id address, Id value) { f.emit(block, {Kind::store, Cell::unit, 0, {address, value}}); }
-    void bind(Binding& b, Id value) {
-        if (!b.global) {
-            b.slot = f.locals++;
-            f.scalars.push_back(b.slot);
-        }
-        write(address(b), value);
-    }
-    void jump(Id to) {
-        if (block != none) f.jump(block, to);
-    }
-    Id truth(Value value) {
-        if (value.type == &boolean) return value.id;
-        // Both signs of zero and all NaNs are false in numeric conditions.
-        if (value.type == &number) {
-            auto isZero = compute(Op::FEQ, Cell::mask, {value.id, constant(0, Cell::f64)});
-            auto ordered = compute(Op::FEQ, Cell::mask, {value.id, value.id});
-            return compute(Op::AND, Cell::mask, {compute(Op::NOT, Cell::mask, {isZero}), ordered});
-        }
-        return compute(Op::NE, Cell::mask, {value.id, constant(0)});
-    }
-    Id convert(Value value, Ty to);
-    Value binary(std::string_view op, Value lhs, Value rhs, Ty type);
-    Value select(const Expression& e);
-    Value expr(const E& expression);
-    void statement(const S& s);
-
-  public:
-    Emitter(Object& object, Id id, Ty result)
-        : object(object), f(object.module.functions[id]), result(result) {}
-    void emit(Function& fn) {
-        auto params = f.blocks[0].parameters;
-        for (std::size_t i = 0; i < params.size(); ++i)
-            bind(*fn.params[i].binding, params[i]);
-        statement(fn.body);
-        if (block != none) f.ret(block);
-    }
-    void initialize(const Program& program) {
-        for (auto* module : program.order)
-            for (auto& s : module->statements)
-                statement(s);
-        f.ret(block);
-    }
-};
+    return compute(Op::NE, Cell::mask, {value.id, constant(0)});
+}
 
 Id Emitter::convert(Value value, Ty to) {
-    if (value.type == to) return value.id;
+    if (value.type == to || (value.type->managed() && to->managed())) return value.id;
     if (to == &boolean) return truth(value);
     if (value.type == &boolean) value = {&i64, compute(Op::NEG, Cell::i64, {value.id})};
     if (value.type == to) return value.id;
@@ -137,8 +101,12 @@ Value Emitter::select(const Expression& e) {
     f.branch(block, truth(condition), {yes}, {no});
     auto arm = [&](Id start, const E& operand) {
         block = start;
-        auto value = convert(operand ? expr(operand) : condition, e.type);
-        f.jump(block, join, {value});
+        auto mark = roots;
+        auto value = adapt(operand ? expr(operand) : condition, e.type);
+        release(mark);
+        std::vector<Id> values{value.id};
+        if (e.type->pair()) values.push_back(value.extra);
+        f.jump(block, join, std::move(values));
     };
     if (e.form == Form::conditional) {
         arm(yes, e.args[1]);
@@ -148,46 +116,84 @@ Value Emitter::select(const Expression& e) {
         arm(no, e.token.text == "||" ? e.args[1] : nullptr);
     }
     block = join;
-    return {e.type, f.parameter(join, e.type->abi)};
+    return {e.type, f.parameter(join, e.type->abi), e.type->pair() ? f.parameter(join, Cell::pointer) : none};
 }
 
 Value Emitter::expr(const E& expression) {
-    const auto& e = *expression;
+    Id mark = roots;
+    auto value = evaluate(*expression);
+    // Nested expressions are roots until the parent has consumed them.
+    // Never keep a raw pointer to an array buffer across a call.
+    if (value.type->managed()) {
+        Id old = roots;
+        roots = mark;
+        protect(value.id);
+        if (old > roots) {
+            roots = old;
+            release(mark + 1);
+        }
+    } else
+        release(mark);
+    return value;
+}
+
+Value Emitter::completed(const E& expression) {
+    Id mark = roots;
+    auto value = expr(expression);
+    release(mark);
+    return value;
+}
+
+Value Emitter::evaluate(const Expression& e) {
     const auto& args = e.args;
     const auto& op = e.token.text;
     Ty type = e.type;
     switch (e.form) {
+    case Form::object:
+        return makeObject(e);
+    case Form::array:
+    case Form::construct:
+        return makeArray(e);
+    case Form::member:
+        if (e.builtin == Builtin::arrayLength) {
+            auto receiver = expr(args[0]);
+            return {type, compute(Op::U2F, Cell::f64, {read(receiver.id, Cell::u64)})};
+        }
+        [[fallthrough]];
     case Form::name:
-        return {type, read(address(*e.binding), type->abi)};
+    case Form::index:
+        return load(place(e));
     case Form::number:
     case Form::boolean:
         return {type, constant(e.bits, type->abi)};
     case Form::unary:
     case Form::postfix: {
-        auto operand = expr(args[0]);
         if (op == "++" || op == "--") {
+            auto target = place(*args[0]);
+            auto operand = load(target);
             Value one{type, constant(type == &number ? std::bit_cast<Word>(1.0) : 1, type->abi)};
             auto updated = binary(op.substr(0, 1), operand, one, type);
-            write(address(*args[0]->binding), updated.id);
+            store(target, updated);
             return e.form == Form::postfix ? operand : updated;
         }
+        auto operand = expr(args[0]);
         if (op == "!") return {type, compute(Op::NOT, Cell::mask, {truth(operand)})};
         if (op == "+") return operand;
         Op code = op == "~" ? Op::NOT : type == &number ? Op::FNEG : Op::NEG;
         return {type, compute(code, type->abi, {convert(operand, type)})};
     }
     case Form::assign: {
-        auto target = address(*args[0]->binding);
-        Id value;
-        if (op == "=")
-            value = convert(expr(args[1]), type);
-        else {
-            Value old{type, read(target, type->abi)};
-            auto rhs = expr(args[1]);
-            value = convert(binary(op.substr(0, op.size() - 1), old, rhs, e.operands), type);
+        auto target = place(*args[0]);
+        if (op == "=") {
+            auto value = adapt(expr(args[1]), type);
+            store(target, value);
+            return value;
         }
-        write(target, value);
-        return {type, value};
+        auto old = load(target);
+        auto rhs = expr(args[1]);
+        auto value = adapt(binary(op.substr(0, op.size() - 1), old, rhs, e.operands), type);
+        store(target, value);
+        return value;
     }
     case Form::binary: {
         if (op == "||" || op == "&&") return select(e);
@@ -198,17 +204,18 @@ Value Emitter::expr(const E& expression) {
     case Form::conditional:
         return select(e);
     case Form::cast:
-        return {type, convert(expr(args[0]), type)};
-    case Form::call: {
-        if (!e.callee) return {type, convert(expr(args[1]), type)};
-        std::vector<Id> inputs;
-        for (std::size_t i = 0; i < e.callee->params.size(); ++i)
-            inputs.push_back(convert(expr(args[i + 1]), e.callee->params[i].binding->type));
-        return {type, f.emit(block, {Kind::call, type->abi, e.callee->id, std::move(inputs)})};
-    }
+        return adapt(expr(args[0]), type);
+    case Form::call:
+        return call(e);
     default:
         fail(e.token, "unhandled TS expression");
     }
+}
+
+void Emitter::scoped(const S& s) {
+    Id mark = roots;
+    statement(s);
+    release(mark);
 }
 
 void Emitter::statement(const S& s) {
@@ -216,21 +223,28 @@ void Emitter::statement(const S& s) {
     switch (s->form) {
     case Stmt::empty:
         break;
-    case Stmt::block:
+    case Stmt::block: {
+        Id mark = roots;
         for (auto& item : s->list)
             statement(item);
+        release(mark);
         break;
+    }
     case Stmt::declaration:
-        bind(*s->var.binding, convert(expr(s->var.value), s->var.binding->type));
+        bind(*s->var.binding, completed(s->var.value));
         break;
     case Stmt::expression:
-        expr(s->expr);
+        completed(s->expr);
         break;
     case Stmt::return_: {
         Id value = none;
         if (s->expr) {
             auto arg = expr(s->expr);
-            if (result != &unit) value = convert(arg, result);
+            if (result != &unit) {
+                auto converted = adapt(arg, result);
+                if (result->pair()) write(secondResult, converted.extra);
+                value = converted.id;
+            }
         }
         f.ret(block, value);
         block = none;
@@ -238,18 +252,19 @@ void Emitter::statement(const S& s) {
     }
     case Stmt::break_:
     case Stmt::continue_:
+        release(loopRoots);
         jump(s->form == Stmt::break_ ? leave : next);
         block = none;
         break;
     case Stmt::if_: {
-        auto condition = truth(expr(s->expr));
+        auto condition = truth(completed(s->expr));
         auto yes = f.addBlock(), no = f.addBlock();
         f.branch(block, condition, {yes}, {no});
         block = yes;
-        statement(s->body);
+        scoped(s->body);
         auto tail = block;
         block = no;
-        statement(s->alternate);
+        scoped(s->alternate);
         if (block == none)
             block = tail;
         else if (tail != none) {
@@ -263,7 +278,9 @@ void Emitter::statement(const S& s) {
     case Stmt::while_:
     case Stmt::do_:
     case Stmt::for_: {
+        Id mark = roots;
         statement(s->init);
+        Id oldLoopRoots = std::exchange(loopRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
         auto step = s->step ? f.addBlock() : head;
         auto [outerLeave, outerNext] = std::pair{leave, next};
@@ -272,35 +289,44 @@ void Emitter::statement(const S& s) {
         jump(s->form == Stmt::do_ ? body : head);
         block = head;
         if (s->expr) {
-            auto test = truth(expr(s->expr));
+            auto test = truth(completed(s->expr));
             f.branch(block, test, {body}, {exit});
         } else
             jump(body);
         block = body;
-        statement(s->body);
+        scoped(s->body);
         jump(step);
         if (s->step) {
             block = step;
-            expr(s->step);
+            completed(s->step);
             jump(head);
         }
         block = exit;
         leave = outerLeave;
         next = outerNext;
+        loopRoots = oldLoopRoots;
+        release(mark);
         break;
     }
     }
 }
-} // namespace
 
 Object lower(Program& program) {
     Object out;
     auto& m = out.module;
     out.name = program.modules.front().name;
+    Id globalRoots = 0;
+    for (auto& b : program.bindings)
+        if (b.global && b.type->managed()) b.slot = 3 + globalRoots++;
+    if (globalRoots) m.globals.resize(2 + globalRoots);
+    auto cell = [&] {
+        m.globals.push_back(0);
+        return Id(m.globals.size());
+    };
     for (auto& b : program.bindings) {
         if (!b.global) continue;
-        b.slot = Id(m.globals.size()) + 1;
-        m.globals.push_back(0);
+        if (!b.type->managed()) b.slot = cell();
+        if (b.type->pair()) b.extra = cell();
     }
     bool initialized = false;
     for (auto* module : program.order) {
@@ -308,21 +334,30 @@ Object lower(Program& program) {
         for (auto& fn : module->functions) {
             fn.id = Id(m.functions.size());
             auto& f = m.functions.emplace_back(fn.name.text, fn.result->abi);
-            for (auto& param : fn.params)
-                f.parameter(0, param.binding->type->abi);
-            if (module == &program.modules.front())
+            bool scalar = !fn.result->managed();
+            if (fn.result->pair()) f.parameter(0, Cell::pointer);
+            for (auto& param : fn.params) {
+                auto type = param.binding->type;
+                f.parameter(0, type->abi);
+                if (type->pair()) f.parameter(0, Cell::pointer);
+                scalar &= !type->managed();
+            }
+            // Managed values never enter through the host's untyped argument list.
+            if (scalar && module == &program.modules.front())
                 out.symbols.push_back({fn.name.text, SymbolKind::function, fn.id, 0, "$advts.v1"});
         }
     }
     if (initialized) {
-        auto id = Id(m.functions.size());
+        out.initializers.push_back({Id(m.functions.size())});
         m.functions.emplace_back("$ts.init");
-        out.initializers.push_back({id});
-        Emitter(out, id, &unit).initialize(program);
     }
+    Layouts layouts(out);
+    layouts.globalRoots = globalRoots;
+    if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            Emitter(out, fn.id, fn.result).emit(fn);
+            Emitter(layouts, fn.id, fn.result).emit(fn);
+    layouts.finish();
     return out;
 }
 } // namespace advcc::ts

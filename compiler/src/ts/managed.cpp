@@ -1,0 +1,214 @@
+#include "emitter.hpp"
+
+namespace advcc::ts {
+
+// Reference roots occupy a fixed range after the ordinary locals. During
+// lowering their offsets count down from none. frame() assigns concrete
+// offsets once all ordinary and temporary slots have been allocated.
+Id Emitter::reserve() {
+    auto id = none - roots++;
+    high = std::max(roots, high);
+    return id;
+}
+
+Id Emitter::protect(Id object) {
+    auto id = reserve();
+    write(slot(false, id), object);
+    return id;
+}
+
+void Emitter::release(Id mark) {
+    if (block != none && mark < roots) {
+        auto empty = constant(0, Cell::pointer);
+        for (auto i = mark; i < roots; ++i)
+            write(slot(false, none - i), empty);
+    }
+    roots = mark;
+}
+
+void Emitter::frame(Id globals) {
+    if (!high && !globals) return;
+    Id base = f.locals;
+    if (high) {
+        f.locals += 2 + high;
+        for (auto& n : f.nodes)
+            if (n.kind == Kind::local && n.data > none - high) n.data = base + 2 + (none - n.data);
+    }
+    // Prefix registration only after sealing the frame. The global root
+    // record outlives all calls, including the end of this initializer.
+    block = 0;
+    auto& entry = f.blocks.front();
+    auto code = std::move(entry.code);
+    auto end = std::exchange(entry.end, {});
+    entry.code.clear();
+    if (globals) invoke(Service::push, {slot(true, 1), constant(globals)});
+    if (high) invoke(Service::push, {slot(false, base), constant(high)});
+    entry.code.insert(entry.code.end(), code.begin(), code.end());
+    entry.end = std::move(end);
+    if (!high) return;
+    for (Id i = 0; i < f.blocks.size(); ++i) {
+        if (f.blocks[i].end.kind != ir::End::ret) continue;
+        block = i;
+        auto ret = std::exchange(f.blocks[i].end, {});
+        invoke(Service::pop);
+        f.blocks[i].end = std::move(ret);
+    }
+}
+
+void Emitter::guard(Id valid, Word code) {
+    Id good = f.addBlock(), bad = f.addBlock();
+    f.branch(block, valid, {good}, {bad});
+    block = bad;
+    f.blocks[block].end = {ir::End::trap, constant(code)};
+    block = good;
+}
+
+Value Emitter::adapt(Value value, Ty to) {
+    if (value.type == to) return value;
+    if (to->tag != Tag::shape) return {to, convert(value, to)};
+    Id table;
+    if (value.type->tag == Tag::shape) {
+        auto row = read(value.extra, Cell::pointer);
+        table = read(offset(row, layouts.conversion(to)), Cell::pointer);
+    } else
+        table = slot(true, layouts.adapter(value.type, to));
+    return {to, value.id, table};
+}
+
+Place Emitter::binding(const Binding& b) {
+    return {b.type, slot(b.global, b.slot), b.extra == none ? none : slot(b.global, b.extra)};
+}
+
+void Emitter::bind(Binding& b, Value value) {
+    if (!b.global) {
+        if (b.type->managed())
+            b.slot = reserve();
+        else {
+            b.slot = f.locals++;
+            f.scalars.push_back(b.slot);
+        }
+        if (b.type->pair()) {
+            b.extra = f.locals++;
+            f.scalars.push_back(b.extra);
+        }
+    }
+    store(binding(b), value);
+}
+
+Place Emitter::field(Ty type, Id data) {
+    return {type, data, type->pair() ? offset(data, 1) : none};
+}
+
+Id Emitter::index(Value v) {
+    if (v.type != &number) return convert(v, &u64);
+    auto i = convert(v, &u64);
+    auto exact = compute(Op::U2F, Cell::f64, {i});
+    guard(compute(Op::FEQ, Cell::mask, {v.id, exact}), 17);
+    return i;
+}
+
+Place Emitter::place(const Expression& e) {
+    if (e.binding) return binding(*e.binding);
+    auto object = expr(e.args[0]);
+    if (e.form == Form::index) return {e.type, none, none, object.id, index(expr(e.args[1]))};
+    auto at = e.field->offset;
+    if (object.type->tag == Tag::shape) {
+        auto delta = read(offset(object.extra, at + 1), Cell::u64);
+        return field(e.type, compute(Op::ADD, Cell::pointer, {object.id, delta}));
+    }
+    return field(e.type, offset(object.id, at));
+}
+
+Place Emitter::resolve(Place p) {
+    if (p.array == none) return p;
+    auto length = read(p.array, Cell::u64);
+    guard(compute(Op::ULT, Cell::mask, {p.index, length}), 17);
+    auto data = read(offset(p.array, 2), Cell::pointer);
+    auto address = compute(Op::IMAD, Cell::pointer, {p.index, constant(p.type->width()), data});
+    return field(p.type, address);
+}
+
+Value Emitter::load(Place p) {
+    p = resolve(p);
+    return {p.type, read(p.address, p.type->abi), p.type->pair() ? read(p.extra, Cell::pointer) : none};
+}
+
+void Emitter::store(Place p, Value value) {
+    value = adapt(value, p.type);
+    p = resolve(p);
+    write(p.address, value.id);
+    if (p.type->pair()) write(p.extra, value.extra);
+}
+
+Id Emitter::descriptor(Ty type, bool array) {
+    auto address = layouts.descriptor(type, array);
+    return address ? slot(true, address) : constant(0, Cell::pointer);
+}
+
+Value Emitter::allocateArray(Ty type, Id length) {
+    auto element = type->element;
+    return {type, invoke(Service::array, {length, constant(element->width()), descriptor(element, true)})};
+}
+
+Value Emitter::makeArray(const Expression& e) {
+    if (e.form == Form::construct)
+        return allocateArray(e.type, e.args.empty() ? constant(0) : index(expr(e.args.front())));
+    auto result = allocateArray(e.type, constant(e.args.size()));
+    if (e.args.empty()) return result;
+    protect(result.id);
+    auto data = read(offset(result.id, 2), Cell::pointer);
+    auto element = e.type->element;
+    for (Id i = 0; i < e.args.size(); ++i) {
+        auto mark = roots;
+        auto value = expr(e.args[i]);
+        store(field(element, offset(data, i * element->width())), value);
+        release(mark);
+    }
+    return result;
+}
+
+Value Emitter::makeObject(const Expression& e) {
+    auto ptr = invoke(Service::allocate, {constant(e.type->cells), descriptor(e.type)});
+    protect(ptr);
+    for (std::size_t i = 0; i < e.args.size(); ++i) {
+        auto mark = roots;
+        auto value = expr(e.args[i]);
+        auto& member = e.type->fields[i];
+        store(field(member.type, offset(ptr, member.offset)), value);
+        release(mark);
+    }
+    return {e.type, ptr};
+}
+
+Value Emitter::call(const Expression& e) {
+    if (e.builtin == Builtin::collect) return {&u64, invoke(Service::collect)};
+    if (e.builtin == Builtin::arrayPush) {
+        auto array = expr(e.args[0]->args[0]);
+        auto element = array.type->element;
+        // Evaluate all arguments before mutating the receiver.
+        std::vector<Value> items;
+        for (std::size_t i = 1; i < e.args.size(); ++i)
+            items.push_back(expr(e.args[i]));
+        for (auto value : items) {
+            auto data =
+                invoke(Service::append, {array.id, constant(element->width()), descriptor(element, true)});
+            store(field(element, data), value);
+        }
+        return {&number, compute(Op::U2F, Cell::f64, {read(array.id, Cell::u64)})};
+    }
+    if (!e.callee) return {e.type, convert(expr(e.args[1]), e.type)};
+    std::vector<Id> inputs;
+    Id second = none;
+    if (e.type->pair()) {
+        second = slot(false, f.locals++);
+        inputs.push_back(second);
+    }
+    for (std::size_t i = 0; i < e.callee->params.size(); ++i) {
+        auto input = adapt(expr(e.args[i + 1]), e.callee->params[i].binding->type);
+        inputs.push_back(input.id);
+        if (input.type->pair()) inputs.push_back(input.extra);
+    }
+    auto result = f.emit(block, {Kind::call, e.type->abi, e.callee->id, std::move(inputs)});
+    return {e.type, result, second == none ? none : read(second, Cell::pointer)};
+}
+} // namespace advcc::ts

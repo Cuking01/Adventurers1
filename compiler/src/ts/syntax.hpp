@@ -26,6 +26,8 @@ struct Statement;
 struct Expression;
 struct Type;
 struct Binding;
+struct Field;
+struct Record;
 using E = std::shared_ptr<Expression>;
 using S = std::shared_ptr<Statement>;
 using Ty = const Type*;
@@ -55,6 +57,8 @@ enum class Form {
     cast
 };
 
+enum class Builtin { none, collect, arrayLength, arrayPush };
+
 struct Expression {
     Form form;
     Token token;
@@ -67,6 +71,8 @@ struct Expression {
     Ty operands{}; // common numeric type or type of an assignment's destination
     Binding* binding{};
     Function* callee{};
+    const Field* field{};
+    Builtin builtin{};
     Word bits{};
 
     Expression(Form form, Token token, std::vector<E> args)
@@ -105,6 +111,16 @@ struct Function {
     Id id = none;
 };
 
+struct Record {
+    Token name{};
+    Module* module{};
+    bool exported{}, isInterface{};
+    std::vector<Variable> fields;
+    std::vector<Token> bases;
+    Type* type{};
+    enum { pending, active, done } state{};
+};
+
 struct Import {
     Token name;
     Token local;
@@ -114,6 +130,8 @@ struct Import {
 struct Module {
     std::string name;
     std::deque<Function> functions;
+    std::deque<Record> records;
+    std::map<std::string, Record*> types;
     std::vector<S> statements;
     std::vector<Import> imports;
     std::map<std::string, Function*> names;

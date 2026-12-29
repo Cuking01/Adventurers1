@@ -41,6 +41,13 @@ class Loader {
                 if (!dep) fail(imp.path, "cannot find module '" + path + "'");
                 dependency = &load(*dep);
             }
+            auto type = dependency->types.find(imp.name.text);
+            if (type != dependency->types.end() && type->second->exported &&
+                type->second->module == dependency) {
+                if (!module.types.emplace(imp.local.text, type->second).second)
+                    fail(imp.local, "duplicate imported type");
+                continue;
+            }
             auto fn = dependency->names.find(imp.name.text);
             if (fn == dependency->names.end() || !fn->second->exported || fn->second->module != dependency)
                 fail(imp.name, "no export named '" + imp.name.text + "'");
@@ -54,24 +61,9 @@ class Loader {
     }
 };
 
-Ty primitive(std::string_view name) {
-    for (Ty type : {&unit, &number, &i64, &u64, &boolean})
-        if (type->name == name) return type;
-    return nullptr;
-}
-
-Ty resolve(const TypeName& name) {
-    if (auto t = primitive(name.name.text); t && name.args.empty()) return t;
-    fail(name.name, "unknown type '" + name.name.text + "'");
-}
-
-void assignable(Ty src, Ty dest, const Token& at) {
-    if (src == dest || (integer(src) && dest == &number)) return;
-    fail(at, "cannot assign '" + src->name + "' to '" + dest->name + "'");
-}
-
 Ty common(Ty a, Ty b, const Token& at) {
-    if (a == b) return a;
+    if (compatible(a, b)) return b;
+    if (compatible(b, a)) return a;
     if (numeric(a) && numeric(b)) {
         if (a == &number || b == &number) return &number;
         fail(at, "mixed signed and unsigned operands require an explicit conversion");
@@ -142,6 +134,11 @@ class Checker {
         var.binding = binding;
     }
     void writable(const E& lhs) {
+        if (lhs->field) {
+            if (lhs->field->immutable) fail(lhs->token, "cannot assign to readonly field");
+            return;
+        }
+        if (lhs->form == Form::index) return;
         if (!lhs->binding) fail(lhs->token, "expected assignable expression");
         if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
     }
@@ -173,6 +170,10 @@ class Checker {
 };
 
 Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
+    if (lhs->managed() && rhs->managed() && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
+        e.operands = lhs;
+        return &boolean;
+    }
     Ty type = common(lhs, rhs, e.token);
     if (compare(op)) {
         if (!numeric(type) &&
@@ -190,13 +191,32 @@ Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
 
 Ty Checker::invoke(Expression& e) {
     const auto& callee = e.args[0];
+    if (callee->form == Form::member) {
+        const auto& receiver = callee->args.front();
+        if (receiver->form == Form::name && receiver->token.text == "gc" && !lookup(receiver->token) &&
+            callee->token.text == "collect") {
+            if (e.args.size() != 1) fail(callee->token, "collect takes no arguments");
+            e.builtin = Builtin::collect;
+            return &u64;
+        }
+        auto type = expr(receiver);
+        if (type->tag == Tag::array && callee->token.text == "push") {
+            for (std::size_t i = 1; i < e.args.size(); ++i) {
+                auto& arg = e.args[i];
+                assignable(expr(arg, type->element), type->element, arg->token);
+            }
+            e.builtin = Builtin::arrayPush;
+            return &number;
+        }
+        fail(callee->token, "unknown method '" + callee->token.text + "'");
+    }
     if (callee->form != Form::name) fail(callee->token, "expected function name");
     auto& token = callee->token;
     if (lookup(token)) fail(token, "value is not callable");
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
         auto from = expr(e.args[1]);
-        if (from == &unit) fail(token, "cannot convert void");
+        if (from == &unit || (from->managed() && target != &boolean)) fail(token, "unsupported conversion");
         return target;
     }
     auto found = module.names.find(token.text);
@@ -204,7 +224,7 @@ Ty Checker::invoke(Expression& e) {
     auto& target = *found->second;
     if (target.params.size() + 1 != e.args.size()) fail(token, "wrong number of arguments");
     for (std::size_t i = 0; i < target.params.size(); ++i) {
-        auto type = resolve(target.params[i].annotation);
+        auto type = program.resolve(*target.module, target.params[i].annotation);
         auto arg = e.args[i + 1];
         assignable(expr(arg, type), type, arg->token);
     }
@@ -218,6 +238,58 @@ Ty Checker::infer(Expression& e, Ty hint) {
     const auto& op = e.token.text;
     auto& args = e.args;
     switch (e.form) {
+    case Form::array: {
+        Ty element = hint && hint->tag == Tag::array ? hint->element : nullptr;
+        for (auto& arg : args) {
+            auto item = expr(arg, element);
+            if (!element) element = item;
+            assignable(item, element, arg->token);
+        }
+        if (!element || element == &unit) fail(e.token, "array requires an element type");
+        return program.arrayOf(element);
+    }
+    case Form::object: {
+        std::vector<Field> fields;
+        std::set<std::string> seen;
+        for (std::size_t i = 0; i < e.keys.size(); ++i) {
+            const auto& key = e.keys[i];
+            if (!seen.insert(key.text).second) fail(key, "duplicate field");
+            auto expected = hint ? hint->find(key.text) : nullptr;
+            Ty field = expr(args[i], expected ? expected->type : nullptr);
+            if (field == &unit) fail(key, "field cannot have type void");
+            if (expected) {
+                assignable(field, expected->type, key);
+                field = expected->type;
+            }
+            fields.push_back({key.text, field, false, 0});
+        }
+        return program.literal(std::move(fields));
+    }
+    case Form::member: {
+        auto type = expr(args[0]);
+        if (type->tag == Tag::array && op == "length") {
+            e.builtin = Builtin::arrayLength;
+            return &number;
+        }
+        e.field = type->find(op);
+        if (!e.field) fail(e.token, "no property '" + op + "' on '" + type->name + "'");
+        return e.field->type;
+    }
+    case Form::index: {
+        auto type = expr(args[0]);
+        if (type->tag != Tag::array) fail(e.token, "expected array");
+        if (!numeric(expr(args[1]))) fail(e.token, "expected numeric array index");
+        return type->element;
+    }
+    case Form::construct: {
+        auto t = program.resolve(module, e.annotation);
+        if (t->tag != Tag::array || args.size() > 1) fail(e.token, "expected new Array<T>(length)");
+        if (!args.empty()) {
+            if (!numeric(expr(args[0]))) fail(e.token, "expected array length");
+            if (t->element->managed()) fail(e.token, "cannot fabricate non-null elements");
+        }
+        return t;
+    }
     case Form::number:
         return parseNumber(e, hint);
     case Form::boolean:
@@ -267,12 +339,13 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto yes = expr(args[1], hint);
         auto no = expr(args[2], hint ? hint : yes);
         if (yes == &unit || no == &unit) fail(e.token, "conditional expression requires values");
+        if (hint && compatible(yes, hint) && compatible(no, hint)) return hint;
         return common(yes, no, e.token);
     }
     case Form::call:
         return invoke(e);
     case Form::cast: {
-        auto t = resolve(e.annotation);
+        auto t = program.resolve(module, e.annotation);
         assignable(expr(args[0], t), t, e.token);
         return t;
     }
@@ -299,7 +372,7 @@ bool Checker::statement(const S& s) {
     }
     case Stmt::declaration: {
         auto& var = s->var;
-        Ty t = var.annotation ? resolve(var.annotation) : nullptr;
+        Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
         auto value = expr(var.value, t);
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
@@ -350,7 +423,7 @@ void Checker::function() {
     fn->state = Function::active;
     scopes.emplace_back();
     for (auto& param : fn->params)
-        declare(param, resolve(param.annotation));
+        declare(param, program.resolve(module, param.annotation));
     if (!block(fn->body) && fn->result && fn->result != &unit)
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
@@ -359,9 +432,18 @@ void Checker::function() {
 } // namespace
 
 void check(Program& program) {
+    for (auto* module : program.order) {
+        for (auto& record : module->records) {
+            record.type = &program.types.emplace_back(Type{Tag::shape, ir::Type::pointer, record.name.text});
+            record.type->declaration = &record;
+        }
+    }
+    for (auto* module : program.order)
+        for (auto& record : module->records)
+            program.declare(record);
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            if (fn.annotation) fn.result = resolve(fn.annotation);
+            if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
     for (auto* module : program.order) {
         Checker(program, *module).globals();
         for (auto& fn : module->functions)

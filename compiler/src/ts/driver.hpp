@@ -9,6 +9,8 @@ inline constexpr auto usage = R"(Usage: advtsc [options] main.ts | main.o | imag
 
   -O0, -O1, -O2   optimization level (default -O1)
   -c              compile the root module and its imports to a single .o
+  -lgc16, -lgc32  select a managed runtime (default -lgc16)
+  -L DIR          add a runtime library search directory
   -I DIR          add a module search directory
   --entry NAME    select a function (default decide, then main)
   --emit-ir       print SSA before VM lowering
