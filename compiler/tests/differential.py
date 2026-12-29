@@ -27,6 +27,8 @@ import tempfile
 from typing import NamedTuple
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
+NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
+              "tree", "hash", "adapters", "erasure"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
 SUITES = sorted(d.name for d in CORPUS.iterdir() if d.is_dir() and any(d.glob("*.cpp")))
 
@@ -113,7 +115,8 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            modern = ("vector", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
+            modern = ("vector", "ownership", "string", "tree", "hash", "adapters", "erasure",
+                      "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23"):
@@ -194,7 +197,7 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
 def compare_vm(args: argparse.Namespace, work: Path, result: Result) -> None:
     path = str(result.case.path)
     headers = ["-nostdinc++", "-I", str(LIBRARY)]
-    libs = ["-lnew"] if result.case.path.parent.name in ("allocator", "allocation", "class_forward", "vector") else []
+    libs = ["-lnew"] if result.case.path.parent.name in NEW_SUITES else []
     # Large local arrays and recursion before tail-call elimination.
     large = {"arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
              "tail_opt/diamond.cpp", "callback_opt/forward.cpp", "propagate/recursive.cpp"}
