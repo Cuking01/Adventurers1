@@ -12,7 +12,7 @@ HEADERS = HERE.parents[1] / "stdlib"
 TABLES = ("set", "map", "unordered_set", "unordered_map")
 SEQUENCES = ("vector", "inplace_vector", "deque", "string")
 SORTS = ("sort", "stable_sort")
-WORKLOADS = (*TABLES, *SEQUENCES, *SORTS, "callback", "links")
+WORKLOADS = (*TABLES, *SEQUENCES, *SORTS, "callback", "fold", "links")
 FIELDS = ("left", "right", "parent", "red")
 TABLE_OPS = (
     ("start", 1, 0), ("insert", 32, 32), ("occupied_words", 1, None),
@@ -116,6 +116,20 @@ def callback(args, image, opt):
         line(opt, "callback", op, 32, cost, value)
 
 
+def reduction(args, image, opt):
+    names = ("iota", "plain", "accumulate", "fold_left", "fold_left_with_iter",
+             "fold_right", "fold_left_first", "fold_right_last")
+    init, costs, values = run(args, image, opt, "fold.cpp", None, len(names), [7])
+    line(opt, "fold", "init", 1, init, "-")
+    for i, (op, cost, value) in enumerate(zip(names, costs, values)):
+        want = 33 if i == 0 else 7 + sum(range(1, 33))
+        if value != want:
+            raise RuntimeError(f"fold.{op} returned {value}, expected {want}")
+        line(opt, "fold", op, 32, cost, value)
+        if args.check_fold and opt == 2 and i >= 3 and cost > 2 * costs[1]:
+            raise RuntimeError(f"{op} used {cost}, more than twice the plain loop cost of {costs[1]}")
+
+
 def packed(args, image, opt, op):
     field = op % 4
     position, width = field * 21, 21 if field != 3 else 1
@@ -153,6 +167,7 @@ def main():
     parser.add_argument("--case", choices=WORKLOADS, action="append")
     parser.add_argument("-I", dest="include", type=Path, action="append", default=[],
                         help="optional header overlay before compiler/stdlib")
+    parser.add_argument("--check-fold", action="store_true", help="bound integer reduction overhead at O2")
     parser.add_argument("--check-links", action="store_true", help="check address field costs at O2")
     parser.add_argument("--check-sort", action="store_true", help="check long-range sorting costs at O2")
     args = parser.parse_args()
@@ -166,6 +181,8 @@ def main():
                         packed(args, image, opt, op)
                 elif name in SORTS:
                     sorting(args, image, opt, name)
+                elif name == "fold":
+                    reduction(args, image, opt)
                 elif name == "callback":
                     callback(args, image, opt)
                 else:

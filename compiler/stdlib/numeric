@@ -188,3 +188,28 @@ constexpr Output inclusive_scan(It first, It last, Output out) {
     return std::partial_sum(first, last, out);
 }
 }
+
+#include <ranges>
+
+namespace std::ranges {
+template<class O, class T> struct out_value_result { O out; T value; };
+template<class O, class T> using iota_result = out_value_result<O, T>;
+
+struct __adv_iota {
+    template<class O, class S, class T>
+    constexpr iota_result<O, T> operator()(O first, S last, T value) const {
+        for (; first != last; ++first) {
+            *first = std::as_const(value);
+            ++value;
+        }
+        return {std::move(first), std::move(value)};
+    }
+    template<class R, class T>
+    constexpr iota_result<borrowed_iterator_t<R>, T> operator()(R&& r, T value) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(value));
+        if constexpr (__adv_borrowed<R>) return result;
+        else return {dangling{}, std::move(result.value)};
+    }
+};
+inline constexpr __adv_iota iota{};
+}

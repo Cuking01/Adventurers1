@@ -93,3 +93,23 @@ mkdir -p build/sort-before
 git show f1bda7c:compiler/stdlib/algorithm > build/sort-before/algorithm
 python3 compiler/bench/stdlib/costs.py build/advcc/advcc -I build/sort-before --case sort --case stable_sort
 ```
+
+## 整数折叠
+
+compiler/bench/stdlib/fold.cpp 首次用 ranges::iota 写入 1 到 32，后续每个入口将 32 项求和并加入初值 7，结果均为 535。固定包含 9ce2805 的 advcc 构建，使用 -O2，费用如下。
+
+| 操作 | 总费用 |
+|---|---:|
+| 手写循环 | 106 |
+| accumulate | 107 |
+| fold_left | 134 |
+| fold_left_with_iter | 129 |
+| fold_right | 121 |
+| fold_left_first | 188 |
+| fold_right_last | 143 |
+
+fold_left_first 在循环内反复解引用 optional 时费用为 540。把引用移到循环外降至 385。改为局部值累加、最后构造 optional，降至 188。下面的检查以同一映像中手写循环费用的两倍为回归上限，适用于这个整数用例。
+
+```sh
+python3 compiler/bench/stdlib/costs.py build/advcc/advcc --case fold --check-fold --opt 2
+```

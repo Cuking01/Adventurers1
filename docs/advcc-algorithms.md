@@ -280,6 +280,17 @@ int main() {
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排、分组和堆接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
+## 按固定顺序归约
+
+`<algorithm>` 提供 C++23 的 std::ranges::fold_left、fold_left_first、fold_left_with_iter、fold_left_first_with_iter、fold_right 和 fold_right_last。用初值 100 和减法处理 10、4、2，左折叠计算 ((100 - 10) - 4) - 2，得到 84。右折叠计算 10 - (4 - (2 - 100))，得到 -92。右折叠要求能反向遍历。
+
+- 给定初值时，第一次操作接收原始初值，后续使用操作的结果类型。初值可以只支持移动。空输入返回转换成结果类型的初值。
+- 用第一个或最后一个元素作为初值时，返回 optional。空输入没有值，非空输入只调用 n - 1 次操作。
+- 名称以 with_iter 结尾的版本还返回输入位置，分别用 in 和 value 访问。不可借用的临时区间返回 dangling。
+- `<numeric>` 中的 std::ranges::iota 将依次递增的值写到输出。结果的 out 是末尾位置，value 是下一个可写值。生成惰性序列可直接使用 std::views::iota。
+
+验证用例位于 compiler/tests/corpus/range_reductions，覆盖不同初值类型、空输入、只移动值、非公共哨兵、惰性视图和常量求值。操作费用见 docs/advcc-stdlib-costs.md。
+
 ## 验证
 
 在仓库根目录运行。命令用系统标准库建立 GCC 和 Clang 基线，再以脚本头文件重新编译，和 advcc 的三档优化对照。对于未指定组内顺序的接口，测试核对分界、选中值和元素集合。

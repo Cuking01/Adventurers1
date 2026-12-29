@@ -1,0 +1,104 @@
+#pragma once
+#include <optional>
+
+namespace std::ranges {
+template<class I, class T> struct in_value_result { I in; T value; };
+template<class I, class T> using fold_left_with_iter_result = in_value_result<I, T>;
+template<class I, class T> using fold_left_first_with_iter_result = in_value_result<I, T>;
+
+template<class I, class T, class F>
+using __adv_fold_left_value = decay_t<invoke_result_t<F&, T, iter_reference_t<I>>>;
+template<class I, class T, class F>
+using __adv_fold_right_value = decay_t<invoke_result_t<F&, iter_reference_t<I>, T>>;
+
+// The initial value and the result need not have the same type. Invoke
+// the first step with the original seed, then accumulate in the result type.
+struct __adv_fold_left_with_iter {
+    template<class I, class S, class T, class F>
+    constexpr auto operator()(I first, S last, T init, F f) const {
+        using U = __adv_fold_left_value<I, T, F>;
+        using Result = in_value_result<I, U>;
+        if (first == last) return Result{std::move(first), U(std::move(init))};
+        U value = std::invoke(f, std::move(init), *first);
+        for (++first; first != last; ++first)
+            value = std::invoke(f, std::move(value), *first);
+        return Result{std::move(first), std::move(value)};
+    }
+    template<class R, class T, class F>
+    constexpr auto operator()(R&& r, T init, F f) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(init), std::move(f));
+        using U = __adv_fold_left_value<iterator_t<R>, T, F>;
+        return in_value_result<borrowed_iterator_t<R>, U>{
+            std::ranges::__adv_borrow_iter<R>(std::move(result.in)), std::move(result.value)};
+    }
+};
+inline constexpr __adv_fold_left_with_iter fold_left_with_iter{};
+
+struct __adv_fold_left_first_with_iter {
+    template<class I, class S, class F>
+    constexpr auto operator()(I first, S last, F f) const {
+        using U = __adv_fold_left_value<I, iter_value_t<I>, F>;
+        using Result = in_value_result<I, optional<U>>;
+        if (first == last) return Result{std::move(first), optional<U>{}};
+        // Keep the accumulator directly accessible inside the loop. Only
+        // the final result needs the optional engagement flag.
+        U value(*first);
+        for (++first; first != last; ++first)
+            value = std::invoke(f, std::move(value), *first);
+        return Result{std::move(first), optional<U>(in_place, std::move(value))};
+    }
+    template<class R, class F>
+    constexpr auto operator()(R&& r, F f) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(f));
+        using I = iterator_t<R>;
+        using U = __adv_fold_left_value<I, iter_value_t<I>, F>;
+        return in_value_result<borrowed_iterator_t<R>, optional<U>>{
+            std::ranges::__adv_borrow_iter<R>(std::move(result.in)), std::move(result.value)};
+    }
+};
+inline constexpr __adv_fold_left_first_with_iter fold_left_first_with_iter{};
+
+template<class WithIter>
+struct __adv_fold_value {
+    template<class... A>
+    constexpr auto operator()(A&&... args) const {
+        auto result = WithIter{}(std::forward<A>(args)...);
+        return std::move(result.value);
+    }
+};
+inline constexpr __adv_fold_value<__adv_fold_left_with_iter> fold_left{};
+inline constexpr __adv_fold_value<__adv_fold_left_first_with_iter> fold_left_first{};
+
+struct __adv_fold_right {
+    template<class I, class S, class T, class F>
+    constexpr auto operator()(I first, S last, T init, F f) const {
+        using U = __adv_fold_right_value<I, T, F>;
+        if (first == last) return U(std::move(init));
+        I tail = std::ranges::__adv_end_position(first, last);
+        U value = std::invoke(f, *--tail, std::move(init));
+        while (tail != first) value = std::invoke(f, *--tail, std::move(value));
+        return value;
+    }
+    template<class R, class T, class F>
+    constexpr auto operator()(R&& r, T init, F f) const {
+        return (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(init), std::move(f));
+    }
+};
+inline constexpr __adv_fold_right fold_right{};
+
+struct __adv_fold_right_last {
+    template<class I, class S, class F>
+    constexpr auto operator()(I first, S last, F f) const {
+        using U = __adv_fold_right_value<I, iter_value_t<I>, F>;
+        if (first == last) return optional<U>{};
+        I tail = std::ranges::__adv_end_position(first, last);
+        --tail;
+        return optional<U>(in_place, std::ranges::fold_right(first, tail, iter_value_t<I>(*tail), std::move(f)));
+    }
+    template<class R, class F>
+    constexpr auto operator()(R&& r, F f) const {
+        return (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(f));
+    }
+};
+inline constexpr __adv_fold_right_last fold_right_last{};
+}

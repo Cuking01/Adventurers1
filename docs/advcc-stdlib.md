@@ -8,7 +8,7 @@
 
 | 头 | 常用接口 | 使用条件与示例 |
 |---|---|---|
-| algorithm | 最值、筛选与计数、序列查找、复制、变换、排序、二分查找、堆、排列、归并和集合运算 | 针对小数组选择算法和估算开销，见 docs/advcc-algorithms.md。列表版最值要求非空，见 docs/advcc-list-deduction.md |
+| algorithm | 最值、筛选与计数、序列查找、复制、变换、排序、二分查找、堆、排列、归并、集合运算和 ranges 折叠 | 针对小数组选择算法和估算开销，见 docs/advcc-algorithms.md。列表版最值要求非空，见 docs/advcc-list-deduction.md |
 | any | 可复制类型的单值存储、make_any 和 any_cast | 查询与故障约定见 docs/advcc-any.md |
 | array | array、元素访问、迭代器、fill、swap、get 和 to_array | 允许零长度，下标不检查边界。to_array 接收一维数组 |
 | bit | bit_cast、位计数、位宽、bit_floor、bit_ceil、循环移位 | 以 64 位字为单位。bit_cast 只支持脚本整数和 double，见 docs/advcc-bit.md |
@@ -30,7 +30,7 @@
 | map | 唯一键有序映射、try_emplace、insert_or_assign | 紧凑红黑树布局限制见 docs/advcc-tree.md |
 | memory | addressof、to_address、construct_at、destroy_at、未初始化存储算法、default_delete、unique_ptr、make_unique、make_unique_for_overwrite | 支持数组和自定义删除器，见 docs/advcc-ownership.md |
 | new | 普通与数组分配、释放、容量查询 | 默认用 -lnew 链接脚本库实现，使用固定栈之后的堆区，见 docs/advcc-allocator.md |
-| numeric | iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
+| numeric | iota、ranges::iota、accumulate、inner_product、reduce、transform_reduce、partial_sum、adjacent_difference 及四种 scan | 从左向右累积。与宿主比较 reduce 结果时要允许重新排列和分组，见 docs/advcc-algorithms.md |
 | optional | 可选值、空值、原位构造、复制、移动、重置、交换 | 自带存储，无堆依赖。空值访问 value() 会触发 VM trap 3，见 docs/advcc-optional.md |
 | queue | queue、priority_queue | 默认使用 deque 与 vector，见 docs/advcc-adapters.md |
 | ranges | 正反向端点、data、size、ssize、empty、distance、advance、next、prev、subrange、迭代器类型、悬垂标记和 views | 查询、输出和惰性变换见 docs/advcc-range-queries.md、docs/advcc-range-editing.md 和 docs/advcc-lazy-views.md |
