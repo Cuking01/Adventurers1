@@ -228,6 +228,8 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/installed.cmake")
         find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME advcc_bench_images COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/bench_images.py" $<TARGET_FILE:advcc_bench>)
             add_test(NAME advcc_archive COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/archive.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_compact_tree COMMAND "${Python3_EXECUTABLE}" -B

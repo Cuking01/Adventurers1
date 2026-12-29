@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -391,12 +393,23 @@ template <class F> double medianNs(Word reps, F run) {
     return times[times.size() / 2];
 }
 
-void measure(const Workload& work, const Batch& samples, unsigned level, bool checkOnly) {
+struct Settings {
+    bool checkOnly = false;
+    std::filesystem::path save, load;
+};
+
+void measure(const Workload& work, const Batch& samples, unsigned level, const Settings& settings) {
     const advcc::Source source{std::string(work.name) + ".cpp",
                                std::string("using U = unsigned long long;\n") + work.script};
     advcc::CompileOptions options;
     options.optimization = level;
-    auto build = [&] { return advcc::buildImage(advcc::compile(source, options), level != 0); };
+    const auto filename = std::string(work.name) + "-O" + std::to_string(level) + ".advm";
+    auto build = [&] {
+        if (settings.load.empty()) return advcc::buildImage(advcc::compile(source, options), level != 0);
+        std::ifstream stream(settings.load / filename, std::ios::binary);
+        if (!stream) throw std::runtime_error("cannot load " + filename);
+        return advcc::readImage(stream);
+    };
     auto image = build();
     using advcc::ir::Type;
     if (image.result != Type::u64 || image.arguments.size() != 2 || image.arguments[0] != Type::u64 ||
@@ -404,7 +417,7 @@ void measure(const Workload& work, const Batch& samples, unsigned level, bool ch
         throw std::runtime_error("expected U decide(U, U)");
     const auto instructions = image.program.code.size();
     const vm::Options limits{};
-    advcc::Instance instance(std::move(image), limits);
+    advcc::Instance instance(settings.save.empty() ? std::move(image) : advcc::Image(image), limits);
     if (!instance.initialize()) throw std::runtime_error("initializer failed");
 
     auto run = [&] {
@@ -432,9 +445,18 @@ void measure(const Workload& work, const Batch& samples, unsigned level, bool ch
         if (run() != std::pair{cost, peak}) throw std::runtime_error("inconsistent budget consumption");
     };
     repeat();
+    if (!settings.save.empty()) {
+        // Write only after checking every reference value. Keep the
+        // serialization and file I/O outside both timing loops.
+        std::ofstream stream(settings.save / filename, std::ios::binary);
+        if (!stream) throw std::runtime_error("cannot open " + filename);
+        advcc::writeImage(stream, image);
+        stream.close();
+        if (!stream) throw std::runtime_error("cannot save " + filename);
+    }
     std::cout << work.name << "\tO" << level << '\t' << instructions << '\t' << cost << '\t'
               << double(cost) / samples.size() << '\t' << peak;
-    if (!checkOnly) {
+    if (!settings.checkOnly) {
         const auto compileNs = medianNs(3, [&] {
             if (build().program.code.size() != instructions)
                 throw std::runtime_error("inconsistent program size");
@@ -450,20 +472,37 @@ void measure(const Workload& work, const Batch& samples, unsigned level, bool ch
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool checkOnly = argc == 2 && std::string_view(argv[1]) == "--check";
-    if (argc != 1 && !checkOnly) {
-        std::cerr << "Usage  advcc_bench [--check]\n";
-        return 2;
+    Settings settings;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--check") {
+            settings.checkOnly = true;
+        } else if ((arg == "--save-images" || arg == "--load-images") && i + 1 < argc &&
+                   *argv[i + 1] && settings.save.empty() && settings.load.empty()) {
+            (arg == "--save-images" ? settings.save : settings.load) = argv[++i];
+        } else {
+            std::cerr << "Usage  advcc_bench [--check] [--save-images DIR | --load-images DIR]\n";
+            return 2;
+        }
+    }
+    if (!settings.save.empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(settings.save, error);
+        if (error) {
+            std::cerr << settings.save << "  " << error.message() << '\n';
+            return 1;
+        }
     }
     std::cout << std::fixed << std::setprecision(2)
               << "script\tlevel\tstatic_vm\tbatch_cost\tcost/decision\tmax_cost";
-    if (!checkOnly) std::cout << "\tcompile_us\tns/decision";
+    if (!settings.checkOnly)
+        std::cout << (settings.load.empty() ? "\tcompile_us" : "\tload_us") << "\tns/decision";
     std::cout << '\n';
     for (const Workload& work : workloads) {
         const auto samples = examples(work);
         for (unsigned level = 0; level <= 2; ++level) {
             try {
-                measure(work, samples, level, checkOnly);
+                measure(work, samples, level, settings);
             } catch (const advcc::Error& e) {
                 const auto& loc = e.location;
                 std::cerr << loc.file << ':' << loc.line << ':' << loc.column << " O" << level << " "

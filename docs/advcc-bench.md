@@ -13,6 +13,18 @@ build/advcc/advcc_bench --check
 build/advcc/advcc_bench > build/advcc/bench.tsv
 ```
 
+单独测量 VM 时，先用基线程序保存一批经宿主核对的 ADVM 文件，再让两版程序读取同一目录。以下示例中 build/baseline 和 build/candidate 分别存放编入同一份基准源码的两个版本。
+
+```sh
+build/baseline/advcc_bench --check --save-images build/fixed-images > build/before.tsv
+build/candidate/advcc_bench --check --load-images build/fixed-images > build/reloaded.tsv
+cmp build/before.tsv build/reloaded.tsv
+build/baseline/advcc_bench --load-images build/fixed-images > build/baseline/time.tsv
+build/candidate/advcc_bench --load-images build/fixed-images > build/candidate/time.tsv
+```
+
+保存和加载选项互斥。加载时缺文件或格式错误会失败，不重新编译。比较计时前应先确认两次 --check 的输出相同。正式测量时轮换两个版本的顺序，固定 CPU 核，保留多次采样。重新生成候选映像时另用目录，避免覆盖基线。
+
 快速验证也可以执行 `ctest --test-dir build/advcc -R '^advcc_bench_check$' --output-on-failure`。它跳过计时，每个脚本和优化档执行两批，共核对 21,504 次决策。结果有误、VM 故障或同一映像重复执行整批时总预算或单次峰值不同都会返回非零状态。没有耗时门槛。
 
 每批有 256 对 64 位无符号参数。前六对覆盖零、全一和最高位，后 250 对由固定种子 0xadcc 的 std::mt19937_64 依次生成。脚本统一使用 `using U = unsigned long long;` 和 `U decide(U x, U y)`。宿主在计时前独立计算每个期望值，逐次核对全部 64 位结果。比如 indexed 直接从输入提取所需字节，fp64 则用 12 位小数的整数运算给出精确参考值。
@@ -37,6 +49,7 @@ build/advcc/advcc_bench > build/advcc/bench.tsv
 | cost/decision | batch_cost 除以 256，包含调用、分支和返回 |
 | max_cost | 这批输入中单次决策消耗的最大预算。其他输入和更长的状态序列可能出现更高峰值 |
 | compile_us | 每轮从内存源码重新编译三次，取每次的平均微秒数。包含预处理、前端、优化、生成内存映像与释放结果，排除进程启动、文件读写和运行时装载 |
+| load_us | 使用 --load-images 时替代 compile_us，包含打开文件、读取并解码映像及释放结果，受文件缓存影响 |
 | ns/decision | 每轮执行若干完整批次，取每次决策的平均纳秒数。包含 Instance::run 的实参复制、浮点环境切换、VM 执行、返回值校验和预算统计。每个优化档复用同一实例，初始化在计时前完成 |
 
 每轮批数按 `clamp(2000000 / batch_cost, 1, 128)` 整除取值，让不同档位处理相同的输入分布。优化器可能同时改变静态大小和运行开销。比较改动时，先对照 --check 的静态条数、总预算和单次峰值，再在同一台机器上多次运行 Release 计时，记录宿主编译器、处理器型号和后台负载。
