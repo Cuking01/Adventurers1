@@ -1,3 +1,4 @@
+#include "comparison.hpp"
 #include "numeric.hpp"
 #include "parser.hpp"
 
@@ -221,8 +222,17 @@ LookupSet Unit::associated(const std::string& name, std::vector<Ty> types, std::
 
 LookupSet Unit::callNames(const Token& name, E source, std::vector<Ty> types) const {
     if (source && source->form != Form::name) {
-        auto window = source->definitionPoint ? history.visible(name.text, source->definitionPoint) : nullptr;
-        LookupSet result{{name.text, window}};
+        LookupSet result;
+        if (source->lookup) {
+            auto suffix = "::" + name.text;
+            for (auto& [full, window] : source->lookup->ordinary)
+                if (full == name.text || full.ends_with(suffix)) result.emplace(full, window);
+        }
+        if (result.empty()) {
+            auto window =
+                source->definitionPoint ? history.visible(name.text, source->definitionPoint) : nullptr;
+            result.emplace(name.text, window);
+        }
         mergePaths(result, associated(name.text, std::move(types), source->adlPoint));
         return result;
     }
@@ -574,6 +584,43 @@ void Parser::completeNames(Record& owner) {
             expr->skipImplicitObject = true;
     }
     owner.pendingNames.clear();
+}
+
+E Parser::operatorExpression(Form kind, Token op, std::vector<E> args, std::size_t first) {
+    auto result = unit.make(kind, std::move(op), std::move(args));
+    result->definitionPoint = functionPoint();
+    result->adlPoint = unit.history.point;
+    if (result->definitionPoint != result->adlPoint && !dependent(first, pos))
+        result->adlPoint = result->definitionPoint;
+    // An operator may live outside its argument's associated namespace.
+    // Member candidates are collected separately from the left operand.
+    LookupSet operators;
+    auto remember = [&](const std::string& name) {
+        if (!unit.adlNames.contains(name)) return;
+        LookupSet paths;
+        for (auto scope = names.rbegin(); scope != names.rend(); ++scope) {
+            if (auto it = scope->overloads.find(name); it != scope->overloads.end()) {
+                paths = it->second;
+                break;
+            }
+        }
+        if (paths.empty()) {
+            auto spaceName = scopeName(space);
+            while (!spaceName.empty() && !unit.namespaces.contains(spaceName))
+                spaceName = parent(spaceName);
+            paths = unqualified(unit, spaceName, names, name, result->definitionPoint);
+        }
+        // A plain global set can be recovered from the cutoff alone.
+        if (!paths.empty() && (paths.size() > 1 || !paths.contains(name))) operators.merge(paths);
+    };
+    const auto& symbol = result->token.text;
+    auto name = "operator" + symbol;
+    remember(name);
+    // A rewritten comparison can consult another independently scoped set.
+    if (symbol == "!=") remember("operator==");
+    if (orderingOperator(symbol) && symbol != "<=>") remember("operator<=>");
+    if (!operators.empty()) result->lookup = &unit.lookups.emplace_back(std::move(operators), name);
+    return result;
 }
 
 E Parser::identifierExpression() {

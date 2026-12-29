@@ -166,15 +166,6 @@ class Labels {
 };
 } // namespace
 
-E Parser::operatorExpression(Form kind, Token op, std::vector<E> args, std::size_t first) {
-    auto result = unit.make(kind, std::move(op), std::move(args));
-    result->definitionPoint = functionPoint();
-    result->adlPoint = unit.history.point;
-    if (result->definitionPoint != result->adlPoint && !dependent(first, pos))
-        result->adlPoint = result->definitionPoint;
-    return result;
-}
-
 E Parser::expr(int minimum) {
     Depth guard(*this);
     auto first = pos;

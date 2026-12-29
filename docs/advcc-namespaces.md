@@ -34,6 +34,8 @@ int main() { return tactics::run(battle::v1::Actor{4}); }
 
 只有类内友元声明的普通函数可通过该类参与的 ADL 找到。同一命名空间中无关的类不会引入这个友元。直接写 `ns::f(x)` 需要另有命名空间作用域的声明。
 
+运算符表达式也会查找当前命名空间及 `using` 引入的非成员函数。比如为 `game::Hero` 提供了 `policy::operator+`，在块内写 `using policy::operator+` 后，`hero + 1` 会把它和 `game` 中的候选一起比较。比较表达式需要重写时，按 `operator==` 或 `operator<=>` 各自的可见声明查找。回归用例位于 compiler/tests/corpus/namespaces/operator_imports.cpp 和 compiler/tests/corpus/modern/operator_lookup.cpp。
+
 ## 声明顺序
 
 调用点和函数取址处只考虑当时可见的普通函数和函数模板。后文可以补齐已经声明的函数体。若先声明 `int score(double)`，在调用 `score(1)` 后才声明 `int score(int)`，前一次调用仍然选择前者。具名回调传给函数模板时也按取用处的重载集合推导。
