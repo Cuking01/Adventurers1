@@ -994,6 +994,36 @@ def switches():
 
 
 def generics():
+    example = ROOT / 'examples/ts/utility.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect(r'''
+        type Key="\u51b0"|"wind speed";
+        type Data=Record<Key,number>;
+        type Row<T> = Readonly<[T,Data]>;
+        function sum(xs:Row<number>):Row<number>[0]{
+            const [n,cell]=xs;
+            const x:Data[keyof Data]=cell["冰"];
+            return n+x+cell["wind speed"];
+        }
+        function main(){
+            const values:Data={"冰":11,"wind speed":30};
+            values["\u51b0"]++;
+            return sum([0,values]);
+        }
+    ''', '42')
+    expect("""
+        type Value<T>=T[];
+        function main(){
+            const cells:Readonly<Value<number>>=[1,2,3];
+            const x:Value<number>[number]=cells[2];
+            const y:[string,number][number]=39;
+            return typeof y==="number"?x+y:0;
+        }
+    """, '42')
+    reject('type T=Record<string, number>;', 'finite set')
+    reject('type T=Exclude<number,number>;', 'requires never')
+    reject('type T=Parameters<(...xs:number[])=>void>;', 'fixed arity')
     expect("""
         type Node<T> = { data:T; next: Node<T>|null };
         function size<T>(n:Node<T>|null):number {

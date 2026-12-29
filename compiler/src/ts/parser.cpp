@@ -60,6 +60,12 @@ class Parser {
         if (peek().kind != TokenKind::identifier) fail(peek(), "expected identifier");
         return take();
     }
+    Token property() {
+        if (peek().kind != TokenKind::string) return name();
+        auto key = take();
+        key.text = propertyText(decodeString(key));
+        return key;
+    }
     Token bindingName() {
         auto id = name();
         // Property names may use keywords, binding identifiers may not.
@@ -121,7 +127,11 @@ class Parser {
         Guard guard(*this);
         auto readOnly = accept("readonly");
         TypeName t;
-        if (at("[")) {
+        if (at("keyof")) {
+            t.name = take();
+            t.name.text = "$keyof";
+            t.args.push_back(typeAtom());
+        } else if (at("[")) {
             t.name = take();
             t.name.text = "$tuple";
             if (!at("]")) {
@@ -168,10 +178,17 @@ class Parser {
         for (unsigned n = 0; at("["); ++n) {
             if (n > 96) fail(peek(), "array nesting limit exceeded");
             Token array = take();
-            require("]");
             array.text = "Array";
             TypeName nested{array, {}};
             nested.args.push_back(std::move(t));
+            if (!accept("]")) {
+                nested.name.text = "$index";
+                if (peek().kind == TokenKind::number)
+                    nested.args.push_back(TypeName{take()});
+                else
+                    nested.args.push_back(type());
+                require("]");
+            }
             t = std::move(nested);
         }
         if (readOnly) {
@@ -302,7 +319,7 @@ void Parser::record(bool exported, bool shape, Token id) {
         bool override_ = !shape && accept("override");
         bool readonly = accept("readonly");
         bool getter = at("get") && tokens[pos + 1].kind == TokenKind::identifier && accept("get");
-        auto id = name();
+        auto id = property();
         if (at("(")) {
             if (readonly) fail(id, "readonly is a field modifier");
             auto& fn = module.functions.emplace_back();
@@ -563,9 +580,13 @@ E Parser::primary() {
                     object->args.push_back(std::move(value));
                     continue;
                 }
-                auto key = name();
+                auto key = property();
                 object->keys.push_back(key);
-                object->args.push_back(accept(":") ? expression() : node(Form::name, key));
+                if (key.kind == TokenKind::string) {
+                    require(":");
+                    object->args.push_back(expression());
+                } else
+                    object->args.push_back(accept(":") ? expression() : node(Form::name, key));
             } while (accept(",") && !at("}"));
         }
         require("}");
@@ -640,7 +661,12 @@ E Parser::postfixTail(E left) {
             left = node(Form::member, name(), {left});
         } else if (at("[")) {
             auto token = take();
-            left = node(Form::index, token, {left, expression()});
+            auto key = expression();
+            if (key->form == Form::string) {
+                token.text = propertyText(decodeString(key->token));
+                left = node(Form::member, token, {left});
+            } else
+                left = node(Form::index, token, {left, key});
             require("]");
         } else if (!newline() && (at("++") || at("--"))) {
             return node(Form::postfix, take(), {left});
@@ -703,8 +729,10 @@ Token Parser::pattern(const S& owner, bool immutable) {
             access->keys.push_back(key);
             access->excluded = std::move(extracted);
         } else if (object) {
-            auto key =
-                peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":" ? name() : bindingName();
+            auto key = (peek().kind == TokenKind::identifier || peek().kind == TokenKind::string) &&
+                               tokens[pos + 1].text == ":"
+                           ? property()
+                           : bindingName();
             extracted.push_back(key.text);
             target = accept(":") ? pattern(item, immutable) : key;
             access = node(Form::member, key, {node(Form::name, id)});

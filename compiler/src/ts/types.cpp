@@ -191,22 +191,23 @@ Ty Program::resolve(Alias& alias) {
     return alias.type;
 }
 
-Ty Program::literal(std::vector<Field> fields) {
+Ty Program::literal(std::vector<Field> fields, bool shape) {
+    auto tag = shape ? Tag::shape : Tag::record;
     for (auto& t : types)
-        if (t.tag == Tag::record && !t.declaration &&
+        if (t.tag == tag && !t.declaration &&
             std::ranges::equal(t.fields, fields, [](const auto& a, const auto& b) {
                 return a.name == b.name && a.type == b.type && a.immutable == b.immutable &&
                        a.optional == b.optional;
             }))
             return &t;
-    auto& type = types.emplace_back(Type{Tag::record, ir::Type::pointer, "{"});
+    auto& type = types.emplace_back(Type{tag, ir::Type::pointer, "{"});
     type.fields = std::move(fields);
     for (auto& field : type.fields) {
         if (type.cells) type.name += ", ";
         if (field.immutable) type.name += "readonly ";
         type.name += field.name + ": " + field.type->name;
         field.offset = type.cells;
-        type.cells += field.type->width();
+        type.cells += shape ? 1 : field.type->width();
     }
     type.name += "}";
     return &type;
@@ -261,6 +262,8 @@ Ty Program::resolve(Module& module, const TypeName& name) {
         if (element == &unit) fail(name.name, "array element cannot be void");
         return arrayOf(element, name.name.text == "ReadonlyArray");
     }
+    if (!module.aliases.contains(name.name.text) && !module.types.contains(name.name.text))
+        if (auto type = utility(module, name)) return type;
     fail(name.name, "unknown type '" + name.name.text + "'");
 }
 
@@ -290,9 +293,9 @@ void Program::declare(Record& record, unsigned depth) {
     if (!shape) type.cells = 1; // shared vtable pointer, even in a base with no methods
     for (auto& base : record.bases) {
         Ty parent = resolve(*record.module, base);
-        if (!parent->declaration || shape != parent->declaration->isInterface)
+        if (shape ? parent->tag != Tag::shape : (!parent->declaration || parent->declaration->isInterface))
             fail(base.name, "incompatible base type");
-        declare(*parent->declaration, depth + 1);
+        if (parent->declaration) declare(*parent->declaration, depth + 1);
         if (!shape) type.base = parent;
         if (record.inheritConstructor) {
             // Forward resolved types verbatim. The base class's module may

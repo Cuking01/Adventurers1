@@ -290,3 +290,10 @@ compiler/examples/ts/invariant.ts 在字段顺序与虚方法槽均不同的两�
 ## 2026-12-30　Array.from 映射
 
 compiler/examples/ts/from.ts 覆盖带映射函数的 Array.from、显式泛型、数值 length 对象、元组、字符串、Set 和回调期间的数组增删。普通数组遵循迭代器的动态长度，每次回调后重新读取长度与后备块。Map、Set 延续本库的快照语义。只含 length 的对象没有动态下标，元素为 undefined，适合用索引构造初值。暂不提供 thisArg 或自定义迭代器协议。
+
+## 2026-12-30　静态键和工具类型
+
+compiler/examples/ts/utility.ts 演示 keyof、T[K]、T[number]、元组常量索引类型以及工具类型组合。对象可以声明带引号的属性名，也能通过常量字符串下标读写、调用和解构。转义后的键与相同的 Unicode 标识符对应同一个字段。运行时按既有静态字段布局访问，暂不提供任意计算属性。
+
+- Record 只接受有限字符串键集合。Readonly 支持对象、数组和元组。Partial、Required、Pick、Omit 可以组合，映射到普通数据接口。选择方法、任意索引签名、复杂递归映射和完整条件类型仍不支持。可写别名沿用严格字段布局要求，建议用类型标注为带可选字段的字面量保留实际槽位。
+- 支持有限联合上的 Extract、Exclude、NonNullable，以及已知函数类型的 ReturnType 和定长 Parameters。空结果需要 never，当前会给出诊断。未提供类型位置的通用 typeof 查询。所有工具类型只参与编译，不增加 VM 运行库入口。

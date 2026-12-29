@@ -163,7 +163,8 @@ struct Program {
     Ty resolve(Alias& alias);
     Ty arrayOf(Ty element, bool readOnly = false);
     Ty functionOf(std::vector<Ty> parameters, Ty result, Id minimum, bool variadic);
-    Ty literal(std::vector<Field> fields);
+    Ty literal(std::vector<Field> fields, bool shape = false);
+    Ty utility(Module& module, const TypeName& name);
     Ty resolve(Module& module, const TypeName& name);
     void declare(Record& record, unsigned depth = 0);
     void checkContracts(Record& record);

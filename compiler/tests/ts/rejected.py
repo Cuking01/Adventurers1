@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'mapped_readonly': ('function f(x:Readonly<{n:number}>){x.n=0;}', 'readonly'),
+    'mapped_pick': ('type T=Pick<{x:number},"y">;', 'no public data property'),
+    'mapped_required': ('function f(){const x:Required<{a?:number}>={};}', 'cannot assign'),
+    'mapped_index': ('type T=[number,string][3];', 'expected a valid constant tuple index'),
+    'mapped_key': ('function f(){const key:keyof {a:number;b:number}="c";}', 'cannot assign'),
+    'mapped_duplicate': ('function f(){const x={"n":1,n:2};}', 'duplicate field'),
     'from_mapper': ('function f(){return Array.from([1],(s:string)=>s.length);}', 'cannot assign'),
     'from_scalar': ('function f(){return Array.from(42);}', 'spread requires an array'),
     'spread_push': ('function f(a:number[]){a.push(...["x"]);}', 'cannot assign'),

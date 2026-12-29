@@ -25,6 +25,7 @@ inline bool logicalAssignment(std::string_view op) {
 
 std::vector<Token> lex(const Source& source, const SourceLimits& limits);
 std::vector<Word> decodeString(const Token& token);
+std::string propertyText(const std::vector<Word>& scalars);
 
 struct Module;
 struct Function;
