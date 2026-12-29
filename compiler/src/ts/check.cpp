@@ -95,6 +95,9 @@ Ty parseNumber(Expression& expr, Ty hint, bool negative = false) {
                : prefix == "0b" || prefix == "0B" ? 2
                : prefix == "0o" || prefix == "0O" ? 8
                                                   : 10;
+    if (base == 10 && text.size() > 1 && text.front() == '0' &&
+        (text[1] == '_' || (text[1] >= '0' && text[1] <= '9')))
+        fail(expr.token, "invalid leading zero in decimal literal");
     for (std::size_t i = 0; i < text.size(); ++i) {
         if (text[i] != '_') continue;
         auto digit = [base](char c) {
@@ -110,6 +113,29 @@ Ty parseNumber(Expression& expr, Ty hint, bool negative = false) {
     if (base == 10 && (!integer(hint) || text.find_first_of(".eE") != std::string::npos)) {
         double value;
         auto [pos, error] = std::from_chars(begin, end, value);
+        if (pos == end && error == std::errc::result_out_of_range) {
+            // A syntactically valid decimal outside binary64 rounds to zero
+            // or infinity. The sign of the leading digit's decimal exponent
+            // distinguishes the two without locale-dependent strtod.
+            auto stop = text.find_first_of("eE");
+            auto mantissa = std::string_view(text).substr(0, stop);
+            auto dot = mantissa.find('.');
+            if (dot == mantissa.npos) dot = mantissa.size();
+            auto first = mantissa.find_first_not_of("0.");
+            std::int64_t scale = 0;
+            if (stop != text.npos) {
+                auto cursor = stop + 1;
+                bool minus = text[cursor] == '-';
+                if (minus || text[cursor] == '+') ++cursor;
+                while (cursor < text.size() && scale <= static_cast<std::int64_t>(text.size()))
+                    scale = scale * 10 + text[cursor++] - '0';
+                if (minus) scale = -scale;
+            }
+            bool tiny = first == mantissa.npos ||
+                        static_cast<std::int64_t>(dot) + scale < static_cast<std::int64_t>(first);
+            value = tiny ? 0. : std::numeric_limits<double>::infinity();
+            error = {};
+        }
         if (error != std::errc{} || pos != end) fail(expr.token, "invalid number literal");
         expr.bits = std::bit_cast<Word>(value);
         return &number;
@@ -150,8 +176,12 @@ class Checker {
     }
 
     Binding* lookup(const Token& at) {
+        auto initialized = [&](Binding* binding) {
+            if (!binding) fail(at, "binding '" + at.text + "' used before initialization");
+            return binding;
+        };
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
-            if (auto found = i->find(at.text); found != i->end()) return found->second;
+            if (auto found = i->find(at.text); found != i->end()) return initialized(found->second);
         if (enclosing) {
             auto binding = enclosing->lookup(at);
             if (binding && !binding->global) {
@@ -162,7 +192,15 @@ class Checker {
             return binding;
         }
         auto found = module.globals.find(at.text);
-        return found == module.globals.end() ? nullptr : found->second;
+        return found == module.globals.end() ? nullptr : initialized(found->second);
+    }
+    void reserve(const S& stmt) {
+        if (!stmt || stmt->form != Stmt::declaration) return;
+        auto& scope = !fn && scopes.empty() ? module.globals : scopes.back();
+        auto& id = stmt->var.name;
+        if (!scope.emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
+        for (auto& child : stmt->list)
+            reserve(child);
     }
     void declare(Variable& var, Ty type) {
         if (type == &unit) fail(var.name, "variable cannot have type void");
@@ -170,9 +208,25 @@ class Checker {
         auto& scope = global ? module.globals : scopes.back();
         auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
         binding->owner = fn;
-        if (!scope.emplace(var.name.text, binding).second || (global && module.names.contains(var.name.text)))
+        auto [entry, fresh] = scope.emplace(var.name.text, binding);
+        auto namedType = module.types.find(var.name.text);
+        bool className = namedType != module.types.end() && !namedType->second->isInterface &&
+                         !namedType->second->module->library;
+        if ((!fresh && entry->second) || (global && (module.names.contains(var.name.text) || className)))
             fail(var.name, "duplicate binding '" + var.name.text + "'");
+        entry->second = binding;
         var.binding = binding;
+    }
+    void assigned(Binding* binding, Ty value) {
+        flow.erase(binding);
+        if (value->tag == Tag::missing) return;
+        auto target = definite(binding->type);
+        if (target->tag == Tag::sum) {
+            auto part = definite(value);
+            if (part->tag != Tag::sum) part = alternative(part, target);
+            if (part) flow[binding] = program.optional(part, value->missing);
+        } else if (binding->type->missing && !value->missing)
+            flow[binding] = target;
     }
     void writable(const E& lhs) {
         if (lhs->field) {
@@ -232,6 +286,8 @@ class Checker {
     Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0, Checker* enclosing = nullptr)
         : program(p), module(m), fn(f), depth(level), enclosing(enclosing) {}
     void globals() {
+        for (auto& s : module.statements)
+            reserve(s);
         for (auto& s : module.statements)
             statement(s);
     }
@@ -794,6 +850,9 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return stringLike(type) ? &stringType : type->element;
     }
     case Form::construct: {
+        if (e.annotation.concrete || module.aliases.contains(e.annotation.name.text) ||
+            lookup(e.annotation.name))
+            fail(e.annotation.name, "expected a class constructor");
         Ty t = nullptr;
         if (auto it = module.types.find(e.annotation.name.text);
             e.annotation.args.empty() && !e.annotation.concrete && it != module.types.end() &&
@@ -843,6 +902,10 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::name:
         if (callingBase && op == "this") fail(e.token, "cannot use this before calling super()");
         e.binding = lookup(e.token);
+        if (!e.binding && op == "undefined") {
+            e.form = Form::missing;
+            return &undefinedType;
+        }
         if (!e.binding) {
             if (auto it = module.names.find(op); it != module.names.end()) {
                 if (!it->second->generics.empty()) fail(e.token, "generic function requires a call");
@@ -882,10 +945,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto rhs = expr(args[1], lhs);
         if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
         assignable(rhs, lhs, e.token);
-        if (auto b = args[0]->binding; b && op == "=") {
-            flow.erase(b);
-            if (b->type->missing && !rhs->missing) flow[b] = definite(b->type);
-        }
+        if (auto b = args[0]->binding; b && op == "=") assigned(b, rhs);
         return lhs;
     }
     case Form::binary: {
@@ -942,8 +1002,59 @@ Ty Checker::infer(Expression& e, Ty hint) {
     }
 }
 
+// A break in a conditional branch can bypass an otherwise unconditional
+// return at the end of a case. Track the ways to leave each statement;
+// only normal completion continues to its successor.
+enum Exit : unsigned { normal = 1, breaksLoop = 2, continuesLoop = 4 };
+unsigned exits(const S& s) {
+    if (!s) return normal;
+    auto sequence = [](unsigned first, unsigned then) {
+        return first & normal ? (first & ~normal) | then : first;
+    };
+    switch (s->form) {
+    case Stmt::return_:
+        return 0;
+    case Stmt::break_:
+        return breaksLoop;
+    case Stmt::continue_:
+        return continuesLoop;
+    case Stmt::if_:
+        return exits(s->body) | exits(s->alternate);
+    case Stmt::block: {
+        unsigned paths = normal;
+        for (auto& item : s->list)
+            paths = sequence(paths, exits(item));
+        return paths;
+    }
+    case Stmt::switch_: {
+        unsigned result = 0, tail = normal;
+        bool otherwise = false;
+        for (auto it = s->list.rbegin(); it != s->list.rend(); ++it) {
+            otherwise |= !(*it)->expr;
+            tail = sequence(exits(*it), tail);
+            result |= tail;
+        }
+        if (!otherwise || result & breaksLoop) result |= normal;
+        return result & ~breaksLoop;
+    }
+    case Stmt::for_:
+    case Stmt::while_:
+    case Stmt::do_: {
+        auto body = exits(s->body);
+        if (body & breaksLoop) return normal;
+        if (s->form == Stmt::do_ && !body) return 0;
+        if (!s->expr || (s->expr->form == Form::boolean && s->expr->bits)) return 0;
+        return normal;
+    }
+    default:
+        return normal;
+    }
+}
+
 bool Checker::block(const S& s) {
     bool returns = false;
+    for (auto& item : s->list)
+        reserve(item);
     for (auto& item : s->list)
         returns |= statement(item);
     return returns;
@@ -953,7 +1064,7 @@ bool Checker::switchStatement(const S& s) {
     auto subject = expr(s->expr);
     if (subject == &unit) fail(s->token, "switch requires a value");
     auto incoming = flow, remaining = flow;
-    bool hasDefault = false, fallThrough = false, returns = true;
+    bool fallThrough = false;
     ++switches;
     for (auto& arm : s->list) {
         auto previous = flow;
@@ -970,19 +1081,15 @@ bool Checker::switchStatement(const S& s) {
             remaining = std::exchange(flow, before);
             assume(test, true);
         } else {
-            hasDefault = true;
             if (arm != s->list.back()) flow = incoming;
         }
         if (fallThrough) merge(previous);
-        bool exits = statement(arm);
-        bool breaks = !arm->list.empty() &&
-                      (arm->list.back()->form == Stmt::break_ || arm->list.back()->form == Stmt::continue_);
-        fallThrough = !exits && !breaks;
-        if (!exits && !arm->list.empty()) returns = false;
+        statement(arm);
+        fallThrough = exits(arm) & normal;
     }
     --switches;
     flow.clear();
-    return hasDefault && returns && !fallThrough;
+    return !(exits(s) & normal);
 }
 
 bool Checker::statement(const S& s) {
@@ -1009,7 +1116,7 @@ bool Checker::statement(const S& s) {
         declare(var, t ? t : value);
         for (auto& item : s->list)
             statement(item);
-        if (t && t->missing && !value->missing && !var.binding->global) flow[var.binding] = definite(t);
+        if (t && !var.binding->global) assigned(var.binding, value);
         break;
     }
     case Stmt::return_: {
@@ -1049,6 +1156,7 @@ bool Checker::statement(const S& s) {
     case Stmt::while_:
     case Stmt::do_:
         scopes.emplace_back();
+        reserve(s->init);
         statement(s->init);
         // A loop header has a second predecessor through its back edge.
         // Facts about mutable bindings from before the loop do not hold there.
@@ -1082,7 +1190,8 @@ void Checker::function() {
     }
     for (auto& param : fn->params)
         declare(param, param.declared);
-    if (!block(fn->body) && fn->result && fn->result != &unit)
+    block(fn->body);
+    if (fn->result && fn->result != &unit && (exits(fn->body) & normal))
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
     if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
@@ -1093,6 +1202,8 @@ void Checker::function() {
 void check(Program& program) {
     for (auto* module : program.order) {
         for (auto& record : module->records) {
+            if (!record.isInterface && module->names.contains(record.name.text))
+                fail(record.name, "duplicate class or function binding");
             if (!record.generics.empty()) continue;
             Tag tag = record.isInterface ? Tag::shape : Tag::record;
             record.type = &program.types.emplace_back(Type{tag, ir::Type::pointer, record.name.text});

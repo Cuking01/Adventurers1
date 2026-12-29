@@ -6,12 +6,28 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from rejected import SYNTAX, TYPES
+
 
 def execute(*args, cwd):
     result = subprocess.run(args, cwd=cwd, text=True, capture_output=True, timeout=60)
     if result.returncode:
         raise RuntimeError(f'{args} failed\n{result.stdout}\n{result.stderr}')
     return result.stdout.splitlines()
+
+
+def check_diagnostics(tsc, tmp):
+    for group in (SYNTAX, TYPES):
+        paths = []
+        for name, (source, _) in group.items():
+            path = tmp / (name + '.ts')
+            path.write_text('export ' + source, encoding='utf-8')
+            paths.append(path)
+        run = subprocess.run([tsc, '--noEmit', '--pretty', 'false', '--strict', '--skipLibCheck',
+                              '--target', 'es2020', '--module', 'commonjs', *paths],
+                             text=True, capture_output=True, cwd=tmp, timeout=60)
+        missing = [path.name for path in paths if path.name + '(' not in run.stdout]
+        assert run.returncode and not missing, (missing, run.stdout, run.stderr)
 
 
 def check(compiler, tsc, node, sources, tmp):
@@ -59,3 +75,4 @@ if __name__ == '__main__':
              (examples / 'collections.ts', [], 2), (Path(__file__).resolve().with_name('roots.ts'), [], 3)]
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))
+        check_diagnostics(args.tsc, Path(directory))

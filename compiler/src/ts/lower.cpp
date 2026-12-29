@@ -364,7 +364,7 @@ void Emitter::statement(const S& s) {
         next = step;
         jump(s->form == Stmt::do_ ? body : head);
         block = head;
-        if (s->expr) {
+        if (s->expr && !(s->expr->form == Form::boolean && s->expr->bits)) {
             auto test = truth(completed(s->expr));
             f.branch(block, test, {body}, {exit});
         } else

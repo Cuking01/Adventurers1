@@ -285,6 +285,7 @@ void Program::declare(Record& record, unsigned depth) {
                 auto name = target.name;
                 name.text = "$super#" + std::to_string(target.params.size());
                 target.params.push_back({name, {}, nullptr, false, nullptr, parameter.declared});
+                target.params.back().optional = parameter.optional;
                 target.body->list.front()->expr->args.push_back(
                     std::make_shared<Expression>(Form::name, name, std::vector<E>{}));
             }

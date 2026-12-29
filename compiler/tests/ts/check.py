@@ -5,6 +5,8 @@ import argparse
 import subprocess
 import tempfile
 
+from rejected import SYNTAX, TYPES
+
 ROOT = Path(__file__).resolve().parents[2]
 LEVELS = ("-O0", "-O1", "-O2")
 
@@ -29,6 +31,48 @@ def expect(source, expected, *args, debug_stack=0):
 def reject(source, error):
     (directory / 'bad.ts').write_text(source, encoding="utf-8")
     invoke('bad.ts', error=error)
+
+
+def syntax_boundaries():
+    for group in (SYNTAX, TYPES):
+        for source, expected in group.values():
+            reject(source, expected)
+    expect("""
+        function main() {
+            const values = {if: 20, delete: 10};
+            const undefined = 12;
+            return values.if + values.delete + undefined;
+        }
+    """, "42")
+    expect("""
+        function score(a: boolean|null){return (a??true) && true;}
+        function main(){return score(null)?42:0;}
+    """, "42")
+    expect("""
+        class A {constructor(public value?:number){}}
+        class B extends A {}
+        function main(){return (new B().value??20)+new B(22).value!;}
+    """, "42")
+    expect("""
+        function main() {
+            let x:number|string='x';
+            const n = x.length;
+            x=41;
+            return x+n;
+        }
+    """, "42")
+    expect("""
+        function main(){
+            if (1e-400!==0 || 1e400!==Infinity || 1/(-1e-400)!==-Infinity) return -1;
+            return 42;
+        }
+    """, "42")
+    expect("""
+        function f(n:number):number{switch(n){case 0:n++;default:return n;}}
+        function g(n:number):number{do{return n;}while(true);}
+        function h(n:number):number{while(true){if(n)return n;}}
+        function main(){return f(0)+g(20)+h(21);}
+    """, "42")
 
 
 def scalar_cases():
@@ -674,6 +718,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='advtsc-') as tmp:
         directory = Path(tmp)
         scalar_cases()
+        syntax_boundaries()
         classes()
         callbacks()
         collections()

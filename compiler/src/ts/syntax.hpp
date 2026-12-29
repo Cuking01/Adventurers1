@@ -129,6 +129,7 @@ struct Expression {
     Id method = none;
     bool direct{};
     bool predicate{};
+    bool grouped{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};

@@ -58,6 +58,20 @@ class Parser {
         if (peek().kind != TokenKind::identifier) fail(peek(), "expected identifier");
         return take();
     }
+    Token bindingName() {
+        auto id = name();
+        // Property names may use keywords, binding identifiers may not.
+        static constexpr std::string_view reserved[] = {
+            "break",  "case",     "catch",  "class",      "const",   "continue",  "debugger",   "default",
+            "delete", "do",       "else",   "enum",       "export",  "extends",   "false",      "finally",
+            "for",    "function", "if",     "implements", "import",  "in",        "instanceof", "interface",
+            "let",    "new",      "null",   "package",    "private", "protected", "public",     "return",
+            "static", "super",    "switch", "this",       "throw",   "true",      "try",        "typeof",
+            "var",    "void",     "while",  "with",       "yield"};
+        if (std::ranges::find(reserved, id.text) != std::end(reserved))
+            fail(id, "reserved binding name '" + id.text + "'");
+        return id;
+    }
     void endStatement() {
         if (!accept(";") && !at("}") && !eof() && !newline()) fail(peek(), "expected ';' or line break");
     }
@@ -71,7 +85,7 @@ class Parser {
     void generics() {
         if (!accept("<")) return;
         do {
-            auto id = name();
+            auto id = bindingName();
             if (std::ranges::any_of(active, [&](const auto& p) { return p.name.text == id.text; }))
                 fail(id, "duplicate type parameter");
             TypeName bound, fallback;
@@ -172,6 +186,10 @@ class Parser {
     S forOf(S loop);
     S block();
     S statement();
+    S single() {
+        if (at("let") || at("const")) fail(peek(), "lexical declaration requires a block");
+        return statement();
+    }
     void function(bool exported);
     void record(bool exported, bool shape, Token id = {});
     void parameters(Function& function);
@@ -194,7 +212,7 @@ class Parser {
             else if (accept("class"))
                 record(exported, false);
             else if (accept("type")) {
-                auto id = name();
+                auto id = bindingName();
                 generics();
                 require("=");
                 auto& alias = module.typeAliases.emplace_back(Alias{id, type(), &module, exported});
@@ -221,7 +239,7 @@ E node(Form form, Token token, std::vector<E> args = {}) {
 void Parser::record(bool exported, bool shape, Token id) {
     auto& r = module.records.emplace_back();
     bool anonymous = !id.text.empty();
-    r.name = !anonymous ? name() : std::move(id);
+    r.name = !anonymous ? bindingName() : std::move(id);
     if (!anonymous) generics();
     r.generics = active;
     r.module = &module;
@@ -283,6 +301,8 @@ void Parser::record(bool exported, bool shape, Token id) {
         E init;
         if (!shape && accept("=")) init = expression();
         if (!t && !init) fail(id, "field requires a type or initializer");
+        if (std::ranges::any_of(r.fields, [&](const auto& field) { return field.name.text == id.text; }))
+            fail(id, "duplicate field");
         r.fields.push_back({id, std::move(t), init, readonly});
         r.fields.back().optional = optional;
         r.fields.back().restricted = restricted;
@@ -299,7 +319,7 @@ void Parser::parameters(Function& fn) {
             bool promoted = fn.constructor && accept("public");
             bool restricted = fn.constructor && !promoted && accept("private");
             bool readonly = fn.constructor && accept("readonly");
-            auto id = name();
+            auto id = bindingName();
             bool optional = accept("?");
             if (!optional && !fn.params.empty() && fn.params.back().optional)
                 fail(id, "required parameter after an optional parameter");
@@ -392,14 +412,15 @@ E Parser::arrow() {
     if (accept("(")) {
         if (!at(")")) {
             do {
-                auto id = name();
+                auto id = bindingName();
                 fn.params.push_back({id, annotation(), nullptr});
             } while (accept(",") && !at(")"));
         }
         require(")");
         fn.annotation = annotation();
     } else
-        fn.params.push_back({name(), {}, nullptr});
+        fn.params.push_back({bindingName(), {}, nullptr});
+    if (newline()) fail(peek(), "line break before arrow");
     require("=>");
     if (at("{"))
         fn.body = block();
@@ -418,7 +439,8 @@ E Parser::primary() {
     if (startsArrow()) return arrow();
     if (at("new")) {
         auto e = node(Form::construct, take());
-        e->annotation = type();
+        e->annotation.name = name();
+        if (at("<")) e->annotation.args = arguments();
         require("(");
         if (!at(")")) {
             do
@@ -431,6 +453,7 @@ E Parser::primary() {
     if (accept("(")) {
         E inner = expression();
         require(")");
+        inner->grouped = true;
         return inner;
     }
     if (at("[")) {
@@ -456,7 +479,7 @@ E Parser::primary() {
         return object;
     }
     if (at("true") || at("false")) return node(Form::boolean, take());
-    if (at("null") || at("undefined")) return node(Form::missing, take());
+    if (at("null")) return node(Form::missing, take());
     if (peek().kind == TokenKind::number) return node(Form::number, take());
     if (peek().kind == TokenKind::string) return node(Form::string, take());
     if (peek().kind == TokenKind::identifier) return node(Form::name, take());
@@ -555,6 +578,13 @@ E Parser::expression(unsigned minimum) {
             left->annotation = type();
         } else {
             auto right = expression(prec == 1 ? prec : prec + 1);
+            auto mixed = [&](const E& child) {
+                if (child->grouped || child->form != Form::binary) return false;
+                auto logical = [](std::string_view name) { return name == "&&" || name == "||"; };
+                return (op.text == "??" && logical(child->token.text)) ||
+                       (logical(op.text) && child->token.text == "??");
+            };
+            if (mixed(left) || mixed(right)) fail(op, "parenthesize mixed nullish and logical operators");
             left = node(prec == 1 ? Form::assign : Form::binary, op, {left, right});
         }
     }
@@ -568,7 +598,7 @@ Variable Parser::variable(const S& owner, bool iterator) {
         id.text = "$destructure#" + std::to_string(pos);
         for (unsigned i = 0; !at("]"); ++i) {
             if (!at(",")) {
-                auto key = name();
+                auto key = bindingName();
                 auto item = std::make_shared<Statement>(Stmt::declaration, key);
                 auto numeral = key;
                 numeral.kind = TokenKind::number;
@@ -581,7 +611,7 @@ Variable Parser::variable(const S& owner, bool iterator) {
         }
         require("]");
     } else
-        id = name();
+        id = bindingName();
     Variable var{id, annotation(), nullptr, immutable};
     if (accept("=")) var.value = expression();
     if (!var.value && !(iterator && at("of"))) fail(var.name, "binding requires an initializer");
@@ -610,7 +640,7 @@ S Parser::forOf(S loop) {
     loop->step = node(Form::unary, token("++"), {i});
     iterator->var.value = node(Form::index, token("["), {seq, i});
     loop->body = std::make_shared<Statement>(Stmt::block, loop->token);
-    loop->body->list = {iterator, statement()};
+    loop->body->list = {iterator, single()};
     auto result = std::make_shared<Statement>(Stmt::block, loop->token);
     result->list = {iterable, loop};
     return result;
@@ -660,12 +690,12 @@ S Parser::statement() {
         require("(");
         s->expr = expression();
         require(")");
-        s->body = statement();
-        if (isIf && accept("else")) s->alternate = statement();
+        s->body = single();
+        if (isIf && accept("else")) s->alternate = single();
         return s;
     } else if (accept("do")) {
         s->form = Stmt::do_;
-        s->body = statement();
+        s->body = single();
         require("while");
         require("(");
         s->expr = expression();
@@ -686,7 +716,7 @@ S Parser::statement() {
         require(";");
         if (!at(")")) s->step = expression();
         require(")");
-        s->body = statement();
+        s->body = single();
         return s;
     } else if (accept("return")) {
         s->form = Stmt::return_;
@@ -705,7 +735,7 @@ void Parser::function(bool exported) {
     auto& fn = module.functions.emplace_back();
     fn.module = &module;
     fn.exported = exported;
-    fn.name = name();
+    fn.name = bindingName();
     if (!module.names.emplace(fn.name.text, &fn).second) fail(fn.name, "duplicate function");
     generics();
     fn.generics = active;
@@ -720,8 +750,8 @@ void Parser::imports() {
     require("{");
     auto start = module.imports.size();
     do {
-        Token id = name();
-        auto alias = accept("as") ? name() : id;
+        Token id = bindingName();
+        auto alias = accept("as") ? bindingName() : id;
         module.imports.push_back({id, alias, {}});
     } while (accept(",") && !at("}"));
     require("}");
