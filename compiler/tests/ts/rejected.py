@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'callback_parameter': ('class A{x=0;} class B extends A{y=1;} function narrow(b:B):A{return b;}'
+                           'const run:(a:A)=>A=narrow;', 'cannot assign'),
+    'callback_result': ('class A{x=0;} class B extends A{y=1;} function wide(b:A):A{return b;}'
+                        'const run:(a:B)=>B=wide;', 'cannot assign'),
+    'readonly_field': ('class A{x=0;} class B extends A{y=1;} interface T{readonly a:B}'
+                       'function f(a:A){const item={a};const view:T=item;}', 'cannot assign'),
     'label_missing': ('function f(){for(;;)break missing;}', 'unknown label'),
     'label_noloop': ('function f(){outer:{for(;;)continue outer;}}', 'requires a loop label'),
     'label_duplicate': ('function f(){a:for(;;){a:while(true)break;}}', 'duplicate label'),

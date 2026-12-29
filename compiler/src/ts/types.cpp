@@ -26,12 +26,46 @@ Ty primitive(std::string_view name) {
 }
 
 namespace {
-bool matching(const Function& a, const Function& b) {
-    if (a.result != b.result || !a.result || a.getter != b.getter || a.restricted != b.restricted ||
-        a.variadic() != b.variadic())
+// Reads through an alias and calls through a shared slot have no place
+// to run a conversion. Keep both the physical representation and the
+// interpretation of each cell. Equal width alone is not enough: two
+// unrelated interface tables or an unboxed pointer and a union differ.
+bool direct(Ty from, Ty to) {
+    if (!from || !to) return false;
+    if (from == to) return true;
+    if (from->abi != to->abi || from->width() != to->width() || (from->missing & ~to->missing)) return false;
+    if (from->tag == Tag::missing) return true;
+    if (to->tag == Tag::optional) return direct(definite(from), to->element);
+    if (from->tag == Tag::literal && to == &stringType) return true;
+    if (from->tag != to->tag) return false;
+    switch (to->tag) {
+    case Tag::record:
+        for (Ty parent = from->base; parent; parent = parent->base)
+            if (parent == to) return true;
         return false;
-    return std::ranges::equal(a.params, b.params,
-                              [](const auto& x, const auto& y) { return x.declared == y.declared; });
+    case Tag::sum:
+        return std::ranges::all_of(
+            from->arms, [&](Ty arm) { return std::ranges::find(to->arms, arm) != to->arms.end(); });
+    case Tag::array:
+        return to->readOnly && direct(from->element, to->element);
+    case Tag::tuple:
+        return to->readOnly && std::ranges::equal(from->parameters, to->parameters, direct);
+    case Tag::callable:
+        return from->minimum <= to->minimum && from->variadic == to->variadic &&
+               direct(from->element, to->element) &&
+               std::ranges::equal(to->parameters, from->parameters, direct);
+    default:
+        return false;
+    }
+}
+
+bool matching(const Function& implementation, const Function& expected) {
+    if (implementation.getter != expected.getter || implementation.restricted != expected.restricted ||
+        implementation.variadic() != expected.variadic() || implementation.minimum() > expected.minimum() ||
+        !direct(implementation.result, expected.result))
+        return false;
+    return std::ranges::equal(expected.params, implementation.params,
+                              [](const auto& x, const auto& y) { return direct(x.declared, y.declared); });
 }
 } // namespace
 
@@ -41,19 +75,14 @@ bool compatible(Ty src, Ty dest) {
     if (src->missing & ~dest->missing) return false;
     if (src->tag == Tag::missing) return true;
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
-    if (src->tag == Tag::callable && dest->tag == Tag::callable)
-        return src->element == dest->element && src->parameters == dest->parameters &&
-               src->minimum <= dest->minimum && src->variadic == dest->variadic;
-    if (src->tag == Tag::tuple && dest->tag == Tag::tuple && dest->readOnly)
-        return src->parameters == dest->parameters;
+    if (dest->tag == Tag::callable || dest->tag == Tag::tuple) return direct(src, dest);
     if (dest->tag == Tag::sum) {
         if (src->tag != Tag::sum) return alternative(src, dest) != nullptr;
-        return std::ranges::all_of(
-            src->arms, [&](Ty t) { return std::ranges::find(dest->arms, t) != dest->arms.end(); });
+        return direct(src, dest);
     }
     if (src->tag == Tag::array && dest->tag == Tag::array && dest->readOnly) {
         auto from = src->element, to = dest->element;
-        if (from == to) return true;
+        if (direct(from, to)) return true;
         if ((from->tag == Tag::record || from->tag == Tag::shape) &&
             (to->tag == Tag::record || to->tag == Tag::shape))
             return compatible(from, to);
@@ -69,8 +98,10 @@ bool compatible(Ty src, Ty dest) {
     for (auto& expected : dest->fields) {
         auto actual = src->find(expected.name);
         // An alias through a writable field can store as well as read.
-        if (!actual || actual->restricted || actual->type != expected.type ||
-            (actual->immutable && !expected.immutable))
+        if (!actual || actual->restricted) return false;
+        if (expected.immutable) {
+            if (!direct(actual->type, expected.type)) return false;
+        } else if (actual->immutable || actual->type != expected.type)
             return false;
     }
     return true;
@@ -325,7 +356,7 @@ void Program::declare(Record& record, unsigned depth) {
             auto i = type.method(method->name.text);
             if (i == none)
                 type.methods.push_back(method);
-            else if (!matching(*type.methods[i], *method))
+            else if (!matching(*type.methods[i], *method) || !matching(*method, *type.methods[i]))
                 fail(base.name, "incompatible inherited method");
         }
     }
@@ -363,7 +394,7 @@ void Program::checkContracts(Record& record) {
         auto parent = resolve(*record.module, base);
         for (auto method : parent->methods) {
             auto& replacement = *type.methods[type.method(method->name.text)];
-            if (!matching(*method, replacement)) fail(replacement.name, "override signature mismatch");
+            if (!matching(replacement, *method)) fail(replacement.name, "override signature mismatch");
         }
     }
     for (auto& name : record.contracts) {

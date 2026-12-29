@@ -1503,6 +1503,20 @@ def reachability():
 
 
 def classes():
+    example = ROOT / 'examples/ts/variance.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    # Writable fields are invariant. Signature and readonly conversions
+    # also cannot reinterpret a table or change a field's width.
+    reject("class A{x=0;}class B extends A{y=1;}interface T{a:A}"
+           "function f(a:B){const item={a};const view:T=item;}", "cannot assign")
+    reject("interface A{x:number;y:number}interface B{y:number}interface T{readonly a:B}"
+           "function f(a:A){const item={a};const view:T=item;}", "cannot assign")
+    reject("interface T{readonly a:number|undefined}function f(){const item={a:1};"
+           "const view:T=item;}", "cannot assign")
+    reject("class A{x=0;}class B extends A{y=1;}class P{f(x:A){return x.x;}}"
+           "class Q extends P{override f(x:B){return x.y;}}", "override signature mismatch")
     example = ROOT / 'examples/ts/dispatch.ts'
     for level in LEVELS:
         stack = ["--stack-words", "1536"] if level == "-O0" else []
