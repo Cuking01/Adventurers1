@@ -1,8 +1,29 @@
 # advtsc 开发记录
 
+## 当前状态与复验
+
+advtsc 接受一个根模块，按引用读取依赖，输出可重链的 ADVO 或可直接运行的 ADVM。用户 C++ 与 TS 程序分别构建。托管运行时由 advcc 编译，随 advtsc 构建产生两种 GC 库。下文按开发顺序保留记录，早期限制和费用以较新的对应章节为准。
+
+在仓库根目录使用独立构建。CMake 配置时如能找到 Python、tsc 和 Node，会同时注册命令行回归与独立的 TypeScript 对照。对照使用严格检查和 ES2020 目标，标准库类型使用 ES2023。
+
+```sh
+cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build/advcc --target advtsc
+ctest --test-dir build/advcc -R '^advtsc_' --output-on-failure
+```
+
+| 后续任务 | 入口 |
+| --- | --- |
+| 修改语法、类型和收窄 | compiler/src/ts/parser.cpp、compiler/src/ts/types.cpp、compiler/src/ts/flow.cpp |
+| 修改引用存活、视图和调用约定 | compiler/src/ts/lower.cpp、compiler/src/ts/managed.cpp、compiler/src/ts/layout.cpp、compiler/src/ts/closures.cpp |
+| 替换库和检查 ABI | compiler/src/ts/runtime.cpp、compiler/lib/ts_gc.cpp、compiler/lib/ts/collections.ts |
+| 跑正例、拒绝案例和跨平台对照 | compiler/tests/ts/cases.py、compiler/tests/ts/rejected.py、compiler/tests/ts/check.py、compiler/tests/ts/differential.py、tools/test-advcc-targets.py |
+
+主要边界仍是静态对象布局和可验证的类型收窄。没有动态属性、任意类型断言、完整交叉类型或任意条件类型。原地读写字段和调用签名必须保持实际槽位含义，部分 tsc 允许的转换也会拒绝。数组是稠密存储，越界下标触发故障，字符串按 Unicode 标量索引。Map 和 Set 使用线性查找，迭代接口与 JS 存在差别。优化以静态布局、循环内复用和可确定目标的直接调用为主，尚未做按所有调用点专门生成函数副本的全程序特化。
+
 ## 2026-12-29　标量程序与模块
 
-advtsc 是单独的 TS 风格前端。独立词法、语法和类型检查器把模块图降到公共 IR，沿用 ADVO 对象格式、整程序优化、链接器、VM 后端和映像执行器。以一个根模块及其依赖为编译单元。用户代码暂不提供与 C++ 的混合链接。
+独立的词法、语法和类型检查器把模块图降到公共 IR，沿用整程序优化、链接器、VM 后端和映像执行器。
 
 在仓库根目录使用独立工具链的构建目录运行以下命令。
 
@@ -372,3 +393,9 @@ compiler/tests/ts/corpus/typescript/refine.ts 及正反测试补入 5 份上游�
 空闲链只存已用区域内的空洞。仍按地址从前向后取第一个可容纳的空洞，否则从堆尾连续分配。清扫时若末尾有连续死亡块就回退堆顶。运行库另外记录本局历史最高堆顶，利用 VM 建立实例时保证的数据区全零，只为已使用过的部分清零。测试把存在旧对象、旧块头的区域与未写过的内存一起申请，再整堆写满、回收和重新申请。两种布局都逐格检查零值。
 
 标记无外向引用的对象时直接置位。每一项恰好有一个引用的布局只需一层循环。以上调整只涉及收集器库。用同一开发版后端、-O2 和 4096 格内存，比较连续三次决策的总费用，紧凑版 roots.ts 降低 20.9%，escape.ts 降低 28.5%，callbacks.ts 降低 30.8%，graph.ts 降低 1.9%。宽版对应降幅为 20.0%、26.6%、31.0%、1.6%。在 70000 格内存下，宽版 high.ts 的 65536 项数值数组初始化费用从 328468 降至 509。代价包括两个全局单元，以及在这些紧凑版样例中增加约 63 条静态指令。这些数字是 VM 计费，未测墙钟时间。
+
+## 2026-12-30　接口数组与跨调用引用的组合回归
+
+compiler/tests/ts/aliasing.ts 用同一个闭包轮换具体类、可空类和异构接口数组。前一个实参持有旧数组，后一个实参会替换捕获的绑定并触发显式和隐式收集。测试继续调用上一次保存的闭包，对切片和过滤结果执行虚方法，核对连续六次决策的结果。
+
+命令行回归先编译一份 ADVO，再按三个优化级别和两套库生成六个映像。每个映像分别在 3072、4096 和较大的内存配置下执行，紧凑版上限测 65536 格，宽版测 70000 格。18 种配置的结果与 Node 对照值一致。当前共享清单共 57 个可执行程序，另有 101 个严格 tsc 与 advtsc 共同拒绝的程序。拒绝额外布局转换等本工具特有的诊断单独放在命令行回归中。

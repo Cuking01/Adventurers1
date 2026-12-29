@@ -59,6 +59,8 @@ def cases():
         Case(tests / 'roots.ts', [], [42, 43, 44], budget=3000000, stack=large, words=4096),
         Case(tests / 'escape.ts', [], [42, 43, 44], budget=1000000, stack=large, words=4096),
         Case(tests / 'graph.ts', [], [914087953, 386381318, 83865656], budget=2000000, stack=large, words=4096),
+        Case(tests / 'aliasing.ts', [], [104309156, 91028620, 583070527, 585610080, 76656384, 60663441],
+             budget=4000000, stack=large, words=3072),
         Case(tests / 'sequence.ts', [], [278906802, 821295129, 279281006], budget=2000000, stack=large),
         Case(tests / 'numbers.ts', [], [238462871, 238462871], budget=500000, stack=large),
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),

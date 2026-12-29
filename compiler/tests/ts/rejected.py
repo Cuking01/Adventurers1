@@ -14,6 +14,8 @@ SYNTAX = {
 }
 
 TYPES = {
+    'nullable_view': ('interface Item{score:number}class A{score=1;}'
+                      'function f(xs:(A|null)[]):readonly Item[]{return xs;}', 'cannot assign'),
     'predicate_subject': ('function f(x:string|number): y is string{return typeof x==="string";}',
                           'type predicate requires'),
     'predicate_target': ('function f(x:string|number): x is boolean{return typeof x==="number";}',

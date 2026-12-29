@@ -415,27 +415,28 @@ def managed_cases(advcc):
     invoke('--run', '--words', '65537', 'combat.o', '-lgc16', error='code 16')
     assert invoke('--run', '--words', '65536', 'combat.o', '-lgc16') == ['141']
     assert invoke('--run', '--words', '70000', 'combat.o', '-lgc32') == ['141']
-    invoke('-c', Path(__file__).with_name('roots.ts'), '-o', 'roots.o')
+    stress = {case.path.stem: case for case in CASES
+              if case.path.stem in ('roots', 'escape', 'graph', 'aliasing')}
+    assert len(stress) == 4
+    for name, case in stress.items():
+        invoke('-c', case.path, '-o', name + '.o')
     invoke('-c', Path(__file__).with_name('retention.ts'), '-o', 'retention.o')
-    invoke('-c', Path(__file__).with_name('escape.ts'), '-o', 'escape.o')
-    graph = next(case for case in CASES if case.path.name == 'graph.ts')
-    invoke('-c', graph.path, '-o', 'graph.o')
     invoke('-c', Path(__file__).with_name('high.ts'), '-o', 'high.o')
-    for level in LEVELS:
+    for opt, level in enumerate(LEVELS):
         for lib in ('-lgc16', '-lgc32'):
-            actual = invoke(level, 'graph.o', lib, '--stack-words', str(graph.stack[LEVELS.index(level)]),
-                            '--run', '--words', str(graph.words), '--repeat', str(len(graph.results)),
-                            '--budget', str(graph.budget))
-            assert actual == list(map(str,graph.results)), (level,lib,actual)
-            invoke(level, 'roots.o', lib, '--stack-words', '1536', '-o', 'roots.advm')
-            actual = invoke('--run', 'roots.advm', '--words', '4096', '--repeat', '3', '--budget', '3000000')
-            assert actual == ['42', '43', '44'], (level, lib, actual)
+            for name, case in stress.items():
+                image = name + '.advm'
+                invoke(level, name + '.o', lib, '--stack-words', str(case.stack[opt]), '-o', image)
+                sizes = [case.words]
+                if name == 'aliasing':
+                    sizes.extend([4096, 65536 if lib == '-lgc16' else 70000])
+                for words in sizes:
+                    actual = invoke('--run', image, '--words', str(words), '--repeat', str(len(case.results)),
+                                    '--budget', str(case.budget))
+                    assert actual == list(map(str, case.results)), (name, level, lib, words, actual)
             actual = invoke(level, 'retention.o', lib, '--run', '--words', '4096',
                             '--stack-words', '1536', '--budget', '1000000')
             assert actual == ['42'], (level, lib, actual)
-            actual = invoke(level, 'escape.o', lib, '--run', '--words', '4096', '--repeat', '3',
-                            '--stack-words', '1536', '--budget', '1000000')
-            assert actual == ['42', '43', '44'], (level, lib, actual)
             invoke('--run', 'roots.advm', '--words', '4096', '--budget', '10000',
                    '--init-budget', '100000', error='budget exhausted')
         actual = invoke(level, 'high.o', '-lgc32', '--run', '--words', '70000', '--init-budget', '5000000')
@@ -1600,6 +1601,8 @@ def classes():
            "function f(a:A){const item={a};const view:T=item;}", "cannot assign")
     reject("interface T{readonly a:number|undefined}function f(){const item={a:1};"
            "const view:T=item;}", "cannot assign")
+    reject("interface A{x:number}class B{x=1;}interface T{readonly xs:readonly (A|null)[]}"
+           "function f(xs:B[]){const raw={xs};const view:T=raw;}", "cannot assign")
     reject("class A{x=0;}class B extends A{y=1;}class P{f(x:A){return x.x;}}"
            "class Q extends P{override f(x:B){return x.y;}}", "override signature mismatch")
     example = ROOT / 'examples/ts/dispatch.ts'
