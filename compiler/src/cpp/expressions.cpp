@@ -261,7 +261,7 @@ E Parser::prefix() {
         unit.requireDefinition(type, op);
         return unit.make(type->tag == Tag::Record ? Form::construct : Form::convert, op, {prefix()}, type);
     }
-    return postfix(primary());
+    return postfix(nullptr);
 }
 
 // Filter the visible declarations before overload resolution. An integer
@@ -529,7 +529,11 @@ void Parser::requireOperand(E operand, const Token& op) {
     unit.requireDefinition(type, op);
 }
 
-E Parser::postfix(E value) {
+E Parser::postfix(E expanded) {
+    // Keep the entire operand for dependent lookup. The token preceding
+    // ++ may be merely a closing parenthesis or a member name.
+    auto operand = pos;
+    auto value = expanded ? expanded : primary();
     for (;;) {
         if (at("(")) {
             auto op = take();
@@ -562,8 +566,8 @@ E Parser::postfix(E value) {
                 }
             }
         } else if (at("++") || at("--")) {
-            auto first = pos - 1;
-            value = operatorExpression(Form::postfix, take(), {value}, first);
+            value = operatorExpression(Form::postfix, take(), {value}, operand);
+            if (expanded) value->adlPoint = unit.history.point;
         } else
             return value;
     }

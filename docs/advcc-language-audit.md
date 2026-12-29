@@ -50,7 +50,7 @@
 
 ## 已有行为的交叉验证
 
-名字查找专项用 GCC 13 和 Clang 18 对照了 114 个本地短例。修复前的快照有 55 个返回值不符、10 个误收和 6 个误拒。修复后这批用例的返回值和接受情况全部一致。用例刻意集中在声明顺序、依赖实参、类成员和运算符查找，不能据此估算一般程序的出错率。仓库保留了 15 个合并后的差分程序和 7 条负诊断。可从 compiler/tests/corpus/namespaces、compiler/tests/corpus/modern/operator_lookup.cpp、compiler/tests/corpus/sfinae/lookup_order.cpp、compiler/tests/corpus/constraints/lookup_order.cpp 和 compiler/tests/diagnostics_test.cpp 复查。
+名字查找专项用 GCC 13 和 Clang 18 对照了 114 个本地短例。修复前的快照有 55 个返回值不符、10 个误收和 6 个误拒。修复后这批用例的返回值和接受情况全部一致。用例刻意集中在声明顺序、依赖实参、类成员和运算符查找，不能据此估算一般程序的出错率。仓库保留了 16 个合并后的差分程序和 7 条负诊断。可从 compiler/tests/corpus/namespaces、compiler/tests/corpus/modern/operator_lookup.cpp、compiler/tests/corpus/sfinae/lookup_order.cpp、compiler/tests/corpus/constraints/lookup_order.cpp 和 compiler/tests/diagnostics_test.cpp 复查。
 
 compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，收录 23 个 C++17 源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
 
