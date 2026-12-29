@@ -363,4 +363,8 @@ enable_if_t<is_integral_v<T>, string> to_string(T value) {
     auto result = std::to_chars(buffer, buffer + 24, static_cast<U>(value));
     return string(buffer, static_cast<size_t>(result.ptr - buffer));
 }
+
+template<> struct hash<string> {
+    size_t operator()(const string& s) const { return std::__adv_text_hash(s.data(), s.size()); }
+};
 }

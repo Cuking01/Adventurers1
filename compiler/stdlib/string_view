@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_hash>
 #include <__adv_view_traits>
 #include <__adv_reverse_iterator>
 #include <cstddef>
@@ -254,4 +255,10 @@ constexpr bool empty(string_view s) { return s.empty(); }
 
 namespace std::ranges {
 template<> struct __adv_view<string_view> : true_type {};
+}
+
+namespace std {
+template<> struct hash<string_view> {
+    size_t operator()(string_view s) const { return std::__adv_text_hash(s.data(), s.size()); }
+};
 }

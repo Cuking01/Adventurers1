@@ -1,0 +1,28 @@
+#pragma once
+#include <__adv_bit_cast>
+#include <type_traits>
+
+namespace std {
+template<class T> struct hash {
+    size_t operator()(const T& x) const {
+        if constexpr (is_integral_v<T> || is_enum_v<T>) return static_cast<size_t>(x);
+        else if constexpr (is_pointer_v<T>) return reinterpret_cast<size_t>(x);
+        else if constexpr (is_null_pointer_v<T>) return 0;
+        else if constexpr (is_same_v<T, double>) {
+            // Equal floating values must hash alike, including both signed zeros.
+            return x == 0.0 ? 0 : std::bit_cast<uint64_t>(x);
+        } else static_assert(!is_same_v<T, T>, "provide a hash specialization or a custom hasher");
+    }
+};
+
+// Owning strings and borrowed views use exactly the same sequence, including
+// embedded zeroes. VM chars carry Unicode scalar values.
+inline size_t __adv_text_hash(const char* text, size_t size) {
+    uint64_t result = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; ++i) {
+        result ^= static_cast<uint64_t>(text[i]);
+        result *= 1099511628211ULL;
+    }
+    return result;
+}
+}

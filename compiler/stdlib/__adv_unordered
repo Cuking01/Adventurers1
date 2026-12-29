@@ -1,0 +1,451 @@
+#pragma once
+#include <functional>
+#include <initializer_list>
+
+namespace std {
+inline void __adv_hash_fail(int code) {
+#ifdef __ADVCC__
+    __adv_trap(code);
+#else
+    __builtin_trap();
+#endif
+}
+
+// Mix both halves before masking a power-of-two directory. User hash
+// functions are called once per lookup. Rehash reuses the mixed codes.
+inline size_t __adv_hash_mix(size_t code) {
+    uint64_t h = code;
+    h ^= h >> 32;
+    h *= 0x9e3779b97f4a7c15ULL;
+    return h ^ (h >> 32);
+}
+
+struct __adv_hash_link {
+    __adv_hash_link* next = nullptr;
+    size_t code = 0;
+};
+
+struct __adv_hash_base {
+    using Link = __adv_hash_link;
+    using Slot = Link*;
+
+    // A bucket is a contiguous run in a single forward list. Each nonempty
+    // directory entry points to the predecessor of that run. This makes
+    // begin and iterator increment constant-time even after a large reserve.
+    Link head;
+    Slot* buckets = nullptr;
+    size_t capacity = 0;
+    size_t count = 0;
+    double load = 1.0;
+
+    size_t mask() const { return capacity ? capacity - 1 : 0; }
+    size_t index(Link* p) const { return p->code & mask(); }
+    void bind_head() {
+        if (head.next) buckets[index(head.next)] = &head;
+    }
+    void swap(__adv_hash_base& other) {
+        std::swap(head.next, other.head.next);
+        std::swap(buckets, other.buckets);
+        std::swap(capacity, other.capacity);
+        std::swap(count, other.count);
+        std::swap(load, other.load);
+        bind_head();
+        other.bind_head();
+    }
+    void attach(Link* node) {
+        size_t i = index(node);
+        Link* prev = buckets[i];
+        if (!prev) {
+            prev = &head;
+            if (head.next) buckets[index(head.next)] = node;
+            buckets[i] = prev;
+        }
+        node->next = prev->next;
+        prev->next = node;
+    }
+    void detach(Link* prev) {
+        Link* node = prev->next;
+        size_t i = index(node);
+        Link* next = node->next;
+        prev->next = next;
+        if (!next || index(next) != i) {
+            if (prev == buckets[i]) buckets[i] = nullptr;
+            if (next) buckets[index(next)] = prev;
+        }
+        --count;
+    }
+    void rehash(size_t requested, size_t elements) {
+        size_t n = 4;
+        while (n < requested || static_cast<double>(n) * load < static_cast<double>(elements)) {
+            if (n == (1ULL << 31)) std::__adv_hash_fail(2);
+            n *= 2;
+        }
+        if (n == capacity) return;
+        Slot* fresh = new Slot[n]();
+        delete[] buckets;
+        buckets = fresh;
+        capacity = n;
+        Link* chain = head.next;
+        head.next = nullptr;
+        while (chain) {
+            Link* node = chain;
+            chain = node->next;
+            attach(node);
+        }
+    }
+    void insert(Link* p, size_t code) {
+        if (!capacity || static_cast<double>(count + 1) > static_cast<double>(capacity) * load)
+            rehash(0, count + 1);
+        p->code = code;
+        attach(p);
+        ++count;
+    }
+};
+
+template<class T>
+struct __adv_hash_node : __adv_hash_link {
+    T value;
+    template<class... Args> explicit __adv_hash_node(Args&&... args) : value(std::forward<Args>(args)...) {}
+};
+
+template<class Value, bool Const>
+struct __adv_hash_iter {
+    using value_type = Value;
+    using difference_type = ptrdiff_t;
+    using pointer = conditional_t<Const, const Value*, Value*>;
+    using reference = conditional_t<Const, const Value&, Value&>;
+
+    __adv_hash_link* current = nullptr;
+    __adv_hash_iter() = default;
+    explicit __adv_hash_iter(__adv_hash_link* node) : current(node) {}
+    template<bool C, enable_if_t<Const && !C, int> = 0>
+    __adv_hash_iter(const __adv_hash_iter<Value, C>& it) : current(it.current) {}
+    reference operator*() const { return static_cast<__adv_hash_node<Value>*>(current)->value; }
+    pointer operator->() const { return std::addressof(**this); }
+    __adv_hash_iter& operator++() { current = current->next; return *this; }
+    __adv_hash_iter operator++(int) { auto before = *this; ++*this; return before; }
+    template<bool C> bool operator==(const __adv_hash_iter<Value, C>& b) const { return current == b.current; }
+    template<bool C> bool operator!=(const __adv_hash_iter<Value, C>& b) const { return current != b.current; }
+};
+
+template<class V, bool Const>
+struct __adv_bucket_iter : __adv_hash_iter<V, Const> {
+    using Base = std::__adv_hash_iter<V, Const>;
+    size_t mask = 0;
+    __adv_bucket_iter() = default;
+    __adv_bucket_iter(__adv_hash_link* node, size_t m) : Base(node), mask(m) {}
+    template<bool C, enable_if_t<Const && !C, int> = 0>
+    __adv_bucket_iter(const __adv_bucket_iter<V, C>& it) : Base(it.current), mask(it.mask) {}
+    __adv_bucket_iter& operator++() {
+        auto p = this->current;
+        auto next = p->next;
+        this->current = next && ((next->code ^ p->code) & mask) ? nullptr : next;
+        return *this;
+    }
+    __adv_bucket_iter operator++(int) { auto before = *this; ++*this; return before; }
+};
+
+struct __adv_hash_set_marker {};
+
+template<class Key, class T, class Hash, class Equal>
+class __adv_unordered {
+    static constexpr bool IsSet = is_same_v<T, __adv_hash_set_marker>;
+
+public:
+    using key_type = Key;
+    using mapped_type = T;
+    using value_type = conditional_t<IsSet, Key, pair<const Key, T>>;
+    using hasher = Hash;
+    using key_equal = Equal;
+    using size_type = size_t;
+    using difference_type = ptrdiff_t;
+    using reference = conditional_t<IsSet, const value_type&, value_type&>;
+    using const_reference = const value_type&;
+    using pointer = conditional_t<IsSet, const value_type*, value_type*>;
+    using const_pointer = const value_type*;
+    using iterator = __adv_hash_iter<value_type, IsSet>;
+    using const_iterator = __adv_hash_iter<value_type, true>;
+    using local_iterator = __adv_bucket_iter<value_type, IsSet>;
+    using const_local_iterator = __adv_bucket_iter<value_type, true>;
+
+private:
+    using Node = __adv_hash_node<value_type>;
+    using Link = __adv_hash_link;
+    __adv_hash_base table_;
+    Hash hash_;
+    Equal equal_;
+
+    static const Key& key(const value_type& v) {
+        if constexpr (IsSet) return v;
+        else return v.first;
+    }
+    size_t code(const Key& k) const { return std::__adv_hash_mix(hash_(k)); }
+    Link* first_in(size_type b) const {
+        if (!table_.count || !table_.buckets[b]) return nullptr;
+        return table_.buckets[b]->next;
+    }
+    Link* previous(const Key& k, size_t h) const {
+        if (!table_.count) return nullptr;
+        size_t mask = table_.mask();
+        size_t b = h & mask;
+        Link* p = table_.buckets[b];
+        while (p) {
+            Link* node = p->next;
+            if (!node || (node->code & mask) != b) break;
+            if (node->code == h && equal_(key(static_cast<Node*>(node)->value), k)) return p;
+            p = node;
+        }
+        return nullptr;
+    }
+    Link* lookup(const Key& k) const {
+        Link* p = previous(k, code(k));
+        return p ? p->next : nullptr;
+    }
+    template<class... Args>
+    pair<iterator, bool> insert_new(size_type h, Args&&... args) {
+        Node* p = new Node(std::forward<Args>(args)...);
+        table_.insert(p, h);
+        return {iterator(p), true};
+    }
+    template<class K, class... Args>
+    pair<iterator, bool> try_insert(K&& k, Args&&... args) {
+        size_type h = code(k);
+        Link* prev = previous(k, h);
+        if (prev) return {iterator(prev->next), false};
+        return insert_new(h, __adv_emplace_mapped{}, std::forward<K>(k), std::forward<Args>(args)...);
+    }
+    iterator erase_after(Link* prev) {
+        auto node = prev->next;
+        table_.detach(prev);
+        delete static_cast<Node*>(node);
+        return iterator(prev->next);
+    }
+
+public:
+    __adv_unordered() : hash_(), equal_() {}
+    explicit __adv_unordered(size_type n, const Hash& hash = Hash(), const Equal& equal = Equal())
+        : hash_(hash), equal_(equal) { if (n) rehash(n); }
+    __adv_unordered(initializer_list<value_type> items, size_type n = 0,
+                    const Hash& hash = Hash(), const Equal& equal = Equal())
+        : hash_(hash), equal_(equal) {
+        table_.rehash(n, items.size());
+        this->insert(items.begin(), items.end());
+    }
+    template<class It>
+    __adv_unordered(It first, It last, size_type n = 0,
+                    const Hash& hash = Hash(), const Equal& equal = Equal())
+        : hash_(hash), equal_(equal) {
+        if (n) rehash(n);
+        this->insert(first, last);
+    }
+    __adv_unordered(const __adv_unordered& other) : hash_(other.hash_), equal_(other.equal_) {
+        table_.load = other.table_.load;
+        if (!other.empty()) {
+            reserve(other.size());
+            this->insert(other.begin(), other.end());
+        }
+    }
+    __adv_unordered(__adv_unordered&& other)
+        : hash_(std::move(other.hash_)), equal_(std::move(other.equal_)) { table_.swap(other.table_); }
+    ~__adv_unordered() {
+        clear();
+        delete[] table_.buckets;
+    }
+    __adv_unordered& operator=(const __adv_unordered& other) {
+        if (this != &other) {
+            __adv_unordered tmp(other);
+            this->swap(tmp);
+        }
+        return *this;
+    }
+    __adv_unordered& operator=(__adv_unordered&& other) {
+        if (this != &other) {
+            clear();
+            hash_ = std::move(other.hash_);
+            equal_ = std::move(other.equal_);
+            table_.swap(other.table_);
+        }
+        return *this;
+    }
+    __adv_unordered& operator=(initializer_list<value_type> items) {
+        clear();
+        this->insert(items.begin(), items.end());
+        return *this;
+    }
+    void swap(__adv_unordered& other) {
+        if (this == &other) return;
+        table_.swap(other.table_);
+        std::__adv_swap_element(hash_, other.hash_);
+        std::__adv_swap_element(equal_, other.equal_);
+    }
+    bool empty() const { return table_.count == 0; }
+    size_type size() const { return table_.count; }
+    size_type max_size() const { return 0xffffffffu / sizeof(Node); }
+    Hash hash_function() const { return hash_; }
+    Equal key_eq() const { return equal_; }
+
+    size_type bucket_count() const { return table_.capacity ? table_.capacity : 1; }
+    size_type max_bucket_count() const { return 1ULL << 31; }
+    size_type bucket(const Key& k) const { return code(k) & table_.mask(); }
+    size_type bucket_size(size_type i) const {
+        size_type n = 0;
+        for (Link* p = first_in(i); p && table_.index(p) == i; p = p->next) ++n;
+        return n;
+    }
+    double load_factor() const { return static_cast<double>(size()) / static_cast<double>(bucket_count()); }
+    double max_load_factor() const { return table_.load; }
+    void max_load_factor(double n) {
+        if (!(n > 0)) std::__adv_hash_fail(9);
+        table_.load = n;
+    }
+    void rehash(size_type n) { table_.rehash(n, size()); }
+    void reserve(size_type n) { table_.rehash(0, n < size() ? size() : n); }
+
+    iterator begin() { return iterator(table_.head.next); }
+    const_iterator begin() const { return const_iterator(table_.head.next); }
+    iterator end() { return iterator(nullptr); }
+    const_iterator end() const { return const_iterator(nullptr); }
+    const_iterator cbegin() const { return this->begin(); }
+    const_iterator cend() const { return this->end(); }
+    local_iterator begin(size_type i) { return local_iterator(first_in(i), table_.mask()); }
+    const_local_iterator begin(size_type i) const { return const_local_iterator(first_in(i), table_.mask()); }
+    local_iterator end(size_type) { return local_iterator(); }
+    const_local_iterator end(size_type) const { return const_local_iterator(); }
+    const_local_iterator cbegin(size_type i) const { return this->begin(i); }
+    const_local_iterator cend(size_type i) const { return this->end(i); }
+
+    iterator find(const Key& k) { return iterator(lookup(k)); }
+    const_iterator find(const Key& k) const { return const_iterator(lookup(k)); }
+    bool contains(const Key& k) const { return lookup(k) != nullptr; }
+    size_type count(const Key& k) const { return contains(k) ? 1 : 0; }
+    pair<iterator, iterator> equal_range(const Key& k) {
+        auto first = this->find(k);
+        auto last = first;
+        if (last != this->end()) ++last;
+        return {first, last};
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key& k) const {
+        auto first = this->find(k);
+        auto last = first;
+        if (last != this->end()) ++last;
+        return {first, last};
+    }
+
+    template<class V, enable_if_t<is_same_v<V, value_type>, int> = 0>
+    pair<iterator, bool> insert(const V& value) {
+        size_type h = code(key(value));
+        auto prev = previous(key(value), h);
+        if (prev) return {iterator(prev->next), false};
+        return insert_new(h, value);
+    }
+    pair<iterator, bool> insert(value_type&& value) {
+        size_type h = code(key(value));
+        auto prev = previous(key(value), h);
+        if (prev) return {iterator(prev->next), false};
+        return insert_new(h, std::move(value));
+    }
+    template<class It> void insert(It first, It last) {
+        for (; first != last; ++first) this->insert(*first);
+    }
+    void insert(initializer_list<value_type> items) { this->insert(items.begin(), items.end()); }
+    template<class... Args> pair<iterator, bool> emplace(Args&&... args) {
+        Node* node = new Node(std::forward<Args>(args)...);
+        const Key& k = key(node->value);
+        size_type h = code(k);
+        auto prev = previous(k, h);
+        if (prev) {
+            delete node;
+            return {iterator(prev->next), false};
+        }
+        table_.insert(node, h);
+        return {iterator(node), true};
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(const Key& k, Args&&... args) requires (!IsSet) {
+        return try_insert(k, std::forward<Args>(args)...);
+    }
+    template<class... Args>
+    pair<iterator, bool> try_emplace(Key&& k, Args&&... args) requires (!IsSet) {
+        return try_insert(std::move(k), std::forward<Args>(args)...);
+    }
+    template<class K, class V>
+    pair<iterator, bool> insert_or_assign(K&& k, V&& v) requires (!IsSet) {
+        size_type h = code(k);
+        auto prev = previous(k, h);
+        if (prev) {
+            static_cast<Node*>(prev->next)->value.second = std::forward<V>(v);
+            return {iterator(prev->next), false};
+        }
+        return insert_new(h, std::forward<K>(k), std::forward<V>(v));
+    }
+    T& operator[](const Key& k) requires (!IsSet) { return try_insert(k).first->second; }
+    T& operator[](Key&& k) requires (!IsSet) { return try_insert(std::move(k)).first->second; }
+    T& at(const Key& k) requires (!IsSet) {
+        auto pos = lookup(k);
+        if (!pos) std::__adv_hash_fail(9);
+        return static_cast<Node*>(pos)->value.second;
+    }
+    const T& at(const Key& k) const requires (!IsSet) {
+        auto pos = lookup(k);
+        if (!pos) std::__adv_hash_fail(9);
+        return static_cast<Node*>(pos)->value.second;
+    }
+    iterator erase(const_iterator it) {
+        Link* p = table_.buckets[table_.index(it.current)];
+        while (p->next != it.current) p = p->next;
+        return erase_after(p);
+    }
+    iterator erase(const_iterator first, const_iterator last) {
+        while (first != last) first = this->erase(first);
+        return iterator(last.current);
+    }
+    size_type erase(const Key& k) {
+        auto prev = previous(k, code(k));
+        if (!prev) return 0;
+        erase_after(prev);
+        return 1;
+    }
+    void clear() {
+        while (table_.head.next) {
+            auto p = table_.head.next;
+            table_.head.next = p->next;
+            table_.buckets[table_.index(p)] = nullptr;
+            delete static_cast<Node*>(p);
+        }
+        table_.count = 0;
+    }
+};
+
+template<class K, class T, class H, class E>
+void swap(__adv_unordered<K, T, H, E>& a, __adv_unordered<K, T, H, E>& b) { a.swap(b); }
+
+template<class K, class T, class H, class E, class Pred>
+size_t erase_if(__adv_unordered<K, T, H, E>& table, Pred pred) {
+    size_t before = table.size();
+    auto it = table.begin();
+    while (it != table.end()) {
+        if (pred(*it)) it = table.erase(it);
+        else ++it;
+    }
+    return before - table.size();
+}
+
+template<class K, class T, class H, class E>
+bool operator==(const __adv_unordered<K, T, H, E>& a, const __adv_unordered<K, T, H, E>& b) {
+    if (a.size() != b.size()) return false;
+    for (const auto& x : a) {
+        if constexpr (is_same_v<T, __adv_hash_set_marker>) {
+            auto found = b.find(x);
+            if (found == b.end() || !(*found == x)) return false;
+        } else {
+            auto found = b.find(x.first);
+            if (found == b.end() || !(*found == x)) return false;
+        }
+    }
+    return true;
+}
+template<class K, class T, class H, class E>
+bool operator!=(const __adv_unordered<K, T, H, E>& a, const __adv_unordered<K, T, H, E>& b) {
+    return !(a == b);
+}
+}

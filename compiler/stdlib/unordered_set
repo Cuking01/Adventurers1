@@ -1,0 +1,6 @@
+#pragma once
+#include <__adv_unordered>
+namespace std {
+template<class K, class Hash = hash<K>, class Equal = equal_to<K>>
+using unordered_set = __adv_unordered<K, __adv_hash_set_marker, Hash, Equal>;
+}
