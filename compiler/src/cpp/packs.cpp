@@ -213,7 +213,8 @@ E Parser::fold() {
     for (; end < tokens.size(); ++end) {
         const auto& item = tokens[end];
         const auto& op = item.text;
-        if (item.kind == TokenKind::end || op == ";") return nullptr;
+        // A lambda inside the operand may contain entire statements.
+        if (item.kind == TokenKind::end || (!depth && op == ";")) return nullptr;
         if (opens(op))
             ++depth;
         else if (closes(op)) {

@@ -8,8 +8,19 @@ namespace advcc::cpp {
 
 namespace {
 void staticConstant(Unit& unit, Ty owner, Variable& v) {
-    prepareConstantDeclaration(unit, v, owner);
-    unit.staticMembers.at(v.name.text).type = v.type;
+    if (v.flags.constant) {
+        prepareConstantDeclaration(unit, v, owner);
+        unit.staticMembers.at(v.name.text).type = v.type;
+        return;
+    }
+    // A static const integral member can supply a tuple_size, array
+    // bound or non-type argument even without the constexpr keyword.
+    // Keep its ordinary storage and dynamic initialization if necessary.
+    try {
+        prepareConstantDeclaration(unit, v, owner);
+    } catch (const Error&) {
+        // An inline static const member may have a runtime initializer.
+    }
 }
 
 // Member offsets depend on all the base subobjects and even virtual
@@ -594,7 +605,8 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             unit.names.insert(d.name.text);
             if (!definition) continue;
             auto& stored = unit.globals.emplace_back(std::move(v));
-            if (spec.constant) {
+            if (spec.constant || (stored.init && d.type->readOnly &&
+                                  (d.type->integral() || d.type->tag == Tag::Enum))) {
                 const auto* primary = owner.origin == Record::Origin::primary ? pattern : nullptr;
                 if (delayed && ((d.type->memberPointer() && d.type->name == owner.type->name) ||
                                 needsLayout(stored.init, owner.type, *delayed, primary)))
