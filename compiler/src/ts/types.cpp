@@ -321,6 +321,7 @@ void Program::declare(Record& record, unsigned depth) {
         for (auto& field : parent->fields)
             add(base.name, field);
         for (auto method : parent->methods) {
+            if (type.find(method->name.text)) fail(base.name, "inherited method conflicts with a field");
             auto i = type.method(method->name.text);
             if (i == none)
                 type.methods.push_back(method);

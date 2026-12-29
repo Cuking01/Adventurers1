@@ -347,6 +347,22 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
     return &boolean;
 }
 
+// super selects a method in the lexical base class but invokes it on
+// this. Use ordinary lookup so a nested arrow captures that same object.
+Ty Checker::superReceiver(const E& receiver) {
+    auto context = this;
+    while (context && context->fn && context->fn->lambda && !context->fn->ordinary)
+        context = context->enclosing;
+    if (!context || !context->fn || !context->fn->owner || !context->fn->owner->type->base ||
+        context->callingBase)
+        fail(receiver->token, "super requires a derived class");
+    auto self = receiver->token;
+    self.text = "this";
+    receiver->binding = lookup(self);
+    receiver->type = context->fn->owner->type->base;
+    return receiver->type;
+}
+
 Ty Checker::invoke(Expression& e) {
     auto callee = e.args[0];
     if (callee->form == Form::member && callee->token.text == "from" && callee->args[0]->form == Form::name &&
@@ -377,10 +393,7 @@ Ty Checker::invoke(Expression& e) {
         }
         Ty type;
         if (receiver->form == Form::name && receiver->token.text == "super") {
-            if (!fn || !fn->owner || !fn->owner->type->base || callingBase)
-                fail(receiver->token, "super requires a derived class");
-            type = receiver->type = fn->owner->type->base;
-            receiver->binding = fn->receiver.binding;
+            type = superReceiver(receiver);
             e.direct = true;
         } else
             type = expr(receiver);
@@ -394,7 +407,10 @@ Ty Checker::invoke(Expression& e) {
             return arguments(e, *type->methods[index], 1);
         }
         if (type->tag == Tag::array) return arrayMethod(e, type);
-        if (type->find(callee->token.text)) return indirect(e);
+        if (type->find(callee->token.text)) {
+            if (e.direct) fail(callee->token, "super cannot access an instance field");
+            return indirect(e);
+        }
         fail(callee->token, "unknown method '" + callee->token.text + "'");
     }
     if (callee->form != Form::name) return indirect(e);

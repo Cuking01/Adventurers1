@@ -14,6 +14,14 @@ SYNTAX = {
 }
 
 TYPES = {
+    'switch_duplicate': ('function f(n:number){switch(n){case 1:const x=1;break;case 2:const x=2;break;}}',
+                         'duplicate binding'),
+    'switch_shadow': ('function f(n:number){const x=1;switch(n){case 1:return x;case 2:const x=2;return x;}}',
+                      'before initialization'),
+    'inherited_conflict': ('interface A{x:number} interface B{x():number} interface C extends A,B{}',
+                           'inherited method conflicts'),
+    'super_field': ('class A{x=1;} class B extends A{read(){return super.x;}}', 'instance field'),
+    'constructor_capture': ('class C{x:number=n;constructor(n:number){}}', 'constructor locals'),
     'for_first': ('function f(x:string|null){for(let i=0;i<1;x="hi"){return x.length;}return 0;}',
                   'no property'),
     'do_first': ('function f(x:string|null){do{x.length;}while((x="hi").length);}', 'no property'),

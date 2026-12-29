@@ -445,6 +445,7 @@ void Parser::parameters(Function& fn) {
             fn.params.back().rest = rest;
             if (promoted || readonly || restricted) {
                 auto member = fn.params.back();
+                member.promoted = true;
                 member.immutable = readonly;
                 member.restricted = restricted;
                 member.value = node(Form::name, id);
@@ -496,16 +497,21 @@ void Parser::constructor(Record& r) {
         ++it;
     }
     std::vector<S> initializers;
-    for (const auto& field : r.fields) {
-        if (!field.value) continue;
-        auto self = field.name;
-        self.text = "this";
-        auto equal = field.name;
-        equal.text = "=";
-        auto init = std::make_shared<Statement>(Stmt::expression, field.name);
-        auto target = node(Form::member, field.name, {node(Form::name, self)});
-        init->expr = node(Form::assign, equal, {target, field.value});
-        initializers.push_back(init);
+    // Match the TS ES2020 lowering: parameter properties are available
+    // to every field initializer, regardless of constructor placement.
+    for (bool promoted : {true, false}) {
+        for (const auto& field : r.fields) {
+            if (!field.value || field.promoted != promoted) continue;
+            auto self = field.name;
+            self.text = "this";
+            auto equal = field.name;
+            equal.text = "=";
+            auto init = std::make_shared<Statement>(Stmt::expression, field.name);
+            init->fieldInitializer = !promoted;
+            auto target = node(Form::member, field.name, {node(Form::name, self)});
+            init->expr = node(Form::assign, equal, {target, field.value});
+            initializers.push_back(init);
+        }
     }
     body.insert(it, initializers.begin(), initializers.end());
 }

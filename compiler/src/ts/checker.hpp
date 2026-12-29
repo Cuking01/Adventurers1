@@ -11,6 +11,7 @@ class Checker {
     unsigned loops{};
     unsigned switches{};
     bool callingBase{};
+    bool initializingField{};
     std::size_t depth;
     Checker* enclosing;
     void visible(Record* owner, const Token& at) const {
@@ -110,7 +111,11 @@ class Checker {
             return binding;
         };
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
-            if (auto found = i->find(at.text); found != i->end()) return initialized(found->second);
+            if (auto found = i->find(at.text); found != i->end()) {
+                if (initializingField && at.text != "this")
+                    fail(at, "field initializer cannot access constructor locals");
+                return initialized(found->second);
+            }
         if (enclosing) {
             auto binding = enclosing->lookup(at);
             if (binding && !binding->global) {
@@ -202,6 +207,7 @@ class Checker {
     Ty assertion(Expression& e);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    Ty superReceiver(const E& receiver);
     static void pack(Expression& e, const Function& fn, std::size_t first);
     static void pack(Expression& e, std::size_t first, std::size_t count, Id minimum);
     Ty indirect(Expression& e);

@@ -1484,6 +1484,24 @@ def reachability():
 
 
 def classes():
+    example = ROOT / 'examples/ts/dispatch.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        class A { get run(){return (n:number)=>n*2;} }
+        class B extends A { override get run(){return (n:number)=>n;} test(){return super.run(21);} }
+        function main(){return new B().test();}
+    """, "42", debug_stack=1536)
+    expect("""
+        function score(n:number) {
+            switch(n) {
+                case 1: {const value=2;return value;}
+                default: {const value=40;return value;}
+            }
+        }
+        function main(){return score(1)+score(2);}
+    """, "42")
     example = ROOT / 'examples/ts/classguard.ts'
     for level in LEVELS:
         assert invoke(level,'--run',example,'--repeat','3')==['42']*3

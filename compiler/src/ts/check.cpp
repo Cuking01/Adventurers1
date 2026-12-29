@@ -368,16 +368,19 @@ Ty Checker::infer(Expression& e, Ty hint) {
             e.bits = std::bit_cast<Word>(constant);
             return &number;
         }
-        auto type = expr(args[0]);
+        bool base = args[0]->form == Form::name && args[0]->token.text == "super";
+        auto type = base ? superReceiver(args[0]) : expr(args[0]);
         if (auto i = type->method(op); i != none && type->methods[i]->getter) {
             auto getter = type->methods[i];
             if (getter->restricted) visible(getter->owner, e.token);
             auto receiver = std::make_shared<Expression>(e);
             e.form = Form::call;
             e.method = i;
+            e.direct = base;
             e.args = {receiver};
             return arguments(e, *getter, 1);
         }
+        if (base) fail(e.token, "super cannot access an instance field");
         if (type->tag == Tag::tuple && op == "length") {
             e.builtin = Builtin::tupleLength;
             return &number;

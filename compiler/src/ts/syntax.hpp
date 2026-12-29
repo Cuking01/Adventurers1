@@ -199,6 +199,7 @@ struct Variable {
     bool restricted{};
     S setup{};
     bool rest{};
+    bool promoted{};
 };
 
 enum class Stmt {
@@ -224,6 +225,7 @@ struct Statement {
     S init, body, alternate;
     std::vector<S> list;
     enum Temporary { ordinary, pattern, savedDefault } temporary = ordinary;
+    bool fieldInitializer{};
     Statement(Stmt form, const Token& at) : form(form), token(at) {}
 };
 

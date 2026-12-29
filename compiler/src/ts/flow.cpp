@@ -208,6 +208,13 @@ bool Checker::switchStatement(const S& s) {
     if (subject == &unit) fail(s->token, "switch requires a value");
     auto incoming = flow, remaining = flow;
     bool fallThrough = false;
+    // One lexical namespace covers all unbraced case declarations. Keep
+    // each arm's initialized bindings local, since another entry edge may
+    // bypass them, but reserve their names across the whole switch.
+    scopes.emplace_back();
+    for (auto& arm : s->list)
+        for (auto& item : arm->list)
+            reserve(item);
     ++switches;
     for (auto& arm : s->list) {
         auto previous = flow;
@@ -231,6 +238,7 @@ bool Checker::switchStatement(const S& s) {
         fallThrough = exits(arm) & normal;
     }
     --switches;
+    scopes.pop_back();
     flow.clear();
     return !(exits(s) & normal);
 }
@@ -264,7 +272,9 @@ bool Checker::statement(const S& s) {
         return true;
     }
     case Stmt::expression:
+        initializingField = s->fieldInitializer;
         expr(s->expr);
+        initializingField = false;
         break;
     case Stmt::if_: {
         condition(s->expr);
