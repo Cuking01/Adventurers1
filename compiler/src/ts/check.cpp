@@ -1,0 +1,378 @@
+#include "program.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <set>
+
+namespace advcc::ts {
+namespace {
+
+class Loader {
+    Program& program;
+    const CompileOptions& options;
+    std::map<std::string, Module*> loaded;
+    std::set<std::string> loading;
+    std::size_t bytes{};
+
+  public:
+    Loader(Program& p, const CompileOptions& opts) : program(p), options(opts) {}
+    Module& load(const Source& source) {
+        if (auto it = loaded.find(source.name); it != loaded.end()) return *it->second;
+        if (!loading.insert(source.name).second) throw Error({source.name}, "cyclic module import");
+        if (loading.size() > options.limits.maxIncludeDepth)
+            throw Error({source.name}, "module nesting limit exceeded");
+        if (source.text.size() > options.limits.maxBytes - bytes)
+            throw Error({source.name}, "module byte limit exceeded");
+        bytes += source.text.size();
+        auto& module = program.modules.emplace_back();
+        module.name = source.name;
+        parse(module, source, options.limits);
+        std::map<std::string, Module*> resolved;
+        for (const auto& imp : module.imports) {
+            auto& dependency = resolved[imp.path.text];
+            if (!dependency) {
+                auto path = imp.path.text;
+                if (!path.ends_with(".ts")) path += ".ts";
+                if (!options.include) fail(imp.path, "no module resolver");
+                auto dep = options.include(path, module.name, false);
+                if (!dep) fail(imp.path, "cannot find module '" + path + "'");
+                dependency = &load(*dep);
+            }
+            auto fn = dependency->names.find(imp.name.text);
+            if (fn == dependency->names.end() || !fn->second->exported || fn->second->module != dependency)
+                fail(imp.name, "no export named '" + imp.name.text + "'");
+            if (!module.names.emplace(imp.local.text, fn->second).second)
+                fail(imp.local, "duplicate import binding");
+        }
+        loading.erase(module.name);
+        loaded.emplace(module.name, &module);
+        program.order.push_back(&module);
+        return module;
+    }
+};
+
+Ty primitive(std::string_view name) {
+    for (Ty type : {&unit, &number, &i64, &u64, &boolean})
+        if (type->name == name) return type;
+    return nullptr;
+}
+
+Ty resolve(const TypeName& name) {
+    if (auto t = primitive(name.name.text); t && name.args.empty()) return t;
+    fail(name.name, "unknown type '" + name.name.text + "'");
+}
+
+void assignable(Ty src, Ty dest, const Token& at) {
+    if (src == dest || (integer(src) && dest == &number)) return;
+    fail(at, "cannot assign '" + src->name + "' to '" + dest->name + "'");
+}
+
+Ty common(Ty a, Ty b, const Token& at) {
+    if (a == b) return a;
+    if (numeric(a) && numeric(b)) {
+        if (a == &number || b == &number) return &number;
+        fail(at, "mixed signed and unsigned operands require an explicit conversion");
+    }
+    fail(at, "incompatible operands '" + a->name + "' and '" + b->name + "'");
+}
+
+bool literal(const E& expr) {
+    return expr->form == Form::number ||
+           (expr->form == Form::unary && expr->token.text == "-" && expr->args[0]->form == Form::number);
+}
+
+Ty parseNumber(Expression& expr, Ty hint, bool negative = false) {
+    std::string text = expr.token.text;
+    const auto prefix = std::string_view(text).substr(0, 2);
+    int base = prefix == "0x" || prefix == "0X"   ? 16
+               : prefix == "0b" || prefix == "0B" ? 2
+               : prefix == "0o" || prefix == "0O" ? 8
+                                                  : 10;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '_') continue;
+        auto digit = [base](char c) {
+            return (c >= '0' && c <= '9') ||
+                   (base == 16 && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')));
+        };
+        if (!i || i + 1 == text.size() || !digit(text[i - 1]) || !digit(text[i + 1]))
+            fail(expr.token, "invalid numeric separator");
+    }
+    std::erase(text, '_');
+    const char* begin = text.data() + (base == 10 ? 0 : 2);
+    const char* end = text.data() + text.size();
+    if (base == 10 && (!integer(hint) || text.find_first_of(".eE") != std::string::npos)) {
+        double value;
+        auto [pos, error] = std::from_chars(begin, end, value);
+        if (error != std::errc{} || pos != end) fail(expr.token, "invalid number literal");
+        expr.bits = std::bit_cast<Word>(value);
+        return &number;
+    }
+    auto [pos, error] = std::from_chars(begin, end, expr.bits, base);
+    if (error != std::errc{} || pos != end || (hint == &i64 && expr.bits > (Word(1) << 63) - !negative))
+        fail(expr.token, "invalid or out-of-range integer literal");
+    if (integer(hint)) return hint;
+    expr.bits = std::bit_cast<Word>(static_cast<double>(expr.bits));
+    return &number;
+}
+
+class Checker {
+    Program& program;
+    Module& module;
+    Function* fn;
+    std::vector<std::map<std::string, Binding*>> scopes;
+    unsigned loops{};
+    std::size_t depth;
+
+    Binding* lookup(const Token& at) {
+        for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
+            if (auto found = i->find(at.text); found != i->end()) return found->second;
+        auto found = module.globals.find(at.text);
+        return found == module.globals.end() ? nullptr : found->second;
+    }
+    void declare(Variable& var, Ty type) {
+        if (type == &unit) fail(var.name, "variable cannot have type void");
+        bool global = !fn && scopes.empty();
+        auto& scope = global ? module.globals : scopes.back();
+        auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
+        if (!scope.emplace(var.name.text, binding).second || (global && module.names.contains(var.name.text)))
+            fail(var.name, "duplicate binding '" + var.name.text + "'");
+        var.binding = binding;
+    }
+    void writable(const E& lhs) {
+        if (!lhs->binding) fail(lhs->token, "expected assignable expression");
+        if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
+    }
+
+    Ty expr(const E& e, Ty hint = nullptr) {
+        if (!e->type) e->type = infer(*e, hint);
+        return e->type;
+    }
+    Ty infer(Expression& e, Ty hint);
+    Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
+    Ty invoke(Expression& e);
+    bool block(const S& s);
+    bool statement(const S& s);
+    bool nested(const S& s) {
+        scopes.emplace_back();
+        bool result = statement(s);
+        scopes.pop_back();
+        return result;
+    }
+
+  public:
+    Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0)
+        : program(p), module(m), fn(f), depth(level) {}
+    void globals() {
+        for (auto& s : module.statements)
+            statement(s);
+    }
+    void function();
+};
+
+Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
+    Ty type = common(lhs, rhs, e.token);
+    if (compare(op)) {
+        if (!numeric(type) &&
+            !(type == &boolean && op.find('=') != op.npos && op.front() != '<' && op.front() != '>'))
+            fail(e.token, "unsupported comparison");
+        e.operands = type;
+        return &boolean;
+    }
+    if (!numeric(type)) fail(e.token, "expected numeric operands");
+    if (bitwise(op) && type == &number) type = &i64;
+    if (op == "%" && type == &number) fail(e.token, "remainder requires integer operands");
+    e.operands = type;
+    return type;
+}
+
+Ty Checker::invoke(Expression& e) {
+    const auto& callee = e.args[0];
+    if (callee->form != Form::name) fail(callee->token, "expected function name");
+    auto& token = callee->token;
+    if (lookup(token)) fail(token, "value is not callable");
+    if (Ty target = primitive(token.text); target && target != &unit) {
+        if (e.args.size() != 2) fail(token, "expected one conversion argument");
+        auto from = expr(e.args[1]);
+        if (from == &unit) fail(token, "cannot convert void");
+        return target;
+    }
+    auto found = module.names.find(token.text);
+    if (found == module.names.end()) fail(token, "unknown function '" + token.text + "'");
+    auto& target = *found->second;
+    if (target.params.size() + 1 != e.args.size()) fail(token, "wrong number of arguments");
+    for (std::size_t i = 0; i < target.params.size(); ++i) {
+        auto type = resolve(target.params[i].annotation);
+        auto arg = e.args[i + 1];
+        assignable(expr(arg, type), type, arg->token);
+    }
+    e.callee = &target;
+    if (!target.annotation && target.state != Function::done)
+        Checker(program, *target.module, &target, depth + 1).function();
+    return target.result;
+}
+
+Ty Checker::infer(Expression& e, Ty hint) {
+    const auto& op = e.token.text;
+    auto& args = e.args;
+    switch (e.form) {
+    case Form::number:
+        return parseNumber(e, hint);
+    case Form::boolean:
+        e.bits = op == "true" ? ~Word(0) : 0;
+        return &boolean;
+    case Form::name:
+        e.binding = lookup(e.token);
+        if (!e.binding) fail(e.token, "unknown binding '" + op + "'");
+        return e.binding->type;
+    case Form::postfix:
+    case Form::unary: {
+        Ty t;
+        if (op == "-" && args[0]->form == Form::number)
+            t = args[0]->type = parseNumber(*args[0], hint, true);
+        else
+            t = expr(args[0], hint);
+        if (op == "!" && t != &unit) return &boolean;
+        if (!numeric(t)) fail(e.token, "expected a number");
+        if (op == "++" || op == "--") writable(args[0]);
+        if (op == "~" && t == &number) return &i64;
+        return t;
+    }
+    case Form::assign: {
+        auto lhs = expr(args[0]);
+        writable(args[0]);
+        auto rhs = expr(args[1], lhs);
+        if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
+        assignable(rhs, lhs, e.token);
+        return lhs;
+    }
+    case Form::binary: {
+        if (op == "&&" || op == "||") {
+            auto left = expr(args[0], hint);
+            auto right = expr(args[1], left);
+            if (left == &unit || left != right)
+                fail(e.token, "logical operands must have the same non-void type");
+            return left;
+        }
+        if (op == "??") fail(e.token, "expected nullable operand");
+        Ty first = literal(args[0]) && !literal(args[1]) ? expr(args[1], hint) : hint;
+        auto left = expr(args[0], first);
+        auto right = expr(args[1], left);
+        return arithmetic(e, op, left, right);
+    }
+    case Form::conditional: {
+        if (expr(args[0]) == &unit) fail(e.token, "expected condition");
+        auto yes = expr(args[1], hint);
+        auto no = expr(args[2], hint ? hint : yes);
+        if (yes == &unit || no == &unit) fail(e.token, "conditional expression requires values");
+        return common(yes, no, e.token);
+    }
+    case Form::call:
+        return invoke(e);
+    case Form::cast: {
+        auto t = resolve(e.annotation);
+        assignable(expr(args[0], t), t, e.token);
+        return t;
+    }
+    default:
+        fail(e.token, "unsupported TS expression");
+    }
+}
+
+bool Checker::block(const S& s) {
+    bool returns = false;
+    for (auto& item : s->list)
+        returns |= statement(item);
+    return returns;
+}
+
+bool Checker::statement(const S& s) {
+    if (!s) return false;
+    switch (s->form) {
+    case Stmt::block: {
+        scopes.emplace_back();
+        auto returns = block(s);
+        scopes.pop_back();
+        return returns;
+    }
+    case Stmt::declaration: {
+        auto& var = s->var;
+        Ty t = var.annotation ? resolve(var.annotation) : nullptr;
+        auto value = expr(var.value, t);
+        if (t) assignable(value, t, var.name);
+        declare(var, t ? t : value);
+        break;
+    }
+    case Stmt::return_: {
+        if (!fn) fail(s->token, "return outside function");
+        auto result = s->expr ? expr(s->expr, fn->result) : &unit;
+        if (!fn->result) fn->result = result;
+        assignable(result, fn->result, s->token);
+        return true;
+    }
+    case Stmt::expression:
+        expr(s->expr);
+        break;
+    case Stmt::if_: {
+        if (expr(s->expr) == &unit) fail(s->token, "expected condition");
+        bool yes = nested(s->body);
+        bool no = s->alternate && nested(s->alternate);
+        return yes && no;
+    }
+    case Stmt::break_:
+    case Stmt::continue_:
+        if (!loops) fail(s->token, "loop control outside loop");
+        break;
+    case Stmt::for_:
+    case Stmt::while_:
+    case Stmt::do_:
+        scopes.emplace_back();
+        statement(s->init);
+        if (s->expr && expr(s->expr) == &unit) fail(s->token, "expected condition");
+        if (s->step) expr(s->step);
+        ++loops;
+        nested(s->body);
+        --loops;
+        scopes.pop_back();
+        break;
+    case Stmt::empty:
+        break;
+    }
+    return false;
+}
+
+void Checker::function() {
+    if (fn->state == Function::done) return;
+    if (fn->state == Function::active) fail(fn->name, "recursive function requires a return type");
+    if (depth > 96) fail(fn->name, "return type inference limit exceeded");
+    fn->state = Function::active;
+    scopes.emplace_back();
+    for (auto& param : fn->params)
+        declare(param, resolve(param.annotation));
+    if (!block(fn->body) && fn->result && fn->result != &unit)
+        fail(fn->name, "function may fall through without returning a value");
+    if (!fn->result) fn->result = &unit;
+    fn->state = Function::done;
+}
+} // namespace
+
+void check(Program& program) {
+    for (auto* module : program.order)
+        for (auto& fn : module->functions)
+            if (fn.annotation) fn.result = resolve(fn.annotation);
+    for (auto* module : program.order) {
+        Checker(program, *module).globals();
+        for (auto& fn : module->functions)
+            Checker(program, *module, &fn).function();
+    }
+}
+
+Object compileObject(Source source, const CompileOptions& options) {
+    Program program;
+    Loader(program, options).load(source);
+    check(program);
+    return lower(program);
+}
+} // namespace advcc::ts

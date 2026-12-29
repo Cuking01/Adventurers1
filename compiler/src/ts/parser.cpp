@@ -1,0 +1,317 @@
+#include "syntax.hpp"
+
+#include <algorithm>
+#include <string_view>
+
+namespace advcc::ts {
+namespace {
+unsigned precedence(std::string_view op) {
+    if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&=" ||
+        op == "|=" || op == "^=" || op == "<<=" || op == ">>=" || op == ">>>=")
+        return 1;
+    if (op == "?") return 2;
+    if (op == "||" || op == "??") return 3;
+    if (op == "&&") return 4;
+    if (op == "|") return 5;
+    if (op == "^") return 6;
+    if (op == "&") return 7;
+    if (op == "==" || op == "!=" || op == "===" || op == "!==") return 8;
+    if (op == "<" || op == ">" || op == "<=" || op == ">=" || op == "as") return 9;
+    if (op == "<<" || op == ">>" || op == ">>>") return 10;
+    if (op == "+" || op == "-") return 11;
+    if (op == "*" || op == "/" || op == "%") return 12;
+    return 0;
+}
+
+class Parser {
+    std::vector<Token> tokens;
+    Module& module;
+    std::size_t pos{};
+    unsigned depth{};
+
+    struct Guard {
+        unsigned& level;
+        explicit Guard(Parser& p) : level(p.depth) {
+            if (++level > 96) fail(p.peek(), "syntax nesting limit exceeded");
+        }
+        ~Guard() { --level; }
+    };
+
+    const Token& peek() const { return tokens[pos]; }
+    bool at(std::string_view s) const { return peek().text == s; }
+    bool newline() const { return pos && tokens[pos - 1].location.line < peek().location.line; }
+    bool eof() const { return peek().kind == TokenKind::end; }
+    Token take() {
+        if (eof()) fail(peek(), "unexpected end of source");
+        return tokens[pos++];
+    }
+    bool accept(std::string_view s) {
+        if (!at(s)) return false;
+        take();
+        return true;
+    }
+    void require(std::string_view s) {
+        if (!accept(s)) fail(peek(), "expected '" + std::string(s) + "', got '" + peek().text + "'");
+    }
+    Token name() {
+        if (peek().kind != TokenKind::identifier) fail(peek(), "expected identifier");
+        return take();
+    }
+    void endStatement() {
+        if (!accept(";") && !at("}") && !eof() && !newline()) fail(peek(), "expected ';' or line break");
+    }
+    TypeName type() {
+        Guard guard(*this);
+        TypeName t{name(), {}};
+        if (accept("<")) {
+            do
+                t.args.push_back(type());
+            while (accept(","));
+            require(">");
+        }
+        while (at("[")) {
+            Token array = take();
+            require("]");
+            array.text = "Array";
+            t = {array, {t}};
+        }
+        return t;
+    }
+    TypeName annotation() { return accept(":") ? type() : TypeName{}; }
+
+    E expression(unsigned minimum = 1);
+    E primary();
+    E postfix();
+    Variable variable();
+    S block();
+    S statement();
+    void function(bool exported);
+    void imports();
+
+  public:
+    Parser(std::vector<Token> input, Module& target) : tokens(std::move(input)), module(target) {}
+    void run() {
+        while (!eof()) {
+            if (accept("import")) {
+                imports();
+                continue;
+            }
+            bool exported = accept("export");
+            if (accept("function"))
+                function(exported);
+            else {
+                if (exported) fail(peek(), "expected exported function");
+                module.statements.push_back(statement());
+            }
+        }
+    }
+};
+
+E node(Form form, Token token, std::vector<E> args = {}) {
+    auto e = std::make_shared<Expression>(form, std::move(token), std::move(args));
+    for (const auto& arg : e->args)
+        e->height = std::max(e->height, arg->height + 1);
+    if (e->height > 128) fail(e->token, "expression nesting limit exceeded");
+    return e;
+}
+
+E Parser::primary() {
+    if (accept("(")) {
+        E inner = expression();
+        require(")");
+        return inner;
+    }
+    if (at("[")) {
+        auto array = node(Form::array, take());
+        if (!at("]")) {
+            do
+                array->args.push_back(expression());
+            while (accept(",") && !at("]"));
+        }
+        require("]");
+        return array;
+    }
+    if (at("{")) {
+        auto object = node(Form::object, take());
+        if (!at("}")) {
+            do {
+                auto key = name();
+                object->keys.push_back(key);
+                object->args.push_back(accept(":") ? expression() : node(Form::name, key));
+            } while (accept(",") && !at("}"));
+        }
+        require("}");
+        return object;
+    }
+    if (at("true") || at("false")) return node(Form::boolean, take());
+    if (peek().kind == TokenKind::number) return node(Form::number, take());
+    if (peek().kind == TokenKind::string) return node(Form::string, take());
+    if (peek().kind == TokenKind::identifier) return node(Form::name, take());
+    fail(peek(), "expected expression");
+}
+
+E Parser::postfix() {
+    if (at("+") || at("-") || at("!") || at("~") || at("++") || at("--")) {
+        auto op = take();
+        return node(Form::unary, op, {expression(13)});
+    }
+    auto left = primary();
+    for (unsigned i = 0;; ++i) {
+        if (i > 96) fail(peek(), "postfix nesting limit exceeded");
+        if (at("(")) {
+            auto call = node(Form::call, take(), {left});
+            if (!at(")")) {
+                do
+                    call->args.push_back(expression());
+                while (accept(",") && !at(")"));
+            }
+            require(")");
+            left = std::move(call);
+        } else if (accept(".")) {
+            left = node(Form::member, name(), {left});
+        } else if (at("[")) {
+            auto token = take();
+            left = node(Form::index, token, {left, expression()});
+            require("]");
+        } else if (!newline() && (at("++") || at("--"))) {
+            return node(Form::postfix, take(), {left});
+        } else
+            return left;
+    }
+}
+
+E Parser::expression(unsigned minimum) {
+    Guard guard(*this);
+    E left = postfix();
+    for (unsigned i = 0;; ++i) {
+        auto prec = precedence(peek().text);
+        if (prec < minimum) return left;
+        if (i > 96) fail(peek(), "expression chain limit exceeded");
+        Token op = take();
+        if (op.text == "?") {
+            auto yes = expression();
+            require(":");
+            left = node(Form::conditional, op, {left, yes, expression()});
+        } else if (op.text == "as") {
+            left = node(Form::cast, op, {left});
+            left->annotation = type();
+        } else {
+            auto right = expression(prec == 1 ? prec : prec + 1);
+            left = node(prec == 1 ? Form::assign : Form::binary, op, {left, right});
+        }
+    }
+}
+
+Variable Parser::variable() {
+    bool immutable = take().text == "const";
+    Variable var{name(), annotation(), nullptr, immutable};
+    if (accept("=")) var.value = expression();
+    if (!var.value) fail(var.name, "binding requires an initializer");
+    return var;
+}
+
+S Parser::block() {
+    auto s = std::make_shared<Statement>(Stmt::block, peek());
+    require("{");
+    while (!accept("}"))
+        s->list.push_back(statement());
+    return s;
+}
+
+S Parser::statement() {
+    Guard guard(*this);
+    if (at("{")) return block();
+    auto s = std::make_shared<Statement>(Stmt::empty, peek());
+    if (accept(";")) return s;
+    if (at("let") || at("const")) {
+        s->form = Stmt::declaration;
+        s->var = variable();
+    } else if (accept("if") || accept("while")) {
+        bool isIf = s->token.text == "if";
+        s->form = isIf ? Stmt::if_ : Stmt::while_;
+        require("(");
+        s->expr = expression();
+        require(")");
+        s->body = statement();
+        if (isIf && accept("else")) s->alternate = statement();
+        return s;
+    } else if (accept("do")) {
+        s->form = Stmt::do_;
+        s->body = statement();
+        require("while");
+        require("(");
+        s->expr = expression();
+        require(")");
+    } else if (accept("for")) {
+        s->form = Stmt::for_;
+        require("(");
+        if (at("let") || at("const")) {
+            s->init = std::make_shared<Statement>(Stmt::declaration, peek());
+            s->init->var = variable();
+        } else if (!at(";")) {
+            s->init = std::make_shared<Statement>(Stmt::expression, peek());
+            s->init->expr = expression();
+        }
+        require(";");
+        if (!at(";")) s->expr = expression();
+        require(";");
+        if (!at(")")) s->step = expression();
+        require(")");
+        s->body = statement();
+        return s;
+    } else if (accept("return")) {
+        s->form = Stmt::return_;
+        if (!eof() && !at("}") && !at(";") && !newline()) s->expr = expression();
+    } else if (accept("break") || accept("continue")) {
+        s->form = s->token.text == "break" ? Stmt::break_ : Stmt::continue_;
+    } else {
+        s->form = Stmt::expression;
+        s->expr = expression();
+    }
+    endStatement();
+    return s;
+}
+
+void Parser::function(bool exported) {
+    auto& fn = module.functions.emplace_back();
+    fn.module = &module;
+    fn.exported = exported;
+    fn.name = name();
+    if (!module.names.emplace(fn.name.text, &fn).second) fail(fn.name, "duplicate function");
+    require("(");
+    if (!at(")")) {
+        do {
+            auto param = name();
+            require(":");
+            fn.params.push_back({param, type(), nullptr});
+        } while (accept(",") && !at(")"));
+    }
+    require(")");
+    fn.annotation = annotation();
+    fn.body = block();
+}
+
+void Parser::imports() {
+    require("{");
+    auto start = module.imports.size();
+    do {
+        Token id = name();
+        auto alias = accept("as") ? name() : id;
+        module.imports.push_back({id, alias, {}});
+    } while (accept(",") && !at("}"));
+    require("}");
+    require("from");
+    if (peek().kind != TokenKind::string) fail(peek(), "expected module specifier");
+    auto path = take();
+    path.text = path.text.substr(1, path.text.size() - 2);
+    for (auto i = start; i < module.imports.size(); ++i)
+        module.imports[i].path = path;
+    endStatement();
+}
+
+} // namespace
+
+void parse(Module& module, const Source& source, const SourceLimits& limits) {
+    Parser(lex(source, limits), module).run();
+}
+} // namespace advcc::ts

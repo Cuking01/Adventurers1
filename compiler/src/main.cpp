@@ -29,13 +29,13 @@
 #include <windows.h>
 #endif
 
-namespace {
-using namespace advcc;
-namespace fs = std::filesystem;
-namespace vm = adventure::vm;
-using ir::Index;
-using ir::Type;
-using ir::Word;
+#ifdef ADVCC_TS_DRIVER
+#include "ts/driver.hpp"
+#else
+namespace driver {
+inline constexpr bool typescript = false;
+inline constexpr auto name = "advcc";
+using advcc::compileObject;
 
 constexpr auto usage = R"(Usage: advcc [options] sources.cpp... objects.o... [libraries.a...] | input.advm
 
@@ -72,6 +72,17 @@ With no action, advcc checks the input. Libraries follow all ordinary inputs.
 Use .advm files to run previously compiled programs.
 The standalone host provides no game SYS calls.
 )";
+
+} // namespace driver
+#endif
+
+namespace {
+using namespace advcc;
+namespace fs = std::filesystem;
+namespace vm = adventure::vm;
+using ir::Index;
+using ir::Type;
+using ir::Word;
 
 enum class Action { check, run, assembly, ir, preprocess, object };
 
@@ -163,7 +174,7 @@ Command parse(const std::vector<std::string>& argv) {
         } else if (arg == "--")
             endOptions = true;
         else if (arg == "-h" || arg == "--help") {
-            std::cout << usage;
+            std::cout << driver::usage;
             std::exit(0);
         } else if (arg == "-O0" || arg == "-O1" || arg == "-O2")
             cmd.compile.optimization = arg.back() - '0';
@@ -248,6 +259,15 @@ Command parse(const std::vector<std::string>& argv) {
          !cmd.compile.preamble.empty() || !cmd.output.empty() || cmd.action == Action::preprocess ||
          cmd.action == Action::ir))
         throw std::invalid_argument("this option requires C++ source input");
+    if constexpr (driver::typescript) {
+        if (cmd.inputs.size() != 1 || !cmd.libraries.empty() || cmd.action == Action::preprocess ||
+            !cmd.compile.preamble.empty() || cmd.noStdInc || cmd.noStdLib || !cmd.search.empty() ||
+            cmd.compile.extraWarnings || cmd.quiet || cmd.warningsAsErrors)
+            throw std::invalid_argument("expected one TS module, object or image (see --help)");
+        const auto ext = cmd.input.extension();
+        if (ext != ".ts" && ext != ".o" && ext != ".advm")
+            throw std::invalid_argument("expected .ts, .o or .advm input");
+    }
     return cmd;
 }
 
@@ -429,7 +449,7 @@ int mainImpl(const std::vector<std::string>& argv) {
         if (!in) throw std::runtime_error("cannot open " + utf8(cmd.input));
         image = readImage(in, cmd.limits);
     } else {
-        addLibrary(cmd, argv.front());
+        if constexpr (!driver::typescript) addLibrary(cmd, argv.front());
         bool warningFailure = false;
         if (!cmd.quiet)
             cmd.compile.onWarning = [&](const Warning& warning) {
@@ -461,10 +481,15 @@ int mainImpl(const std::vector<std::string>& argv) {
         std::vector<Object> objects;
         std::vector<fs::path> outputs;
         for (auto& file : cmd.inputs) {
-            if (file.extension() == ".o")
+            if (file.extension() == ".o") {
                 objects.push_back(loadBinary(file, readObject));
-            else
-                objects.push_back(compileObject(loadSource(file, cmd), cmd.compile));
+                if constexpr (driver::typescript) {
+                    if (std::ranges::none_of(objects.back().symbols,
+                                             [](const auto& s) { return s.type == "$advts.v1"; }))
+                        throw std::invalid_argument("expected an advtsc object file");
+                }
+            } else
+                objects.push_back(driver::compileObject(loadSource(file, cmd), cmd.compile));
             if (cmd.action == Action::object) {
                 auto path = cmd.output.empty() ? file.filename().replace_extension(".o") : cmd.output;
                 if (std::ranges::find(outputs, path) != outputs.end())
@@ -526,7 +551,7 @@ int main(int argc, char** argv) {
         const auto& pos = e.location;
         std::cerr << pos.file << ':' << pos.line << ':' << pos.column << ": " << e.what() << '\n';
     } catch (const std::exception& e) {
-        std::cerr << "advcc: " << e.what() << '\n';
+        std::cerr << driver::name << ": " << e.what() << '\n';
     }
     return 1;
 }

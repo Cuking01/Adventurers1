@@ -1,0 +1,125 @@
+#pragma once
+
+#include "advcc/ts.hpp"
+
+#include <deque>
+#include <map>
+#include <memory>
+#include <string_view>
+#include <vector>
+
+namespace advcc::ts {
+using ir::Id;
+using ir::none;
+using ir::Word;
+using namespace std::string_view_literals;
+
+[[noreturn]] inline void fail(const Token& at, const std::string& message) {
+    throw Error(at.location, message);
+}
+
+std::vector<Token> lex(const Source& source, const SourceLimits& limits);
+
+struct Module;
+struct Function;
+struct Statement;
+struct Expression;
+struct Type;
+struct Binding;
+using E = std::shared_ptr<Expression>;
+using S = std::shared_ptr<Statement>;
+using Ty = const Type*;
+
+struct TypeName {
+    Token name{};
+    std::vector<TypeName> args;
+    explicit operator bool() const { return !name.text.empty(); }
+};
+
+enum class Form {
+    name,
+    number,
+    string,
+    boolean,
+    unary,
+    postfix,
+    binary,
+    conditional,
+    assign,
+    call,
+    member,
+    index,
+    array,
+    object,
+    construct,
+    cast
+};
+
+struct Expression {
+    Form form;
+    Token token;
+    std::vector<E> args;
+    std::vector<Token> keys; // object literal, in evaluation order
+    TypeName annotation;
+    // Populated by the type checker.
+    unsigned height = 1;
+    Ty type{};
+    Ty operands{}; // common numeric type or type of an assignment's destination
+    Binding* binding{};
+    Function* callee{};
+    Word bits{};
+
+    Expression(Form form, Token token, std::vector<E> args)
+        : form(form), token(std::move(token)), args(std::move(args)) {}
+};
+
+struct Variable {
+    Token name{};
+    TypeName annotation;
+    E value;
+    bool immutable{};
+    Binding* binding{};
+};
+
+enum class Stmt { empty, block, declaration, expression, if_, while_, for_, do_, return_, break_, continue_ };
+
+struct Statement {
+    Stmt form;
+    Token token;
+    E expr, step;
+    Variable var;
+    S init, body, alternate;
+    std::vector<S> list;
+    Statement(Stmt form, const Token& at) : form(form), token(at) {}
+};
+
+struct Function {
+    Token name{};
+    std::vector<Variable> params;
+    TypeName annotation;
+    S body;
+    bool exported{};
+    Module* module{};
+    Ty result{};
+    enum { pending, active, done } state{};
+    Id id = none;
+};
+
+struct Import {
+    Token name;
+    Token local;
+    Token path;
+};
+
+struct Module {
+    std::string name;
+    std::deque<Function> functions;
+    std::vector<S> statements;
+    std::vector<Import> imports;
+    std::map<std::string, Function*> names;
+    std::map<std::string, Binding*> globals;
+};
+
+void parse(Module& module, const Source& source, const SourceLimits& limits);
+
+} // namespace advcc::ts
