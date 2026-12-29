@@ -99,7 +99,9 @@ void Emitter::elements(Value source, Id skip, Id count, const std::function<void
     if (source.type->tag == Tag::tuple) {
         for (Id i = skip; i < source.type->fields.size(); ++i) {
             auto& member = source.type->fields[i];
-            body(load(field(member.type, offset(source.id, member.offset))), constant(i - skip));
+            auto index = constant(i - skip);
+            auto item = load(field(member.type, offset(source.id, member.offset)));
+            body(item, index);
         }
     } else {
         indices(count, [&](Id i) {
@@ -301,9 +303,17 @@ Value Emitter::arrayOperation(const Expression& e) {
             invoke(Service::append, {array.id, constant(element->width()), descriptor(element, true)});
         });
     }
-    move(add(first, remove), add(first, insert), sub(available, remove));
+    // These helpers append IR. Do not leave instruction order to the
+    // host C++ compiler's choice of argument evaluation order.
+    auto tail = sub(available, remove);
+    auto destination = add(first, insert);
+    auto source = add(first, remove);
+    move(source, destination, tail);
     if (e.packed)
-        indices(insert, [&](Id i) { store(target(add(first, i)), arrayRead(args.back(), i)); });
+        indices(insert, [&](Id i) {
+            auto item = arrayRead(args.back(), i);
+            store(target(add(first, i)), item);
+        });
     else
         for (std::size_t i = begin; i < args.size(); ++i)
             store(target(add(first, constant(i - begin))), args[i]);

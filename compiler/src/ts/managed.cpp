@@ -30,7 +30,10 @@ void Emitter::release(Id mark) {
 // They cannot rewind the root stack, but can clear their individual slots
 // as soon as every member and default has been read, even at module scope.
 void Emitter::dropTemporary(const Binding& b) {
-    if (b.type->managed() && !b.captured) write(slot(b.global, b.slot), constant(0, Cell::pointer));
+    if (b.type->managed() && !b.captured) {
+        auto empty = constant(0, Cell::pointer);
+        write(slot(b.global, b.slot), empty);
+    }
 }
 
 void Emitter::frame(Id slots, Id globals, bool canCollect) {

@@ -81,9 +81,10 @@ Value Emitter::makeClosure(const Expression& e) {
 void Emitter::capture(const Function& fn, Id p) {
     Id at = 1;
     for (auto b : fn.captures) {
-        if (b->boxed())
-            write(offset(p, at), box(*b));
-        else {
+        if (b->boxed()) {
+            auto shared = box(*b);
+            write(offset(p, at), shared);
+        } else {
             auto value = load(binding(*b));
             write(offset(p, at), value.id);
             if (b->type->pair()) write(offset(p, at + 1), value.extra);

@@ -132,7 +132,8 @@ Value Emitter::arrayMethod(const Expression& e) {
         // and scan layout. Allocate using the result array's actual stride.
         auto ptr = invoke(Service::append,
                           {initial.id, constant(e.selected->width()), descriptor(e.selected, true)});
-        store(field(e.selected, ptr), project(item, e.selected));
+        auto selected = project(item, e.selected);
+        store(field(e.selected, ptr), selected);
         jump(next);
         block = next;
     } else if (some || every || findIndex || find) {
@@ -142,12 +143,15 @@ Value Emitter::arrayMethod(const Expression& e) {
         auto live = roots;
         f.branch(block, pass, {stop}, {next});
         block = stop;
-        if (find)
-            store(binding(state), project(item, e.selected));
-        else if (findIndex)
+        if (find) {
+            auto selected = project(item, e.selected);
+            store(binding(state), selected);
+        } else if (findIndex)
             store(binding(state), {&number, index});
-        else
-            store(binding(state), {&boolean, constant(some ? ~Word(0) : 0, Cell::mask)});
+        else {
+            auto outcome = constant(some ? ~Word(0) : 0, Cell::mask);
+            store(binding(state), {&boolean, outcome});
+        }
         release(mark);
         jump(done);
         block = next;
