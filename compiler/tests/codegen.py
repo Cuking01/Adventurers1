@@ -73,6 +73,10 @@ def check(cc: Path, directory: Path) -> int:
     integer("a == b ? c/a : 1", "JEQ SDIV", 5, [((0, 2, 5), 1, 3), ((2, 2, 7), 3, 3)], signed=True)
 
     integer("(a >> 21) & 0x1fffffu", "BFE", 2, [((2**64-1, 0, 0), 2**21-1, 2)])
+    integer("(a >> 63) != 0", "SHR", 2, [((2**63, 0, 0), 1, 2), ((5, 0, 0), 0, 2)])
+    probe("unsigned decide(unsigned a) {return reinterpret_cast<unsigned>("
+          "reinterpret_cast<int*>((a >> 26) & 0xffffu));}", "BFE", 2,
+          [((2**64-1,), 65535, 2), ((5 << 26,), 5, 2)])
     integer("(a & ~(0x1fffffu << 21)) | ((b & 0x1fffffu) << 21)", "BFI", 2,
             [((2**63 + 3, 2**21 + 5, 0), 2**63 + 3 + (5 << 21), 2)])
     for expr, op in [

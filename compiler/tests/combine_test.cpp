@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "opcodes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,44 @@ constexpr Word samples[]{0,
                          0xfff0000000000000ull,
                          0x7ff0000000000001ull,
                          0xfff8000000001234ull};
+
+void lowBitInserts() {
+    using enum Type;
+    for (Index width : {1u, 2u}) {
+        for (bool shared : {false, true}) {
+            for (bool explicitField : {false, true}) {
+                Module m;
+                auto& f = m.functions.emplace_back("insert", u64);
+                Id x = f.parameter(0, u64), y = f.parameter(0, u64);
+                Id negative = f.compute(0, Op::NEG, i64, {y});
+                Id bits = f.compute(0, Op::MOV, u64, {negative});
+                const Index pos = 64 - width;
+                Id out;
+                if (explicitField) {
+                    out = f.compute(0, Op::BFI, u64, {x, bits}, vm::bitField(pos, width));
+                } else {
+                    Id clear = f.constant(0, ~Word{} >> width, u64);
+                    Id low = f.compute(0, Op::AND, u64, {x, clear});
+                    Id high = f.compute(0, Op::SHL, u64, {bits, f.constant(0, pos, u64)});
+                    out = f.compute(0, Op::OR, u64, {low, high});
+                }
+                if (shared) out = f.compute(0, Op::ADD, u64, {out, bits});
+                f.ret(0, out);
+                vm::Machine before(lower(m));
+                std::vector<PassReport> reports;
+                combine(m, reports);
+                verify(m);
+                auto p = lower(m);
+                if (width == 1 && !shared)
+                    CHECK(p.code.size() == 2 && p.code[0].op == Op::BFI);
+                vm::Machine after(p);
+                for (Word a : samples)
+                    for (Word b : samples)
+                        CHECK(execute(before, {a, b}) == execute(after, {a, b}));
+            }
+        }
+    }
+}
 
 void packedOperations() {
     std::mt19937_64 random(0xadccbee5);
@@ -394,6 +433,7 @@ void protectedValues() {
 } // namespace
 
 int main() {
+    lowBitInserts();
     packedOperations();
     arithmetic();
     offsetAndShift();

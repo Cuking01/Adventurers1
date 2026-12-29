@@ -175,6 +175,16 @@ struct BitMatch {
         node.data = control;
     }
 
+    // x and -x have identical low bits. In a one-bit field no
+    // normalization of a comparison mask to 0/1 is necessary.
+    Id lowBit(Id value) {
+        while (producer(value, Op::MOV) || producer(value, Op::NEG)) {
+            erase[value] = true;
+            value = f.nodes[value].inputs[0];
+        }
+        return value;
+    }
+
     // (old & ~mask) | ((value << pos) & mask), also accepting a mask
     // applied before the left shift. The field must be contiguous.
     bool insert(Id keep, Id put) {
@@ -205,6 +215,7 @@ struct BitMatch {
                 return false;
         }
         erase[keep] = erase[put] = true;
+        if (width == 1) value = lowBit(value);
         replace(Op::BFI, {old, value}, adventure::vm::bitField(pos, width));
         return true;
     }
@@ -315,6 +326,10 @@ struct BitMatch {
         const auto& args = f.nodes[id].inputs;
         if (args.size() != 2) return false;
         const Id a = args[0], b = args[1];
+        if (op == Op::BFI && adventure::vm::fieldWidth(Index(f.nodes[id].data)) == 1) {
+            f.nodes[id].inputs[1] = lowBit(b);
+            return f.nodes[id].inputs[1] != b;
+        }
         if (op == Op::SAR) return signedExtract(a, b);
         if (op == Op::NE) return test(a, b) || test(b, a);
         if (op == Op::AND) {

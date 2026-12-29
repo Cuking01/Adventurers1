@@ -254,6 +254,19 @@ CodeAddress codeAddress(const Function& f, Id id) {
     }
 }
 
+// A stored bool is 0 or 1, whereas a VM comparison returns 0 or all
+// ones. Recognize the former only from operations that guarantee it.
+bool normalizedBit(const Function& f, Id id) {
+    const auto& n = f.nodes[id];
+    if (n.kind != Kind::compute) return false;
+    if (n.op == Op::BFE) return adventure::vm::fieldWidth(Index(n.data)) == 1;
+    if (n.op == Op::NEG) return fullMask(f.nodes[n.inputs[0]].op);
+    if (n.op != Op::AND && n.op != Op::SHR) return false;
+    const auto& right = f.nodes[n.inputs[1]];
+    return right.kind == Kind::constant &&
+           (n.op == Op::AND ? right.data == 1 : (right.data & 63) == 63);
+}
+
 // Return the equivalent value, if any. Results such as comparison masks
 // must retain their exact IR type. No real-number identities on FP operands:
 // even x + 0.0 can alter signed zero or the payload of a NaN.
@@ -273,6 +286,14 @@ Id algebra(const Module& m, Function& f, Id id) {
         return id;
     };
     if (n.op == MOV) return use(x);
+    if (n.op == NEG && f.nodes[x].op == NE) {
+        const auto& test = f.nodes[x].inputs;
+        if (constant(test[1]) && !f.nodes[test[1]].data && normalizedBit(f, test[0])) {
+            n.op = MOV;
+            args[0] = test[0];
+            return use(test[0]);
+        }
+    }
     if ((n.op == NOT || n.op == NEG || n.op == FNEG) && f.nodes[x].op == n.op)
         return use(f.nodes[x].inputs[0]);
     if (n.op == SEL) {

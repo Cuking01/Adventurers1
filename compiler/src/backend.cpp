@@ -78,6 +78,28 @@ struct Frame {
   private:
     using Position = std::size_t;
 
+    // Last producer followed only by single-use bitcasts can write
+    // straight into the reserved return cell. Doing this here keeps
+    // type information and the earlier cost model unchanged.
+    Position returnSuffix(const Function& fn, const Block& block) const {
+        Position i = block.code.size();
+        if (uses.empty() || !i || block.end.kind != End::ret ||
+            block.end.value != block.code.back())
+            return i;
+        const auto kind = fn.nodes[block.code.back()].kind;
+        if (kind == Kind::constant || kind == Kind::function || kind == Kind::global) return i;
+        --i;
+        while (i) {
+            const auto& n = fn.nodes[block.code[i]];
+            const auto prev = block.code[i - 1];
+            if (n.kind != Kind::compute || n.op != Op::MOV || n.inputs[0] != prev ||
+                uses[prev] != 1 || fn.nodes[prev].kind != Kind::compute)
+                break;
+            --i;
+        }
+        return i;
+    }
+
     bool occupies(Id id, Index slot) const {
         return value[id].mode == vm::Mode::local && value[id].value == slot;
     }
@@ -337,13 +359,13 @@ struct Frame {
                 else if (value[id].mode == vm::Mode::unused)
                     allocateValue(id);
             }
-            for (Id id : block.code) {
+            const auto result = returnSuffix(fn, block);
+            for (Position i = 0; i < block.code.size(); ++i) {
+                const Id id = block.code[i];
                 position += 2;
                 expire();
                 if (id == block.end.value && foldBranch(fn, block)) continue;
-                if (optimize && block.end.kind == End::ret && block.end.value == id &&
-                    block.code.back() == id && fn.nodes[id].kind != Kind::constant &&
-                    fn.nodes[id].kind != Kind::function && fn.nodes[id].kind != Kind::global)
+                if (i >= result)
                     value[id] = vm::local(0);
                 else
                     allocateValue(id);

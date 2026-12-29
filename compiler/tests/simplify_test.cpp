@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "opcodes.hpp"
 #include "sys_probe.hpp"
 
 #include <algorithm>
@@ -32,6 +33,46 @@ void simplifyChecked(Module& m) {
     std::vector<PassReport> reports;
     simplify(m, reports);
     verify(m);
+}
+
+void rawConversions() {
+    using enum Type;
+    constexpr Word values[]{0, 1, 2, ~Word{0}, Word{1} << 63, 0x7ff0000000000001ULL};
+    for (Type via : {pointer, i64, f64, mask}) {
+        Module m;
+        auto& f = m.functions.emplace_back("roundtrip", u64);
+        Id x = f.parameter(0, u64);
+        Id y = f.compute(0, Op::MOV, via, {x});
+        f.ret(0, f.compute(0, Op::MOV, u64, {y}));
+        simplifyChecked(m);
+        auto p = lower(m);
+        CHECK(p.code.size() == 2);
+        CHECK(p.functions[0].slots == 2);
+        for (Word value : values) CHECK(run(p, {value}) == value);
+    }
+    for (Op op : {Op::SHR, Op::SAR, Op::BFE, Op::AND, Op::MOV}) {
+        for (Index w : {1u, 2u}) {
+            Module m;
+            auto& f = m.functions.emplace_back("normalize", u64);
+            Id x = f.parameter(0, u64);
+            Id value = x;
+            if (op == Op::SHR || op == Op::SAR)
+                value = f.compute(0, op, u64, {x, f.constant(0, 128 - w, u64)});
+            else if (op == Op::AND)
+                value = f.compute(0, op, u64, {x, f.constant(0, (1u << w) - 1, u64)});
+            else if (op == Op::BFE)
+                value = f.compute(0, op, u64, {x}, vm::bitField(4, w));
+            Id test = f.compute(0, Op::NE, mask, {value, f.constant(0, 0, u64)});
+            Id bit = f.compute(0, Op::NEG, i64, {test});
+            f.ret(0, f.compute(0, Op::MOV, u64, {bit}));
+            auto before = lower(m);
+            simplifyChecked(m);
+            auto after = lower(m);
+            if (w == 1 && (op == Op::SHR || op == Op::AND || op == Op::BFE))
+                CHECK(after.code.size() == 2);
+            for (Word v : values) CHECK(run(before, {v}) == run(after, {v}));
+        }
+    }
 }
 
 std::size_t count(const Function& f, Kind kind) {
@@ -314,6 +355,7 @@ void differential() {
 } // namespace
 
 int main() {
+    rawConversions();
     constantEdges();
     loopFacts();
     memoryAndTraps();
