@@ -127,6 +127,14 @@ def probes() -> list[Probe]:
     probe("int board[16][16]; int decide(int row, int n) { board[row][1] = n;"
           " board[15][15] += n * 2; return board[15][1] + board[15][15]; }",
           "IMAD IMAD", 5, [((15, 7), 21, 5), ((0, 7), 14, 5)])
+    # Inlining the first loop can introduce a parallel swap, and the
+    # second can place the loop exit between a continue and the latch.
+    # Cost bounds cover the executed paths without prescribing slot IDs.
+    corpus = Path(__file__).with_name("corpus")
+    probe((corpus / "local_loops/countdown.cpp").read_text(encoding="utf-8"),
+          "IMAD XOR", 18, [((), 27760, 1900)])
+    probe((corpus / "control/branches.cpp").read_text(encoding="utf-8"),
+          "", 24, [((), 458, 145)])
     return cases
 
 

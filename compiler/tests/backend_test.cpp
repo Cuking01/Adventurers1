@@ -1,3 +1,4 @@
+#include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
 #include "opcodes.hpp"
 #include "sys_probe.hpp"
@@ -820,6 +821,55 @@ void indirectLoopTest() {
                                       : op == Op::ULT ? x < 1
                                                       : x <= 1;
                 CHECK(machine.execute() && machine.entryFrame()[0] == Word(expected));
+            }
+        }
+    }
+}
+
+// One path continues immediately and another can leave with a new
+// accumulator. DFS can put the exit code between the body and the latch.
+void splitLoopExit() {
+    using enum Type;
+    for (bool tested : {false, true}) {
+        Module m;
+        m.globals = {0};
+        auto& f = m.functions.emplace_back("split loop", u64);
+        const Id skip = f.parameter(0, u64), stop = f.parameter(0, u64);
+        const Id zero = f.constant(0, 0, u64), one = f.constant(0, 1, u64);
+        const Id bound = f.constant(0, 8, u64), trace = f.emit(0, {Kind::global, pointer, 1});
+        const Id head = f.addBlock(), body = f.addBlock(), step = f.addBlock();
+        const Id add = f.addBlock(), latch = f.addBlock(), exit = f.addBlock();
+        f.jump(0, head, {zero, zero});
+        const Id i = f.parameter(head, u64), sum = f.parameter(head, u64);
+        if (tested) f.emit(head, {Kind::store, unit, 0, {trace, i}});
+        f.branch(head, f.compute(head, Op::ULT, mask, {i, bound}), {body}, {exit, {sum}});
+        f.branch(body, f.compute(body, Op::AND, u64, {skip, i}), {latch, {sum}}, {step});
+        const Id total = f.compute(step, Op::ADD, u64, {sum, i});
+        f.branch(step, f.compute(step, Op::EQ, mask, {stop, i}), {exit, {total}}, {add});
+        f.jump(add, latch, {f.compute(add, Op::ADD, u64, {total, one})});
+        const Id carried = f.parameter(latch, u64);
+        f.jump(latch, head, {f.compute(latch, Op::ADD, u64, {i, one}), carried});
+        const Id result = f.parameter(exit, u64);
+        const Id last = f.emit(exit, {Kind::load, u64, 0, {trace}});
+        f.ret(exit, f.compute(exit, Op::IMAD, u64, {result, bound, last}));
+        const CFG cfg(f);
+        CHECK(cfg.position[body] < cfg.position[exit] && cfg.position[exit] < cfg.position[latch]);
+        vm::Machine plain(lower(m, false)), optimized(lower(m));
+        for (Word bits = 0; bits < 8; ++bits) {
+            for (Word end = 0; end <= 8; ++end) {
+                Word expected = 0, j = 0;
+                for (; j < 8; ++j) {
+                    if (j & bits) continue;
+                    expected += j;
+                    if (j == end) break;
+                    ++expected;
+                }
+                for (auto machine : {&plain, &optimized}) {
+                    machine->entryFrame()[1] = bits;
+                    machine->entryFrame()[2] = end;
+                    CHECK(machine->execute());
+                    CHECK(machine->entryFrame()[0] == expected * 8 + (tested ? j : 0));
+                }
             }
         }
     }
@@ -1749,6 +1799,7 @@ int main() {
     rawMove();
     rotatedLoop();
     indirectLoopTest();
+    splitLoopExit();
     nestedLoops();
     branchBits();
     compareJumps();

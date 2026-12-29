@@ -4,6 +4,7 @@
 #include "opcodes.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <functional>
 #include <map>
@@ -338,14 +339,19 @@ struct Frame {
             if (source.mode != vm::Mode::local || source.value < first) return none;
             return available[source.value - first];
         };
-        auto reuse = [&](Id id) {
+        auto reuse = [&](Id id, Id next) {
             if (!hints.empty()) {
-                for (Id other : {hints[id].back, hints[id].forward}) {
-                    Index i = availableSlot(other);
-                    if (i == none) continue; // still live, including across backedges
+                Index i = availableSlot(hints[id].back);
+                if (i == none) i = availableSlot(hints[id].forward);
+                // The preferred slot may still be an input of the next
+                // loop update. Leave its own destination free if possible
+                // to avoid turning two updates into a parallel swap.
+                if (i == none && next != none && hints[id].back != none && free.size() > 1 &&
+                    availableSlot(hints[next].back) == free.size() - 1)
+                    i = Index(free.size() - 2);
+                if (i != none) {
                     std::swap(free[i], free.back());
                     available[free[i] - first] = i;
-                    break;
                 }
                 available[free.back() - first] = none;
             }
@@ -353,7 +359,7 @@ struct Frame {
             free.pop_back();
             return slot;
         };
-        auto allocateValue = [&](Id id) {
+        auto allocateValue = [&](Id id, Id next = none) {
             const auto& n = fn.nodes[id];
             if (n.type == Type::unit) return;
             // A discarded return value never leaves the call area.
@@ -370,7 +376,7 @@ struct Frame {
                     slot = scratch;
                     scratch = checked(Word(scratch) + 1);
                 } else
-                    slot = reuse(id);
+                    slot = reuse(id, next);
                 value[id] = vm::local(slot);
                 if (optimize) active.emplace(std::max(position, last[id]), slot);
             }
@@ -418,7 +424,7 @@ struct Frame {
                 if (i >= result)
                     value[id] = vm::local(0);
                 else
-                    allocateValue(id);
+                    allocateValue(id, i + 1 < block.code.size() ? block.code[i + 1] : none);
             }
             ++position;
         }
@@ -999,11 +1005,11 @@ class Emitter {
         }
     }
 
-    // Put a short, contiguous loop body immediately before its header.
+    // Put a short loop body immediately before its header.
     // The initial entry jumps to the test, subsequent iterations fall
     // through from the latch. Keep the exit adjacent to the test. Slot
     // allocation still uses the original RPO, only physical PCs change.
-    std::span<const Id> loopBody(Id b) const {
+    std::span<const Id> loopBody(Id b, std::span<Id> selected) const {
         const auto& t = fn.blocks[b].end;
         const auto& preds = cfg.predecessors[b];
         if (t.kind != End::branch || preds.size() != 2 || t.yes.block == t.no.block) return {};
@@ -1015,13 +1021,36 @@ class Emitter {
         const auto& exit = enterOnTrue ? t.no : t.yes;
         const Id head = cfg.position[b], first = cfg.position[body.block], last = cfg.position[latch];
         const Id after = cfg.position[exit.block];
-        if (head >= first || first > last || last - first >= 32) return {};
-        if (after != head + 1 && !(first == head + 1 && after == last + 1)) return {};
+        if (head >= first || first > last || last - first >= selected.size()) return {};
+        const bool split = first < after && after < last;
+        if (after != head + 1 && !(first == head + 1 && (split || after == last + 1))) return {};
         if (cfg.predecessors[body.block].size() != 1 || needsCopies(body)) return {};
+        if (split) {
+            // The jump to the first test can be inverted in place only
+            // when that test is a single conditional instruction.
+            const auto& header = fn.blocks[b];
+            const auto prefix = frame.branch(fn, header).prefix;
+            for (std::size_t i = 0; i < prefix; ++i)
+                if (frame.value[header.code[i]].mode != vm::Mode::immediate) return {};
+
+            // Preserve a fallthrough to the exit that would otherwise
+            // charge a new jump to every early break.
+            const auto& prev = fn.blocks[cfg.order[after - 1]].end;
+            for (const auto* edge : {&prev.yes, &prev.no}) {
+                if (edge->block == exit.block && (prev.kind == End::jump || needsCopies(*edge))) return {};
+            }
+        }
         auto blocks = std::span(cfg.order).subspan(first, last - first + 1);
-        for (Id n : blocks)
+        // With both a break and a continue, RPO can visit the exit
+        // before visiting the latch. Leave the exit and its dominated
+        // blocks together; the rotated condition falls through to them.
+        std::size_t count = 0;
+        for (Id n : blocks) {
+            if (split && cfg.dominates(exit.block, n)) continue;
             if (!cfg.dominates(body.block, n)) return {};
-        return blocks;
+            selected[count++] = n;
+        }
+        return selected.first(count);
     }
 
     std::vector<Id> layout() const {
@@ -1037,7 +1066,8 @@ class Emitter {
                 if (moved[b]) continue;
                 moved[b] = true;
                 if (depth < 32) {
-                    auto body = loopBody(b);
+                    std::array<Id, 32> selected;
+                    auto body = loopBody(b, selected);
                     if (!body.empty() && std::ranges::none_of(body, [&](Id n) { return moved[n]; }))
                         self(self, body, depth + 1);
                 }
