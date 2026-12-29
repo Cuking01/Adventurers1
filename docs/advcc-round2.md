@@ -97,6 +97,11 @@ O0/O1/O2 结果全部对齐，初始化费用不变。unions/one_word.cpp 的最
 - f837f1c、7761428 增加原生参考结果缓存、设备结果比对和批量链接入口。在上述固定的 1,768 个程序上，逐次调用 CLI 和每个程序编译一次、再独立链接三档的 5,304 个结果均相符。批处理的设备侧耗时为 19.46 秒。缓存与批处理的复测入口见 docs/advcc-targets.md。
 - 6e80625 补充 5 组 LLVM SimplifyCFG 和 InstCombine 用例。Linux 上的 GCC、Clang 及 advcc 三档通过，平板上启用比较跳转的三档结果与 10 份原生参考输出一致。用 --suite llvm_opt 复测，来源见 compiler/tests/corpus/llvm_opt/README.md。对返回失败行号的套件，即使各实现得到同一个非零值也报告失败。
 - compiler/tests/clang_diagnostics.py 从 llvmorg-18.1.8 的 clang/test/SemaCXX 取 15 组诊断，分别配一个可接受的近邻写法。覆盖引用绑定、重载、继承、条件表达式、位域取地址和 decltype。只在错误指向目标行时记作正确拒绝。GCC 13、Clang 18 和 advcc 都通过 15 对。许可和声明见 compiler/tests/corpus/llvm/LICENSE.TXT 与 compiler/tests/corpus/llvm/clang-notice。复测用 `python3 -B compiler/tests/clang_diagnostics.py --advcc build/compiler/advcc --cxx g++ --cxx clang++`。
+- compiler/tests/gcc_cases.py 按版本和文件摘要固定 27 份 GCC 14.2.0 输入，原文保留在外部源码目录。GCC 13 和 Clang 18 原生运行各 27/27。290af66 的 Android 工具复现 decomp9.C 和 fold-lambda.C 两处拒绝，8e2496d 修正了静态整型常量识别和嵌套 lambda 折叠。加入 e611d82 的 cstring 后，Linux 上 advcc 三档各 21/21，另 6 项明确排除。命令与适配范围见 docs/advcc-targets.md。
+
+## 设备快照
+
+- 290af66 的 Android ARM64 独立构建通过 24 项单测、ADVO/ADVA 读写及 15 组 CLI 编译和映像重载，六组 TS 程序在 gc16/gc32、三个优化档均通过。1,834 个固定 C++ 程序在设备上各档返回值一致。这里记录的是设备内部对照，后续另做原生编译器比对。
 
 ## 待继续验证
 

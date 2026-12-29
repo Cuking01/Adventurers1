@@ -128,3 +128,16 @@ python3 tools/test-advcc-targets.py --android-only --android-dir build/android/a
 批量模式在 JSON 的 levels 中按 O0、O1、O2 顺序增加四项指标。instructions 是整份映像的静态指令数，max_slots 是所有函数里最大的单个栈帧格数，不等同于运行时最大栈顶。init_cost 和 decision_cost 分别是一次初始化和一次调用实际扣除的 VM 预算。去掉 --device-batch 可用独立 CLI 进程重测。该路径覆盖命令行解析和逐次启动，适合交叉检查批量执行器。
 
 --device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。包括 compiler/tests/ts/corpus/test262 下的适配用例。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
+
+## 本地 GCC 上游用例
+
+compiler/tests/gcc_cases.py 读取一个可信的 GCC 源码目录。使用 gcc-mirror/gcc 的 releases/gcc-14.2.0 版本，根目录应包含 gcc/testsuite/g++.dg。只需清单所列文件，保持原始 LF 行尾。脚本在编译前逐份核对 SHA-256，不会下载、改写或将 GCC 源码加入仓库。可用 --case torture/pr71792.C 之类的选项限定单个输入。
+
+~~~bash
+python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
+  --advcc build/compiler/advcc --cxx g++ --cxx clang++
+python3 -B compiler/tests/gcc_cases.py --gcc-source /path/to/gcc \
+  --android-dir build/android/arm64-v8a
+~~~
+
+原生端运行原样的 C++17 程序并检查进程返回值。advcc 端在临时目录生成输入，把断言失败改为 VM 故障，去掉 GCC 优化提示。两个内存操作样例使用脚本库的 cstring，pr59163.C 只涉及 6 至 9 乘 6 的精确运算，改用 binary64。其余涉及异常、C 变参、GNU 省略条件中项或汇编等的用例只验证原生执行。Android 选项会把适配后的适用样例、脚本头及设备版库临时传到当前选中的设备，退出时删除该次传输的目录。三种模式可单独运行或合用。
