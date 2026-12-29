@@ -98,24 +98,48 @@ void vectors() {
 void environment() {
     std::fenv_t saved;
     CHECK(std::fegetenv(&saved) == 0);
+    CHECK(std::fesetenv(FE_DFL_ENV) == 0);
     CHECK(std::fesetround(FE_UPWARD) == 0);
+    CHECK(std::feraiseexcept(FE_INVALID) == 0);
+    const int flags = std::fetestexcept(FE_ALL_EXCEPT);
+    CHECK(flags & FE_INVALID);
 #if defined(__x86_64__) || defined(_M_X64)
     const auto original = _mm_getcsr();
     _mm_setcsr(original | 0x8040);
     const auto caller = _mm_getcsr();
+#elif defined(__aarch64__) && !defined(_MSC_VER)
+    auto control = [] {
+        Word bits;
+        asm volatile("mrs %0, fpcr" : "=r"(bits) : : "memory");
+        return bits;
+    };
+    // Caller enables flush-to-zero and default NaNs.
+    const Word caller = control() | (Word{3} << 24);
+    asm volatile("msr fpcr, %0" : : "r"(caller) : "memory");
 #endif
     auto restored = [&] {
         CHECK(std::fegetround() == FE_UPWARD);
+        CHECK(std::fetestexcept(FE_ALL_EXCEPT) == flags);
 #if defined(__x86_64__) || defined(_M_X64)
         CHECK(_mm_getcsr() == caller);
+#elif defined(__aarch64__) && !defined(_MSC_VER)
+        CHECK(control() == caller);
 #endif
     };
     for (auto op : {RET, TRAP}) {
-        SystemCall poll{[](auto) { return 1; },
-                        [](auto) {
-                            CHECK(std::fegetround() == FE_TONEAREST);
-                            return std::fesetround(FE_DOWNWARD) == 0;
-                        }};
+        auto checkGuard = [](auto) {
+            CHECK(std::fegetround() == FE_TONEAREST);
+            CHECK(std::fetestexcept(FE_ALL_EXCEPT) == 0);
+#if defined(__aarch64__) && !defined(_MSC_VER)
+            Word bits;
+            asm volatile("mrs %0, fpcr" : "=r"(bits) : : "memory");
+            CHECK(bits == 0);
+#endif
+            CHECK(std::feraiseexcept(FE_DIVBYZERO) == 0);
+            CHECK(std::fesetround(FE_DOWNWARD) == 0);
+            return Word{1};
+        };
+        SystemCall poll{checkGuard, checkGuard};
         Machine vm({{Instruction::sys(d, imm(0), imm(0), imm(0)),
                      {FADD, d, fp(1), fp(0x1.8p-53)},
                      {op, op == RET ? Operand{} : d}},
@@ -130,6 +154,7 @@ void environment() {
     CHECK(limited.execute().fault == Fault::budget);
     restored();
     vectors();
+    restored();
 #if defined(__x86_64__) || defined(_M_X64)
     _mm_setcsr(original);
 #endif
