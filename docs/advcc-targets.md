@@ -154,8 +154,10 @@ cmake --build build/android/arm64-v8a --target advcc_corpus advcc advtsc
 python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
   --skip-cli --tests --device-suites all --device-batch --device-output build/arm-costs.json
 python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
-  --skip-cli --tests --device-ts --device-codegen
+  --skip-cli --tests --device-ts --device-codegen --device-diagnostics
 ~~~
+
+--device-diagnostics 在设备上直接运行 advcc --check，复用 compiler/tests/cpp_diagnostics.py 的桌面清单。每组源文件只传输一次，按各自的 REJECT_CASE 宏执行。检查编译器退出码为 1，且标准错误包含预期诊断。批量运行会一次列出所有偏差，并将响应缺项、意外通过和进程异常视为失败。单独运行时可去掉上例的 --device-ts 和 --device-codegen。
 
 --device-codegen 只需要 Android 版 advcc。主机和设备共用 compiler/tests/codegen.py 的输入、期望操作码、静态指令上限和各组参数的结果及费用上限。脚本把所有源程序和脚本头文件一次发到设备，在同一个 shell 会话里编译、反汇编和执行，再把各次运行的标准输出和统计信息分开校验。可单独使用这个选项。
 

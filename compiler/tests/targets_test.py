@@ -4,6 +4,7 @@ import hashlib
 from io import StringIO
 import json
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tarfile
@@ -11,6 +12,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import cpp_diagnostics
 import float_differential as fp
 import strategy_device
 
@@ -154,6 +156,35 @@ class TargetTests(unittest.TestCase):
         self.check(["bench", "ir"], skip=True)
         self.assertEqual(self.calls, ["advcc_bench", "advcc_ir_test"])
         self.assertEqual(self.err.getvalue(), "")
+
+
+class RejectionTests(unittest.TestCase):
+    def test_shared_manifest(self):
+        seen = {}
+        for source, case, message in cpp_diagnostics.rejection_cases():
+            self.assertTrue(message)
+            self.assertNotIn(case, seen.setdefault(source, set()))
+            seen[source].add(case)
+        self.assertTrue(seen)
+        corpus = Path(__file__).resolve().parent / "corpus"
+        self.assertEqual(set(seen), {path for path in corpus.glob("*/*.cpp")
+                                     if b"REJECT_CASE" in path.read_bytes()})
+        for source, selected in seen.items():
+            conditions = re.findall(r"REJECT_CASE\s*[!=]=\s*(\d+)", source.read_text(encoding="utf-8"))
+            self.assertEqual(selected, set(map(int, conditions)), source)
+
+    def test_diagnostic_and_exit_status_both_matter(self):
+        cases = [(Path("variant/bounds.cpp"), 15, "operator<"),
+                 (Path("tuple/bounds.cpp"), 1, "index out of range")]
+        fields = ["1", "no matching operator<", "1", "index out of range", ""]
+        check = runner["check_rejections"]
+        check(cases, fields)
+        with self.assertRaisesRegex(RuntimeError, "response length"):
+            check(cases, fields[:-1])
+        with self.assertRaisesRegex(RuntimeError, "variant/bounds.cpp REJECT_CASE=15"):
+            check(cases, ["0", *fields[1:]])
+        with self.assertRaisesRegex(RuntimeError, "2 unexpected diagnostics"):
+            check(cases, ["139", fields[1], "1", "another failure", ""])
 
 
 class ManagedTests(unittest.TestCase):

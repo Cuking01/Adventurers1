@@ -242,7 +242,7 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_tree.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_codegen COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/codegen.py" --advcc $<TARGET_FILE:advcc>)
-            add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"
+            add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential_test.py")
@@ -262,7 +262,7 @@ if(BUILD_TESTING)
                 add_test(NAME advcc_trait_differential COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/trait_differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}" --check-headers)
-                add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}"
+                add_test(NAME advcc_differential COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/differential.py"
                     --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}"
                     --suite all --check-headers)

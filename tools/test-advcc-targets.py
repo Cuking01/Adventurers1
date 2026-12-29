@@ -527,6 +527,42 @@ def cross_corpus(options, tmp: Path) -> None:
         save_corpus(options.device_output, payload[0], reference, True, verified)
 
 
+def check_rejections(cases, fields: list[str]) -> None:
+    if len(fields) != 2 * len(cases) + 1 or fields[-1]:
+        raise RuntimeError("unexpected diagnostic response length")
+    failures = []
+    for (source, case, message), status, diagnostic in zip(cases, fields[::2], fields[1::2]):
+        if status != "1" or message not in diagnostic:
+            failures.append(f"{source.parent.name}/{source.name} REJECT_CASE={case}: "
+                            f"expected exit 1 and {message!r}, got exit {status} and {diagnostic.strip()!r}")
+    if failures:
+        raise RuntimeError(f"android: {len(failures)} unexpected diagnostics\n" + "\n".join(failures))
+
+
+def device_diagnostics(build: Path, tmp: Path) -> None:
+    module = runpy.run_path(str(ROOT / "compiler/tests/cpp_diagnostics.py"))
+    cases = list(module["rejection_cases"]())
+    folder = tmp / "negative"
+    folder.mkdir()
+    script = tmp / "diagnostics.sh"
+    with script.open("w", encoding="utf-8") as out:
+        print("set -eu", file=out)
+        for source, case, _ in cases:
+            # The same basename can appear in several corpus suites.
+            dest = folder / source.parent.name / source.name
+            if not dest.exists():
+                dest.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, dest)
+            cmd = ["./advcc", "-nostdinc++", "-Istdlib", "--check", f"-DREJECT_CASE={case}",
+                   dest.relative_to(tmp).as_posix()]
+            print(f"rc=0; {shlex.join(cmd)} >out 2>err || rc=$?", file=out)
+            print(r"""printf '%s\036' "$rc"; cat err; printf '\036'""", file=out)
+    with android(build, ["advcc"], tmp, [script, folder, ROOT / "compiler/stdlib"]) as (invoke, _):
+        fields = invoke("/system/bin/sh", script.name, timeout=300).split("\x1e")
+    check_rejections(cases, fields)
+    print(f"android: {len(cases)} C++ rejection diagnostics passed")
+
+
 def device_codegen(build: Path, tmp: Path) -> None:
     """Reuse the host's codegen checks in a single shell session on the device."""
     cases = runpy.run_path(str(ROOT / "compiler/tests/codegen.py"))["probes"]()
@@ -810,6 +846,8 @@ def main() -> None:
                         help="use advcc_corpus to link all levels in one device process and collect costs")
     parser.add_argument("--device-codegen", action="store_true",
                         help="check generated opcodes, results and instruction costs on Android")
+    parser.add_argument("--device-diagnostics", action="store_true",
+                        help="check rejection codes and C++ diagnostics on Android")
     parser.add_argument("--device-ts", action="store_true",
                         help="also run managed TS examples and both GC layouts on Android")
     parser.add_argument("--ts", action="store_true",
@@ -846,8 +884,11 @@ def main() -> None:
         parser.error("--ts-report and --device-output must refer to different files")
     if options.device_codegen and not options.android_only:
         parser.error("--device-codegen requires --android-only")
+    if options.device_diagnostics and not options.android_only:
+        parser.error("--device-diagnostics requires --android-only")
     if options.skip_cli and not any((options.tests, options.device_suites, options.compare_corpus,
-                                     options.device_ts, options.ts, options.device_codegen)):
+                                     options.device_ts, options.ts, options.device_codegen,
+                                     options.device_diagnostics)):
         parser.error("no checks selected")
 
     names = [command(name)[0] for name in options.tests]
@@ -855,6 +896,8 @@ def main() -> None:
         names.extend(("advcc", "advar"))
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
+        if options.device_diagnostics:
+            device_diagnostics(options.android_dir, tmp)
         if options.device_codegen:
             device_codegen(options.android_dir, tmp)
         if options.device_ts or options.ts:

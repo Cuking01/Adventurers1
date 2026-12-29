@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 
+from cpp_diagnostics import rejection_cases
+
 
 def relocated(exe: Path, root: Path) -> None:
     # Use a deliberately incomplete installation. Falling back to the
@@ -48,7 +50,7 @@ def tests(exe: Path, root: Path) -> None:
         command = [str(exe), *map(str, args)]
         result = subprocess.run(command, cwd=root, capture_output=True, text=True,
                                 errors="replace", timeout=15)
-        if (result.returncode != 0) != fails or contains not in result.stderr:
+        if result.returncode != (1 if fails else 0) or contains not in result.stderr:
             raise RuntimeError(
                 f"{command} returned {result.returncode}\n{result.stdout}\n{result.stderr}"
             )
@@ -195,72 +197,15 @@ int decide(int n) {
     return x.value();
 }
 """)
-    subrange = Path(__file__).resolve().parent / "corpus" / "views" / "subrange_owner.cpp"
-    for case in (1, 2):
-        run("--check", f"-DREJECT_CASE={case}", subrange, fails=True, contains="too many arguments")
-    owner = Path(__file__).resolve().parent / "corpus" / "views" / "ranges_owner.cpp"
-    for case in range(1, 7):
-        message = "modifiable lvalue" if case == 6 else "no matching function"
-        run("--check", f"-DREJECT_CASE={case}", owner, fails=True, contains=message)
-    reverse = Path(__file__).resolve().parent / "corpus" / "views" / "reverse_const.cpp"
-    for case in range(1, 5):
-        message = "no converting constructor" if case == 2 else "modifiable lvalue"
-        run("--check", f"-DREJECT_CASE={case}", reverse, fails=True, contains=message)
-    modern = Path(__file__).resolve().parent / "corpus" / "modern"
+    corpus = Path(__file__).resolve().parent / "corpus"
+    for rejected_source, case, message in rejection_cases():
+        run("--check", f"-DREJECT_CASE={case}", rejected_source, fails=True, contains=message)
+    modern = corpus / "modern"
     # Identity projections, common sentinels and dangling results discard
     # different parameters and locals in if constexpr branches.
     for family in ("borrow", "bounds", "heap_edges", "lifetime", "partition_edges",
                    "selection_edges", "truth"):
         run("--check", "-Wall", "-Werror", modern / f"ranges_{family}.cpp")
-    ranges = modern / "ranges_lifetime.cpp"
-    for case, message in enumerate((
-        "std::ranges::dangling", "no matching function", "std::ranges::dangling", "modifiable lvalue",
-    ), 1):
-        run("--check", f"-DREJECT_CASE={case}", ranges, fails=True, contains=message)
-    bounds = Path(__file__).resolve().parent / "corpus" / "tuple" / "bounds.cpp"
-    for cases, message in (
-        ((1, 2, 3, 4, 8), "index out of range"),
-        ((5, 6), "requires exactly one"),
-        ((7,), "modifiable lvalue"),
-    ):
-        for case in cases:
-            run("--check", f"-DREJECT_CASE={case}", bounds, fails=True, contains=message)
-    span = Path(__file__).resolve().parent / "corpus" / "views" / "span_constraints.cpp"
-    for case in range(1, 8):
-        message = "explicit constructor" if case <= 2 else "no matching"
-        run("--check", f"-DREJECT_CASE={case}", span, fails=True, contains=message)
-    narrow = Path(__file__).resolve().parent / "corpus" / "narrowing" / "reject.cpp"
-    for case in range(1, 31):
-        run("--check", f"-DREJECT_CASE={case}", narrow, fails=True, contains="narrowing conversion")
-    literals = Path(__file__).resolve().parent / "corpus" / "user_literals" / "signatures.cpp"
-    for cases, expected in (
-        ((1, 2, 3), "invalid literal operator parameters"),
-        ((4, 20, 31), "raw literal operator conflicts"),
-        ((5, 21, 22, 23), "literal operator template requires"),
-        ((6, 24), "namespace-scope functions"),
-        ((7,), "default arguments"),
-        ((8,), "must begin with"),
-        ((9, 10, 11, 12, 15, 27, 28), "no matching literal operator"),
-        ((13,), "cannot combine built-in"),
-        ((14,), "conflicting string literal suffixes"),
-        ((16,), "static_assert expects"),
-        ((17,), "empty ordinary string"),
-        ((18,), "literal operator must be a function"),
-        ((19,), "attribute message string"),
-        ((25, 30), "invalid 64-bit integer literal"),
-        ((26, 32), "invalid double literal"),
-        ((29,), "parameter pack size limit exceeded"),
-    ):
-        for case in cases:
-            run("--check", f"-DREJECT_CASE={case}", literals, fails=True, contains=expected)
-    bit_types = Path(__file__).resolve().parent / "corpus" / "bit" / "types.cpp"
-    for case in range(1, 11):
-        run("--check", f"-DREJECT_CASE={case}", bit_types, fails=True,
-            contains="bit_cast requires a 64-bit integer or double")
-    lifetime = Path(__file__).resolve().parent / "corpus" / "functional" / "lifetime.cpp"
-    for case in range(1, 11):
-        message = "modifiable lvalue" if case in (6, 7, 8) else "deleted function"
-        run("--check", f"-DREJECT_CASE={case}", lifetime, fails=True, contains=message)
     utility = root / "bad_utility.cpp"
     for expression, message in (
         ("std::as_const(3)", "deleted function"),
@@ -270,29 +215,6 @@ int decide(int n) {
     ):
         utility.write_text(f"#include <utility>\nint main(){{return {expression};}}\n")
         run("--check", utility, fails=True, contains=message)
-    declval = Path(__file__).resolve().parent / "corpus" / "sfinae" / "declval.cpp"
-    for case in range(1, 4):
-        run("--check", f"-DREJECT_CASE={case}", declval, fails=True,
-            contains="std::declval is only valid in unevaluated operands")
-    lists = Path(__file__).resolve().parent / "corpus" / "initializer_list" / "list_requirements.cpp"
-    for cases, message in (
-        ((1, 2, 3, 5, 6, 8, 13, 14), "no matching function"),
-        ((4, 7), "narrowing conversion"),
-        ((9,), "no matching call"),
-        ((10,), "ambiguous call"),
-        ((11,), "dangling pointer"),
-        ((12,), "invalid array initializer"),
-    ):
-        for case in cases:
-            run("--check", f"-DREJECT_CASE={case}", lists, fails=True, contains=message)
-    bindings = Path(__file__).resolve().parent / "corpus" / "tuple" / "custom_requirements.cpp"
-    for case, message in enumerate((
-        "inaccessible tuple member get", "use of deleted function", "no matching call",
-        "reference discards const", "no matching get for tuple binding", "missing tuple_element::type",
-        "inaccessible tuple_element::type", "tuple binding count mismatch",
-        "cannot bind const rvalue reference to lvalue",
-    ), 1):
-        run("--check", f"-DREJECT_CASE={case}", bindings, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
     assertion = root / "assertion.cpp"
@@ -300,29 +222,10 @@ int decide(int n) {
     erased = Path(__file__).resolve().parent / "targets" / "erased_failure.cpp"
     container_bounds = erased.parent / "container_bounds.cpp"
     identity = erased.parent / "erased_identity"
-    bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
-    variant = Path(__file__).resolve().parent / "corpus" / "variant" / "bounds.cpp"
-    for case, message in enumerate((
-        "requires exactly one", "variant index out of range", "requires exactly one",
-        "inconsistent deduced return types", "variant does not accept references",
-        "inconsistent deduced return types", "no matching conversion",
-        "invoke_r requires a compatible reference result", "invoke_r requires a compatible reference result",
-        "expression does not produce a value", "no matching call", "no matching conversion",
-        "invoke_r requires a compatible reference result",
-        "no matching conversion", "no matching call", "no matching call",
-        "inaccessible base class", "no matching function", "ambiguous base class",
-        "no matching call", "no matching function",
-    ), 1):
-        run("--check", f"-DREJECT_CASE={case}", variant, fails=True, contains=message)
-    optional = Path(__file__).resolve().parent / "corpus" / "optional" / "list_inputs.cpp"
-    for case, message in enumerate(("no matching function", "no matching function", "no matching call"), 1):
-        run("--check", f"-DREJECT_CASE={case}", optional, fails=True, contains=message)
-    results = Path(__file__).resolve().parent / "corpus" / "expected" / "requirements.cpp"
-    for case, message in enumerate((
-        "and_then must return an optional", "or_else must return the same optional type",
-        "same error type", "same value type",
-    ), 1):
-        run("--check", f"-DREJECT_CASE={case}", results, fails=True, contains=message)
+    bits = corpus / "bitset" / "bounds.cpp"
+    lists = corpus / "initializer_list" / "list_requirements.cpp"
+    variant = corpus / "variant" / "bounds.cpp"
+    results = corpus / "expected" / "requirements.cpp"
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
         run(opt, "--run", "--arg", 0, assertion, fails=True, contains="(trap) code 3")
@@ -521,7 +424,7 @@ int main() { EMPTY return SEED + BASE + ENABLED + VALUE + LINE; }
     source.write_text("int main() {\n    return ;/\n}\n")
     proc = subprocess.run([str(exe), "-o", str(file), str(source)], cwd=root,
                           capture_output=True, text=True, timeout=15)
-    if not proc.returncode or not re.search(r"test\.cpp:2:\d+:", proc.stderr) or file.read_bytes() != prior:
+    if proc.returncode != 1 or not re.search(r"test\.cpp:2:\d+:", proc.stderr) or file.read_bytes() != prior:
         raise RuntimeError(f"failure handling or source location is wrong: {proc.stderr}")
 
 

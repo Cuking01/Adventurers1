@@ -462,7 +462,14 @@ Function* conversionOperator(Unit& unit, ArgumentType object, Ty to, bool allowE
     if (at) {
         if (result.ambiguous) fail(*at, "ambiguous conversion from '" + describe(object.type) + "'");
         auto message = "no matching conversion from '" + describe(object.type) + "'";
-        if (to) message += " to '" + describe(to) + "'";
+        if (to)
+            message += " to '" + describe(to) + "'";
+        else if (comparisonOperator(at->text)) {
+            // The scalar fallback is attempted after the direct and
+            // rewritten candidates for a comparison have both failed.
+            auto op = at->text.starts_with("operator") ? at->text : "operator" + at->text;
+            message = "no matching call to '" + op + "' and " + message + " for a built-in comparison";
+        }
         fail(*at, message);
     }
     return nullptr;
