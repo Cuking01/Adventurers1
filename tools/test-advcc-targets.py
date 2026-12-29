@@ -271,7 +271,7 @@ def device_corpus(build: Path, tmp: Path, suites: list[str]) -> None:
         values = results[i * 3:i * 3 + 3]
         if len(set(values)) != 1 or not re.fullmatch(r"-?[0-9]+", values[0]):
             raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
-        if case.path.parent.name == "chibicc" and int(values[0]):
+        if case.path.parent.name in ("chibicc", "llvm") and int(values[0]):
             raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
     print(f"android: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)")
 

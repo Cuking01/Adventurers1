@@ -28,7 +28,7 @@ from typing import NamedTuple
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
-              "tree", "hash", "adapters", "erasure"}
+              "tree", "hash", "adapters", "erasure", "llvm"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
 SUITES = sorted(d.name for d in CORPUS.iterdir() if d.is_dir() and any(d.glob("*.cpp")))
 
@@ -116,7 +116,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
             modern = ("vector", "ownership", "string", "tree", "hash", "adapters", "erasure",
-                      "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
+                      "llvm", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
             if suite in ("expected", "cpp23"):
@@ -190,7 +190,7 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
             result.outputs[cxx + label] = output([native], args.timeout)
     if len(set(result.outputs.values())) != 1:
         raise RuntimeError("native compilers disagree")
-    if path.parent.name == "chibicc" and any(result.outputs.values()):
+    if path.parent.name in ("chibicc", "llvm") and any(result.outputs.values()):
         raise RuntimeError("native result failed an upstream assertion")
 
 
