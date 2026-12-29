@@ -38,6 +38,29 @@ Word reverseGroups(Word x, Index control) {
     return x;
 }
 
+// Round the magnitude using integer cells. The operation is independent
+// of host libm and retains both the sign of zero and all NaN payload bits.
+constexpr Word roundIntegral(Word x, Rounding mode) {
+    constexpr Word one = 0x3ff0000000000000ULL;
+    constexpr Word half = 0x3fe0000000000000ULL;
+    const Word magnitude = x & ~sign;
+    const Word exponent = magnitude >> 52;
+    if (exponent >= 1023 + 52) return x;
+    const bool negative = (x & sign) != 0;
+    const bool away = mode == (negative ? Rounding::down : Rounding::up);
+    const bool nearest = mode >= Rounding::nearestAway;
+    const bool tiesToZero = negative && mode == Rounding::nearestUp;
+    if (exponent < 1023) {
+        const bool grow = (away && magnitude) || (nearest && magnitude >= half + tiesToZero);
+        return (x & sign) | (grow ? one : 0);
+    }
+    // The low 1..52 bits encode the fractional part. Bias by half a
+    // unit for nearest, one bit less to keep a negative tie closer to zero.
+    const Word unit = Word{1} << (1023 + 52 - exponent);
+    const Word bias = nearest ? (unit >> 1) - tiesToZero : away ? unit - 1 : 0;
+    return (x + bias) & -unit;
+}
+
 // Both the VM loader and evaluate() validate the control word first.
 constexpr Word fieldMask(Index control) { return ~Word{0} >> (64 - fieldWidth(control)); }
 
@@ -107,6 +130,7 @@ Word calculate(Opcode op, Word x, Word y, Word z, Index extra) {
     case SEL: return x ? y : z;
     case FNEG: return x ^ sign;
     case FABS: return x & ~sign;
+    case FRINT: return roundIntegral(x, Rounding(extra));
     case FTEST: return mask(classification(x) & y);
     case FADD: return rounded(real(x) + real(y));
     case FSUB: return rounded(real(x) - real(y));

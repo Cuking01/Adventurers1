@@ -48,6 +48,22 @@ Object variant(Object o, std::string prefix, const std::map<std::string, std::st
     return o;
 }
 
+void roundObject() {
+    auto obj = object("double decide(double x) { return __adv_round(x); }");
+    std::stringstream encoded;
+    writeObject(encoded, obj);
+    const std::array plan{readObject(encoded)};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"decide", level}), level != 0));
+        CHECK(vm.initialize() && vm.run(std::array{ir::Word{0xbfe0000000000000ULL}}));
+        CHECK(vm.result() == 0xbff0000000000000ULL);
+    }
+    for (auto& f : obj.module.functions)
+        for (auto& n : f.nodes)
+            if (n.op == ir::Op::FRINT) n.data = 5;
+    rejects([&] { writeObject(encoded, obj); });
+}
+
 void permutationObject() {
     // Ordinary objects precede optimization. Exercise IR created directly by
     // another frontend as well, including the non-compute tags in between.
@@ -877,6 +893,7 @@ void initializationPhases() {
 int main() {
 
     permutationObject();
+    roundObject();
     sharedEnums();
     headerDeclarations();
     staticBindings();

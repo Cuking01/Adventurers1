@@ -110,6 +110,14 @@ def probes() -> list[Probe]:
     for name, op in [("rotl", "ROTL"), ("rotr", "ROTR")]:
         probe(f"#include <bit>\nunsigned decide(unsigned x,int n) {{return std::{name}(x,n);}}",
               op, 2, [((1, -1), 2**63 if name == "rotl" else 2, 2)])
+    half = 0x3fe0000000000000
+    one = 0x3ff0000000000000
+    for name, positive, negative in [("trunc", 0, 0), ("floor", 0, one),
+                                     ("ceil", one, 0), ("round", one, one)]:
+        probe("#include <cmath>\nunsigned decide(unsigned bits) { return std::bit_cast<unsigned>("
+              f"std::{name}(std::bit_cast<double>(bits))); }}", "FRINT", 2,
+              [((half,), positive, 2), ((half + high,), negative + high, 2),
+               ((high,), high, 2), ((0x7ff0000000000042,), 0x7ff0000000000042, 2)])
     return cases
 
 

@@ -94,6 +94,27 @@ void golden() {
     reject([&] { disassemble(image); });
 }
 
+void integralRounding() {
+    for (vm::Index mode = 0; mode < 5; ++mode) {
+        Compilation c;
+        auto& f = c.module.functions.emplace_back("round", Type::f64);
+        Id x = f.parameter(0, Type::f64);
+        f.ret(0, f.compute(0, Op::FRINT, Type::f64, {x}, mode));
+        auto data = encode(buildImage(c));
+        const auto copy = decode(data);
+        CHECK(encode(copy) == data && copy.program.extensions == vm::integralRounding);
+        const auto text = disassemble(copy);
+        CHECK(text.find("FRINT ") != std::string::npos &&
+              text.find(", " + std::to_string(mode) + "\n") != std::string::npos);
+        vm::Machine machine(copy.program);
+        machine.entryFrame()[1] = 0xbfe0000000000000ULL;
+        const bool minusOne = mode == 1 || mode == 3;
+        CHECK(machine.execute() &&
+              machine.entryFrame()[0] == (minusOne ? 0xbff0000000000000ULL : 0x8000000000000000ULL));
+        reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::integralRounding}); });
+    }
+}
+
 void permutation() {
     Compilation c;
     auto& f = c.module.functions.emplace_back("reverse", Type::u64);
@@ -181,6 +202,7 @@ void roundTrip() {
 int main() {
     golden();
     permutation();
+    integralRounding();
     comparisonJumps();
     roundTrip();
 }

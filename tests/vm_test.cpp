@@ -1,5 +1,7 @@
 #include "opcodes.hpp"
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -34,7 +36,7 @@ void dispatchEquivalence() {
     for (Op op : operations) {
         const auto count = signature(op).count;
         const auto control = usesBitField(op) ? bitField(17, 41) : op == LOP3 ? 0x96u :
-                             op == GREV ? 63u : 0u;
+                             op == GREV ? 63u : op == FRINT ? 4u : 0u;
         const I instruction{op, a, a, count >= 3 ? b : Operand{}, count == 4 ? c : Operand{}, control};
         for (Word x : words) {
             for (Word y : words) {
@@ -84,6 +86,44 @@ void comparisonBranches() {
     }
     Machine loop(make({I::branch(JEQ, imm(1), imm(1), 0), RET}), {.budget = 11});
     CHECK(loop.execute().fault == Fault::budget);
+}
+
+void integralRounds() {
+    using enum Rounding;
+    auto reference = [](Word bits, Rounding mode) -> Word {
+        // Keep non-finite inputs out of native math, including signaling NaNs.
+        if (((bits >> 52) & 2047) == 2047) return bits;
+        const double x = std::bit_cast<double>(bits);
+        if (mode == towardZero) return std::bit_cast<Word>(std::trunc(x));
+        if (mode == down) return std::bit_cast<Word>(std::floor(x));
+        if (mode == up) return std::bit_cast<Word>(std::ceil(x));
+        if (mode == nearestUp && x < 0 && x - std::trunc(x) == -0.5)
+            return std::bit_cast<Word>(std::trunc(x));
+        return std::bit_cast<Word>(std::round(x));
+    };
+    for (Rounding mode : {towardZero, down, up, nearestAway, nearestUp}) {
+        const Index control = Index(mode);
+        Machine machine(make({{FRINT, a, a, {}, {}, control}, RET}));
+        auto check = [&](Word bits) {
+            for (Word input : {bits, bits | high}) {
+                const auto expected = reference(input, mode);
+                CHECK(evaluate(FRINT, input, 0, 0, control) == expected);
+                machine.entryFrame()[0] = input;
+                CHECK(machine.execute() && machine.entryFrame()[0] == expected);
+            }
+        };
+        for (Word e = 0; e < 2048; ++e) {
+            const Word start = e << 52;
+            check(start);
+            check(start + 1);
+            check(start + (Word{1} << 52) - 1);
+            if (e < 1023 || e >= 1075) continue;
+            const Word midpoint = start + (Word{1} << (1074 - e));
+            check(midpoint - 1);
+            check(midpoint);
+            check(midpoint + 1);
+        }
+    }
 }
 
 void permutations() {
@@ -429,6 +469,13 @@ void validation() {
         reject(make({{SBFE, a, b, {}, {}, bad}, RET}));
         reject(make({{BFI, a, b, c, {}, bad}, RET}));
     }
+    reject(make({{FRINT, a, b, {}, {}, 5}, RET}));
+    reject(make({{FRINT, a, b, {}, {}, 256}, RET}));
+    auto round = make({{FRINT, a, b, {}, {}, 4}, RET});
+    round.extensions = 0;
+    reject(round);
+    round.extensions = integralRounding;
+    reject(round, {.enabled = allExtensions ^ integralRounding});
     reject(make({{GREV, a, b, {}, {}, 64}, RET}));
     auto reverse = make({{GREV, a, b, {}, {}, 63}, RET});
     reverse.extensions = permutation;
@@ -477,6 +524,7 @@ int main() {
     integers();
     fields();
     permutations();
+    integralRounds();
     addressing();
     calls();
     indirectControl();

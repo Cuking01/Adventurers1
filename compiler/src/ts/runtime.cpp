@@ -19,8 +19,6 @@ Runtime::Import Runtime::signature(Service s) {
         return {"__ts_collect", T::u64, {}};
     case Service::remainder:
         return {"__ts_mod", T::f64, {T::f64, T::f64}};
-    case Service::round:
-        return {"__ts_round", T::f64, {T::f64, T::u64}};
     case Service::concat:
         return {"__ts_concat", T::pointer, {T::pointer, T::pointer}};
     case Service::compare:

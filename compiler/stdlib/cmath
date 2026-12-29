@@ -62,8 +62,28 @@ constexpr double __adv_round_bits(double x, __adv_rounding mode) {
     return std::bit_cast<double>(sign | magnitude);
 }
 
-constexpr double trunc(double x) { return __adv_round_bits(x, __adv_rounding::toward_zero); }
-constexpr double floor(double x) { return __adv_round_bits(x, __adv_rounding::down); }
-constexpr double ceil(double x) { return __adv_round_bits(x, __adv_rounding::up); }
-constexpr double round(double x) { return __adv_round_bits(x, __adv_rounding::nearest); }
+constexpr double trunc(double x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_trunc(x); }
+#endif
+    return __adv_round_bits(x, __adv_rounding::toward_zero);
+}
+constexpr double floor(double x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_floor(x); }
+#endif
+    return __adv_round_bits(x, __adv_rounding::down);
+}
+constexpr double ceil(double x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_ceil(x); }
+#endif
+    return __adv_round_bits(x, __adv_rounding::up);
+}
+constexpr double round(double x) {
+#ifdef __ADVCC__
+    if !consteval { return __adv_round(x); }
+#endif
+    return __adv_round_bits(x, __adv_rounding::nearest);
+}
 }

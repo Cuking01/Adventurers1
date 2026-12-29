@@ -80,7 +80,7 @@ Value Emitter::predicate(Builtin op, Value value) {
     auto valid =
         compute(Op::FLE, Cell::mask,
                 {compute(Op::FABS, Cell::f64, {x}), constant(std::bit_cast<Word>(limit), Cell::f64)});
-    auto truncated = invoke(Service::round, {x, constant(0)});
+    auto truncated = f.compute(block, Op::FRINT, Cell::f64, {x}, Word(adventure::vm::Rounding::towardZero));
     auto whole = compute(Op::FEQ, Cell::mask, {truncated, x});
     return {&boolean, compute(Op::AND, Cell::mask, {valid, whole})};
 }
@@ -190,11 +190,15 @@ Value Emitter::builtin(const Expression& e) {
     case Builtin::floor:
     case Builtin::ceil:
     case Builtin::trunc:
-    case Builtin::round:
-        return {&number, invoke(Service::round, {argument(1), constant(operation == Builtin::floor   ? 1
-                                                                       : operation == Builtin::ceil  ? 2
-                                                                       : operation == Builtin::round ? 3
-                                                                                                     : 0)})};
+    case Builtin::round: {
+        using adventure::vm::Rounding;
+        const auto mode = operation == Builtin::floor   ? Rounding::down
+                          : operation == Builtin::ceil  ? Rounding::up
+                          : operation == Builtin::round ? Rounding::nearestUp
+                                                        : Rounding::towardZero;
+        const auto x = argument(1);
+        return {&number, f.compute(block, Op::FRINT, Cell::f64, {x}, Word(mode))};
+    }
     case Builtin::fromCodePoint:
         return {&stringType, invoke(Service::scalar, {argument(1)})};
     default:

@@ -44,7 +44,7 @@ void printNode(std::ostream& out, const Node& n) {
         if (adventure::vm::usesBitField(n.op))
             out << " #" << adventure::vm::fieldPosition(Index(n.data)) << " #"
                 << adventure::vm::fieldWidth(Index(n.data));
-        if (n.op == Op::LOP3 || n.op == Op::GREV) out << " #" << n.data;
+        if (n.op == Op::LOP3 || n.op == Op::GREV || n.op == Op::FRINT) out << " #" << n.data;
         break;
     case Kind::load:
         out << "load";

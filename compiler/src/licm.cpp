@@ -58,6 +58,7 @@ bool total(Op op) {
     case FMAD:
     case FNEG:
     case FABS:
+    case FRINT:
     case FTEST:
     case FMIN:
     case FMAX:

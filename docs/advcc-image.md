@@ -19,7 +19,7 @@
 - 函数号为函数表的零基下标。初始化函数约定为 void()，用 0xffffffff 表示没有初始化函数。函数指针值等于函数号加一。
 - 名称为 u32 字节数和相应的字节串，无末尾零，禁止 ASCII 控制字符。建议使用 UTF-8。
 - 签名含 u8 返回类型、u32 参数个数和逐个参数的 u8 类型。类型 0 至 5 依次为 void、i64、u64、f64、pointer、mask。只有返回类型允许为 void。非 void 结果和每个参数各占一单元。
-- 扩展位 0 至 5 依次表示复合指令、数值工具、平方根、位操作、整数比较跳转和位序置换。其余位为零。
+- 扩展位 0 至 6 依次表示复合指令、数值工具、平方根、位操作、整数比较跳转、位序置换和浮点取整。其余位为零。
 
 ## 指令
 
@@ -34,10 +34,10 @@ JMP JZ JNZ CALL RET SYS NOP TRAP CMOV SEL IADD3 IMAD LOP3 FMAD
 SMIN SMAX UMIN UMAX FMIN FMAX FABS FTEST FSQRT GETPC JMPR CALLR GETSP GETBUDGET
 POPCNT CLZ CTZ ROTL ROTR BFE SBFE BFI BSET BCLR BTOG BTEST BLSR BLSI
 JEQ JNE JSLT JULT JSLE JULE
-GREV
+GREV FRINT
 ```
 
-整数比较跳转使用两个源操作数，u32 控制字段是同一函数内的绝对 PC。GREV 使用一份源和一个目标，u32 控制字段只允许最低 6 位非零。新增操作码只追加到表尾。旧映像无需转换，不认识相应扩展的加载器会拒绝使用它的映像。
+整数比较跳转使用两个源操作数，u32 控制字段是同一函数内的绝对 PC。GREV 和 FRINT 各有一个源和一个目标，u32 控制字段分别允许 0 到 63 及 0 到 4。新增操作码只追加到表尾。旧映像无需转换，不认识相应扩展的加载器会拒绝使用它的映像。
 
 ## 读取和绑定
 

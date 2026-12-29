@@ -18,6 +18,7 @@ double __ts_mod(double a, double b) {
     return a < 0 ? -x : x;
 }
 
+// Keep this entry point for previously emitted objects. New TS code uses FRINT.
 // op 0 truncates, 1 floors, 2 ceils, 3 rounds ties towards +infinity.
 // The input range check excludes NaN/Infinity and all large integral values.
 double __ts_round(double x, unsigned op) {

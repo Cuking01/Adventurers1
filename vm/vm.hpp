@@ -96,14 +96,19 @@ enum class Op : std::uint8_t {
     JULT,
     JSLE,
     JULE,
-    GREV
+    GREV,
+    FRINT
 };
 
+// FRINT control field. The last two modes differ only on negative ties.
+enum class Rounding : Index { towardZero = 0, down = 1, up = 2, nearestAway = 3, nearestUp = 4 };
+
 enum Extension : Index {
-    compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16, permutation = 32
+    compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16, permutation = 32,
+    integralRounding = 64
 };
 inline constexpr Index allExtensions =
-    compound | numeric | squareRoot | bitOps | compareBranch | permutation;
+    compound | numeric | squareRoot | bitOps | compareBranch | permutation | integralRounding;
 
 enum class Mode : std::uint8_t { unused, local, indirect, absolute, indirectAbsolute, immediate };
 struct Operand {
@@ -117,7 +122,7 @@ constexpr Operand indirectAbsolute(Word address) { return {Mode::indirectAbsolut
 constexpr Operand imm(Word value) { return {Mode::immediate, value}; }
 constexpr Operand fp(double value) { return imm(std::bit_cast<Word>(value)); }
 
-// In-memory representation only. extra holds a PC, function index, truth table, bit field or permutation.
+// In-memory representation only. extra holds a PC, function index, truth table or operation control.
 // CALL takes a static frame offset in operand 0.
 struct Instruction {
     // Preserve invalid mode tags for rejection instead of silently truncating them.

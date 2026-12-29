@@ -663,6 +663,14 @@ Value Generator::call(E e, Value destination) {
         Id x = convert(eval(e->args[1]), t.real, name).id;
         if (name.text == "__adv_sqrt") return {t.real, op(Op::FSQRT, t.real, {x})};
         if (name.text == "__adv_fabs") return {t.real, op(Op::FABS, t.real, {x})};
+        using adventure::vm::Rounding;
+        auto round = [&](Rounding mode) {
+            return Value{t.real, f.compute(block, Op::FRINT, ir::Type::f64, {x}, Word(mode))};
+        };
+        if (name.text == "__adv_trunc") return round(Rounding::towardZero);
+        if (name.text == "__adv_floor") return round(Rounding::down);
+        if (name.text == "__adv_ceil") return round(Rounding::up);
+        if (name.text == "__adv_round") return round(Rounding::nearestAway);
         // FTEST has one bit per IEEE category, both signs included.
         Word categories = 0;
         if (name.text == "__adv_isnan") categories = 0x300;

@@ -12,7 +12,6 @@ enum class Service {
     array,
     append,
     remainder,
-    round,
     concat,
     compare,
     slice,
