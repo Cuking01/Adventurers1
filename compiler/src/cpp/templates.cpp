@@ -409,6 +409,7 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
     }
     Pattern decl;
     decl.context = names;
+    decl.context.front().definitionPoint = functionPoint();
     decl.space = space;
     decl.owner = owner ? owner->type : nullptr;
     decl.access = visibility;

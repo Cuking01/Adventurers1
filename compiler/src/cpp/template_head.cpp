@@ -525,6 +525,12 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
     for (const auto& param : decl.afterPack)
         if (param.fallback.empty()) fail(param.name, "template parameter after a pack requires a default");
     group.push_back(std::move(decl));
+    auto& saved = group.back();
+    if (!saved.owner) {
+        unit.history.add(saved);
+        // The function itself is visible to its body, including recursion.
+        saved.context.front().definitionPoint = unit.history.point;
+    }
 }
 
 // A namespace-scope definition of a member template gets the lexical

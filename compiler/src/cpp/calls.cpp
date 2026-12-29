@@ -537,7 +537,8 @@ std::vector<Callable> Generator::associated(const Token& name, std::span<const V
 }
 
 std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, Value lhs,
-                                           std::vector<Value> rest, const Value* snapshot, E delayed) {
+                                           std::vector<Value> rest, const Value* snapshot, E delayed,
+                                           E source) {
     if (!lhs.type->operatorOperand() &&
         std::ranges::none_of(rest, [](const Value& v) { return v.type->operatorOperand(); }))
         return {};
@@ -552,7 +553,7 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
     if (fallback || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
         tx.functions.contains(name.text)) {
         rest.insert(rest.begin(), lhs);
-        auto group = associated(name, rest);
+        auto group = associated(name, rest, source ? source : delayed);
         std::erase_if(group, [&](const Callable& item) {
             return !freeOperatorCandidate(unit, *item.syntax, lhs.argumentType(),
                                           rest.size() > 1 ? rest[1].argumentType() : ArgumentType{});
@@ -726,10 +727,45 @@ Value Generator::call(E e, Value destination) {
         !tx.globals.contains(name.text)) {
         auto expressions = std::span(e->args).subspan(1);
         std::vector<Value> shapes;
+        // A single function has a deducible type (e.g. find_if with a
+        // named predicate). Only unresolved overload sets must wait for
+        // a parameter signature. Count declarations visible here, not
+        // overloads introduced later in the translation unit.
+        auto unresolved = [&](E arg) {
+            auto source = functionName(arg);
+            if (!source) return false;
+            if (source->templateId()) return true;
+            unsigned count = 0;
+            for (auto& [full, visible] : source->ordinaryNames()) {
+                if (visible ? !visible->templates.empty() : unit.functionTemplates.contains(full))
+                    return true;
+                if (auto it = tx.functions.find(full); it != tx.functions.end())
+                    for (auto& item : it->second)
+                        if ((!visible || visible->contains(*item.syntax)) && ++count > 1) return true;
+            }
+            return count != 1;
+        };
         for (auto arg : expressions)
-            shapes.push_back(functionName(arg) ? Value{} : callShape(arg));
+            shapes.push_back(unresolved(arg) ? Value{} : callShape(arg));
         auto group = associated(name, shapes, callee);
+        if (group.empty()) {
+            // An explicit specialization may itself provide a uniquely
+            // typed argument to a template, without a contextual target.
+            bool retry = false;
+            for (std::size_t i = 0; i < expressions.size(); ++i) {
+                if (shapes[i].type) continue;
+                if (auto fn = functionName(expressions[i]); fn && fn->templateId()) {
+                    shapes[i] = callShape(expressions[i]);
+                    retry = true;
+                }
+            }
+            if (retry) group = associated(name, shapes, callee);
+        }
         if (!group.empty()) return callSet(name, group, expressions, {}, destination);
+        if (callee->lookup && !callee->explicitTemplate) {
+            auto visible = callee->lookup->ordinary.begin()->second;
+            if (visible && !visible->size()) fail(name, "undeclared identifier '" + name.text + "'");
+        }
         if (callee->explicitTemplate || (callee->lookup && callee->lookup->ordinary.begin()->second))
             fail(name, "no matching function for '" + name.text + "'");
     }

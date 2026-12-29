@@ -149,6 +149,7 @@ struct LocalBinding {
     Ty type;
     std::optional<Word> integer{};
     bool typeUse = false;
+    bool dependent = true;
 };
 struct Statement;
 struct Lambda;
@@ -212,6 +213,27 @@ struct FunctionLookup {
     std::string adl;
 };
 
+// Ordinary lookup sees declarations in parsing order. Source positions
+// cannot order includes, macro expansions or remapped #line locations.
+// Store only namespace functions here. Members use complete-class lookup.
+struct FunctionHistory {
+    struct Entry {
+        std::size_t point;
+        const Function* function;
+        const Pattern* pattern;
+        Ty friendOf;
+    };
+    std::size_t point = 1;
+    std::map<std::string, std::vector<Entry>> entries;
+    // Calls with the same visible declarations share one immutable window.
+    using Key = std::tuple<std::string, std::size_t, std::vector<std::size_t>>;
+    mutable std::map<Key, ImportedFunctions> windows;
+    void add(const Function& function, Ty friendOf);
+    void add(const Pattern& pattern);
+    const ImportedFunctions* visible(const std::string& name, std::size_t through,
+                                     const std::set<Ty>* associated = nullptr) const;
+};
+
 struct Expr {
     Form form;
     Token token; // operator, literal or name
@@ -235,7 +257,13 @@ struct Expr {
     }
     const FunctionLookup* lookup{};
     LookupSet ordinaryNames() const { return lookup ? lookup->ordinary : LookupSet{{token.text, nullptr}}; }
-    bool globalName() const { return lookup && lookup->adl.empty() && !token.text.contains("::"); }
+    // Operators retain the same lexical cutoff as named calls, without
+    // materializing an overload set for every arithmetic expression.
+    std::size_t definitionPoint{}, adlPoint{};
+    bool skipImplicitObject{};
+    bool globalName() const {
+        return skipImplicitObject || (lookup && lookup->adl.empty() && !token.text.contains("::"));
+    }
     // A class/alias or variable template whose argument types need lexical
     // information. Lookup must precede matching specializations and caching.
     Pattern* pendingTemplate{};
@@ -306,6 +334,7 @@ struct Variable {
     std::vector<Token> bindings{};
     LocalBinding* local{};
     BitField bits{};
+    bool dependent = true;
 };
 
 enum class Stmt {
@@ -423,6 +452,7 @@ struct Base {
     Ty type;
     Index offset;
     Access access;
+    bool dependent{};
 };
 
 // A using declaration changes lookup and access, never storage. The
@@ -496,6 +526,7 @@ struct Record {
     std::map<std::string, LexicalType> uncaptured{};
     std::vector<Ty> friendTypes{};
     std::vector<const Function*> friendFunctions{};
+    std::vector<std::pair<E, std::string>> pendingNames{};
 };
 
 struct StaticMember {
@@ -532,6 +563,10 @@ struct Names {
     std::string typePack;
     // A template-template argument exposes the formal's defaults and arity.
     std::unordered_map<std::string, TemplateHead> templateHeads{};
+    // Local aliases and constexpr objects may have non-dependent types.
+    std::vector<std::string> fixedTypes{};
+    // The outermost scope keeps its cutoff during delayed template replay.
+    std::size_t definitionPoint{};
 };
 
 struct TemplateParameter {
@@ -733,17 +768,18 @@ struct Unit {
         Token name{};
         bool inlined{};
         std::set<std::string> inlineChildren;
-        std::set<std::string> directives;
+        std::map<std::string, std::size_t> directives;
         std::map<std::string, LookupSet> imports;
         std::map<std::string, Token> importSites;
+        std::map<std::string, std::vector<std::pair<std::size_t, LookupSet>>> importHistory;
     };
     std::map<std::string, Namespace> namespaces{{"", {}}};
     std::deque<FunctionLookup> lookups;
-    std::deque<ImportedFunctions> importedFunctions;
+    FunctionHistory history;
     LookupSet callNames(const Token& name, E source, std::vector<Ty> types) const;
     std::set<std::pair<std::string, LiteralKind>> literalOperators;
     std::set<std::string> adlNames; // unqualified names with namespace-scope overloads
-    LookupSet associated(const std::string& name, std::vector<Ty> types) const;
+    LookupSet associated(const std::string& name, std::vector<Ty> types, std::size_t through = 0) const;
     std::unordered_map<std::string, Ty> aliases;
     // Visibility belongs to the nested name, not to the aliased type.
     struct TypeMember {

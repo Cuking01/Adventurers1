@@ -459,7 +459,9 @@ Variable Parser::parameter() {
     auto attrs = attributes();
     bool explicitObject = eat("this");
     if (at("...")) fail(peek(), "C variadic functions are not supported");
+    auto first = pos;
     auto d = declarator(specifier(), true);
+    bool typeDependent = dependent(first, pos);
     if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
     if (d.type->tag == Tag::Function) d.type = types.pointer(d.type);
     if (d.type->tag == Tag::Void) rejectOperand(substituting, d.name, "parameter has void type");
@@ -485,6 +487,7 @@ Variable Parser::parameter() {
     }
     if (init && init->form == Form::list) init->copyList = true;
     Variable v{std::move(d.name), d.type, init};
+    v.dependent = typeDependent;
     if (explicitObject && init) fail(v.name, "explicit object parameter cannot have a default argument");
     v.flags.explicit_ = explicitObject;
     if (attrs && attrs->nodiscard) unit.warn(v.name, "attributes", "nodiscard ignored on parameter");
@@ -676,7 +679,9 @@ S Parser::declarations(bool globalScope, bool terminate) {
     auto spec = flags();
     if (spec.mutable_) fail(start, "mutable requires a non-static data member");
     if (globalScope && qualifiedSpecial(spec)) return nullptr;
+    auto first = pos;
     auto base = specifier(true, &spec);
+    bool typeDependent = !globalScope && (base->undeduced() || dependent(first, pos));
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
     if (!globalScope && base->tag == Tag::Auto &&
         (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
@@ -703,8 +708,10 @@ S Parser::declarations(bool globalScope, bool terminate) {
             memberScope(d.name, classScope);
             d.name.text = instance ? instance->name : space + d.name.text;
             if (!classScope) unit.names.insert(d.name.text);
-        } else
+        } else {
             binding = declareLocal(d.name, d.type);
+            if (binding) binding->dependent = typeDependent;
+        }
         if (base->deducedClass() && !d.type->deducedClass())
             fail(d.name, "invalid class deduction declarator");
         if (d.type->tag == Tag::Function) {
@@ -738,8 +745,14 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (spec.attributes && spec.attributes->nodiscard)
                 unit.warn(d.name, "attributes", "nodiscard ignored on variable");
             if (!discarded && (!spec.external || at("=") || at("{"))) unit.requireDefinition(d.type, d.name);
+            auto initStart = pos;
             Variable v{d.name, d.type, initializer(), spec};
             v.local = binding;
+            // A local auto initialized by a fixed expression keeps its
+            // type across specializations. A lambda defined in the template
+            // has a distinct closure type for each specialization.
+            if (binding && base->undeduced() && v.init && v.init->form != Form::lambda)
+                binding->dependent = dependent(initStart, pos);
             // Later sizeof/decltype queries in this scope see the completed
             // array even if the initializer expressions need runtime values.
             if (!discarded && binding && v.init && v.type->tag == Tag::Array && !v.type->count &&
@@ -751,6 +764,8 @@ S Parser::declarations(bool globalScope, bool terminate) {
             if (!discarded && spec.constant && (globalScope || !v.type->reference())) {
                 if (!globalScope) {
                     auto key = "$constant" + std::to_string(unit.uniqueName++);
+                    if (binding && !binding->dependent && names.front().definitionPoint)
+                        names.back().fixedTypes.push_back(d.name.text);
                     names.back().locals.erase(d.name.text);
                     names.back().imports[d.name.text] = key;
                     v.name.text = key;

@@ -166,8 +166,18 @@ class Labels {
 };
 } // namespace
 
+E Parser::operatorExpression(Form kind, Token op, std::vector<E> args, std::size_t first) {
+    auto result = unit.make(kind, std::move(op), std::move(args));
+    result->definitionPoint = functionPoint();
+    result->adlPoint = unit.history.point;
+    if (result->definitionPoint != result->adlPoint && !dependent(first, pos))
+        result->adlPoint = result->definitionPoint;
+    return result;
+}
+
 E Parser::expr(int minimum) {
     Depth guard(*this);
+    auto first = pos;
     auto lhs = prefix();
     for (;;) {
         if (angle && (at(">") || at(">>"))) return lhs;
@@ -181,7 +191,7 @@ E Parser::expr(int minimum) {
             lhs = unit.make(Form::conditional, op, {lhs, yes, no});
         } else {
             auto rhs = expr(level == 2 ? level : level + 1);
-            lhs = unit.make(Form::binary, op, {lhs, rhs});
+            lhs = operatorExpression(Form::binary, op, {lhs, rhs}, first);
         }
     }
 }
@@ -231,8 +241,9 @@ E Parser::prefix() {
         return unit.make(array ? Form::deleteArray : Form::deleteObject, op, {prefix()});
     }
     if (at("!") || at("~") || at("-") || at("+") || at("++") || at("--") || at("*") || at("&")) {
+        auto first = pos;
         auto op = take();
-        return unit.make(Form::unary, op, {prefix()});
+        return operatorExpression(Form::unary, op, {prefix()}, first);
     }
     if (at("sizeof") && peek(1).text == "...") return packLength();
     if (at("sizeof") || at("alignof")) {
@@ -531,7 +542,11 @@ E Parser::postfix(E value) {
     for (;;) {
         if (at("(")) {
             auto op = take();
+            auto first = pos;
             auto args = arguments(")");
+            if (value->form == Form::name && value->definitionPoint != value->adlPoint &&
+                !dependent(first, pos))
+                value->adlPoint = value->definitionPoint;
             args.insert(args.begin(), value);
             value = unit.make(Form::call, op, std::move(args));
         } else if (at("[")) {
@@ -556,7 +571,8 @@ E Parser::postfix(E value) {
                 }
             }
         } else if (at("++") || at("--")) {
-            value = unit.make(Form::postfix, take(), {value});
+            auto first = pos - 1;
+            value = operatorExpression(Form::postfix, take(), {value}, first);
         } else
             return value;
     }

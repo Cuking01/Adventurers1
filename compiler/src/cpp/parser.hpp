@@ -72,6 +72,13 @@ class Parser {
         ~Scope() { parser.names.pop_back(); }
     };
     bool known(const std::string& name) const;
+    std::size_t functionPoint() const {
+        return !names.empty() && names.front().definitionPoint ? names.front().definitionPoint
+                                                               : unit.history.point;
+    }
+    bool dependent(std::size_t first, std::size_t last) const;
+    void completeNames(Record& owner);
+    E operatorExpression(Form kind, Token op, std::vector<E> args, std::size_t first);
     std::string lexicalName(const std::string& name, LookupSet* functions, bool absolute) const;
     std::string resolveName(const std::string& name, LookupSet* functions = nullptr,
                             bool absolute = false) const;

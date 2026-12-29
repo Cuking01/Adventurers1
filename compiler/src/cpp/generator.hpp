@@ -314,7 +314,7 @@ class Generator {
     std::vector<Callable> associated(const Token& name, std::span<const Value> args, E source = nullptr);
     Value direct(Token name, std::vector<Value> args, Value receiver = {});
     std::optional<Value> overloaded(const Token& at, std::string symbol, Value lhs, std::vector<Value> rest,
-                                    const Value* snapshot = nullptr, E delayed = nullptr);
+                                    const Value* snapshot = nullptr, E delayed = nullptr, E source = nullptr);
     Value method(Value base, Token name, std::vector<Value> args, Value destination = {});
     bool hasMethod(Ty owner, const std::string& name) const;
 

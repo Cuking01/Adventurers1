@@ -460,7 +460,8 @@ class Evaluator {
         return memberOwner(object, method.text, frame, method, true);
     }
     std::optional<Argument> overloaded(const Token& at, std::string symbol, Argument first,
-                                       std::vector<Argument> rest, Frame& frame, bool execute);
+                                       std::vector<Argument> rest, Frame& frame, bool execute,
+                                       E source = nullptr);
 
     Literal binary(const Token& at, Literal a, Literal b, bool execute);
     Argument operation(E e, Frame& frame, bool execute, Ty callbackType);
@@ -2966,7 +2967,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
     // operator=, keeping the checked trivial path for the empty tuple.
     if (at.text == "=" && value.type()->tag == Tag::Record && left.type()->tag == Tag::Record &&
         tupleRecord(unit.record(left.type()))) {
-        if (auto result = overloaded(at, "=", left, {value}, frame, execute)) return *result;
+        if (auto result = overloaded(at, "=", left, {value}, frame, execute, e)) return *result;
     }
     // Scalar assignment operators are ordinary member calls. A class
     // copy/move still goes through the checked special-member path below.
@@ -2975,7 +2976,7 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         std::vector<Argument> rest;
         if (!increment) rest.push_back(value);
         if (e->form == Form::postfix) rest.push_back({{t.integer, 0}});
-        if (auto result = overloaded(at, at.text, left, std::move(rest), frame, execute)) return *result;
+        if (auto result = overloaded(at, at.text, left, std::move(rest), frame, execute, e)) return *result;
         value = converted(value, frame, at, execute, nullptr);
     }
     if (at.text != "=" && left.type()->tag == Tag::Record)
@@ -3211,7 +3212,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return cast(at, x, t.boolean).bits != 0;
     };
     if (e->form != Form::binary) {
-        if (auto result = overloaded(at, op, first, {}, frame, execute)) return *result;
+        if (auto result = overloaded(at, op, first, {}, frame, execute, e)) return *result;
         if (op == "+" && first.type()->tag == Tag::Record && unit.record(first.type()).lambda)
             return {closurePointer(first.type(), nullptr, frame, at)};
         if (op == "!") return {{t.boolean, !boolean(first)}};
@@ -3242,7 +3243,7 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     if (op == ",") {
         auto second = argument(e->args[1], frame, execute);
         if (first.type() != t.unit && second.type() != t.unit)
-            if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
+            if (auto result = overloaded(at, op, first, {second}, frame, execute, e)) return *result;
         return second;
     }
     if (op == "&&" || op == "||") {
@@ -3253,10 +3254,10 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         if (methodOwner(first.place, method, frame).type || unit.adlNames.contains(method.text) ||
             unit.names.contains(method.text) || unit.functionTemplates.contains(method.text)) {
             auto type = argument(e->args[1], frame, false);
-            if (auto result = overloaded(at, op, first, {type}, frame, false)) {
+            if (auto result = overloaded(at, op, first, {type}, frame, false, e)) {
                 if (!execute) return *result;
                 auto second = argument(e->args[1], frame, true);
-                if (auto value = overloaded(at, op, first, {second}, frame, true)) return *value;
+                if (auto value = overloaded(at, op, first, {second}, frame, true, e)) return *value;
                 fail(at, "no matching overloaded logical operator");
             }
         }
@@ -3281,17 +3282,17 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return invoke({&fn}, frame, name, args, execute);
     };
     if (first.type()->operatorOperand() || second.type()->operatorOperand()) {
-        if (auto result = overloaded(at, op, first, {second}, frame, execute)) return *result;
+        if (auto result = overloaded(at, op, first, {second}, frame, execute, e)) return *result;
         auto lookup = [&](const char* symbol, bool reverse) {
-            return reverse ? overloaded(at, symbol, second, {first}, frame, execute)
-                           : overloaded(at, symbol, first, {second}, frame, execute);
+            return reverse ? overloaded(at, symbol, second, {first}, frame, execute, e)
+                           : overloaded(at, symbol, first, {second}, frame, execute, e);
         };
         auto negate = [&](Argument value) { return Argument{{t.boolean, !boolean(value)}}; };
         auto compare = [&](Argument order, bool reverse) {
             Argument zero{{t.integer, 0}};
             zero.nullConstant = true;
             if (reverse) std::swap(zero, order);
-            if (auto result = overloaded(at, op, order, {zero}, frame, execute)) return *result;
+            if (auto result = overloaded(at, op, order, {zero}, frame, execute, e)) return *result;
             if (op == "<=>") return threeWay(number(order), number(zero));
             return Argument{binary(at, number(order), number(zero), execute)};
         };
@@ -3442,7 +3443,8 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
 }
 
 std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
-                                              std::vector<Argument> rest, Frame& frame, bool execute) {
+                                              std::vector<Argument> rest, Frame& frame, bool execute,
+                                              E source) {
     if (!first.type()->operatorOperand() &&
         std::ranges::none_of(rest, [](const Argument& x) { return x.type()->operatorOperand(); }))
         return {};
@@ -3453,7 +3455,7 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
     if (fallback || unit.adlNames.contains(name.text) || unit.functionTemplates.contains(name.text) ||
         unit.names.contains(name.text)) {
         rest.insert(rest.begin(), first);
-        auto candidates = freeFunctions(name, rest);
+        auto candidates = freeFunctions(name, rest, source);
         std::erase_if(candidates, [&](const Function* fn) {
             return !freeOperatorCandidate(unit, *fn, argumentType(first),
                                           rest.size() > 1 ? argumentType(rest[1]) : ArgumentType{});

@@ -121,6 +121,7 @@ void Parser::guideDeclaration(Pattern guide) {
     if (!unit.classTemplates.at(guide.deductionTarget).record)
         fail(guide.name, "deduction guide requires a class template");
     guide.context = names;
+    guide.context.front().definitionPoint = functionPoint();
     guide.space = space;
     auto first = pos;
     templateFormals(guide);

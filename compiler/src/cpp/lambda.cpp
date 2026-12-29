@@ -77,6 +77,7 @@ E Parser::lambda() {
     for (auto& param : lambda.parameters) {
         if (param.name.text.empty()) continue;
         param.local = declareLocal(param.name, param.type);
+        if (param.local) param.local->dependent = param.dependent;
         if (captured.contains(param.name.text) || !param.local)
             fail(param.name, "lambda parameter conflicts with another parameter or capture");
     }
@@ -137,6 +138,7 @@ void Parser::lambdaTemplate(Lambda& lambda) {
     decl.name = peek();
     decl.name.text = "operator()";
     decl.context = names;
+    decl.context.front().definitionPoint = functionPoint();
     decl.space = space;
     if (eat("<")) {
         if (at(">")) fail(peek(), "empty lambda template parameter list");
@@ -180,6 +182,7 @@ void Parser::instantiateLambda(Record& closure) {
         auto& name = param.name.text;
         if (name.empty()) continue;
         param.local = declareLocal(param.name, param.type);
+        if (param.local) param.local->dependent = param.dependent;
         if (!param.local ||
             std::ranges::any_of(closure.lambda->captures, [&](auto& c) { return c.name.text == name; }))
             fail(param.name, "lambda parameter conflicts with another parameter or capture");

@@ -260,8 +260,8 @@ E Parser::fold() {
         if (!result)
             result = next;
         else
-            result = right ? unit.make(Form::binary, op, {result, next})
-                           : unit.make(Form::binary, op, {next, result});
+            result = right ? operatorExpression(Form::binary, op, {result, next}, start)
+                           : operatorExpression(Form::binary, op, {next, result}, start);
     }
     if (!result) {
         if (op.text == ",") return unit.make(Form::construct, op, {}, types.unit);

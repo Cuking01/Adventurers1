@@ -57,7 +57,7 @@ python3 compiler/tests/trait_differential.py --bindings-only --advcc build/advcc
 
 - `std::declval<T>()` 可通过 `<utility>` 引入，脚本库也在 `<type_traits>` 中提供。它的声明类型为 `std::add_rvalue_reference_t<T>`，保留引用折叠和 `void` 特例。它可用于 `decltype` 等不求值操作数，不构造对象，也不执行被探测的方法。实际调用会触发编译错误。
 - `<type_traits>` 提供 `std::void_t` 和 `std::enable_if_t`。类型探测可以组合为 `std::void_t<typename T::key_type, decltype(std::declval<T&>().reset())>`。同一模板的类型形参默认值不构成新的签名。需要两个互斥重载时，推荐例子中的非类型形参写法。
-- 这里只支持脚本语言内常见的声明与表达式代换。尚未实现完整的两阶段名字查找、任意构造表达式与类型转换探测、任意嵌套访问路径、C 风格省略号函数和 concepts。尤其不应把无法通过探测当作通用的异常处理。语法错误、实例化深度和求值预算超限均会直接报错。
+- 这里只支持脚本语言内常见的声明与表达式代换。完整的两阶段名字查找、任意构造表达式与类型转换探测、任意嵌套访问路径和 C 风格省略号函数仍有限制。语法错误、实例化深度和求值预算超限均会直接报错。函数声明顺序与参数依赖查找见 docs/advcc-namespaces.md，概念和约束见 docs/advcc-constraints.md。
 
 正例位于 compiler/tests/corpus/sfinae/。选中函数体、被实例化的其他定义和无法直接执行的 `std::declval` 的诊断回归位于 compiler/tests/diagnostics_test.cpp 与 compiler/tests/cli.py。
 

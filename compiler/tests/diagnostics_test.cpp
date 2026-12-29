@@ -351,6 +351,21 @@ constexpr Invalid cases[] = {
     {"namespace app {struct Tag{};}namespace other{int score(app::Tag){return 2;}}namespace app{using "
      "namespace other;}int main(){return score(app::Tag{});}",
      "undeclared identifier"},
+    {"int run(){return score(1);}int score(int){return 42;}int main(){return run();}",
+     "undeclared identifier 'score'"},
+    {"template<class T>int run(T t){return score(t);}int score(int){return 42;}int main(){return run(1);}",
+     "undeclared identifier 'score'"},
+    {"namespace lib{}template<class T>int run(T t){return lib::score(t);}namespace lib{int score(int)"
+     "{return 42;}}int main(){return run(1);}",
+     "undeclared identifier 'lib::score'"},
+    {"namespace app{struct Hero{};}template<class T>int run(T t){return score(t);}"
+     "template<class T>int score(T){return 42;}int main(){return run(app::Hero{});}",
+     "undeclared identifier 'score'"},
+    {"int run(){auto p=&score;return p(1);}int score(int){return 42;}int main(){return run();}",
+     "no matching function address for 'score'"},
+    {"struct X{friend int f(int n){return n;}};int main(){return f(42);}", "undeclared identifier 'f'"},
+    {"namespace ext{struct X{friend int f(X){return 42;}};}int main(){return ext::f(ext::X{});}",
+     "undeclared identifier 'ext::f'"},
     {"namespace a{int n=2;}using a::n;int n=3;int main(){return 0;}", "conflicting using declaration"},
     {"namespace a{int n=2;}int main(){using a::n;using n=int;return 0;}", "conflicting using declaration"},
     {"namespace a{int f(double){return 1;}}namespace b{using a::f;}namespace a{int f(int){return 2;}}int "

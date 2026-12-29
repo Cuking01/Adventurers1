@@ -28,6 +28,7 @@
 | 构造模板推导 | 类模板直接构造函数可以带自己的模板参数、默认实参和参数包。区分转发引用和类参数形成的右值引用 | compiler/tests/corpus/ctad/ctor_forwarding.cpp |
 | 返回类型和可调用性 | 查询带多条语句的 Lambda 会分析局部变量、结构化绑定、循环变量及各返回语句。mutable 闭包不能经 const 对象调用 | compiler/tests/corpus/type_traits/invocable_statements.cpp、compiler/tests/corpus/type_traits/invocable_scopes.cpp |
 | 概念名和声明符 | 可见概念名不再占用普通形参或模板形参的名字，保留受约束的 auto 声明 | compiler/tests/corpus/constraints/shadow_parameter.cpp |
+| 函数声明顺序 | 延迟处理函数体曾让后写的重载改变先前调用。现在保存普通查找可见的声明，对依赖调用补充 ADL，区分类内完整查找、依赖基类和隐藏友元 | compiler/tests/corpus/namespaces、compiler/tests/corpus/sfinae/lookup_order.cpp、compiler/tests/corpus/constraints/lookup_order.cpp |
 
 ## 对照语言清单
 
@@ -37,7 +38,7 @@
 |---|---|---|---|
 | P1 | 可用 | C++17 的 constexpr 函数、静态断言、结构化绑定、构造和复制、初始化列表寿命 | constants、constant_bindings、constant_copies、initializer_list |
 | P1 | 可用 | C++17 参数包、指引与隐式类模板推导、重载和引用、匿名命名空间 | packs、ctad、overloads、namespaces |
-| P1 | 部分支持 | 依赖名查找和模板约束偏序。深层模式的匹配有边界 | sfinae、constraints、template_template |
+| P1 | 部分支持 | 依赖名查找和模板约束偏序。复杂嵌套类型的依赖性、实例化点和深层模式匹配有边界 | namespaces、sfinae、constraints、template_template |
 | P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
 | P2 | 部分支持 | C++20 结构化类模板实参及跨单元对象同一性。支持字符串推导。暂未处理指针、联合体和闭包 | modern/class_argument.cpp、modern/class_argument_nested.cpp、compiler/tests/archive.py |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |

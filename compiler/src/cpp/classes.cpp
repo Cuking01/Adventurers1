@@ -294,6 +294,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             auto where = p.peek();
             // A base class must be known before layout, including an
             // alias or trait specialized with a dependent decltype.
+            auto first = p.pos;
             auto base = p.resolveDeclaredType(p.specifier(), where);
             if (base->tag != Tag::Record || base->readOnly) fail(where, "expected a class as base");
             auto& parent = unit.record(base);
@@ -302,7 +303,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             if (parent.final_) fail(where, "cannot derive from final class");
             if (std::ranges::any_of(owner.bases, [&](auto& b) { return b.type == base; }))
                 fail(where, "duplicate direct base");
-            owner.bases.push_back({base, 0, visibility});
+            owner.bases.push_back({base, 0, visibility, p.dependent(first, p.pos)});
         };
         do {
             if (!expand(PackUse::base, addBase)) addBase(*this);
@@ -360,6 +361,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     instance = outerInstance;
     inheritConstructors(unit, owner);
     defaultThreeWay(unit, owner);
+    completeNames(owner);
     unit.layout(owner);
     // Match definitions only once every overload declared by the class is known.
     if (owner.origin == Record::Origin::primary && pattern && owner.primary == pattern->name.text)
@@ -955,6 +957,7 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
             owner->methods.push_back(prior);
     }
     auto& fn = *prior;
+    if (!owner && !instance) unit.history.add(fn, enclosingClass());
     if (owner && !owner->size && !at(";")) fn.flags.inlined = true;
     if (eat("=")) {
         if (eat("default")) {
@@ -976,8 +979,10 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     Scope parameters(*this);
     names.back().function = &fn;
     names.back().packs = std::exchange(pendingPacks, {});
-    for (auto& p : fn.parameters)
+    for (auto& p : fn.parameters) {
         p.local = declareLocal(p.name, p.type);
+        if (p.local) p.local->dependent = p.dependent;
+    }
     if (special == Special::constructor && eat(":")) {
         auto addInitializer = [&](Parser& p) {
             auto member = p.peek();

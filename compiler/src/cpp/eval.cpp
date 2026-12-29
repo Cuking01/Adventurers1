@@ -252,7 +252,7 @@ Value Generator::unary(E e, Value v) {
     if (v.type->operatorOperand()) {
         std::vector<Value> rest;
         if (e->form == Form::postfix) rest.push_back({t.integer, constant(0, t.integer)});
-        if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;
+        if (auto value = overloaded(at, at.text, v, std::move(rest), nullptr, nullptr, e)) return *value;
     }
     if (at.text == "&") {
         if (v.bitField()) fail(at, "cannot take address of a bit-field");
@@ -462,7 +462,7 @@ Value Generator::evaluate(E e) {
             // potentially stateful conversion, before evaluating the left.
             if (s == "=" && rhs.type->tag == Tag::Record && !target->object()) rhs = convert(rhs, target, at);
             auto lhs = eval(args[0]);
-            if (auto value = overloaded(at, s, lhs, {rhs})) return *value;
+            if (auto value = overloaded(at, s, lhs, {rhs}, nullptr, nullptr, e)) return *value;
             if (s != "=") {
                 if (lhs.type->tag == Tag::Record) lhs = scalarConversion(lhs, nullptr, at);
                 auto base = at;
@@ -478,16 +478,17 @@ Value Generator::evaluate(E e) {
         auto lhs = eval(args[0]);
         auto before = read(lhs, args[0]->token);
         auto rhs = eval(args[1]);
-        if (auto value = overloaded(at, s, lhs, {rhs}, &before)) return *value;
+        if (auto value = overloaded(at, s, lhs, {rhs}, &before, nullptr, e)) return *value;
         if (lhs.type->operatorOperand() || rhs.type->operatorOperand()) {
             auto lookup = [&](const char* op, bool reverse) {
-                return reverse ? overloaded(at, op, rhs, {lhs}) : overloaded(at, op, lhs, {rhs}, &before);
+                return reverse ? overloaded(at, op, rhs, {lhs}, nullptr, nullptr, e)
+                               : overloaded(at, op, lhs, {rhs}, &before, nullptr, e);
             };
             auto negate = [&](Value value) { return asBool(value, at, true); };
             auto compare = [&](Value order, bool reverse) {
                 Value zero{t.integer, constant(0, t.integer), false, false, nullptr, true};
                 if (reverse) std::swap(zero, order);
-                if (auto value = overloaded(at, s, order, {zero})) return *value;
+                if (auto value = overloaded(at, s, order, {zero}, nullptr, nullptr, e)) return *value;
                 return binary(at, arithmeticValue(order), arithmeticValue(zero));
             };
             if (auto result = rewrittenComparison<Value>(s, lookup, negate, compare)) return *result;

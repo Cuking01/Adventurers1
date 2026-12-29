@@ -12,11 +12,48 @@ bool ImportedFunctions::contains(const Function& fn) const {
     });
 }
 
+void FunctionHistory::add(const Function& fn, Ty friendOf) {
+    entries[fn.name.text].push_back({++point, &fn, nullptr, friendOf});
+}
+
+void FunctionHistory::add(const Pattern& pattern) {
+    entries[pattern.name.text].push_back({++point, nullptr, &pattern, nullptr});
+}
+
+const ImportedFunctions* FunctionHistory::visible(const std::string& name, std::size_t through,
+                                                  const std::set<Ty>* associated) const {
+    auto found = entries.find(name);
+    if (found == entries.end()) return nullptr;
+    const auto& list = found->second;
+    auto end = std::ranges::upper_bound(list, through, {}, &Entry::point);
+    // A friend declared only inside a class is visible to ADL on that
+    // class, never to an unrelated class in the same namespace. Its
+    // declaration may be materialized by instantiating an argument type.
+    std::vector<std::size_t> friends;
+    if (associated)
+        for (std::size_t i = 0; i < list.size(); ++i)
+            if (list[i].friendOf && associated->contains(list[i].friendOf)) friends.push_back(i);
+    auto [it, inserted] = windows.try_emplace(Key{name, end - list.begin(), std::move(friends)});
+    auto& window = it->second;
+    if (inserted) {
+        for (auto item = list.begin(); item != end; ++item) {
+            if (item->friendOf) continue;
+            if (item->pattern)
+                window.templates.insert(item->pattern);
+            else
+                window.ordinary.push_back(item->function);
+        }
+        for (auto i : std::get<2>(it->first))
+            window.ordinary.push_back(list[i].function);
+    }
+    return &window;
+}
+
 namespace {
 using NameSet = std::set<std::string>;
 // Different paths may find the same overload family, as visible at
 // different points. Imports can only grow, so the later set subsumes
-// earlier ones. A direct path (including ADL) has no import cutoff.
+// earlier ones. ADL may contribute additional declarations.
 void mergePaths(LookupSet& into, const LookupSet& paths) {
     for (auto& [name, window] : paths) {
         auto [it, added] = into.emplace(name, window);
@@ -50,7 +87,8 @@ bool functionsOnly(const Unit& unit, const LookupSet& paths) {
 // namespace declares the name. A using-directive participates only on a
 // miss. A visited set bounds cycles and diamonds of using-directives.
 LookupSet namespaceMembers(const Unit& unit, const std::string& scope, const std::string& name,
-                           bool followUsing, NameSet* directives = nullptr) {
+                           bool followUsing, NameSet* directives = nullptr, std::size_t through = 0,
+                           const std::set<Ty>* associated = nullptr) {
     LookupSet found;
     NameSet visited;
     std::vector<std::string> pending{scope};
@@ -62,21 +100,32 @@ LookupSet namespaceMembers(const Unit& unit, const std::string& scope, const std
         std::vector<std::string> family{current};
         for (std::size_t i = 0; i < family.size(); ++i) {
             auto key = join(family[i], name);
-            if (direct(unit, key)) here.emplace(key, nullptr);
+            if (direct(unit, key)) {
+                auto window = through ? unit.history.visible(key, through, associated) : nullptr;
+                if (!window || window->size()) here.emplace(key, window);
+            }
             auto ns = unit.namespaces.find(family[i]);
             if (ns == unit.namespaces.end()) continue;
             auto& declarations = ns->second;
-            if (auto it = declarations.imports.find(name); it != declarations.imports.end())
+            if (auto it = declarations.importHistory.find(name);
+                through && it != declarations.importHistory.end()) {
+                const auto& snapshots = it->second;
+                auto after =
+                    std::ranges::upper_bound(snapshots, through, {}, [](auto& v) { return v.first; });
+                if (after != snapshots.begin()) mergePaths(here, std::prev(after)->second);
+            } else if (auto it = declarations.imports.find(name); it != declarations.imports.end())
                 mergePaths(here, it->second);
             if (directives)
-                directives->insert(declarations.directives.begin(), declarations.directives.end());
+                for (const auto& [target, point] : declarations.directives)
+                    if (!through || point <= through) directives->insert(target);
             family.insert(family.end(), declarations.inlineChildren.begin(),
                           declarations.inlineChildren.end());
         }
         if (here.empty() && followUsing) {
             for (const auto& child : family) {
                 if (auto it = unit.namespaces.find(child); it != unit.namespaces.end())
-                    pending.insert(pending.end(), it->second.directives.begin(), it->second.directives.end());
+                    for (const auto& [target, point] : it->second.directives)
+                        if (!through || point <= through) pending.push_back(target);
             }
         }
         mergePaths(found, here);
@@ -87,18 +136,18 @@ LookupSet namespaceMembers(const Unit& unit, const std::string& scope, const std
 // A using-directive contributes at the closest enclosing namespace
 // shared by its declaration and its target. Inner declarations still hide it.
 LookupSet unqualified(const Unit& unit, std::string scope, const std::vector<Names>& blocks,
-                      const std::string& name) {
+                      const std::string& name, std::size_t through = 0) {
     NameSet pending;
     for (const auto& block : blocks)
         pending.insert(block.usingSpaces.begin(), block.usingSpaces.end());
     for (;;) {
-        auto paths = namespaceMembers(unit, scope, name, false, &pending);
+        auto paths = namespaceMembers(unit, scope, name, false, &pending, through);
         for (auto it = pending.begin(); it != pending.end();) {
             if (!scope.empty() && *it != scope && !it->starts_with(scope + "::")) {
                 ++it;
                 continue;
             }
-            mergePaths(paths, namespaceMembers(unit, *it, name, true));
+            mergePaths(paths, namespaceMembers(unit, *it, name, true, nullptr, through));
             it = pending.erase(it);
         }
         if (!paths.empty() || scope.empty()) return paths;
@@ -109,9 +158,10 @@ LookupSet unqualified(const Unit& unit, std::string scope, const std::vector<Nam
 
 // Associated namespaces of records, their bases, template arguments and
 // enclosing classes. Walk each type once, including recursive pointer types.
-LookupSet Unit::associated(const std::string& name, std::vector<Ty> types) const {
+LookupSet Unit::associated(const std::string& name, std::vector<Ty> types, std::size_t through) const {
     LookupSet matches;
     std::set<Ty> visited;
+    std::set<Ty> classes;
     NameSet scopes;
     auto addNamespace = [&](const std::string& type) {
         auto scope = parent(type);
@@ -122,7 +172,7 @@ LookupSet Unit::associated(const std::string& name, std::vector<Ty> types) const
             if (it == namespaces.end() || !it->second.inlined) break;
             scope = parent(scope);
         }
-        if (scopes.insert(scope).second) mergePaths(matches, namespaceMembers(*this, scope, name, false));
+        scopes.insert(scope);
     };
     while (!types.empty()) {
         auto type = types.back();
@@ -140,6 +190,7 @@ LookupSet Unit::associated(const std::string& name, std::vector<Ty> types) const
         }
         if (type->tag == Tag::Record) {
             const auto& cls = record(type);
+            classes.insert(cls.type);
             for (auto b : cls.bases)
                 types.push_back(b.type);
             for (auto arg : cls.arguments) {
@@ -163,14 +214,26 @@ LookupSet Unit::associated(const std::string& name, std::vector<Ty> types) const
                 addNamespace(type->name);
         }
     }
+    for (const auto& scope : scopes)
+        mergePaths(matches, namespaceMembers(*this, scope, name, false, nullptr, through, &classes));
     return matches;
 }
 
 LookupSet Unit::callNames(const Token& name, E source, std::vector<Ty> types) const {
+    if (source && source->form != Form::name) {
+        auto window = source->definitionPoint ? history.visible(name.text, source->definitionPoint) : nullptr;
+        LookupSet result{{name.text, window}};
+        mergePaths(result, associated(name.text, std::move(types), source->adlPoint));
+        return result;
+    }
+    // Late complete-class lookup can qualify a previously unresolved call.
+    if (source && name.text != source->token.text && records.contains(parent(name.text)))
+        return {{name.text, nullptr}};
     auto result = source ? source->ordinaryNames() : LookupSet{{name.text, nullptr}};
     const auto& adl = source && source->lookup ? source->lookup->adl : name.text;
-    if ((!source || !source->parenthesized) && adlNames.contains(adl))
-        mergePaths(result, associated(adl, std::move(types)));
+    if ((!source || !source->parenthesized) && !adl.empty() &&
+        (adlNames.contains(adl) || history.entries.contains(adl)))
+        mergePaths(result, associated(adl, std::move(types), source ? source->adlPoint : 0));
     return result;
 }
 
@@ -249,7 +312,8 @@ struct MemberName {
     bool found{};
     Ty staticOwner{};
 };
-MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty context) {
+MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty context,
+                      bool ignoreDependent = false) {
     const auto& rec = unit.record(owner);
     auto qualified = owner->name + "::" + name;
     if (unit.staticMembers.contains(qualified)) return {true, owner};
@@ -262,6 +326,7 @@ MemberName findMember(const Unit& unit, Ty owner, const std::string& name, Ty co
     if (rec.localField(name)) return {true};
     MemberName result;
     for (auto base : rec.bases) {
+        if (ignoreDependent && base.dependent) continue;
         auto inherited = findMember(unit, base.type, name, context);
         if (!inherited.found) continue;
         if (!inherited.staticOwner || (result.found && result.staticOwner != inherited.staticOwner) ||
@@ -304,7 +369,7 @@ std::string Parser::lexicalName(const std::string& name, LookupSet* functions, b
             auto full = owner->name + "::" + name;
             if (known(full) || known(owner->name + "::" + head)) return full;
             if (head == name) {
-                auto member = findMember(unit, owner, name, owner);
+                auto member = findMember(unit, owner, name, owner, functions != nullptr);
                 if (member.staticOwner) {
                     // A later declaration in this class can still hide
                     // an inherited method in an inline function body.
@@ -318,9 +383,10 @@ std::string Parser::lexicalName(const std::string& name, LookupSet* functions, b
             }
         }
     }
+    auto through = functions ? functionPoint() : 0;
     if (paths.empty())
-        paths = absolute ? namespaceMembers(unit, "", head, true)
-                         : unqualified(unit, scopeName(space), names, head);
+        paths = absolute ? namespaceMembers(unit, "", head, true, nullptr, through)
+                         : unqualified(unit, scopeName(space), names, head, through);
     if (paths.empty()) return name;
     auto cursor = head.size();
     while (cursor < name.size() && paths.size() == 1 && unit.namespaces.contains(paths.begin()->first)) {
@@ -328,7 +394,7 @@ std::string Parser::lexicalName(const std::string& name, LookupSet* functions, b
         cursor += 2;
         auto end = name.find("::", cursor);
         auto part = name.substr(cursor, end - cursor);
-        paths = namespaceMembers(unit, owner, part, true);
+        paths = namespaceMembers(unit, owner, part, true, nullptr, through);
         if (paths.empty()) return join(owner, name.substr(cursor));
         cursor = end == std::string::npos ? name.size() : end;
     }
@@ -453,6 +519,63 @@ Token Parser::referenceName(LookupSet* functions) {
     return name;
 }
 
+// A named local of fixed type does not make a call dependent just because
+// it appears inside a template. For dependent aliases and packs retain ADL
+// at instantiation. The source is still available here, before lowering.
+bool Parser::dependent(std::size_t first, std::size_t last) const {
+    if (names.empty() || !names.front().definitionPoint) return false;
+    last = std::min(last, tokens.size());
+    for (auto i = first; i < last; ++i) {
+        if (tokens[i].kind != TokenKind::identifier) continue;
+        const auto& id = tokens[i].text;
+        if (id == "this" || id == "auto" || id == "decltype") return true;
+        // The result type of a named cast depends on the target, not
+        // the operand. Leave nested template-ids to the general scan.
+        if (id == "static_cast" || id == "reinterpret_cast" || id == "const_cast") {
+            auto close = i + 2;
+            while (close < last && tokens[close].text != ">" && tokens[close].text != "<")
+                ++close;
+            if (close + 1 < last && tokens[close].text == ">" && tokens[close + 1].text == "(") {
+                if (dependent(i + 2, close)) return true;
+                i = close + 1;
+                for (int depth = 1; depth && i + 1 < last;) {
+                    auto& op = tokens[++i].text;
+                    if (op == "(") ++depth;
+                    if (op == ")") --depth;
+                }
+                continue;
+            }
+        }
+        for (auto scope = names.rbegin(); scope != names.rend(); ++scope) {
+            if (auto it = scope->locals.find(id); it != scope->locals.end()) {
+                if (!it->second || it->second->dependent) return true;
+                break;
+            }
+            if (scope->aliases.contains(id) || scope->imports.contains(id)) {
+                if (std::ranges::find(scope->fixedTypes, id) == scope->fixedTypes.end()) return true;
+                break;
+            }
+            if (scope->packs.contains(id) || (scope->owner && known(scope->owner->name + "::" + id)))
+                return true;
+        }
+    }
+    return false;
+}
+
+void Parser::completeNames(Record& owner) {
+    for (auto& [expr, spelling] : owner.pendingNames) {
+        auto member = findMember(unit, owner.type, spelling, owner.type, true);
+        if (member.found) {
+            // A member declared later in this class hides even a fully
+            // resolved namespace function. Restore the implicit receiver.
+            expr->token.text = member.staticOwner ? member.staticOwner->name + "::" + spelling : spelling;
+            expr->lookup = nullptr;
+        } else if (findMember(unit, owner.type, spelling, owner.type).found)
+            expr->skipImplicitObject = true;
+    }
+    owner.pendingNames.clear();
+}
+
 E Parser::identifierExpression() {
     bool absolute = at("::");
     bool templateKeyword = false;
@@ -466,10 +589,29 @@ E Parser::identifierExpression() {
     bool global = qualified && !name.text.contains("::");
     auto expression = nameExpression(name, global, templateKeyword);
     if (conversion) expression->type = conversion;
+    if (!expression->local && expression->token.text == name.text && paths.empty() &&
+        !unit.records.contains(parent(name.text)) && !name.text.starts_with("__adv_")) {
+        // An empty ordinary set is meaningful: later declarations may
+        // participate through ADL, but not merely because codegen is late.
+        auto window = unit.history.visible(name.text, functionPoint());
+        static const ImportedFunctions empty;
+        if (window || !known(name.text)) paths.emplace(name.text, window ? window : &empty);
+    }
     if (!expression->local && expression->token.text == name.text && (renamed || global || !paths.empty())) {
         if (paths.empty()) paths.emplace(name.text, nullptr);
+        expression->definitionPoint = functionPoint();
+        expression->adlPoint = unit.history.point;
         expression->lookup =
             &unit.lookups.emplace_back(std::move(paths), qualified ? std::string{} : spelling);
+    }
+    if (!qualified && !expression->local && expression->token.text == name.text) {
+        if (auto context = enclosingClass()) {
+            auto& owner = unit.record(context);
+            if (renamed || std::ranges::any_of(owner.bases, &Base::dependent)) {
+                owner.pendingNames.emplace_back(expression, spelling);
+                if (owner.size) completeNames(owner);
+            }
+        }
     }
     return expression;
 }
@@ -494,6 +636,7 @@ void Parser::namespaceBlock() {
         if (known(space + name.text) || (!aliases.empty() && !aliases.contains(target.text)))
             fail(name, "conflicting namespace alias");
         aliases.emplace(target.text, nullptr);
+        scope.importHistory[name.text].emplace_back(++unit.history.point, aliases);
         expect(";");
         return;
     }
@@ -510,7 +653,7 @@ void Parser::namespaceBlock() {
         } else if (inlined && !it->second.inlined)
             fail(name, "namespace was not declared inline");
         if (inlined) owner.inlineChildren.insert(path);
-        if (anonymous) owner.directives.insert(path);
+        if (anonymous) owner.directives.emplace(path, ++unit.history.point);
         space = path + "::";
         if (!eat("::")) break;
         inlined = eat("inline");
@@ -602,7 +745,7 @@ Ty Parser::alias(bool local, Access typeAccess) {
             if (local)
                 names.back().usingSpaces.push_back(target.text);
             else
-                unit.namespaces.at(scopeName(space)).directives.insert(target.text);
+                unit.namespaces.at(scopeName(space)).directives.emplace(target.text, ++unit.history.point);
             expect(";");
             return nullptr;
         }
@@ -622,14 +765,8 @@ Ty Parser::alias(bool local, Access typeAccess) {
                 // A using-declaration imports the overloads visible here.
                 // Unlike a using-directive it does not track later overloads.
                 for (auto& [path, window] : paths) {
-                    if (window) continue;
-                    ImportedFunctions current;
-                    if (auto set = unit.functionTemplates.find(path); set != unit.functionTemplates.end())
-                        for (auto& decl : set->second)
-                            current.templates.insert(&decl);
-                    for (auto& fn : unit.functions)
-                        if (!fn.owner && fn.name.text == path) current.ordinary.push_back(&fn);
-                    if (current.size()) window = &unit.importedFunctions.emplace_back(std::move(current));
+                    if (!window) window = unit.history.visible(path, functionPoint());
+                    if (window && !window->size()) fail(target, "unknown using declaration");
                 }
                 if (!local) unit.namespaces.at(scopeName(space)).importSites.emplace(shortName, target);
                 auto& aliases = local ? names.back().overloads[shortName]
@@ -646,13 +783,24 @@ Ty Parser::alias(bool local, Access typeAccess) {
                     aliases.emplace(space + shortName, nullptr);
                 if (aliases.size() > 1 && !functionsOnly(unit, aliases))
                     fail(target, "conflicting using declaration");
+                if (!local) {
+                    auto snapshot = aliases;
+                    // Direct declarations in this namespace have their own
+                    // history, independent of the imported overload sets.
+                    snapshot.erase(space + shortName);
+                    auto& scope = unit.namespaces.at(scopeName(space));
+                    scope.importHistory[shortName].emplace_back(++unit.history.point, std::move(snapshot));
+                }
             } while (eat(","));
             expect(";");
             return nullptr;
         }
         name = identifier();
         expect("=");
+        auto first = pos;
         type = typeId();
+        if (local && names.front().definitionPoint && !dependent(first, pos))
+            names.back().fixedTypes.push_back(name.text);
         define(name, type);
     } else {
         expect("typedef");
@@ -668,10 +816,14 @@ Ty Parser::alias(bool local, Access typeAccess) {
             instance = outer;
             if (tokens[pos - 1].text != "}") fail(peek(), "expected a typedef declarator");
         }
+        auto first = pos;
         auto base = enumStart() ? enumDefinition(local, typeAccess, true) : specifier();
+        auto fixed = local && !definesClass && names.front().definitionPoint && !dependent(first, pos);
         do {
+            auto declaratorStart = pos;
             auto d = declarator(base);
             type = d.type;
+            if (fixed && !dependent(declaratorStart, pos)) names.back().fixedTypes.push_back(d.name.text);
             define(d.name, type);
         } while (eat(","));
         // The statement denotes the class definition even when its last
