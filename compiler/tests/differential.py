@@ -30,7 +30,7 @@ from typing import NamedTuple
 import native_cache
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
-ASSERTION_SUITES = {"chibicc", "llvm", "llvm_opt"}
+ASSERTION_SUITES = {"chibicc", "llvm", "llvm_opt", "llvm_kernels"}
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
               "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
@@ -219,7 +219,7 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
 def vm_flags(case: Fixture) -> tuple[list[str], list[str]]:
     """Share runtime dependencies and stack overrides with the device runner."""
     libs = ["-lnew"] if case.path.parent.name in NEW_SUITES else []
-    large = {"arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
+    large = {"llvm_kernels/matrix.cpp", "arrays/flat_matrix.cpp", "arrays/large.cpp", "arrays/defaults.cpp",
              "tail_opt/diamond.cpp", "callback_opt/forward.cpp", "propagate/recursive.cpp"}
     return (["--stack-words", "6144"] if case.name in large else []), libs
 
