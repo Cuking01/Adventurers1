@@ -551,6 +551,7 @@ Ty Generator::closureType(E e) {
         } else if (item.init) {
             if (item.byRef) {
                 auto value = inspect(item.init);
+                if (value.bitField()) fail(name, "cannot capture bit-field by reference");
                 if (!value.lvalue()) fail(name, "reference capture requires an lvalue");
                 fieldType = t.reference(value.type);
             } else {
@@ -561,6 +562,7 @@ Ty Generator::closureType(E e) {
             auto value = local(name);
             if (!value || value->staticStorage != none)
                 fail(name, "expected an automatic variable for lambda capture");
+            if (item.byRef && value->bitField()) fail(name, "cannot capture bit-field by reference");
             fieldType =
                 item.byRef || value->type->tag == Tag::Function ? t.reference(value->type) : value->type;
         }

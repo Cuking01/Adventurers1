@@ -3,6 +3,13 @@
 #include "parser.hpp"
 
 namespace advcc::cpp {
+namespace {
+// Unsigned bit-fields narrower than a VM word fit in int. Only built-in
+// arithmetic promotes them. Deduction and overload selection see the declared type.
+bool promotesToInt(Value source) {
+    return source.type->tag == Tag::UInt && source.bits && source.bits.width < 64;
+}
+} // namespace
 
 Value Generator::binary(const Token& token, Value a, Value b) {
     const auto& s = token.text;
@@ -174,7 +181,8 @@ Value Generator::conditional(E e, Value destination) {
         type = a.type;
         if (a.type != b.type) {
             if (a.type->numeric() && b.type->numeric())
-                type = common(t, a.type, b.type);
+                type = common(t, promotesToInt(lhs) ? t.integer : a.type,
+                              promotesToInt(rhs) ? t.integer : b.type);
             else if (a.type->memberPointer() || b.type->memberPointer() || a.type->pointer() ||
                      b.type->pointer())
                 type = compositePointer(unit, at, a.argumentType(), b.argumentType());
@@ -186,10 +194,27 @@ Value Generator::conditional(E e, Value destination) {
         b = convert(b, type, at);
         right = block;
     }
-    f.jump(left, join, {a.id});
-    f.jump(right, join, {b.id});
+    Value result{type, f.parameter(join, place ? ir::Type::pointer : wordType(type)), place,
+                 place && a.expiring};
+    if (place && (a.bitField() || b.bitField())) {
+        result.dynamicShift = f.parameter(join, ir::Type::u64);
+        result.dynamicExcess = f.parameter(join, ir::Type::u64);
+        auto edge = [&](Id from, Value selected) {
+            block = from;
+            if (selected.dynamicShift == none) {
+                selected.dynamicShift = constant(selected.bits.shift, t.natural);
+                selected.dynamicExcess = constant(selected.bits ? 64 - selected.bits.width : 0, t.natural);
+            }
+            f.jump(from, join, {selected.id, selected.dynamicShift, selected.dynamicExcess});
+        };
+        edge(left, a);
+        edge(right, b);
+    } else {
+        f.jump(left, join, {a.id});
+        f.jump(right, join, {b.id});
+    }
     block = join;
-    return {type, f.parameter(block, place ? ir::Type::pointer : wordType(type)), place, place && a.expiring};
+    return result;
 }
 
 Value Generator::unary(E e, Value v) {
@@ -208,6 +233,7 @@ Value Generator::unary(E e, Value v) {
         if (auto value = overloaded(at, at.text, v, std::move(rest))) return *value;
     }
     if (at.text == "&") {
+        if (v.bitField()) fail(at, "cannot take address of a bit-field");
         if (!v.lvalue()) fail(at, "address of a temporary");
         return {t.pointer(v.type), v.id};
     }
@@ -216,7 +242,7 @@ Value Generator::unary(E e, Value v) {
     if (at.text == "+" && v.type->tag == Tag::Record && unit.record(v.type).lambda)
         return closurePointer(v, nullptr, at);
     if (v.type->tag == Tag::Record) v = scalarConversion(v, nullptr, at);
-    v = read(v, at);
+    v = promotesToInt(v) ? convert(v, t.integer, at) : read(v, at);
     if (at.text == "+" && v.type->pointer()) return v;
     if (at.text == "*") {
         if (!v.type->pointer() || v.type->sub == t.unit) fail(at, "expected pointer to object or function");
@@ -325,6 +351,9 @@ Value Generator::evaluate(E e) {
     case Form::conditional:
         return conditional(e);
     case Form::binary: {
+        auto arithmeticValue = [&](Value x) {
+            return promotesToInt(x) ? convert(x, t.integer, at) : read(x, at);
+        };
         if (s == ".*" || s == "->*") return memberAccess(e);
         if (s == ",") {
             auto first = eval(args[0]);
@@ -390,7 +419,8 @@ Value Generator::evaluate(E e) {
             auto rhs = s == "=" && args[1]->form == Form::list ? argument(args[1], target)
                        : s == "=" && (target->codePointer() || functionName(args[1]))
                            ? read(contextual(args[1], target), at)
-                           : rvalue(args[1]);
+                       : s == "=" ? rvalue(args[1])
+                                  : arithmeticValue(eval(args[1]));
             // Built-in assignment evaluates the right operand, including a
             // potentially stateful conversion, before evaluating the left.
             if (s == "=" && rhs.type->tag == Tag::Record && !target->object()) rhs = convert(rhs, target, at);
@@ -400,7 +430,7 @@ Value Generator::evaluate(E e) {
                 if (lhs.type->tag == Tag::Record) lhs = scalarConversion(lhs, nullptr, at);
                 auto base = at;
                 base.text.pop_back();
-                rhs = binary(base, read(lhs, at), rhs);
+                rhs = binary(base, arithmeticValue(lhs), rhs);
             }
             assign(lhs, rhs, at);
             return lhs;
@@ -412,11 +442,17 @@ Value Generator::evaluate(E e) {
         auto before = read(lhs, args[0]->token);
         auto rhs = eval(args[1]);
         if (auto value = overloaded(at, s, lhs, {rhs}, &before)) return *value;
-        return binary(at, before, read(rhs, args[1]->token));
+        if (promotesToInt(lhs)) before = convert(before, t.integer, at);
+        return binary(at, before, arithmeticValue(rhs));
     }
     case Form::size:
     case Form::align: {
-        auto type = e->type ? e->type : typeOf(args[0]);
+        auto type = e->type;
+        if (!type) {
+            auto value = inspect(args[0]);
+            if (value.bitField()) fail(at, "sizeof applied to a bit-field");
+            type = value.type;
+        }
         auto cells = unit.cells(type->reference() ? type->sub : type, at.location);
         return {t.natural, constant(e->form == Form::size ? cells : 1, t.natural)};
     }

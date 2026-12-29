@@ -32,12 +32,53 @@ Id Generator::temporary(Ty type, const Token& at) {
     return address(start);
 }
 
+// A bit-field expression carries its enclosing cell until lvalue-to-rvalue
+// conversion. Only ?: can require deciding the slice at run time.
+Id Generator::readScalar(Value src) {
+    auto value = load(src.id, src.type);
+    if (!src.bitField() || src.bits.width == 64) return value;
+    auto type = src.type;
+    const bool sign = BitField::signedType(type);
+    if (src.dynamicShift != none) {
+        value = op(Op::SHR, type, {value, src.dynamicShift});
+        value = op(Op::SHL, type, {value, src.dynamicExcess});
+        return op(sign ? Op::SAR : Op::SHR, type, {value, src.dynamicExcess});
+    }
+    auto [width, shift] = src.bits;
+    if (sign) {
+        value = op(Op::SHL, type, {value, constant(64 - width - shift, t.natural)});
+        return op(Op::SAR, type, {value, constant(64 - width, t.natural)});
+    }
+    if (shift) value = op(Op::SHR, type, {value, constant(shift, t.natural)});
+    return op(Op::AND, type, {value, constant(src.bits.lowMask(), t.natural)});
+}
+
+void Generator::writeScalar(Value dest, Id value) {
+    if (!dest.bitField() || dest.bits.width == 64) return store(dest.id, value);
+    Id mask, shift;
+    if (dest.dynamicShift != none) {
+        shift = dest.dynamicShift;
+        mask = op(Op::SHR, t.natural, {constant(~Word{}, t.natural), dest.dynamicExcess});
+        mask = op(Op::SHL, t.natural, {mask, shift});
+    } else {
+        shift = constant(dest.bits.shift, t.natural);
+        mask = constant(dest.bits.mask(), t.natural);
+    }
+    // Preserve adjacent members even when evaluating the right operand
+    // changed this same word.
+    auto old = load(dest.id, t.natural);
+    auto rest = op(Op::AND, t.natural, {old, op(Op::NOT, t.natural, {mask})});
+    auto bits = op(Op::SHL, t.natural, {value, shift});
+    bits = op(Op::AND, t.natural, {bits, mask});
+    store(dest.id, op(Op::OR, t.natural, {rest, bits}));
+}
+
 Value Generator::read(Value v, const Token& at) {
     if (v.type->tag == Tag::Array) return {t.pointer(v.type->sub), v.id};
     if (v.type->tag == Tag::Function) return {t.pointer(v.type), v.id};
     if (v.type->tag == Tag::Record) return v;
     if (v.type->tag == Tag::Void) fail(at, "expression does not produce a value");
-    return {t.plain(v.type), v.place ? load(v.id, v.type) : v.id, false, false, nullptr, v.nullConstant};
+    return {t.plain(v.type), v.place ? readScalar(v) : v.id, false, false, nullptr, v.nullConstant};
 }
 
 Value Generator::comparison(Id mask, bool invert) {
@@ -89,6 +130,7 @@ Value Generator::asBool(Value value, const Token& at, bool flip) {
 Value Generator::retype(Value value, Ty to, const Token& at) {
     const bool cv = at.text == "const_cast";
     if (to->reference()) {
+        if (value.bitField()) fail(at, "cannot form reference cast to a bit-field");
         if (!value.place || (to->tag == Tag::Reference && !value.lvalue()))
             fail(at, "reference cast requires a glvalue of the proper category");
         if (cv)
@@ -226,6 +268,14 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     }
     if (value.type->tag == Tag::Record && !target->object()) value = scalarConversion(value, ref, at);
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
+    if (value.bitField()) {
+        if (!readOnly(target) && ref->tag == Tag::Reference)
+            fail(at, "cannot bind non-const reference to a bit-field");
+        if (ref->tag == Tag::RReference && value.lvalue() && t.plain(value.type) == t.plain(target))
+            fail(at, "cannot bind rvalue reference to lvalue");
+        // A const reference binds a snapshot, never the shared cell.
+        value = read(value, at);
+    }
     if (value.place && t.plain(value.type) == t.plain(target)) {
         if (readOnly(value.type) && !readOnly(target)) fail(at, "reference discards const");
         if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
@@ -331,7 +381,9 @@ Value Generator::lookupNamespace(const Token& token) {
         if (auto found = unit.qualifiedField(token, active, context)) {
             auto declared = found->field->var.type;
             auto type = declared->reference() ? declared->sub : declared;
-            return {type, constant(0, t.pointer(type)), true, false, declared};
+            Value result{type, constant(0, t.pointer(type)), true, false, declared};
+            result.bits = found->field->var.bits;
+            return result;
         }
     }
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
@@ -374,10 +426,10 @@ void Generator::assign(Value lhs, Value rhs, const Token& at) {
         if (!unit.base(rhs.type, lhs.type)) rhs = convertObject(rhs, lhs.type, at);
         return copy(lhs.id, lhs.type, rhs, at, true);
     }
-    store(lhs.id, convert(rhs, lhs.type, at).id);
+    writeScalar(lhs, convert(rhs, lhs.type, at).id);
 }
 
-void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner) {
+void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner, BitField bits) {
     if (type->tag == Tag::Record) return construct(dest, type, init, at, false, lifetimeOwner);
     if (type->tag == Tag::Array) return initializeArray(dest, type, init, at, lifetimeOwner);
     if (type->reference()) {
@@ -391,9 +443,12 @@ void Generator::initialize(Id dest, Ty type, E init, const Token& at, Id lifetim
         if (init->args.size() > 1) fail(at, "too many scalar initializers");
         init = init->args.empty() ? nullptr : init->args[0];
     }
-    if (!init) return store(dest, constant(0, type));
+    Value target{type, dest, true};
+    target.bits = bits;
+    if (!init) return writeScalar(target, constant(0, type));
     auto value = contextual(init, type);
-    store(dest, convert(value, type, at, directEnum || (direct && value.type->tag == Tag::Record)).id);
+    writeScalar(target,
+                convert(value, type, at, directEnum || (direct && value.type->tag == Tag::Record)).id);
 }
 
 Ty Generator::storageType(const Variable& var, Ty pattern) {

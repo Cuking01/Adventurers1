@@ -68,7 +68,9 @@ std::optional<Value> Generator::field(Value base, const Token& token) {
         if (var.type->reference()) return Value{var.type->sub, load(addr, var.type), true, false, var.type};
         subobject(base, addr);
         Ty type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
-        return Value{type, addr, true, !base.lvalue(), var.type};
+        Value result{type, addr, true, !base.lvalue(), var.type};
+        result.bits = var.bits;
+        return result;
     }
     auto qualified = at;
     qualified.text = owner.type->name + "::" + at.text;
@@ -154,7 +156,14 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
     for (auto b : rec.bases)
         part(b.type, b.offset);
     if (!assignment) installTables({rec.type, dest});
+    Index copied = none;
     for (auto& [var, position] : rec.fields) {
+        if (var.bits) {
+            if (assignment && readOnly(var.type)) fail(at, "member prevents copy assignment");
+            if (copied != position) part(t.natural, position);
+            copied = position;
+            continue;
+        }
         if (var.type->tag == Tag::RReference && !assignment && (from.lvalue() || readOnly(from.type)))
             fail(at, "cannot copy an rvalue reference member");
         part(var.type, position, var.flags.mutable_);
@@ -164,7 +173,7 @@ void Generator::memberwise(Id dest, Ty type, Value from, const Token& at, bool a
 void Generator::defaultMember(Id dest, const Variable& var, Value parent, Id lifetimeOwner) {
     auto saved = std::exchange(self, parent);
     bool wasDefault = std::exchange(inDefaultMember, true);
-    initialize(dest, var.type, var.init, var.name, lifetimeOwner);
+    initialize(dest, var.type, var.init, var.name, lifetimeOwner, var.bits);
     self = saved;
     inDefaultMember = wasDefault;
 }
@@ -206,7 +215,7 @@ void Generator::members(const Function& fn) {
         auto it = std::ranges::find_if(fn.members, [&](auto& m) { return m.first.text == var.name.text; });
         auto dest = offset(self.id, position);
         if (it != fn.members.end())
-            initialize(dest, var.type, it->second, it->first);
+            initialize(dest, var.type, it->second, it->first, dest, var.bits);
         else
             defaultMember(dest, var, self);
         endExpression();
@@ -356,7 +365,7 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             i = cursor.next;
         } else
             ++i;
-        initialize(target, var.type, value, var.name, lifetimeOwner);
+        initialize(target, var.type, value, var.name, lifetimeOwner, var.bits);
     }
     if (i != values.size())
         fail(at, designated ? "unknown or out-of-order designator" : "too many aggregate initializers");
@@ -389,7 +398,7 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
     auto mismatch = f.addBlock();
     auto eq = at;
     eq.text = "==";
-    auto compare = [&](auto& visit, Ty type, Id a, Id b) -> void {
+    auto compare = [&](auto& visit, Ty type, Id a, Id b, BitField bits = {}) -> void {
         if (type->tag == Tag::Array) {
             auto stride = unit.cells(type->sub, at.location);
             if (largeArray(type->count, stride)) {
@@ -406,6 +415,7 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
         }
         if (type->reference()) fail(at, "cannot default comparison of reference members");
         Value lhs{t.qualified(type), a, true}, rhs{t.qualified(type), b, true};
+        lhs.bits = rhs.bits = bits;
         Value match;
         if (auto custom = overloaded(eq, "==", lhs, {rhs}))
             match = asBool(*custom, eq);
@@ -419,14 +429,14 @@ void Generator::defaultOperation(const Function& fn, const std::vector<Id>& para
         block = next;
     };
     auto& rec = unit.record(fn.owner);
-    auto part = [&](Ty type, Index position) {
+    auto part = [&](Ty type, Index position, BitField bits = {}) {
         auto right = offset(rhs, position);
-        compare(compare, type, offset(self.id, position), right);
+        compare(compare, type, offset(self.id, position), right, bits);
     };
     for (auto b : rec.bases)
         part(b.type, b.offset);
     for (auto& member : rec.fields)
-        part(member.var.type, member.offset);
+        part(member.var.type, member.offset, member.var.bits);
     f.ret(block, constant(1, t.boolean));
     block = mismatch;
     f.ret(block, constant(0, t.boolean));

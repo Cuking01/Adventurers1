@@ -524,15 +524,51 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
     bool explicitSpecifier = false;
     auto spec = flags(&explicitSpecifier);
     spec.access = visibility;
+    const bool noUniqueAddress = spec.attributes && spec.attributes->noUniqueAddress;
+    if (noUniqueAddress &&
+        (spec.internal || at("~") || at("operator") || (at(owner.name.text) && peek(1).text == "(")))
+        fail(peek(), "no_unique_address requires a non-static data member");
     if ((at(owner.name.text) && peek(1).text == "(") || (at("operator") && startsType(1)))
         return specialMember(owner, spec);
     if (explicitSpecifier) fail(peek(), "explicit requires a constructor or conversion function");
     if (at("~")) return specialMember(owner, spec);
     auto base = specifier(false, &spec);
     do {
-        auto d = declarator(base);
+        auto d = declarator(base, at(":"));
+        auto flags = spec;
+        if (attributeStart()) {
+            auto local = attributes(false, true);
+            if (local->noUniqueAddress && noUniqueAddress)
+                fail(d.name, "duplicate attribute 'no_unique_address'");
+            if (local->noUniqueAddress && spec.internal)
+                fail(d.name, "no_unique_address requires a non-static data member");
+            flags.attributes = unit.merge(spec.attributes, local);
+        }
+        BitField bits;
+        if (eat(":")) {
+            if (spec.internal || spec.constant || spec.staticInit || spec.virtual_)
+                fail(d.name, "bit-field requires a non-static data member");
+            if (flags.attributes && flags.attributes->noUniqueAddress)
+                fail(d.name, "no_unique_address cannot be applied to a bit-field");
+            if (!d.type->integral() && d.type->tag != Tag::Enum)
+                fail(d.name, "bit-field requires an integral or enumeration type");
+            auto width = expr(3); // leave the default member initializer for initializer()
+            auto n = evaluateConstant(unit, width, owner.type);
+            if (!n.type->integral() || n.bits > 64)
+                fail(width->token, "bit-field width must be an integral constant between 0 and 64");
+            if (d.name.text.empty()) {
+                if (spec.mutable_ || readOnly(d.type)) fail(d.name, "qualified unnamed bit-field");
+                if (!at(",") && !at(";")) fail(peek(), "unnamed bit-field cannot have an initializer");
+                owner.bitPadding.emplace_back(owner.fields.size(), Index(n.bits));
+                continue;
+            }
+            if (!n.bits) fail(d.name, "zero width requires an unnamed bit-field");
+            bits.width = Index(n.bits);
+        }
         if (d.type->tag == Tag::Function) {
-            if (function(std::move(d), spec, &owner)) return;
+            if (flags.attributes && flags.attributes->noUniqueAddress)
+                fail(d.name, "no_unique_address requires a non-static data member");
+            if (function(std::move(d), flags, &owner)) return;
             continue;
         }
         if (spec.staticInit && (!spec.internal || spec.constant))
@@ -548,7 +584,7 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
             d.name.text = instance ? instance->name : owner.type->name + "::" + d.name.text;
-            Variable v{d.name, d.type, initializer(), spec};
+            Variable v{d.name, d.type, initializer(), flags};
             bool definition = spec.constant || spec.inlined || v.init;
             if (!unit.staticMembers
                      .emplace(d.name.text,
@@ -570,7 +606,8 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             if (std::ranges::any_of(owner.fields,
                                     [&](auto& item) { return item.var.name.text == d.name.text; }))
                 fail(d.name, "duplicate data member");
-            owner.fields.push_back({{d.name, d.type, initializer(), spec}, 0});
+            owner.fields.push_back({{d.name, d.type, initializer(), flags}, 0});
+            owner.fields.back().var.bits = bits;
         }
     } while (eat(","));
     expect(";");

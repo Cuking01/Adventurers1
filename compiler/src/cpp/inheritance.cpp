@@ -38,7 +38,7 @@ Base covariantResult(Unit& unit, const Function& fn, const Function& slot) {
     return *path;
 }
 
-// Only an empty base can overlap a previously placed subobject. Look up
+// An empty base or [[no_unique_address]] member may overlap a subobject. Look up
 // one address at a time so a large array never needs a per-element map.
 bool containsEmpty(Unit& unit, Ty type, Index pos, Ty target, const Token& at) {
     if (pos >= unit.cells(type, at.location)) return false;
@@ -58,12 +58,17 @@ bool containsEmpty(Unit& unit, Ty type, Index pos, Ty target, const Token& at) {
 
 // Check the entire empty hierarchy, including repeated indirect bases.
 bool conflicts(Unit& unit, Base empty, Ty other, Index offset, const Token& at) {
-    if (empty.offset >= offset && containsEmpty(unit, other, empty.offset - offset, empty.type, at))
+    const auto& rec = unit.record(empty.type);
+    if (empty.offset >= offset && containsEmpty(unit, other, empty.offset - offset, rec.type, at))
         return true;
-    for (auto b : unit.record(empty.type).bases) {
+    for (auto b : rec.bases) {
         b.offset += empty.offset;
         if (conflicts(unit, b, other, offset, at)) return true;
     }
+    // This record is empty, so every data member must be an overlapping empty object.
+    for (const auto& f : rec.fields)
+        if (conflicts(unit, {f.var.type, empty.offset + f.offset, f.var.flags.access}, other, offset, at))
+            return true;
     return false;
 }
 
@@ -192,7 +197,7 @@ void Unit::layout(Record& owner) {
     // eventual instantiation use the same set of remaining pure slots.
     owner.polymorphic = !owner.virtuals.empty();
     if (owner.union_ && owner.polymorphic) fail(owner.name, "a union cannot have virtual functions");
-    owner.empty = !owner.union_ && owner.fields.empty() && !owner.polymorphic;
+    owner.empty = !owner.union_ && !owner.polymorphic;
     for (auto fn : owner.virtuals)
         if (fn->flags.pure) owner.pureSlots.push_back(fn);
     for (auto edge : owner.bases) {
@@ -210,11 +215,11 @@ void Unit::layout(Record& owner) {
         owner.bases.empty() &&
         std::ranges::none_of(owner.methods, [](auto fn) { return fn->name.text.ends_with("::operator="); });
     owner.assignableStorage = true;
-    // Data advances the next free cell. Empty bases only contribute to
-    // the complete extent, so later members can reuse their addresses.
+    // Empty subobjects contribute to the complete extent without advancing
+    // the next data address. Only already placed subobjects can conflict.
     Word size = !owner.virtuals.empty(), extent = size;
-    std::size_t placed = 0;
-    auto append = [&](Ty type, Index& offset, const Token& where, bool base = false) {
+    std::size_t placedBases = 0, placedFields = 0;
+    auto append = [&](Ty type, Index& offset, const Token& where, bool empty) {
         auto element = type;
         while (element->tag == Tag::Array)
             element = element->sub;
@@ -229,18 +234,21 @@ void Unit::layout(Record& owner) {
             fail(where, "union alternatives require plain storage without references or special members");
         owner.plainStorage &= plain;
         owner.assignableStorage &= !readOnly(element) && (!nested || record(element).assignableStorage);
-        const bool empty = base && record(type).empty;
         const Word width = cells(type, where.location);
         offset = empty || owner.union_ ? 0 : Index(size);
         if (nested && !owner.union_ && offset < extent) {
             auto collision = [&] {
-                for (const auto& prev : std::span(owner.bases).first(placed)) {
-                    if (empty) {
-                        if (conflicts(*this, {type, offset, Access::public_}, prev.type, prev.offset, where))
-                            return true;
-                    } else if (record(prev.type).empty && conflicts(*this, prev, type, offset, where))
+                auto overlaps = [&](Base prev, bool prevEmpty) {
+                    if (empty)
+                        return conflicts(*this, {type, offset, Access::public_}, prev.type, prev.offset,
+                                         where);
+                    return prevEmpty && conflicts(*this, prev, type, offset, where);
+                };
+                for (const auto& prev : std::span(owner.bases).first(placedBases))
+                    if (overlaps(prev, record(prev.type).empty)) return true;
+                for (const auto& prev : std::span(owner.fields).first(placedFields))
+                    if (overlaps({prev.var.type, prev.offset, prev.var.flags.access}, emptyMember(prev.var)))
                         return true;
-                }
                 return false;
             };
             while (offset < extent && collision())
@@ -251,8 +259,8 @@ void Unit::layout(Record& owner) {
         if (!empty) size = offset + width;
     };
     for (auto& b : owner.bases) {
-        append(b.type, b.offset, owner.name, true);
-        ++placed;
+        append(b.type, b.offset, owner.name, record(b.type).empty);
+        ++placedBases;
     }
     // Imported names refer to complete base records. Wait until every
     // direct base has its final offset before computing the adjustment.
@@ -268,8 +276,26 @@ void Unit::layout(Record& owner) {
         // ambiguous. The declaration still denotes one field of A.
         imported.offset = path && path->offset != none ? path->offset + imported.field->offset : none;
     }
+    // Consecutive bit-fields share a cell, least significant bits first.
+    // Padding participates only in layout, never in aggregate member order.
+    Index used = 0, slot = 0;
+    auto pack = [&](Index width) {
+        if (width == 0 || used + width > 64 || owner.union_) used = 0;
+        if (!width) return;
+        owner.empty = false;
+        if (!used) append(types.natural, slot, owner.name, false);
+        used += width;
+    };
+    auto padding = owner.bitPadding.begin();
+    auto pad = [&] {
+        while (padding != owner.bitPadding.end() && padding->first == placedFields) {
+            pack(padding->second);
+            ++padding;
+        }
+    };
     bool hasDefault = false;
     for (auto& field : owner.fields) {
+        pad();
         if (field.var.init) {
             if (owner.union_ && hasDefault)
                 fail(field.var.name, "multiple default union member initializers");
@@ -277,8 +303,20 @@ void Unit::layout(Record& owner) {
             owner.plainStorage = false;
         }
         owner.mutableStorage |= field.var.flags.mutable_;
-        append(field.var.type, field.offset, field.var.name);
+        if (auto& bits = field.var.bits; bits) {
+            pack(bits.width);
+            bits.shift = used - bits.width;
+            field.offset = slot;
+            owner.assignableStorage &= !readOnly(field.var.type);
+        } else {
+            used = 0;
+            const bool empty = emptyMember(field.var);
+            owner.empty &= empty;
+            append(field.var.type, field.offset, field.var.name, empty);
+        }
+        ++placedFields;
     }
+    pad();
     owner.size = std::max(Index(extent), Index(1));
     ++layoutCount;
 }

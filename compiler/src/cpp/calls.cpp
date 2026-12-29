@@ -279,6 +279,8 @@ Value Generator::argument(E expr, Ty param) {
     if (param->reference()) {
         // Preserve an alias for a direct binding, but take a snapshot if a
         // conversion has to create a temporary for this argument.
+        if (value.bitField() && param->tag == Tag::Reference && readOnly(target))
+            return convert(value, target, expr->token);
         if (t.plain(param->sub) != t.plain(value.type) && param->sub->numeric() && value.type->numeric())
             return convert(value, param->sub, expr->token);
         return value;
@@ -602,12 +604,14 @@ Value Generator::call(E e, Value destination) {
     if (named && name.text == "__adv_addressof") {
         if (e->args.size() != 2) fail(name, "expected a single address operand");
         auto value = eval(e->args[1]);
+        if (value.bitField()) fail(name, "cannot take address of a bit-field");
         if (!value.lvalue()) fail(name, "address of a temporary");
         return {t.pointer(value.type), value.id};
     }
     if (named && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = eval(e->args[1]);
+        if (value.bitField()) fail(name, "cannot bind a bit-field to move");
         if (!value.place) fail(name, "expected an object to move");
         value.expiring = value.type->tag != Tag::Function;
         return value;

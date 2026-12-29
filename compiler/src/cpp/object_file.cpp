@@ -75,10 +75,16 @@ class InterfaceType {
             access(base.access);
             append(base.type);
         }
+        for (auto [before, width] : r.bitPadding)
+            key += "~" + std::to_string(before) + ":" + std::to_string(width);
         for (auto& field : r.fields) {
             key += ";" + field.var.name.text + "@" + std::to_string(field.offset);
+            if (field.var.bits)
+                key +=
+                    ":" + std::to_string(field.var.bits.shift) + "/" + std::to_string(field.var.bits.width);
             access(field.var.flags.access);
             if (field.var.flags.mutable_) key += "m";
+            if (field.var.flags.attributes && field.var.flags.attributes->noUniqueAddress) key += "n";
             append(field.var.type);
         }
         key += "}";

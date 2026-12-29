@@ -107,6 +107,10 @@ struct Value {
     LocalUse* localUse{};
     E listSource{}; // conversion function still to be selected
     BracedElements elements{};
+    BitField bits{};
+    // A conditional lvalue can select fields with different widths or offsets.
+    Id dynamicShift = none, dynamicExcess = none;
+    bool bitField() const { return bool(bits) || dynamicShift != none; }
     bool lvalue() const { return place && !expiring; }
     ArgumentType argumentType() const { return {type, lvalue(), nullConstant, elements}; }
 };
@@ -221,6 +225,8 @@ class Generator {
     Id offset(Id pointer, Index delta);
     Id load(Id pointer, Ty type);
     void store(Id pointer, Id value);
+    void writeScalar(Value dest, Id value);
+    Id readScalar(Value source);
     Id temporary(Ty type, const Token& at);
     Value read(Value value, const Token& at);
     Callable conversionTarget(Function& fn, const Token& name);
@@ -239,7 +245,7 @@ class Generator {
     // Direct brace initialization passes the complete object's address
     // through its subobjects. A call or copy starts a new lifetime instead.
     void initialize(Id dest, Ty type, E init, const Token& at) { initialize(dest, type, init, at, dest); }
-    void initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner);
+    void initialize(Id dest, Ty type, E init, const Token& at, Id lifetimeOwner, BitField bits = {});
     bool staticArray(Index index, Ty type, E init, const Token& at);
     Id element(Id base, Id index, Index stride);
     void arrayLoop(Id count, bool reverse, const std::function<void(Id)>& emit);

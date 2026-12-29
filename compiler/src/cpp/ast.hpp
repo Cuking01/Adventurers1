@@ -245,6 +245,7 @@ enum class Access { public_, protected_, private_ };
 
 struct Attributes {
     bool maybeUnused = false;
+    bool noUniqueAddress = false;
     bool fallthrough = false;
     std::optional<std::string> nodiscard;
     std::optional<std::string> deprecated;
@@ -275,6 +276,25 @@ struct Flags {
     const PlaceholderConstraint* placeholder{};
 };
 
+// A stored bit-field never straddles two VM cells. A width of zero here
+// denotes an ordinary member. Unnamed packing directives live on Record.
+struct BitField {
+    Index width{};
+    Index shift{};
+    explicit operator bool() const { return width != 0; }
+    bool operator==(const BitField&) const = default;
+    Word lowMask() const { return width ? ~Word{} >> (64 - width) : ~Word{}; }
+    Word mask() const { return lowMask() << shift; }
+    static bool signedType(Ty type) { return (type->tag == Tag::Enum ? type->sub : type)->tag == Tag::Int; }
+    Word extract(Word cell, Ty type) const {
+        if (!width) return cell;
+        auto bits = (cell >> shift) & lowMask();
+        if (signedType(type) && (bits >> (width - 1))) bits |= ~lowMask();
+        return bits;
+    }
+    Word insert(Word cell, Word bits) const { return (cell & ~mask()) | ((bits & lowMask()) << shift); }
+};
+
 struct Variable {
     Token name;
     Ty type = nullptr;
@@ -282,6 +302,7 @@ struct Variable {
     Flags flags{};
     std::vector<Token> bindings{};
     LocalBinding* local{};
+    BitField bits{};
 };
 
 enum class Stmt {
@@ -424,6 +445,8 @@ struct Record {
     Token name;
     Ty type;
     std::vector<Field> fields{};
+    // (number of preceding named fields, width); zero starts a fresh cell.
+    std::vector<std::pair<std::size_t, Index>> bitPadding{};
     std::vector<Function*> methods{};
     std::map<std::string, std::vector<MethodImport>> usingMethods{};
     std::map<std::string, FieldLookup, std::less<>> usingFields{};
@@ -640,7 +663,7 @@ struct ConstantObject {
     ActiveMembers members{};
     // A constant address may still refer to a mutable subobject. The
     // optional mask follows the complete object, including pointer aliases.
-    std::vector<bool> mutableCells{};
+    std::vector<Word> mutableCells{};
 };
 
 enum class LiteralKind { integer, floating, character, string, raw, digits };
@@ -757,6 +780,10 @@ struct Unit {
                           Ty context);
     Base memberBase(Ty object, Ty member, const Token& at, const Function* active, Ty context,
                     bool substituting = false) const;
+    bool emptyMember(const Variable& var) {
+        return var.flags.attributes && var.flags.attributes->noUniqueAddress &&
+               var.type->tag == Tag::Record && record(var.type).empty;
+    }
     void layout(Record& record);
     bool accessible(Ty owner, Access access, const Function* active, Ty context = nullptr) const;
     bool accessibleBase(Ty derived, Base target, const Function* active, Ty context = nullptr) const;

@@ -218,7 +218,7 @@ class Parser {
     Ty typeId();
     Ty trailingReturnType(Flags* declaration = nullptr);
     bool attributeStart() const { return at("[") && peek(1).text == "["; }
-    const Attributes* attributes(bool statement = false);
+    const Attributes* attributes(bool statement = false, bool member = false);
     Flags flags(bool* explicitSpecifier = nullptr);
     void skipParentheses();
     // Keep read<> distinct from read, even when both lists deduce all arguments.

@@ -80,7 +80,8 @@ Action decide() {
 | sizeof、alignof、显式转换 | 首批提供单元计量及 static_cast、reinterpret_cast。保留 const_cast 与 C 风格转换，修改真正只读的对象仍为 UB |
 | char、字符与字符串字面量、原始字符串 | 保留。脚本源码用 UTF-8，普通和 u8 字面量中的每个 Unicode 标量占一个 64 位单元。字符串另有一个零终止单元。跨宿主传输需按单元解码 |
 | 多种整数宽度、float 与 double、long double | int、unsigned 和 double 均为 64 位。long、long long 与对应符号的 int 是同一类型，不能据此区分重载。省略 short、float 和 long double，避免引入额外截断、提升或舍入 |
-| 位域、提高对齐的 alignas、特殊打包 | 省略。没有本机结构体 ABI 兼容需求，位域还要定义不可取地址成员的读改写。显式掩码可实现压缩状态 |
+| 位域、[[no_unique_address]] | 支持 64 位单元内按声明顺序从低位向高位打包，以及空类成员与其他子对象共享空间。见 docs/advcc-bit-fields.md |
+| 提高对齐的 alignas、特殊打包 | 省略。VM 以单元寻址，没有本机结构体 ABI 兼容需求 |
 | union | 支持具名联合体和联合体模板，成员限于可直接复制的存储。活动成员由程序管理。见 docs/advcc-unions.md |
 | 函数重载、默认实参、内联函数 | 保留。先覆盖精确匹配、限定转换和基本数值转换，歧义时报错。inline 用于多处定义规则，是否展开由优化器决定 |
 | 函数指针与回调 | 保留。支持普通函数和静态成员函数取址、无捕获 Lambda 转换、空指针比较、作为参数或返回值、回调表及间接调用。已知目标用 CALL，动态目标用 CALLR。调用签名不匹配为源语言 UB |

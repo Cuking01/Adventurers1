@@ -48,6 +48,7 @@ struct Place {
     // its cursor so a checked downcast can restore the original position.
     Index complete{};
     Index baseOffset{};
+    bool overlappingMember{};
     // Frozen subobjects retain the identity of their storage. Their ranges
     // may refer to a global constant or the same literal in a later evaluation.
     const std::string* symbol{};
@@ -60,8 +61,13 @@ struct Place {
     Index displacement{};
     // Functions have static identity, but no cells in the data arena.
     Word function{};
+    BitField bits{};
+    bool conditionalField{};
+    bool promotesToInt() const {
+        return bits && !conditionalField && bits.width < 64 && type->tag == Tag::UInt;
+    }
     bool frozenMutable(Index i = 0) const {
-        return image && !image->mutableCells.empty() && image->mutableCells[frozenOffset + i];
+        return image && !image->mutableCells.empty() && (image->mutableCells[frozenOffset + i] & bits.mask());
     }
 };
 
@@ -232,8 +238,11 @@ class Evaluator {
     enum class Borrow { none, capture, element, pointer };
     struct Cell {
         Word bits{};
-        bool initialized{};
+        // Track uninitialized neighbours independently inside a packed cell.
+        Word missing{};
         Borrow borrow{}; // evaluator-only handle, never serialized
+        Cell(Word bits = 0, bool initialized = false, Borrow borrow = Borrow::none)
+            : bits(bits), missing(initialized ? 0 : ~Word{}), borrow(borrow) {}
 
         static Cell scalar(Literal value) {
             return {value.bits, true,
@@ -241,6 +250,15 @@ class Evaluator {
         }
     };
     std::vector<Cell> cells;
+    void writeScalar(Place target, Literal value) {
+        auto& cell = cells[target.first];
+        if (!target.bits) {
+            cell = Cell::scalar(value);
+            return;
+        }
+        cell.bits = target.bits.insert(cell.bits, value.bits);
+        cell.missing &= ~target.bits.mask();
+    }
     ActiveMembers activeMembers;
     std::deque<UnionView> views;
     bool active(const Place& place) const;
@@ -654,6 +672,7 @@ void Evaluator::select(Index first, const Record& owner, const Field* field, con
     // selected words need initialization, unused tail words are padding.
     std::fill_n(cells.begin() + first, width, Cell{});
     std::fill_n(cells.begin() + first + width, owner.size - width, Cell{0, true});
+    if (field && field->var.bits) cells[first].missing = field->var.bits.mask();
 }
 
 void Evaluator::activate(Place place, E lhs, const Token& at) {
@@ -802,6 +821,7 @@ const Cursor& Evaluator::cursor(Word handle, const Token& at) const {
 }
 
 Literal Evaluator::pointer(Place object, const Token& at, bool execute, bool elements) {
+    if (object.bits) mismatch(at, "cannot take address of a bit-field");
     auto type = elements ? object.type->sub : object.type;
     if (type->tag == Tag::Function) return read(object, at, execute);
     if (type->tag == Tag::Void) fail(at, "unsupported constexpr pointer target");
@@ -1001,6 +1021,7 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
                                                                      : var.type;
             Place result{type};
             result.declared = var.type;
+            result.bits = var.bits;
             if (!var.type->reference() && base.category != Category::lvalue)
                 result.category = Category::xvalue;
             return result;
@@ -1014,6 +1035,7 @@ Place Evaluator::field(Place base, std::string_view name, Frame& frame, const To
         }
         auto type = base.type->readOnly && !var.flags.mutable_ ? t.qualified(var.type) : var.type;
         auto result = part(base, type, found->offset, at);
+        result.bits = var.bits;
         if (var.flags.mutable_) result.constObject = false;
         if (record.union_) {
             result.view = &views.emplace_back(record, member, access, base.view, base.displacement);
@@ -1148,6 +1170,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
             auto arg = var.init ? argument(var.init, frame, true) : capture(local(at, true), at, true);
             if (!arg.type()) fail(at, "missing constexpr lambda capture");
             if (var.type->reference()) {
+                if (arg.place.bits) fail(at, "cannot capture bit-field by reference");
                 if (!arg.lvalue() || arg.type() != var.type->sub) fail(at, "invalid reference capture");
                 if (var.type->functionReference()) {
                     cells[dest.first] = Cell::scalar(read(arg.place, at, true));
@@ -1283,6 +1306,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
             if (auto found = unit.qualifiedField(at, frame.active, frame.context(), substituting)) {
                 auto type = found->field->var.type;
                 Place result{type->reference() ? type->sub : type};
+                result.bits = found->field->var.bits;
                 result.declared = type;
                 return result;
             }
@@ -1305,7 +1329,8 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) {
     if (src.lifetime != none && !lives[src.lifetime].alive) fail(at, "dangling constexpr reference");
     if (src.type->object()) fail(at, "expected a scalar in constant expression");
     if (!active(src)) fail(at, "read of inactive union member");
-    if (!src.frozen.empty()) return {t.plain(src.type), frozenCell(src, 0, at).bits};
+    if (!src.frozen.empty())
+        return {t.plain(src.type), src.bits.extract(frozenCell(src, 0, at).bits, src.type)};
     // Taking the address never reads an initializer. Even a dynamically
     // initialized const integral object has a constant address.
     if (auto* var = src.declaration; var && var->type->readOnly && var->type->integral() && var->init) {
@@ -1318,8 +1343,8 @@ Literal Evaluator::read(Place src, const Token& at, bool execute) {
     }
     if (src.first == none) fail(at, "read of non-constant global in constant expression");
     const auto& cell = cells[src.first];
-    if (!cell.initialized) fail(at, "read of uninitialized variable in constant expression");
-    return {t.plain(src.type), cell.bits};
+    if (cell.missing & src.bits.mask()) fail(at, "read of uninitialized variable in constant expression");
+    return {t.plain(src.type), src.bits.extract(cell.bits, src.type)};
 }
 
 Literal Evaluator::scalar(Argument arg, const Token& at, bool execute) {
@@ -1413,7 +1438,7 @@ Argument Evaluator::invokeConversion(Argument value, const Function& conversion,
     auto base = unit.base(value.type(), fn->owner);
     if (!base || base->offset == none ||
         !unit.accessibleBase(value.type(), *base, frame.active, frame.context()) ||
-        !supportedClass(unit.record(value.type())))
+        (execute && !supportedClass(unit.record(value.type()))))
         fail(at, "unsupported constexpr conversion receiver");
     if (!execute) return invoke({fn}, frame, at, {}, false);
     if (!value.place.type) fail(at, "expected a constexpr conversion receiver");
@@ -1494,7 +1519,7 @@ void Evaluator::transferCells(Place dest, Place src, const Token& at, bool elide
     copyMembers(activeMembers, dest.first, src, width, at);
     for (Index i = 0; i < width; ++i) {
         auto cell = src.first == none ? frozenCell(src, i, at) : cells[src.first + i];
-        if (!cell.initialized) fail(at, "copy of uninitialized field in constant expression");
+        if (cell.missing) fail(at, "copy of uninitialized field in constant expression");
         cells[dest.first + i] = cell;
     }
 }
@@ -1503,8 +1528,7 @@ void Evaluator::transferCells(Place dest, Place src, const Token& at, bool elide
 // initialized image cells. An empty base owns no cells, even when its
 // standalone representation would occupy the same slot as a live field.
 void Evaluator::initializePadding(Place dest, const Record& record, const Token& at) {
-    if (record.union_ || (record.empty && dest.complete)) return;
-    if (record.bases.empty() && !record.empty) return;
+    if (record.union_ || (record.empty && (dest.complete || dest.overlappingMember))) return;
     Index next = 0;
     auto padTo = [&](Index end) {
         while (next < end)
@@ -1517,6 +1541,14 @@ void Evaluator::initializePadding(Place dest, const Record& record, const Token&
         next += parent.size;
     }
     for (const auto& field : record.fields) {
+        if (unit.emptyMember(field.var)) continue;
+        if (auto bits = field.var.bits; bits) {
+            // Zero all padding bits once. Each named field remains unreadable
+            // until its own initializer or assignment writes that slice.
+            padTo(field.offset + 1);
+            cells[dest.first + field.offset].missing |= bits.mask();
+            continue;
+        }
         padTo(field.offset);
         next += unit.cells(field.var.type, at.location);
     }
@@ -1541,10 +1573,17 @@ void Evaluator::transferMembers(Place dest, Place src, const Record& rec, const 
     }
     for (const auto& [field, offset] : rec.fields) {
         auto to = part(dest, field.type, offset, at);
+        to.overlappingMember = unit.emptyMember(field);
         auto from = part(src, field.flags.mutable_ ? field.type : sourceType(field.type), offset, at);
         if (field.flags.mutable_) from.constObject = false;
         from.constObject |= readOnly(field.type);
-        transfer(to, {{}, from}, at, context, assign, true);
+        if (field.bits) {
+            if (assign && readOnly(field.type))
+                fail(at, "assignment to a const object in constant expression");
+            to.bits = from.bits = field.bits;
+            writeScalar(to, read(from, at, true));
+        } else
+            transfer(to, {{}, from}, at, context, assign, true);
     }
 }
 
@@ -1557,7 +1596,9 @@ void Evaluator::transfer(Place dest, Argument arg, const Token& at, const Frame&
         fail(at, "constant object transfer requires matching types");
     if (dest.first == none) fail(at, "constant expression may only modify local variables");
     if (!assign && src.category == Category::temporary) {
-        if (dest.complete && dest.type->tag == Tag::Record && unit.record(dest.type).empty) return;
+        if (dest.overlappingMember ||
+            (dest.complete && dest.type->tag == Tag::Record && unit.record(dest.type).empty))
+            return;
         return transferCells(dest, src, at, true);
     }
     if (assign && readOnly(dest.type)) fail(at, "assignment to a const object in constant expression");
@@ -1823,6 +1864,8 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
         const auto& var = member.var;
         if (!ctor && var.flags.access != Access::public_ && count) fail(at, "inaccessible aggregate member");
         auto place = part(dest, var.type, member.offset, var.name);
+        place.overlappingMember = !record.union_ && unit.emptyMember(var);
+        place.bits = var.bits;
         if (ctor) {
             if (auto item = initializers.find(var.name.text); item != initializers.end()) {
                 initialize(place, item->second, frame, var.name);
@@ -1908,7 +1951,10 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
                 converted(argument(init, frame, true, ref->functionReference() ? t.pointer(type) : nullptr),
                           frame, at, true, ref);
     }
-    bool direct = value.place.type && t.plain(value.type()) == t.plain(type);
+    bool direct = value.place.type && t.plain(value.type()) == t.plain(type) && !value.place.bits;
+    if (value.place.bits && ref->tag == Tag::RReference && value.lvalue() &&
+        t.plain(value.type()) == t.plain(type))
+        fail(at, "cannot bind rvalue reference to lvalue");
     if (ref->tag == Tag::Reference && !readOnly(type) &&
         (!direct || !value.lvalue() || readOnly(value.type())))
         fail(at, "constexpr reference element requires a matching lvalue");
@@ -1980,7 +2026,7 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, In
     if (!type->numeric() && !type->pointer() && !type->memberPointer() && type->tag != Tag::Enum)
         fail(at, "unsupported constexpr object type");
     auto value = init ? cast(at, operand(init, frame, true, type), type, &frame) : Literal{type, 0};
-    cells[dest.first] = Cell::scalar(value);
+    writeScalar(dest, value);
 }
 
 Ty Evaluator::listDeduction(Ty type, E init, Frame& frame) {
@@ -2082,10 +2128,13 @@ static void markMutable(Unit& unit, ConstantObject& image, Ty type, Index offset
     }
     const auto& record = unit.record(type);
     auto mark = [&](const Field& field) {
+        if (unit.emptyMember(field.var)) return;
         auto first = offset + field.offset;
         if (field.var.flags.mutable_) {
             if (image.mutableCells.empty()) image.mutableCells.resize(image.cells.size());
-            std::fill_n(image.mutableCells.begin() + first, unit.cells(field.var.type, at.location), true);
+            auto count = unit.cells(field.var.type, at.location);
+            for (Index i = 0; i < count; ++i)
+                image.mutableCells[first + i] |= field.var.bits.mask();
         } else
             markMutable(unit, image, field.var.type, first, at);
     };
@@ -2107,7 +2156,7 @@ ConstantObject Evaluator::freezeObject(Place dest, const Token& at) {
     copyMembers(result.members, 0, dest, count, at);
     for (Index i = 0; i < count; ++i) {
         const auto& cell = cells[dest.first + i];
-        if (!cell.initialized) fail(at, "uninitialized element in constexpr object");
+        if (cell.missing) fail(at, "uninitialized element in constexpr object");
         if (cell.borrow != Borrow::none) {
             result.pointers.push_back(freeze(i, cell, at));
             result.cells.push_back(0); // never store an evaluator cursor in the image
@@ -2166,7 +2215,8 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
 Argument Evaluator::capture(Place place, const Token& at, bool execute) {
     if (!place.type) mismatch(at, "expected an object in constant expression");
     if (place.type->tag == Tag::Function) return {read(place, at, execute), place};
-    bool available = place.first != none ? cells[place.first].initialized : !place.frozen.empty();
+    bool available =
+        place.first != none ? !(cells[place.first].missing & place.bits.mask()) : !place.frozen.empty();
     if (!execute || place.type->object() || !available || !active(place) || place.frozenMutable())
         return {{}, place};
     return {read(place, at, true), place};
@@ -2400,6 +2450,7 @@ Argument Evaluator::materializeArgument(E e, Frame& frame, bool execute, Ty call
         Step step(*this, e->token);
         auto value = argument(e->args.front(), frame, execute);
         if (e->type->reference()) {
+            if (value.place.bits) mismatch(e->token, "cannot form reference cast to a bit-field");
             checkConstCast(t, e->token, value.type(), e->type);
             bool rvalue = e->type->tag == Tag::RReference;
             if (!value.place.type || (!rvalue && !value.lvalue()))
@@ -2427,6 +2478,11 @@ Argument Evaluator::materializeArgument(E e, Frame& frame, bool execute, Ty call
                     fail(e->token, "inaccessible base class");
                 value.place = baseView(value.place, target, -Signed(base->offset), e->token);
             }
+        }
+        if (value.place.bits) {
+            if (!rvalue && !readOnly(target))
+                mismatch(e->token, "cannot bind non-const reference to a bit-field");
+            value = {scalar(value, e->token, execute)};
         }
         if (!value.place.type && (rvalue || readOnly(target)) && target->numeric()) {
             Place slot{target};
@@ -2552,7 +2608,12 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     }
     if (param.flags.placeholder)
         typeContext(frame).checkPlaceholder(param.flags, param.type, ref ? t.reference(type, rvalue) : type);
-    if (ref && arg.place.type && t.plain(arg.place.type) == t.plain(type)) {
+    if (ref && arg.place.bits) {
+        if (!rvalue && !readOnly(type)) fail(param.name, "cannot bind non-const reference to a bit-field");
+        if (rvalue && arg.lvalue() && t.plain(arg.type()) == t.plain(type))
+            fail(param.name, "cannot bind rvalue reference to lvalue");
+    }
+    if (ref && arg.place.type && !arg.place.bits && t.plain(arg.place.type) == t.plain(type)) {
         // A reference returned by an operator does not extend the lifetime
         // of a temporary receiver. A call parameter only lasts for this call.
         if (&frame == &caller && arg.place.temporaryReference && arg.place.lifetime >= frame.firstLocal)
@@ -2831,11 +2892,15 @@ Argument Evaluator::modify(E e, Frame& frame, bool execute) {
         before = read(slot, lhs->token, true);
         auto op = at;
         op.text.pop_back();
-        rhs = binary(op, before, rhs, true);
+        auto promoted = before;
+        if (slot.promotesToInt()) promoted.type = t.integer;
+        if (value.place.promotesToInt()) rhs.type = t.integer;
+        rhs = binary(op, promoted, rhs, true);
     }
     auto after = cast(at, rhs, slot.type, &frame);
     if (!active(slot)) activate(slot, lhs, at);
-    cells[slot.first] = Cell::scalar(after);
+    writeScalar(slot, after);
+    if (slot.bits) after = read(slot, at, true); // assignment yields the truncated value
     return e->form == Form::postfix ? Argument{before} : Argument{after, slot};
 }
 
@@ -3003,7 +3068,9 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
     auto first =
         argument(access, frame, execute, op == "&" && e->form == Form::unary ? callbackType : nullptr);
     auto number = [&](Argument arg) {
-        return scalar(converted(arg, frame, at, execute, nullptr), at, execute);
+        auto result = scalar(converted(arg, frame, at, execute, nullptr), at, execute);
+        if (arg.place.promotesToInt()) result.type = t.integer;
+        return result;
     };
     auto boolean = [&](Argument arg) {
         if (!execute && !substituting) return false;
@@ -3362,6 +3429,7 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
     if (callee->form == Form::name && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");
         auto value = argument(e->args[1], frame, execute);
+        if (value.place.bits) fail(name, "cannot bind a bit-field to move");
         if (!value.place.type) fail(name, "expected an object to move");
         if (value.type()->tag != Tag::Function) value.place.category = Category::xvalue;
         return value;
@@ -3593,6 +3661,7 @@ Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
 Argument Evaluator::returnedReference(const Frame& frame, Ty result, const Token& name) {
     auto value = asBase(*frame.result, result->sub, frame, name, Slice::reference);
     auto source = value.place;
+    if (source.bits) fail(name, "cannot return a constexpr reference to a bit-field");
     auto type = result->sub;
     bool rvalue = result->tag == Tag::RReference && !(type == t.deduced && value.lvalue());
     if (type->tag == Tag::Auto) type = t.qualified(value.type(), readOnly(type) || readOnly(value.type()));
@@ -3633,6 +3702,10 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
     if (((a.lvalue() && b.lvalue()) || (a.xvalue() && b.xvalue())) &&
         t.plain(a.type()) == t.plain(b.type())) {
         auto chosen = yes ? a : b;
+        if (a.place.bits || b.place.bits) {
+            if (!chosen.place.bits) chosen.place.bits = {64, 0};
+            chosen.place.conditionalField = true;
+        }
         chosen.place.type = t.qualified(a.type(), readOnly(a.type()) || readOnly(b.type()));
         return chosen;
     }
@@ -3668,7 +3741,8 @@ Argument Evaluator::conditional(E e, Frame& frame, bool execute) {
         return {execute ? cast(e->token, chosen, target, &frame) : Literal{target, 0}};
     }
     if (!lhs.type->numeric() || !rhs.type->numeric()) mismatch(e->token, "incompatible conditional operands");
-    auto result = common(t, lhs.type, rhs.type);
+    auto result = common(t, a.place.promotesToInt() ? t.integer : lhs.type,
+                         b.place.promotesToInt() ? t.integer : rhs.type);
     return {execute ? cast(e->token, chosen, result) : Literal{result, 0}};
 }
 
@@ -3719,7 +3793,12 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         break;
     case Form::size:
     case Form::align: {
-        auto type = e->type ? e->type : argument(e->args[0], frame, false).type();
+        auto type = e->type;
+        if (!type) {
+            auto arg = argument(e->args[0], frame, false);
+            if (arg.place.bits) mismatch(at, "sizeof applied to a bit-field");
+            type = arg.type();
+        }
         if (type->reference()) type = type->sub;
         if (substituting) {
             auto object = type;

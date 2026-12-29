@@ -61,6 +61,7 @@ std::optional<Literal> Unit::memberAddress(E e, const Function* active, Ty conte
     if (!record(found->declaring).size)
         rejectOperand(substituting, at, "member address requires completed class layout");
     const auto& var = found->field->var;
+    if (var.bits) rejectOperand(substituting, at, "cannot form pointer to a bit-field");
     if (var.type->reference()) rejectOperand(substituting, at, "pointer to a reference member");
     deprecated(at, var.flags.attributes);
     return Literal{types.memberPointer(found->declaring, var.type), Word(found->field->offset) + memberBias};

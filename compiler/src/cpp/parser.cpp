@@ -407,7 +407,7 @@ void Parser::skipParentheses() {
 
 Flags Parser::flags(bool* explicitSpecifier) {
     Flags f;
-    f.attributes = attributes();
+    f.attributes = attributes(false, explicitSpecifier != nullptr);
     while (true) {
         if (eat("static"))
             f.internal = true;
@@ -532,7 +532,7 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
     memberScope(name, classScope);
     if (explicitArgs && at("<")) *explicitArgs = templateArguments();
     while (true) {
-        if (at("[")) {
+        if (at("[") && !attributeStart()) {
             auto op = take();
             Index count = 0;
             if (!at("]")) {

@@ -30,10 +30,11 @@ const Attributes* Unit::merge(const Attributes* prior, const Attributes* current
     if (current->nodiscard) result.nodiscard = current->nodiscard;
     if (current->deprecated) result.deprecated = current->deprecated;
     result.maybeUnused |= current->maybeUnused;
+    result.noUniqueAddress |= current->noUniqueAddress;
     return &result;
 }
 
-const Attributes* Parser::attributes(bool statement) {
+const Attributes* Parser::attributes(bool statement, bool member) {
     if (!attributeStart()) return nullptr;
     auto& attrs = unit.attributes.emplace_back();
     do {
@@ -54,6 +55,10 @@ const Attributes* Parser::attributes(bool statement) {
                 }
             } else if (name.text == "maybe_unused") {
                 attrs.maybeUnused = true;
+            } else if (name.text == "no_unique_address") {
+                if (!member) fail(name, "no_unique_address requires a non-static data member");
+                if (attrs.noUniqueAddress) fail(name, "duplicate attribute 'no_unique_address'");
+                attrs.noUniqueAddress = true;
             } else if (name.text == "fallthrough") {
                 if (!statement) fail(name, "fallthrough requires a null statement");
                 attrs.fallthrough = true;
