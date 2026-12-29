@@ -14,6 +14,10 @@ SYNTAX = {
 }
 
 TYPES = {
+    'logical_readonly': ('function f(x:{readonly p?:number}){x.p??=2;}', 'readonly'),
+    'logical_type': ('function f(x:{n?:number}){x.n||="s";}', 'cannot assign'),
+    'logical_write': ('function f(a:number|undefined){let x:string|null="s";'
+                      'a??(x=null); return x.length;}', 'no property'),
     'interface_instance': ('interface T{x:number} function f(x:T){return x instanceof T;}', 'class constructor'),
     'invalid_instance': ('class A{} function f(x:number){return x instanceof A;}', 'object operand'),
     'const_field': ('function main(){const x={a:{b:1}} as const; x.a.b=2;}', 'readonly'),

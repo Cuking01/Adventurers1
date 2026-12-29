@@ -142,6 +142,8 @@ Value Emitter::select(const Expression& e) {
             [&] { return expr(e.args[1]); });
     }
     bool andThen = e.token.text == "&&";
+    if (!e.predicate && left.type->tag == Tag::missing) return andThen ? left : expr(e.args[1]);
+    if (!e.predicate && andThen && objectCondition(left.type) && !left.type->missing) return expr(e.args[1]);
     auto test = truth(left);
     if (!andThen) test = compute(Op::NOT, Cell::mask, {test});
     return choice(
@@ -152,7 +154,8 @@ Value Emitter::select(const Expression& e) {
         },
         [&] {
             if (e.predicate) return Value{&boolean, constant(andThen ? 0 : ~Word(0), Cell::mask)};
-            return project(left, e.type, false);
+            if (andThen && objectCondition(left.type)) return Value{&nullishType, marker(left)};
+            return andThen ? left : project(left, definite(left.type), false);
         });
 }
 

@@ -7,7 +7,7 @@ namespace advcc::ts {
 namespace {
 unsigned precedence(std::string_view op) {
     if (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/=" || op == "%=" || op == "&=" ||
-        op == "|=" || op == "^=" || op == "<<=" || op == ">>=" || op == ">>>=")
+        op == "|=" || op == "^=" || op == "<<=" || op == ">>=" || op == ">>>=" || logicalAssignment(op))
         return 1;
     if (op == "?") return 2;
     if (op == "||" || op == "??") return 3;

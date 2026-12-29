@@ -5,6 +5,7 @@ import argparse
 import subprocess
 import tempfile
 
+from cases import CASES
 from rejected import SYNTAX, TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -194,6 +195,13 @@ def patterns():
 
 
 def scalar_cases():
+    for case in CASES:
+        if case.path.name not in ('sequence.ts','numbers.ts'):
+            continue
+        for level, stack in zip(LEVELS, case.stack):
+            actual=invoke(level,'--run',case.path,'--repeat',str(len(case.results)),
+                          '--budget',str(case.budget),'--stack-words',str(stack))
+            assert actual==list(map(str,case.results)), (case.path,level,actual)
     example = ROOT / 'examples/ts/lineup.ts'
     invoke("-c", example, "-o", "example.o")
     for level in LEVELS:
@@ -607,6 +615,46 @@ def readonly_arrays():
 
 
 def optional_values():
+    example = ROOT / 'examples/ts/logical.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect("""
+        function main(){
+            const values:(number|undefined)[]=[undefined,20];
+            let i=0;
+            const append=()=>{values.push(9);values.push(4);gc.collect();return 22;};
+            const first=(values[i++] ??= append());
+            const second=(values[i++] ||= append());
+            if(values.length!==4 || i!==2 || first!==22 || second!==20) return -1;
+            return values[0]!+values[1]!;
+        }
+    """,'42')
+    expect("""
+        function main(){
+            let calls=0;
+            let done=false;
+            const add=()=>{++calls;return true;};
+            done &&= add();
+            done ||= add();
+            done ??= add();
+            return done && calls===1 ? 42 : -1;
+        }
+    """,'42')
+    expect("""
+        function choose(x:boolean) {
+            const y=x && 42;
+            return typeof y==="number" ? y : 0;
+        }
+        function main(){return choose(true)+choose(false);}
+    """,'42')
+    expect("""
+        function main(){
+            let x:number|undefined=undefined;
+            let y:number|null=null;
+            y ??= x ??= 21;
+            return (x??0)+y;
+        }
+    """,'42')
     expect("""
         interface Data { entry?: { score:number|null } }
         function update(x:Data){

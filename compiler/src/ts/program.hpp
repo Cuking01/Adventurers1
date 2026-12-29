@@ -98,6 +98,10 @@ Ty alternative(Ty src, Ty sum);
 inline bool arrayLike(Ty t) {
     return t->tag == Tag::array || t->tag == Tag::tuple;
 }
+inline bool objectCondition(Ty type) {
+    auto t = definite(type);
+    return t->tag == Tag::shape || t->tag == Tag::record || arrayLike(t) || t->tag == Tag::callable;
+}
 // A generic class has one observable constructor for all specializations.
 // Array denotes both fixed tuples and ordinary arrays.
 inline bool instanceOf(Ty type, const Record* target) {

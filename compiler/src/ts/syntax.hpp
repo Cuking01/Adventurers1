@@ -14,6 +14,12 @@ using ir::none;
 using ir::Word;
 using namespace std::string_view_literals;
 
+inline constexpr auto coalesceAssign = "?"
+                                       "?="sv;
+inline bool logicalAssignment(std::string_view op) {
+    return op == coalesceAssign || op == "||=" || op == "&&=";
+}
+
 [[noreturn]] inline void fail(const Token& at, const std::string& message) {
     throw Error(at.location, message);
 }

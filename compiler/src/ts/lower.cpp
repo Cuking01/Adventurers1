@@ -218,6 +218,20 @@ Value Emitter::evaluate(const Expression& e) {
     }
     case Form::assign: {
         auto target = place(*args[0]);
+        if (logicalAssignment(op)) {
+            // Capture the receiver and index once. resolve() rechecks the
+            // backing store after a right-hand side that may reallocate.
+            auto old = load(target);
+            auto keep = op == coalesceAssign ? present(old) : truth(old);
+            if (op == "&&=") keep = compute(Op::NOT, Cell::mask, {keep});
+            return choice(
+                keep, type, [&] { return project(old, type, false); },
+                [&] {
+                    auto value = adapt(expr(args[1]), type);
+                    store(target, value);
+                    return value;
+                });
+        }
         if (op == "=") {
             auto value = adapt(expr(args[1]), type);
             store(target, value);

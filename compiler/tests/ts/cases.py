@@ -34,6 +34,7 @@ def cases():
         Case(examples / 'views.ts', [], [47, 47, 47]),
         Case(examples / 'uniform.ts', [], [850, 850, 850]),
         Case(examples / 'nullable.ts', [], [35, 35, 35]),
+        Case(examples / 'logical.ts', [], [42, 42, 42]),
         Case(examples / 'union.ts', [], [9, 9, 9]),
         Case(examples / 'switch.ts', [], [26, 26, 26]),
         Case(examples / 'generics.ts', [], [46, 46, 46]),
@@ -43,6 +44,8 @@ def cases():
         Case(examples / 'literals.ts', [], [42, 42, 42]),
         Case(examples / 'ordering.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(tests / 'roots.ts', [], [42, 43, 44], budget=3000000, stack=large, words=4096),
+        Case(tests / 'sequence.ts', [], [278906802, 821295129, 279281006], budget=2000000, stack=large),
+        Case(tests / 'numbers.ts', [], [238462871, 238462871], budget=500000, stack=large),
         *(Case(path, [], [42, 42], budget=500000, stack=large)
           for path in sorted((tests / 'corpus').glob('*/*.ts'))),
     ]

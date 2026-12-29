@@ -157,10 +157,10 @@ std::vector<Token> lex(const Source& source, const SourceLimits& limits) {
             }
             advance();
         } else {
-            static constexpr std::string_view ops[]{">>>=", ">>>", "===", "!==", "<<=", ">>=", "**=", "...",
-                                                    "=>",   "++",  "--",  "==",  "!=",  "+=",  "-=",  "*=",
-                                                    "/=",   "%=",  "&=",  "|=",  "^=",  "<=",  ">=",  "<<",
-                                                    ">>",   "&&",  "||",  "??",  "?.",  "**"};
+            static constexpr std::string_view ops[]{
+                ">>>=", ">>>", "===", "!==", "<<=", ">>=", "**=", "...", "||=", "&&=", coalesceAssign,
+                "=>",   "++",  "--",  "==",  "!=",  "+=",  "-=",  "*=",  "/=",  "%=",  "&=",
+                "|=",   "^=",  "<=",  ">=",  "<<",  ">>",  "&&",  "||",  "??",  "?.",  "**"};
             auto it = std::ranges::find_if(ops, [&](auto op) { return rest.starts_with(op); });
             if (it != std::end(ops)) {
                 rest.remove_prefix(it->size());

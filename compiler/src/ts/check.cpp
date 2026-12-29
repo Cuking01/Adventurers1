@@ -489,6 +489,18 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto lhs = expr(args[0]);
         writable(args[0]);
         auto target = access(*args[0]);
+        if (logicalAssignment(op)) {
+            auto declared = target ? target.declared() : lhs;
+            auto before = flow;
+            if (op != coalesceAssign) assume(args[0], op == "&&=");
+            auto rhs = expr(args[1], declared);
+            assignable(rhs, declared, e.token);
+            merge(before, e.token);
+            // The kept arm of ||= and ??= always holds a present value.
+            auto result = op != "&&=" && !rhs->missing ? definite(declared) : declared;
+            if (target) assigned(target, result);
+            return result;
+        }
         if (op == "=" && target) lhs = target.declared();
         auto rhs = expr(args[1], lhs);
         if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
@@ -499,11 +511,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::binary: {
         if (op == "instanceof") {
             auto lhs = definite(expr(args[0]));
-            auto object = [](Ty type) {
-                return type->tag == Tag::record || type->tag == Tag::shape || arrayLike(type) ||
-                       type->tag == Tag::callable;
-            };
-            if (!object(lhs) && (lhs->tag != Tag::sum || !std::ranges::any_of(lhs->arms, object)))
+            if (!objectCondition(lhs) &&
+                (lhs->tag != Tag::sum || !std::ranges::any_of(lhs->arms, objectCondition)))
                 fail(e.token, "instanceof requires an object operand");
             auto& target = args[1]->token;
             if (args[1]->form != Form::name || lookup(target) || module.names.contains(target.text))
@@ -520,21 +529,32 @@ Ty Checker::infer(Expression& e, Ty hint) {
             auto left = e.predicate ? condition(args[0]) : expr(args[0], hint);
             auto old = flow;
             assume(args[0], op == "&&");
-            auto right = e.predicate ? condition(args[1]) : expr(args[1], left);
+            auto right = e.predicate ? condition(args[1])
+                                     : expr(args[1], hint         ? hint
+                                                     : op == "||" ? definite(left)
+                                                                  : nullptr);
             merge(old, e.token);
             if (e.predicate) return &boolean;
-            if (op == "||" && left->tag == Tag::optional && left->element == right) return right;
-            if (left == &unit || left != right)
-                fail(e.token, "logical operands must have the same non-void type");
-            return left;
+            if (left == &unit) fail(e.token, "logical operand cannot be void");
+            if (right == &unit) return &unit;
+            if (left->tag == Tag::missing) return op == "||" ? right : left;
+            if (op == "&&" && objectCondition(left)) return program.optional(right, left->missing);
+            if (op == "||") left = definite(left);
+            if (hint && compatible(left, hint) && compatible(right, hint)) return hint;
+            return program.combine(left, right, e.token);
         }
         if (op == "??") {
             auto left = expr(args[0], hint);
+            auto before = flow;
             auto right = expr(args[1], hint ? hint : definite(left));
+            if (left->tag != Tag::missing) merge(before, e.token);
             if (left == &unit || right == &unit) fail(e.token, "expected value operands");
-            if (right->tag == Tag::missing && left->tag != Tag::missing)
-                return program.combine(definite(left), right, e.token);
-            return left->tag == Tag::missing ? right : common(definite(left), right, e.token);
+            if (left->tag == Tag::missing) return right;
+            left = definite(left);
+            if (hint && compatible(left, hint) && compatible(right, hint)) return hint;
+            if (compatible(left, right) || compatible(right, left) || (numeric(left) && numeric(right)))
+                return common(left, right, e.token);
+            return program.combine(left, right, e.token);
         }
         Ty first = literal(args[0]) && !literal(args[1]) ? expr(args[1], hint) : hint;
         auto left = expr(args[0], first);
