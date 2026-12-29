@@ -644,6 +644,11 @@ Ty Checker::invoke(Expression& e) {
         return result;
     }
     if (lookup(token)) return indirect(e);
+    if (module.library && token.text == "__tsCanonicalKey") {
+        if (e.args.size() != 2) fail(token, "expected one collection key");
+        e.builtin = Builtin::canonicalKey;
+        return expr(e.args[1]);
+    }
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
         auto from = expr(e.args[1]);

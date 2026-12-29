@@ -40,7 +40,9 @@ export class Map<K, V> {
     set(key: K, value: V): Map<K, V> {
         const i = this.position(key);
         if (i < 0) {
-            this.rows.push(new Entry<K, V>(key, value));
+            // Private intrinsic: only the stored key normalizes -0 to +0.
+            // The caller's own key (possibly a shared union value) is unchanged.
+            this.rows.push(new Entry<K, V>(__tsCanonicalKey(key), value));
             ++this.count;
         } else this.rows[i]!.value = value;
         return this;

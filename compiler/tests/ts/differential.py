@@ -53,6 +53,8 @@ def check(compiler, tsc, node, sources, tmp):
             flags = []
             if path.stem == 'roots':
                 flags = ['--stack-words', '1536', '--budget', '3000000', '--words', '4096']
+            elif path.parent.name == 'test262':
+                flags = ['--stack-words', '1536', '--budget', '500000']
             elif level == '-O0' and path.stem == 'collections':
                 flags = ['--stack-words', '1536']
             actual = execute(compiler, level, *flags, '--run', path, '--repeat', str(count), *vm_args, cwd=tmp)
@@ -73,6 +75,8 @@ if __name__ == '__main__':
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
              (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3),
              (examples / 'collections.ts', [], 2), (Path(__file__).resolve().with_name('roots.ts'), [], 3)]
+    corpus = Path(__file__).resolve().parent / 'corpus' / 'test262'
+    cases.extend((path, [], 2) for path in sorted(corpus.glob('*.ts')))
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))
         check_diagnostics(args.tsc, Path(directory))

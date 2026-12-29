@@ -76,6 +76,7 @@ enum class Form {
 enum class Builtin {
     none,
     collect,
+    canonicalKey,
     arrayLength,
     arrayPush,
     pop,

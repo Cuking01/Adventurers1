@@ -4,12 +4,44 @@
 #include <limits>
 
 namespace advcc::ts {
+
+Value Emitter::canonicalKey(Value value) {
+    auto type = definite(value.type);
+    if (type == &number) {
+        // Addition of positive zero converts -0 and preserves all other
+        // finite values. A nullable scalar keeps its independent marker.
+        value.id = compute(Op::FADD, Cell::f64, {value.id, constant(0, Cell::f64)});
+        return value;
+    }
+    if (type->tag != Tag::sum || std::ranges::find(type->arms, &number) == type->arms.end()) return value;
+    if (value.type->missing)
+        return choice(
+            present(value), value.type, [&] { return canonicalKey(project(value, type, false)); },
+            [&] { return value; });
+    // Boxed alternatives can be shared by other bindings. Re-box a negative
+    // zero only when this key actually holds one.
+    auto tag = read(value.id, Cell::u64);
+    auto numericTag = compute(Op::EQ, Cell::mask, {tag, constant(layouts.tag(&number))});
+    return choice(
+        numericTag, type,
+        [&] {
+            auto item = unpack(value, &number, false);
+            auto negativeZero = compute(Op::FTEST, Cell::mask, {item.id, constant(0x08)});
+            return choice(
+                negativeZero, type, [&] { return Value{&number, constant(0, Cell::f64)}; },
+                [&] { return value; });
+        },
+        [&] { return value; });
+}
+
 Value Emitter::builtin(const Expression& e) {
     auto operation = e.builtin;
     auto real = [&](double d) { return constant(std::bit_cast<Word>(d), Cell::f64); };
     auto argument = [&](std::size_t n) { return convert(expr(e.args[n]), &number); };
     auto infinity = std::numeric_limits<double>::infinity();
     switch (operation) {
+    case Builtin::canonicalKey:
+        return canonicalKey(expr(e.args[1]));
     case Builtin::abs:
     case Builtin::sqrt:
         return {&number, compute(operation == Builtin::abs ? Op::FABS : Op::FSQRT, Cell::f64, {argument(1)})};

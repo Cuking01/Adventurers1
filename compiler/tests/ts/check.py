@@ -599,6 +599,26 @@ def generics():
 
 
 def collections():
+    corpus = Path(__file__).resolve().parent / 'corpus' / 'test262'
+    for path in sorted(corpus.glob('*.ts')):
+        for level in LEVELS:
+            actual = invoke(level, '--stack-words', '1536', '--budget', '500000', '--run', path)
+            assert actual == ['42'], (level, path, actual)
+    expect("""
+        type Key = number | string | null;
+        function test(key: Key) {
+            const table = new Map<Key, number>();
+            table.set(key, -0);
+            if (1 / table.get(key)! !== -Infinity) return -1;
+            const stored = table.keys()[0];
+            if (typeof stored !== 'number' || 1 / stored !== Infinity) return -2;
+            if (typeof key !== 'number' || 1 / key !== -Infinity) return -3;
+            table.set(null, 11);
+            table.set("hello", 31);
+            return table.get(null)! + table.get("hello")!;
+        }
+        function main(){return test(-0);}
+    """, "42", debug_stack=1536)
     expect("""
         function main(){
             const items = new Map([['a',1],['b',2],['a',4]]);
