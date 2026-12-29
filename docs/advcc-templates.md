@@ -362,3 +362,11 @@ static_assert(weight.value == 7.0);
 ## 逗号与逻辑运算符的回退
 
 重载逗号支持成员、自由函数和折叠表达式。选中用户函数时，左右表达式从左到右各执行一次。没有可行重载时，内建逗号丢弃左操作数，保留右操作数的引用类别。对 `&&` 和 `||`，只有内建版本短路。候选有歧义、选中已删除函数或无法访问时仍报错。测试见 compiler/tests/corpus/constant_operators/comma*.cpp。
+
+### 函数签名中的类型推导
+
+偏特化可从 `R(Args...)`、`R(*)(Args...)` 和 `R(&)(Args...)` 分别推导返回类型及参数序列。支持空参数包、引用参数、引用返回类型、固定前缀参数和直接描述签名的别名模板。普通函数模板的回调形参也能推导这些类型。匹配后仍需用推导结果重新解析整个偏特化，检查固定参数是否一致。
+
+成员函数模板可以在形参列表展开外层类已经绑定的参数包，例如在 `template<class F>` 成员中写 `void* state, Args&&... args`。推导时使用展开后的固定参数，解析函数体时保留原参数包名字以便转发。尚未覆盖任意层次的函数声明符、带限定的成员函数类型或非尾部待推导参数包。
+
+验证见 compiler/tests/corpus/packs/function_signatures.cpp 和 compiler/tests/corpus/packs/callback_signatures.cpp。

@@ -518,7 +518,13 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
         Tag tag = op.text == "*" ? Tag::Pointer : op.text == "&" ? Tag::Reference : Tag::RReference;
         left.push_back({tag, op, tag == Tag::Pointer && eat("const")});
     }
-    if (at("(") && !(allowUnnamed && ((startsType(1) && !memberPointerStart(1)) || peek(1).text == ")"))) {
+    auto startsTypePack = [&] {
+        return std::ranges::any_of(names, [&](const auto& scope) {
+            return !scope.typePack.empty() && scope.typePack == peek(1).text;
+        });
+    };
+    if (at("(") && !(allowUnnamed && ((startsType(1) && !memberPointerStart(1)) || peek(1).text == ")" ||
+                                      startsTypePack()))) {
         take();
         result = layers(name, allowUnnamed, abstract, explicitArgs);
         expect(")");
@@ -548,10 +554,7 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
                                (startsType(1) && peek(2).text != "{" &&
                                 (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}) ||
                                  memberPointerStart(3))) ||
-                               peek(1).text == ")" || peek(1).text == "..." ||
-                               std::ranges::any_of(names, [&](auto& scope) {
-                                   return !scope.typePack.empty() && scope.typePack == peek(1).text;
-                               }))) {
+                               peek(1).text == ")" || peek(1).text == "..." || startsTypePack())) {
             auto op = take();
             Layer fn{Tag::Function, op, false, 0, parameters()};
             if (!result.empty() && result.back().tag == Tag::MemberPointer) {

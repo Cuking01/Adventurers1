@@ -120,25 +120,33 @@ struct Parser::Deduction {
                 return match(expanded, actual, false, false);
             }
         }
-        // A direct alias can denote const Box<T> or Box<T>*. Only
-        // expand a known class primary, never recursively expand an alias.
+        // Expand direct class aliases and aliases like R(A...) or
+        // R(*)(A...). Require the latter to start with a type parameter,
+        // so an arbitrary chain of aliases is never expanded recursively.
         bool pointer = direct && actual->pointer() && tokens[tokens.size() - 2].text == "*";
         auto object = pointer ? actual->sub : actual;
-        if (object->tag != Tag::Record) return false;
-        std::size_t start = tokens.front().text == "const";
-        auto primary = tokens[start++];
-        while (start + 1 < tokens.size() && tokens[start].text == "::") {
-            primary.text += "::" + tokens[start + 1].text;
-            start += 2;
-        }
-        if (start + 2 >= tokens.size() || tokens[start].text != "<") return false;
-        primary.text = Parser::patternName(unit, alias, primary.text);
-        if (pointer) {
-            auto type = unit.classTemplates.find(primary.text);
-            if (type == unit.classTemplates.end() || type->second.alias) return false;
-        } else if (primary.text != unit.declaration(object).primary)
+        std::vector<Token> pattern;
+        std::size_t start = 0;
+        if (object->tag == Tag::Record) {
+            start = tokens.front().text == "const";
+            auto primary = tokens[start++];
+            while (start + 1 < tokens.size() && tokens[start].text == "::") {
+                primary.text += "::" + tokens[start + 1].text;
+                start += 2;
+            }
+            if (start + 2 >= tokens.size() || tokens[start].text != "<") return false;
+            primary.text = Parser::patternName(unit, alias, primary.text);
+            if (pointer) {
+                auto type = unit.classTemplates.find(primary.text);
+                if (type == unit.classTemplates.end() || type->second.alias) return false;
+            } else if (primary.text != unit.declaration(object).primary)
+                return false;
+            pattern.push_back(primary);
+        } else if (tokens[1].text != "(" || tokens[tokens.size() - 2].text != ")" ||
+                   std::ranges::none_of(alias.parameters, [&](const auto& param) {
+                       return param.name.text == tokens.front().text;
+                   }))
             return false;
-        std::vector<Token> pattern{primary};
         for (std::size_t i = start; i + 1 < tokens.size(); ++i) {
             const auto& token = tokens[i];
             auto param = std::ranges::find_if(alias.parameters,
@@ -201,6 +209,73 @@ struct Parser::Deduction {
         return true;
     }
 
+    // Match a function declarator before inspecting its pointer and
+    // reference operators. A reference inside A... belongs to a parameter,
+    // not to the enclosing R(A...) or R(*)(A...) type.
+    std::optional<bool> signature(Tokens pattern, Ty actual, bool top) {
+        if (pattern.empty() || pattern.back().text != ")") return {};
+        auto opening = [](Tokens tokens) {
+            unsigned depth = 0;
+            for (auto i = tokens.size(); i--;) {
+                if (tokens[i].text == ")") ++depth;
+                if (tokens[i].text == "(" && !--depth) return i;
+            }
+            return std::size_t{};
+        };
+        auto open = opening(pattern);
+        if (!open || pattern[open - 1].text == "decltype") return {};
+        auto result = pattern.first(open);
+        auto args = pattern.subspan(open + 1, pattern.size() - open - 2);
+        if (!args.empty() &&
+            (args.front().text == "*" || args.front().text == "&" || args.front().text == "&&"))
+            return {}; // grouped declarator, e.g. T(*)
+        if (result.back().text == ")") {
+            auto group = opening(result);
+            if (!group) return {};
+            auto op = result[group + 1].text;
+            if (op == "*") {
+                if (actual->pointer())
+                    actual = actual->sub;
+                else if (!top)
+                    return false;
+            } else if (op == "&" || op == "&&") {
+                if (!top) {
+                    if (!actual->reference() || (actual->tag == Tag::RReference) != (op == "&&"))
+                        return false;
+                    actual = actual->sub;
+                }
+            } else
+                return {};
+            result = result.first(group);
+        } else if (top && actual->pointer())
+            actual = actual->sub;
+        if (actual->tag != Tag::Function || !match(result, actual->sub, false, false)) return false;
+
+        auto& params = actual->parameters;
+        if (args.empty() || (args.size() == 1 && args.front().text == "void")) return params.empty();
+        std::size_t start = 0, index = 0;
+        TemplateNesting nesting;
+        for (std::size_t i = 0; i <= args.size(); ++i) {
+            if (i != args.size()) {
+                nesting.accept(args[i].text);
+                if (args[i].text != "," || !nesting.at(0)) continue;
+            }
+            auto param = args.subspan(start, i - start);
+            if (param.empty()) return false;
+            if (param.back().text == "...") {
+                if (i != args.size() || !resizePack(params.size() - index)) return false;
+                param = param.first(param.size() - 1);
+                auto saved = packIndex;
+                for (packIndex = 0; index < params.size(); ++packIndex, ++index)
+                    if (!match(param, params[index], false, false)) return false;
+                packIndex = saved;
+            } else if (index == params.size() || !match(param, params[index++], false, false))
+                return false;
+            start = i + 1;
+        }
+        return index == params.size();
+    }
+
     bool match(Tokens pattern, Ty actual, bool place, bool top = true) {
         // A concrete formal is checked by overload resolution, which may
         // allow an implicit conversion such as nullptr to a pointer.
@@ -212,6 +287,7 @@ struct Parser::Deduction {
                              });
             if (!dependent) return true;
         }
+        if (auto matched = signature(pattern, actual, top)) return *matched;
         auto& t = unit.types;
         bool ref = false, forwarding = false;
         std::size_t angle = 0;

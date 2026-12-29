@@ -217,6 +217,7 @@ void Parser::templateFormals(Pattern& decl) {
             attributes();
             TemplateNesting nesting;
             bool defaulted = false, invented = false;
+            std::optional<std::size_t> enclosingPack;
             auto& formal = decl.formals.emplace_back();
             std::vector<Token> restriction;
             while (!nesting.at(0) || (!at(")") && !at(","))) {
@@ -242,8 +243,11 @@ void Parser::templateFormals(Pattern& decl) {
                 }
                 if (nesting.at(0) && !defaulted && at("...")) {
                     if (invented) decl.parameters.back().pack = true;
-                    if (!decl.variadic()) fail(peek(), "missing template parameter pack");
-                    decl.parameterPack = true;
+                    if (decl.variadic() && std::ranges::find(formal, decl.parameters.back().name.text,
+                                                             &Token::text) != formal.end())
+                        decl.parameterPack = true;
+                    else if (!(enclosingPack = packSize(formal)))
+                        fail(peek(), "missing template parameter pack");
                     take();
                     continue;
                 }
@@ -254,7 +258,20 @@ void Parser::templateFormals(Pattern& decl) {
             }
             if (invented) constrainParameter(decl, std::move(restriction));
             if (formal.empty()) fail(peek(), "empty template function parameter");
-            if (decl.parameterPack && defaulted) fail(peek(), "a parameter pack cannot have a default");
+            if ((decl.parameterPack || enclosingPack) && defaulted)
+                fail(peek(), "a parameter pack cannot have a default");
+            // The enclosing class's pack is already fixed. Expand only the
+            // deduction patterns here. Replaying the original declaration
+            // still creates the function parameter names and their pack.
+            if (enclosingPack) {
+                auto pattern = std::move(formal);
+                decl.formals.pop_back();
+                for (std::size_t i = 0; i < *enclosingPack; ++i) {
+                    auto item = substitute(pattern, i);
+                    item.tokens.pop_back();
+                    decl.formals.push_back(std::move(item.tokens));
+                }
+            }
             if (!defaulted && !decl.parameterPack) decl.required = decl.formals.size();
         } while (eat(","));
         expect(")");
