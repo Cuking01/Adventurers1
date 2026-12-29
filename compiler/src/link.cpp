@@ -64,25 +64,123 @@ using Definitions = std::map<std::string, Definition>;
 // Process ordinary inputs unconditionally. An archive is searched to a
 // fixed point at its command line position, never revisited later.
 struct Inputs {
+    // Preserve public definitions and all compile-time diagnostics, but
+    // follow a mergeable body and its private helpers only when needed.
+    // Nodes are local to an object. Symbol keys join them across files.
+    struct Use {
+        const Symbol* symbol{};
+        bool reached{}, optional{};
+        std::vector<Use*> edges;
+    };
+    explicit Inputs(std::string_view entry) : entry(entry) {}
+    std::string_view entry;
     std::vector<const Object*> files;
     std::deque<Object> extracted;
-    std::set<std::string> provided, needed;
+    std::set<std::string> provided, needed, requested;
+    std::map<const Object*, std::vector<Use>> graph;
+    std::map<std::string, std::vector<Use*>> bodies;
+    std::set<const Symbol*> imports;
 
-    void account(const Object& obj) {
+    void account(const Object& obj, const auto& requestMember) {
+        advcc::detail::checkObject(obj);
+        const auto& m = obj.module;
+        // Function IDs address the first part of the graph. Each imported
+        // data symbol then needs a single node, independent of its width.
+        auto& nodes = graph[&obj];
+        nodes.reserve(m.functions.size() + obj.symbols.size());
+        nodes.resize(m.functions.size());
+        std::vector<Use*> globals, work, candidates;
         for (const auto& s : obj.symbols) {
             auto key = s.key();
-            if (s.imported) {
-                if (!provided.contains(key)) needed.insert(key);
-            } else {
+            if (!s.imported) {
                 provided.insert(key);
                 needed.erase(key);
             }
+            if (s.kind == SymbolKind::function) {
+                auto& node = nodes[s.index];
+                node.symbol = &s;
+                if (s.imported || !s.mergeable) continue;
+                bodies[key].push_back(&node);
+                candidates.push_back(&node);
+                if (requested.contains(key) || s.name == "init" ||
+                    (entry.empty() ? s.name == "main" || s.name == "decide" : s.name == entry))
+                    work.push_back(&node);
+            } else if (s.imported) {
+                if (globals.empty()) globals.resize(m.globals.size());
+                auto& node = nodes.emplace_back();
+                node.symbol = &s;
+                std::fill_n(globals.begin() + (s.index - 1), s.cells, &node);
+            }
+        }
+        // The same global roots as relocation and function pruning. This
+        // includes callbacks, vtables, addresses and pointers past an array.
+        for (auto step : obj.initializers)
+            work.push_back(&nodes[step.function]);
+        for (auto cell : obj.functionCells)
+            if (auto value = m.globals[cell]) work.push_back(&nodes[functionNumber(value) - 1]);
+        if (!globals.empty()) {
+            for (auto cell : obj.globalCells)
+                if (auto value = m.globals[cell]; value && globals[value - 1])
+                    work.push_back(globals[value - 1]);
+            for (auto cell : obj.pastEndCells)
+                if (auto value = m.globals[cell]; value && globals[value - 2])
+                    work.push_back(globals[value - 2]);
+        }
+        // Only verified blocks contain usable IDs. An inactive inline may
+        // refer to a closure whose private body has imports of its own.
+        for (Id i = 0; i < m.functions.size(); ++i) {
+            const auto& f = m.functions[i];
+            std::optional<CFG> cfg;
+            if (f.blocks.size() > 1) cfg.emplace(f);
+            for (Id b = 0; b < f.blocks.size(); ++b) {
+                if (cfg && cfg->position[b] == none) continue;
+                for (Id id : f.blocks[b].code) {
+                    const auto& node = f.nodes[id];
+                    Use* target = nullptr;
+                    if (node.kind == Kind::call || node.kind == Kind::function)
+                        target = &nodes[node.data];
+                    else if (node.kind == Kind::global && !globals.empty())
+                        target = globals[node.data - 1];
+                    if (target) nodes[i].edges.push_back(target);
+                }
+            }
+        }
+        // Only defer dependencies of a mergeable body. Keep unrelated
+        // private definitions and explicit imports, including hand-built
+        // objects with no relocation for an imported symbol. This preserves
+        // the normal O0/O1 layout. A strong caller below reactivates every
+        // deferred helper it needs, even if it has another inline caller.
+        while (!candidates.empty()) {
+            auto& node = *candidates.back();
+            candidates.pop_back();
+            if (node.optional || (node.symbol && !node.symbol->imported && !node.symbol->mergeable)) continue;
+            node.optional = true;
+            candidates.insert(candidates.end(), node.edges.begin(), node.edges.end());
+        }
+        for (auto& node : nodes)
+            if (!node.optional) work.push_back(&node);
+        while (!work.empty()) {
+            auto& node = *work.back();
+            work.pop_back();
+            if (node.reached) continue;
+            node.reached = true;
+            work.insert(work.end(), node.edges.begin(), node.edges.end());
+            if (!node.symbol) continue;
+            if (node.symbol->imported) imports.insert(node.symbol);
+            auto key = node.symbol->key();
+            if (!requested.insert(key).second) continue;
+            if (!provided.contains(key)) {
+                needed.insert(key);
+                requestMember(key);
+            }
+            if (auto it = bodies.find(key); it != bodies.end())
+                work.insert(work.end(), it->second.begin(), it->second.end());
         }
     }
 
     void include(const Object& obj) {
         files.push_back(&obj);
-        account(obj);
+        account(obj, [](const std::string&) {});
     }
 
     void search(const Archive& library) {
@@ -109,9 +207,9 @@ struct Inputs {
             auto& obj = extracted.emplace_back(member.unpack());
             obj.name = library.name + "(" + member.name + ")";
             selected.emplace(i, &obj);
-            account(obj);
-            for (const auto& s : obj.symbols)
-                if (s.imported && needed.contains(s.key())) request(s.key());
+            // Activating a previously supplied inline can require
+            // an additional member from this same library.
+            account(obj, request);
         }
         // Layout and initialization follow archive member order, not the
         // order of first references or map iteration.
@@ -125,7 +223,6 @@ Definitions resolve(const Inputs& inputs) {
     std::map<std::string, SymbolKind> kinds;
     for (std::size_t i = 0; i < inputs.files.size(); ++i) {
         const auto& object = *inputs.files[i];
-        advcc::detail::checkObject(object);
         for (const auto& s : object.symbols) {
             if (s.imported) continue;
             if (kinds.try_emplace(s.name, s.kind).first->second != s.kind)
@@ -152,7 +249,7 @@ struct Layout {
 
     [[noreturn]] void fail(const std::string& message) const { error(source, message); }
 
-    Layout(const Object& obj, Module& out, const Definitions& defs) : source(obj) {
+    Layout(const Object& obj, Module& out, const Definitions& defs, const Inputs& inputs) : source(obj) {
         const auto& m = obj.module;
         functions.resize(m.functions.size());
         globals.resize(m.globals.size());
@@ -174,8 +271,10 @@ struct Layout {
         for (auto step : obj.initializers)
             if (step.owner && globals.at(step.owner - 1) == none) functions[step.function] = none;
 
+        const auto& live = inputs.graph.at(&obj);
         first = checked(out.functions.size());
         for (Id i = 0; i < functions.size(); ++i) {
+            if (!live[i].reached) functions[i] = none;
             if (functions[i] == none) continue;
             functions[i] = checked(out.functions.size());
             out.functions.push_back(m.functions[i]);
@@ -261,7 +360,8 @@ bool hoistCheck(Compilation& program, const std::vector<Id>& order, Id check) {
         work.push_back(id);
     };
     visit(m.entry);
-    for (Id init : order) visit(init);
+    for (Id init : order)
+        visit(init);
     for (Index cell : program.functionCells)
         if (auto p = m.globals[cell]) visit(functionNumber(p) - 1);
     bool needed = false;
@@ -358,7 +458,7 @@ Compilation link(std::span<const Object> objects, const LinkOptions& options,
                  std::span<const Archive> libraries) {
     if (objects.empty()) invalid("missing object files");
     if (options.optimization > 2) invalid("expected optimization level 0, 1 or 2");
-    Inputs inputs;
+    Inputs inputs(options.entry);
     for (const auto& obj : objects)
         inputs.include(obj);
     std::set<std::string> names;
@@ -371,9 +471,10 @@ Compilation link(std::span<const Object> objects, const LinkOptions& options,
     auto& m = result.module;
     std::vector<Layout> layouts;
     for (auto file : inputs.files)
-        layouts.emplace_back(*file, m, defs);
+        layouts.emplace_back(*file, m, defs, inputs);
     for (auto& layout : layouts) {
         for (const auto& s : layout.source.symbols) {
+            if (s.imported && !inputs.imports.contains(&s)) continue;
             auto it = defs.find(s.key());
             if (it == defs.end()) layout.fail("undefined reference to '" + s.name + "'");
             const auto& [file, symbol] = it->second;

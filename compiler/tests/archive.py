@@ -150,6 +150,37 @@ def test(cc, ar):
     pair(empty + "int get(D); int decide(){return get({42,{}});}",
          empty + "static_assert(sizeof(D)==1); int get(D d){return d.n;}", "42 42")
     pair('int f(); extern int n; int decide(){return sizeof(f())+sizeof(n);}', '', '2 2')
+    # Unused inline definitions receive normal semantic checks but do not
+    # force imports, even through another inline function or an inline method.
+    header = ('int absent(); extern int hidden; inline int helper(){return absent()+hidden;}'
+              'struct View { int value() const {return helper();} };'
+              'constexpr int optional(int n){return n?absent():7;}')
+    pair(header + 'int decide(){return sizeof(helper())+sizeof(View{}.value());}', '', '2 2')
+    closure = 'int absent(); inline int helper(){return [](){return absent();}();}'
+    pair(closure + 'int decide(){return 42;}', '', '42 42')
+    pair(closure, 'int helper(); int decide(){return helper();}', error='undefined reference')
+    pair(closure, 'int absent(){return 42;} int helper(); int decide(){return helper();}', '42 42')
+    pair(header, 'int helper(); int decide(){return helper();}', error='undefined reference')
+    pair(header, 'int hidden=25; int absent(){return 17;} int helper();'
+         'int (*saved)()=helper; int decide(){return saved();}', '42 42')
+    pair(header + 'int n=helper(); int decide(){return n;}', '', error='undefined reference')
+    pair(header + 'void init(){helper();} int decide(){return 0;}', '', error='undefined reference')
+    pair('int absent(); int strong(){return absent();} int decide(){return 1;}', '',
+         error='undefined reference')
+    Path('inline.hpp').write_text('int hidden(); inline int helper(){return hidden();}')
+    Path('inline.cpp').write_text('#include "inline.hpp"\nint decide(){return 9;}')
+    Path('active.cpp').write_text('#include "inline.hpp"\nint worker(); int decide(){return worker();}')
+    Path('worker.cpp').write_text('int helper(); int worker(){return helper();}')
+    Path('provider.cpp').write_text('int hidden(){return 42;}')
+    Path('poison.cpp').write_text('int hidden(){return 0;} int decide(){return -1;}')
+    call(cc, '-c', 'inline.cpp', 'active.cpp', 'worker.cpp', 'provider.cpp', 'poison.cpp')
+    call(ar, 'rcs', 'inline.a', 'provider.o', 'worker.o')
+    call(ar, 'rcs', 'poison.a', 'poison.o')
+    for opt in ['-O0', '-O1', '-O2']:
+        # A dependency of an existing inline can become live while searching the archive.
+        assert call(cc, opt, '--run', 'active.o', 'inline.a') == '42'
+        assert call(cc, opt, '--run', 'inline.o', 'poison.a') == '9'
+        assert call(cc, opt, '--run', '--entry', 'helper', 'inline.o', 'inline.a') == '42'
     pair('struct C{static int n;}; int decide(){return C::n++;}',
          'struct C{static int n;}; int C::n=42;', '42 43')
     pair('extern int n; int decide(){return n;}', 'extern int n=42;', '42 42')
