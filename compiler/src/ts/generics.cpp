@@ -102,6 +102,7 @@ class Substitution {
         for (auto& p : source.params)
             f.params.push_back(variable(p));
         f.annotation = type(source.annotation);
+        f.predicateType = type(source.predicateType);
         f.body = statement(source.body);
         program.signature(f);
         return f;

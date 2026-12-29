@@ -386,18 +386,31 @@ bool Checker::checkStatement(const S& s) {
 }
 
 void Checker::inferGuard() {
+    const auto& statements = fn->body->list;
     if (fn->owner || fn->result != &boolean || fn->annotation || fn->params.size() != 1 ||
-        fn->body->list.size() != 1 || fn->body->list[0]->form != Stmt::return_)
+        statements.empty() || statements.size() > 2 || statements.back()->form != Stmt::return_)
         return;
     auto& parameter = fn->params.front();
     if (parameter.setup || parameter.binding->written || parameter.rest || parameter.optional) return;
-    auto& test = fn->body->list[0]->expr;
+    auto test = statements.back()->expr;
+    if (statements.size() == 2) {
+        auto& binding = statements.front()->var;
+        if (statements.front()->form != Stmt::declaration || !binding.immutable || !test ||
+            test->form != Form::name || test->binding != binding.binding)
+            return;
+        test = binding.value;
+    }
     // Only transfer facts from an exact test of the same binding. Extra
     // conditions such as score > 0 do not define a type's complement.
     auto input = [&](const E& arg) { return arg->form == Form::name && arg->binding == parameter.binding; };
     auto exact = [&](auto&& self, const E& term) -> bool {
         auto& args = term->args;
         auto& op = term->token.text;
+        if (input(term)) return objectCondition(parameter.declared);
+        if (term->form == Form::call && args.size() == 2 && input(args[1])) {
+            auto guard = term->builtin == Builtin::indirect ? guardFunction(args[0]) : term->callee;
+            if (guard && (guard->accepted || guard->rejected)) return true;
+        }
         if (term->builtin == Builtin::instance) return input(args[0]);
         if (term->builtin == Builtin::isArray) return input(args[1]);
         if (term->form == Form::unary && op == "!") return self(self, args[0]);
@@ -470,6 +483,11 @@ void Checker::function() {
     if (!fn->result) fn->result = &unit;
     if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
     inferGuard();
+    if (fn->predicateType) {
+        auto expected = program.resolve(module, fn->predicateType);
+        if (fn->accepted != expected)
+            fail(fn->predicateType.name, "type predicate does not match a proven test of its parameter");
+    }
     fn->state = Function::done;
 }
 } // namespace advcc::ts

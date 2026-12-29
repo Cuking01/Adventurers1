@@ -9,6 +9,11 @@ https://github.com/microsoft/TypeScript/tree/v5.9.3/tests/cases/compiler.
 
 | Adaptation | Source | Git blob |
 | --- | --- | --- |
+| refine.ts | arrayFilter.ts | d13dc0dc9faecdb37db1ede318bede00d89ef030 |
+| refine.ts | arrayFind.ts | 90883974766b71c0891c9efeafb66651d520a6b0 |
+| refine.ts, rejected.py | inferTypePredicates.ts | 960022e3e7cb31ce78bc717db5ee3d1be6657b9d |
+| refine.ts | covariance1.ts | b2f5698cee20b664b4b6f09d5072e413d2b05b30 |
+| check.py | readonlyPropertySubtypeRelationDirected.ts | aadd4bec5a0fd7f0d83bdd6ec6b04fd53e215078 |
 | loops.ts | capturedLetConstInLoop1.ts | 4919429eec706027ec12a3f4dcdb713755be94e2 |
 | loops.ts | capturedLetConstInLoop7.ts | 12805411f969f4224dc59cc4663c1d01750ff8ca |
 | loops.ts | capturedLetConstInLoop10.ts | 47eee6d6a7d479c5095e8bbad70f8a8867bd388f |
@@ -67,6 +72,14 @@ source files.
   transfers and a parameter property default. It keeps executable dense
   for-of and counting loops, checks escaped functions after collection,
   and omits property enumeration, generators and infinite loops.
+- refine.ts checks nullable property truthiness, explicit and inferred
+  filter and find guards, readonly arrays and a class passed in an
+  interface-valued field. A closed union replaces the untyped input.
+  The corresponding negative case in ../../rejected.py checks that
+  numeric truthiness cannot infer a non-null predicate.
+- ../../check.py checks readonly assignment after conditionals in both
+  declaration orders. The VM frontend deliberately rejects both writes,
+  independently of the diagnostic chosen by a specific tsc version.
 - defaults.ts tests omission and explicit undefined, destructuring defaults,
   nullable optional values, typed callbacks, and forwarding a constructor
   through a generic class. A length read replaces unary numeric coercion.

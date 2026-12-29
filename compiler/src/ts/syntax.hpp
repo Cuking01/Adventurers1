@@ -252,6 +252,7 @@ struct Function {
     Module* module{};
     Ty result{};
     Ty accepted{}, rejected{}; // inferred guard on a single parameter
+    TypeName predicateType;
     Record* owner{};
     Variable receiver;
     Variable self;

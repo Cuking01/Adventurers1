@@ -209,6 +209,17 @@ class Parser {
         return t;
     }
     TypeName annotation() { return accept(":") ? type() : TypeName{}; }
+    void returnType(Function& fn) {
+        if (!accept(":")) return;
+        if (peek().kind == TokenKind::identifier && tokens[pos + 1].text == "is") {
+            auto subject = name();
+            take();
+            if (fn.owner || fn.params.size() != 1 || fn.params[0].name.text != subject.text)
+                fail(subject, "type predicate requires the sole parameter of an ordinary function or arrow");
+            fn.predicateType = type();
+        } else
+            fn.annotation = type();
+    }
 
     E expression(unsigned minimum = 1);
     bool startsArrow() const;
@@ -358,7 +369,7 @@ void Parser::record(bool exported, bool shape, Token id) {
             }
             parameters(fn);
             if (getter && !fn.params.empty()) fail(id, "getter takes no parameters");
-            if (!fn.constructor) fn.annotation = annotation();
+            if (!fn.constructor) returnType(fn);
             if (shape) {
                 if (!fn.annotation) fail(id, "interface method requires a return type");
                 if (!accept(",")) endStatement();
@@ -526,7 +537,10 @@ bool Parser::startsArrow() const {
         if (token == "(")
             ++level;
         else if (token == ")" && --level == 0)
-            return tokens[i + 1].text == "=>" || (typed && tokens[i + 1].text == ":");
+            return tokens[i + 1].text == "=>" ||
+                   (tokens[i + 1].text == ":" &&
+                    (typed || (i + 3 < tokens.size() && tokens[i + 2].kind == TokenKind::identifier &&
+                               tokens[i + 3].text == "is")));
         else if (level == 1 && token == ":" && i >= 2 &&
                  (tokens[i - 2].text == "(" || tokens[i - 2].text == "," || tokens[i - 1].text == "}" ||
                   tokens[i - 1].text == "]" || tokens[i - 2].text == "..."))
@@ -550,7 +564,7 @@ E Parser::closure(bool ordinary) {
     }
     if (ordinary || at("(")) {
         parameters(fn);
-        fn.annotation = annotation();
+        returnType(fn);
     } else
         fn.params.push_back({bindingName(), {}, nullptr});
     if (!ordinary) {
@@ -950,7 +964,7 @@ void Parser::function(bool exported, Token implicit) {
     fn.generics = active;
     fn.pattern = !active.empty();
     parameters(fn);
-    fn.annotation = annotation();
+    returnType(fn);
     fn.body = block();
     active.clear();
 }

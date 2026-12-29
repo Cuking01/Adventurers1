@@ -578,6 +578,22 @@ def text_math():
 
 
 def callbacks():
+    expect("""
+        function present<T>(x:T|undefined):x is T{return x!==undefined;}
+        function score(x:number|undefined){return present<number>(x)?x:0;}
+        function main(){return score(42)+score(undefined);}
+    """, "42")
+    # The source language permits an unproved assertion. The VM front
+    # end accepts only predicates whose body proves the selected type.
+    reject('function f(x:string|number): x is string{return typeof x==="number";}',
+           'type predicate does not match')
+    reject('function f(x:number|null): x is number{return !!x;}', 'type predicate does not match')
+    # Adapted from the Microsoft TypeScript tests under Apache-2.0.
+    # See corpus/typescript for source blobs and license.
+    for order in ('one:two', 'two:one'):
+        reject('function f(c:boolean){const two:{a:string}={a:"two"};'
+               'const one:{readonly a:string}={a:"one"};const alias=c?'+order+';'
+               'alias.a="x";}', 'readonly')
     example = ROOT / 'examples/ts/filter.ts'
     for level in LEVELS:
         stack = ["--stack-words", "1536"] if level == "-O0" else []

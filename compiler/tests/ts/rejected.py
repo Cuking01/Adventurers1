@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'predicate_subject': ('function f(x:string|number): y is string{return typeof x==="string";}',
+                          'type predicate requires'),
+    'predicate_target': ('function f(x:string|number): x is boolean{return typeof x==="number";}',
+                         'type predicate does not match'),
+    'upstream_truthy': ('function f(xs:(number|null)[]){const clean:number[]=xs.filter(x=>!!x);}',
+                        'cannot assign'),
     'test_explicit': ('function isValue(x:number|null):boolean{return x!==null;}'
                       'function f(xs:(number|null)[]){const a:number[]=xs.filter(isValue);}', 'cannot assign'),
     'test_mutation': ('function f(xs:(number|null)[]){const a:number[]=xs.filter(x=>{x=1;'
