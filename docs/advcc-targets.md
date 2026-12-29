@@ -74,6 +74,17 @@ compiler/tests/targets/rotation.cpp 在打断蓄力和优先攻击低生命目�
 
 2026-12-28 使用 5bd3e44 的编译器代码，Linux x86-64、MinGW-w64 构建的 Windows x86-64 程序经 Wine、Android arm64 真机各通过 24 项独立检查，14 组用例的 42 份映像逐档相同且可相互加载。另用 e07a15b 的三个安装目录验证四组多文件策略和独立 CMake 宿主。Windows 包经 Wine 从含中文和空格的路径读取 lineup 清单、保存并加载映像，输出 31、32、11，映像与 Linux 一致。
 
+## 复测固定文件
+
+单独指定固定文件时保留该组的语言标准、栈大小和链接选项。重复指定同一文件只执行一次。路径从 compiler/tests/corpus 起算。
+
+~~~bash
+python3 -B compiler/tests/differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++ \
+  --check-headers --case cpp23/explicit_object.cpp --case adapters/guides.cpp
+~~~
+
+每个原生编译器单独试编显式对象形参的最小声明。没有这种语法的编译器会列出跳过的 cpp23/explicit_* 文件，其他可用编译器照常运行。若所有原生编译器均不支持，普通模式仍比较三档 VM 结果并单独计数，--native-only 则从分母扣除这些文件。一个原生程序也没测到时，--native-only 返回失败。探针通过后，任何实际用例的编译或运行失败都会报告错误。
+
 ## 比较两份本地编译器
 
 还可以对全部差分程序逐档检查两个宿主构建的 ADVM。给两份编译器指定同一份脚本头，排除安装目录内容不同带来的影响。

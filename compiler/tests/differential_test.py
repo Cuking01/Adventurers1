@@ -62,7 +62,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(timeout, 9)
         tool = args[0]
         if "-fsyntax-only" in args:
-            return subprocess.CompletedProcess(args, int(tool == "older"))
+            unsupported = tool == "older" or (
+                getattr(self, "no_explicit", False) and Path(args[-1]).name == "explicit_support.cpp")
+            return subprocess.CompletedProcess(args, int(unsupported))
         if len(args) == 1:
             return subprocess.CompletedProcess(args, 0, Path(tool).read_text(encoding="ascii"))
         if "-c" in args:
@@ -90,7 +92,8 @@ class RunnerTests(unittest.TestCase):
 
     def invoke(self, jobs, *opts):
         self.drivers.clear()
-        args = ["differential", "--jobs", str(jobs), "--suite", "all", "--generated", "0",
+        suites = [] if "--case" in opts else ["--suite", "all"]
+        args = ["differential", "--jobs", str(jobs), *suites, "--generated", "0",
                 "--verbose", "--ubsan", "--timeout", "9", "--cxx", "cc", "--cxx", "cc", *opts]
         out, err = StringIO(), StringIO()
         with patch.object(sys, "argv", args), patch.object(diff, "CORPUS", self.corpus), \
@@ -114,6 +117,49 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("2 cases also compiled", out)
         self.assertIn("7/7 cases passed", out)
         self.assertIn("older: native std::expected unavailable", out)
+
+    def test_explicit_parameter_capability(self):
+        self.fixture("cpp23", "explicit_object.cpp")
+        self.fixture("cpp23", "unrelated.cpp")
+        status, out, err = self.invoke(1, "--cxx", "older")
+        self.assertEqual(status, 0, err)
+        self.assertIn("SKIP native cpp23/explicit_object.cpp: older", out)
+        self.assertNotIn("SKIP native cpp23/unrelated.cpp", out)
+        self.assertNotIn("VM levels only", out)
+
+        self.no_explicit = True
+        status, out, err = self.invoke(1, "--check-headers")
+        self.assertEqual(status, 0, err)
+        self.assertIn("VM levels only, no native oracle: 1", out)
+        self.assertIn("1 cases also compiled", out)
+        self.assertIn("2/2 cases passed", out)
+        status, out, err = self.invoke(1, "--native-only")
+        self.assertEqual(status, 0, err)
+        self.assertIn("Skipped without a compatible native compiler: 1", out)
+        self.assertIn("1/1 cases passed", out)
+        (self.corpus / "cpp23/unrelated.cpp").unlink()
+        status, out, _ = self.invoke(1, "--native-only")
+        self.assertEqual(status, 1)
+        self.assertIn("0/0 cases passed", out)
+
+    def test_fixed_cases_keep_suite_options(self):
+        self.fixture("adapters", "guides.cpp")
+        self.fixture("adapters", "slow.cpp")
+        self.fixture("range_reductions", "sum.cpp")
+        status, out, err = self.invoke(2, "--case", "adapters/guides.cpp", "--case", "adapters/guides.cpp",
+                                       "--case", "range_reductions/sum.cpp")
+        self.assertEqual(status, 0, err)
+        self.assertIn("2/2 cases passed", out)
+        self.assertNotIn("slow.cpp", out)
+        with patch.object(diff, "CORPUS", self.corpus):
+            cases = list(diff.fixtures(["adapters", "range_reductions"], self.corpus, 0, 0))
+        self.assertEqual(len(cases), 3)
+        for case in cases:
+            self.assertEqual(case.standard, "c++20" if case.name.endswith("/slow.cpp") else "c++23")
+            self.assertEqual(diff.vm_flags(case)[1], ["-lnew"])
+        for bad in ("adapters/missing.cpp", "adapters/../adapters/guides.cpp", "/guides.cpp"):
+            with self.assertRaises(SystemExit):
+                self.invoke(1, "--case", bad)
 
     def test_native_cache_dependencies(self):
         source = self.corpus / "main.cpp"

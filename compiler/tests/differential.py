@@ -32,7 +32,8 @@ import native_cache
 CORPUS = Path(__file__).resolve().parent / "corpus"
 ASSERTION_SUITES = {"chibicc", "llvm", "llvm_opt", "llvm_kernels"}
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
-              "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms"}
+              "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms", "range_reductions",
+              "range_containers"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
 SUITES = sorted(d.name for d in CORPUS.iterdir() if d.is_dir() and any(d.glob("*.cpp")))
 
@@ -119,11 +120,12 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
     for suite in suites:
         for path in sorted((CORPUS / suite).glob("*.cpp")):
             name = path.relative_to(CORPUS).as_posix()
-            modern = ("vector", "ownership", "string", "tree", "hash", "adapters", "erasure",
+            modern = ("vector", "ownership", "string", "tree", "hash", "adapters",
                       "range_algorithms", "llvm", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
-            if suite in ("expected", "cpp23", "erasure"):
+            if (suite in ("expected", "cpp23", "erasure", "range_reductions", "range_containers")
+                    or name == "adapters/guides.cpp"):
                 standard = "c++23"
             yield Fixture(name, path, standard)
         if suite == "basic":
@@ -137,6 +139,7 @@ class Driver(NamedTuple):
     compiler: str
     obj: str
     native_expected: bool
+    explicit_this: bool
     key: str
 
 
@@ -149,6 +152,11 @@ def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
     probe = temp / "expected_support.cpp"
     if "expected" in args.suite:
         probe.write_text("#include <expected>\nstd::expected<int, int> probe;\n", encoding="utf-8")
+    # There is no header fallback for explicit object parameters. Probe
+    # the syntax independently, never interpret a fixture failure as a skip.
+    explicit = temp / "explicit_support.cpp"
+    if "cpp23" in args.suite:
+        explicit.write_text("struct T { void f(this T&); };\n", encoding="utf-8")
     drivers = []
     for i, cxx in enumerate(args.cxx):
         native_expected = True
@@ -157,13 +165,19 @@ def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
             if proc.returncode:
                 native_expected = False
                 print(f"{cxx}: native std::expected unavailable, checking the script header only")
+        explicit_this = True
+        if "cpp23" in args.suite:
+            proc = invoke([cxx, "-std=c++23", "-pedantic-errors", "-fsyntax-only", str(explicit)], args.timeout)
+            explicit_this = proc.returncode == 0
+            if not explicit_this:
+                print(f"{cxx}: explicit object parameters unavailable, excluding this compiler for cpp23/explicit_*")
         obj = str(temp / f"driver_{i}.o")
         execute([cxx, "-std=c++17", "-c", str(driver), "-o", obj], args.timeout)
         key = ""
         if args.native_cache:
             key = native_cache.compiler_key(cxx, execute([cxx, "--version"], args.timeout),
                                             execute([cxx, "-dumpmachine"], args.timeout), DRIVER)
-        drivers.append(Driver(cxx, obj, native_expected, key))
+        drivers.append(Driver(cxx, obj, native_expected, explicit_this, key))
     return drivers
 
 
@@ -172,6 +186,7 @@ class Result:
     case: Fixture
     outputs: dict[str, int] = field(default_factory=dict)
     checked_headers: bool = False
+    excluded: list[str] = field(default_factory=list)
     cached: int = 0
     error: str = ""
 
@@ -180,18 +195,22 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
     _, path, standard = result.case
     # Native <new> supplies the platform allocation operators. Keep all
     # script headers out of the driver's own translation unit.
-    result.checked_headers = bool(
+    check_headers = bool(
         args.check_headers and path.parent.name not in ("allocation", "allocator")
         and re.search(r"^\s*#\s*include\s*<", path.read_text(encoding="utf-8"), re.MULTILINE)
     )
     flags = ["-pedantic-errors", "-fno-fast-math", "-ffp-contract=off"]
     if args.ubsan:
         flags.extend(["-fsanitize=undefined", "-fno-sanitize-recover=undefined"])
-    for i, (cxx, obj, native_expected, key) in enumerate(drivers):
+    for i, (cxx, obj, native_expected, explicit_this, key) in enumerate(drivers):
+        if not explicit_this and result.case.name.startswith("cpp23/explicit_"):
+            result.excluded.append(cxx)
+            continue
         use_native = path.parent.name != "expected" or native_expected
         variants = [("", [])] if use_native else []
-        if result.checked_headers or not use_native:
+        if check_headers or not use_native:
             variants.append((" (script headers)", ["-nostdinc++", "-I", str(LIBRARY)]))
+            result.checked_headers = True
         for j, (label, extra) in enumerate(variants):
             native = str(work / f"native-{i}-{j}.exe")
             options = ["-std=" + standard, "-O2", *flags, *extra, "-Dmain=advcc_test_main"]
@@ -210,7 +229,7 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
             result.outputs[cxx + label] = output([native], args.timeout)
             if oracle:
                 oracle.write(depfile, result.outputs[cxx + label])
-    if len(set(result.outputs.values())) != 1:
+    if len(set(result.outputs.values())) > 1:
         raise RuntimeError("native compilers disagree")
     if path.parent.name in ASSERTION_SUITES and any(result.outputs.values()):
         raise RuntimeError("native result failed an upstream assertion")
@@ -297,13 +316,23 @@ def run(args: argparse.Namespace, temp: Path) -> int:
             raise RuntimeError(f"invalid Android results: {e}") from e
     worker = partial(check, args, temp, prepare(args, temp))
     cases = fixtures(args.suite, temp, args.seed, args.generated)
-    failed = total = checked = cached = 0
+    if args.case:
+        selected = set(args.case)
+        cases = (case for case in cases if case.name in selected)
+    failed = total = checked = cached = skipped = vm_only = 0
     with closing(ordered(cases, worker, args.jobs)) as results:
         for result in results:
             name, path, _ = result.case
             total += 1
             checked += result.checked_headers
             cached += result.cached
+            if result.excluded:
+                print(f"SKIP native {name}: {', '.join(result.excluded)}")
+                if not result.error and len(result.excluded) == len(args.cxx):
+                    if args.native_only:
+                        skipped += 1
+                        continue
+                    vm_only += 1
             if result.error:
                 failed += 1
                 sys.stdout.flush()
@@ -321,8 +350,13 @@ def run(args: argparse.Namespace, temp: Path) -> int:
     mode = "native-only" if args.native_only else "advcc -O0, -O1, -O2"
     if args.device_results:
         mode = "Android -O0, -O1, -O2"
-    print(f"{total - failed}/{total} cases passed ({mode}, {', '.join(args.cxx)})")
-    return int(failed > 0 or total == 0)
+    if skipped:
+        print(f"Skipped without a compatible native compiler: {skipped}")
+    if vm_only:
+        print(f"VM levels only, no native oracle: {vm_only}")
+    tested = total - skipped
+    print(f"{tested - failed}/{tested} cases passed ({mode}, {', '.join(args.cxx)})")
+    return int(failed > 0 or tested == 0)
 
 
 def default_jobs() -> int:
@@ -338,6 +372,8 @@ def main() -> int:
     parser.add_argument("--advcc", default="advcc", help="advcc executable")
     parser.add_argument("--cxx", action="append", help="native C++ compiler (repeatable, default g++)")
     parser.add_argument("--suite", action="append", choices=[*SUITES, "all"], help="repeatable, default basic")
+    parser.add_argument("--case", action="append", metavar="SUITE/FILE.cpp",
+                        help="select a fixed corpus file instead of a suite (repeatable)")
     parser.add_argument("--native-only", action="store_true", help="validate only the native oracles")
     parser.add_argument("--native-cache", type=Path, help="cache integer native results with compiler dependencies")
     parser.add_argument("--device-results", type=Path,
@@ -372,6 +408,17 @@ def main() -> int:
     for command in args.cxx + tools:
         if not shutil.which(command):
             parser.error(f"compiler unavailable: {command}")
+    if args.case:
+        if args.suite:
+            parser.error("--case and --suite cannot be combined")
+        args.generated = 0
+        args.suite = []
+        for name in args.case:
+            suite, _, file = name.partition("/")
+            if (suite not in SUITES or "/" in file or "\\" in file or not file.endswith(".cpp")
+                    or not (CORPUS / suite / file).is_file()):
+                parser.error(f"unknown corpus case: {name}")
+            args.suite.append(suite)
     args.suite = list(dict.fromkeys(args.suite or ["basic"]))
     if "all" in args.suite:
         args.suite = SUITES
