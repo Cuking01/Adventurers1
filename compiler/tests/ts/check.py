@@ -318,7 +318,7 @@ def patterns():
 
 def scalar_cases():
     for case in CASES:
-        if case.path.name not in ('sequence.ts','numbers.ts'):
+        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             actual=invoke(level,'--run',case.path,'--repeat',str(len(case.results)),
@@ -588,6 +588,8 @@ def callbacks():
     reject('function f(x:string|number): x is string{return typeof x==="number";}',
            'type predicate does not match')
     reject('function f(x:number|null): x is number{return !!x;}', 'type predicate does not match')
+    reject('function f(x:number|string|boolean): x is number{'
+           'return typeof x==="number"||typeof x==="string";}', 'type predicate does not match')
     # Adapted from the Microsoft TypeScript tests under Apache-2.0.
     # See corpus/typescript for source blobs and license.
     for order in ('one:two', 'two:one'):

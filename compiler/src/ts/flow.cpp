@@ -1,4 +1,5 @@
 #include "checker.hpp"
+#include <array>
 
 namespace advcc::ts {
 void Checker::narrow(const Access& binding, const Token& at, const std::function<bool(Ty)>& keep) {
@@ -429,9 +430,37 @@ void Checker::inferGuard() {
         return false;
     };
     if (!test || !exact(exact, test)) return;
+    // Exact tests contain no assignments or observable short-circuit
+    // effects. Follow both outcomes in one traversal, including the two
+    // alternatives that reach a true || or a false &&.
+    using Outcomes = std::array<Flow, 2>;
+    auto split = [&](auto&& self, const E& term) -> Outcomes {
+        auto& op = term->token.text;
+        if (term->form == Form::unary && op == "!") {
+            auto result = self(self, term->args[0]);
+            std::swap(result[true], result[false]);
+            return result;
+        }
+        if (term->form == Form::binary && (op == "&&" || op == "||")) {
+            bool shortcut = op == "||";
+            auto left = self(self, term->args[0]);
+            flow = std::move(left[!shortcut]);
+            auto right = self(self, term->args[1]);
+            flow = std::move(left[shortcut]);
+            merge(right[shortcut], term->token);
+            right[shortcut] = std::move(flow);
+            return right;
+        }
+        auto incoming = flow;
+        assume(term, false);
+        auto no = std::exchange(flow, std::move(incoming));
+        assume(term, true);
+        return {std::move(no), std::move(flow)};
+    };
+    flow.clear();
+    auto outcomes = split(split, test);
     auto outcome = [&](bool yes) -> Ty {
-        flow.clear();
-        assume(test, yes);
+        flow = std::move(outcomes[yes]);
         auto fact = current(parameter.binding);
         return fact == parameter.declared ? nullptr : fact;
     };
