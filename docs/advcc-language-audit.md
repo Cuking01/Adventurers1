@@ -1,0 +1,48 @@
+# C++ 前端语言复查
+
+2026-12-30，基于 docs/cpp-script.md 与 docs/toolchain-plan-2026-12-29.md。这里记录语言能力及有执行结果的样例。标准库实现按各自接口文档追踪。未列出的标准规则没有逐条验证。
+
+## 新增和补足
+
+| 范围 | 旧行为与处理 | 最小复查入口 |
+|---|---|---|
+| 位域、空成员 | 原来只有普通字段和空基类优化。新增位域打包、读改写、初始化、常量求值及空成员地址冲突检测 | docs/advcc-bit-fields.md |
+| 函数签名模板 | 原来无法从 R(A...) 直接推导返回和形参。补足函数、函数指针、函数引用、内层成员模板展开外层包 | compiler/tests/corpus/packs/member_thunk.cpp |
+| 右值引用重载 | const T& 与 T&& 同时接收可构造 T 的列表时出现歧义。可直接绑定临时对象的右值引用优先 | compiler/tests/corpus/overloads/list_temporary.cpp |
+| 数组引用重载 | 直接绑定数组时错误地偏好先退化再增加元素 const 的指针候选 | compiler/tests/corpus/clang_sema/array_reference.cpp |
+| 聚合初始化 | 过去只支持数组的部分省略花括号形式。现在可以递归跨基类、普通字段及数组匹配，保留整对象转换 | compiler/tests/corpus/clang_sema/braces.cpp |
+| 头文件中的 inline | 未用函数体的外部引用也会报链接错误。保留前端诊断，按可达关系激活 inline 定义和私有闭包依赖 | compiler/tests/archive.py |
+| 简单 RTTI | 新增静态及多态对象的 typeid、type_info 和 type_index。含跨翻译单元合并，覆盖构造与析构期的动态类型 | docs/advcc-rtti.md |
+| 构造模板推导 | 类模板直接构造函数可以带自己的模板参数、默认实参和参数包。区分转发引用和类参数形成的右值引用 | compiler/tests/corpus/ctad/ctor_forwarding.cpp |
+| 返回类型和可调用性 | 查询带多条语句的 Lambda 会分析局部变量、结构化绑定、循环变量及各返回语句。mutable 闭包不能经 const 对象调用 | compiler/tests/corpus/type_traits/invocable_statements.cpp、compiler/tests/corpus/type_traits/invocable_scopes.cpp |
+| 概念名和声明符 | 可见概念名不再占用普通形参或模板形参的名字，保留受约束的 auto 声明 | compiler/tests/corpus/constraints/shadow_parameter.cpp |
+
+## 对照语言清单
+
+以下路径都相对 compiler/tests/corpus。分档按本轮开发优先级，表格列出代表性用例及仍有意保留的限制。
+
+| 优先级 | 状态 | 语言部分 | 复查入口 |
+|---|---|---|---|
+| P1 | 可用 | C++17 的 constexpr 函数、静态断言、结构化绑定、构造和复制、初始化列表寿命 | constants、constant_bindings、constant_copies、initializer_list |
+| P1 | 可用 | C++17 参数包、指引与隐式类模板推导、重载和引用、匿名命名空间 | packs、ctad、overloads、namespaces |
+| P1 | 部分支持 | 依赖名查找和模板约束偏序。深层模式的匹配有边界 | sfinae、constraints、template_template |
+| P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
+| P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
+| P3 | 部分支持 | 联合体已有活动字段和按表示拷贝，尚未覆盖需要用户负责生命周期的成员 | unions、constant_unions |
+| P3 | 缺失 | 三路比较及关系重写、显式对象形参 | 可改用比较函数或普通成员函数与自由函数模板 |
+
+原计划中将用户给出的推导指引和列表初始化隐藏数组列为后续能力，现有实现均有覆盖。docs/cpp-script.md 已同步这两处。复杂指引和生命周期的具体限制仍以相应的专项文档为准。
+
+## 已有行为的交叉验证
+
+compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，首批收录 13 个源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
+
+- 临时对象。检查 operator-> 产生的代理在完整表达式结束前存活且只析构一次。检查默认构造实参在两次调用之间不复用对象，类型删除复制构造也可通过。
+- 特殊成员。核对含 const 子对象和引用成员的隐式默认构造是否可用。原有 compiler/tests/corpus/special_members 继续覆盖移动抑制、委托、基类和数组成员的赋值。
+- 参数包及重载。嵌套 initializer_list 的包展开可忽略空子列表，保留已推导出来的异构元素类型。基类指针的限定转换排在直接绑定之后。
+
+## 尚有限制和取舍
+
+- 部分支持。完整模板两阶段查找、任意层次声明符、深层约束偏序和复杂嵌套推导指引仍有限制。构造失败时可优先显式给出模板实参。见 docs/advcc-templates.md、docs/advcc-sfinae.md 和 docs/advcc-constraints.md。
+- 有意排除。暂不提供虚基类、通用 dynamic_cast、throw、try、catch、noexcept、C 风格变长参数、线程局部存储和宿主汇编。整数宽度、字符、对齐、指针和故障处理均按脚本 VM 的规则解释。
+- 不同于原生实现。GCC 13 配合 UBSan 会拒绝在 static_assert 中比较两个不同类型的 type_info 地址。本轮把同一类型的 constexpr 相等判断保留在三方用例中，不同类型的运行时比较同样三方执行，编译期不等判断单独放在 compiler/tests/archive.py。
