@@ -95,7 +95,7 @@ class Parser {
                 require(")");
             }
         } else
-            t.name = name();
+            t.name = peek().kind == TokenKind::string ? take() : name();
         if (t.args.empty() && accept("<")) {
             do
                 t.args.push_back(type());
@@ -404,6 +404,10 @@ E Parser::primary() {
 }
 
 E Parser::postfix() {
+    if (at("typeof")) {
+        auto op = take();
+        return node(Form::typeOf, op, {expression(13)});
+    }
     if (at("+") || at("-") || at("!") || at("~") || at("++") || at("--")) {
         auto op = take();
         return node(Form::unary, op, {expression(13)});
@@ -518,6 +522,28 @@ S Parser::statement() {
     if (at("let") || at("const")) {
         s->form = Stmt::declaration;
         s->var = variable();
+    } else if (accept("switch")) {
+        s->form = Stmt::switch_;
+        require("(");
+        s->expr = expression();
+        require(")");
+        require("{");
+        bool seenDefault = false;
+        while (!accept("}")) {
+            auto arm = std::make_shared<Statement>(Stmt::block, peek());
+            if (accept("case"))
+                arm->expr = expression();
+            else {
+                require("default");
+                if (seenDefault) fail(arm->token, "duplicate default clause");
+                seenDefault = true;
+            }
+            require(":");
+            while (!at("case") && !at("default") && !at("}"))
+                arm->list.push_back(statement());
+            s->list.push_back(std::move(arm));
+        }
+        return s;
     } else if (accept("if") || accept("while")) {
         bool isIf = s->token.text == "if";
         s->form = isIf ? Stmt::if_ : Stmt::while_;

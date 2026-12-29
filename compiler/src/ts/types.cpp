@@ -3,6 +3,22 @@
 #include <algorithm>
 
 namespace advcc::ts {
+std::string_view typeName(Ty t) {
+    if (numeric(t)) return "number";
+    if (stringLike(t)) return "string";
+    if (t == &boolean) return "boolean";
+    if (t == &undefinedType || t == &unit) return "undefined";
+    if (t->tag == Tag::callable) return "function";
+    return "object";
+}
+
+Ty alternative(Ty src, Ty sum) {
+    auto& types = sum->arms;
+    if (std::ranges::find(types, src) != types.end()) return src;
+    for (auto t : types)
+        if (compatible(src, t)) return t;
+    return nullptr;
+}
 Ty primitive(std::string_view name) {
     for (Ty type : {&unit, &number, &i64, &u64, &boolean, &stringType, &nullType, &undefinedType})
         if (type->name == name) return type;
@@ -19,9 +35,15 @@ bool matching(const Function& a, const Function& b) {
 
 bool compatible(Ty src, Ty dest) {
     if (src == dest || (integer(src) && dest == &number)) return true;
+    if (src->tag == Tag::literal && dest == &stringType) return true;
     if (src->missing & ~dest->missing) return false;
     if (src->tag == Tag::missing) return true;
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
+    if (dest->tag == Tag::sum) {
+        if (src->tag != Tag::sum) return alternative(src, dest) != nullptr;
+        return std::ranges::all_of(
+            src->arms, [&](Ty t) { return std::ranges::find(dest->arms, t) != dest->arms.end(); });
+    }
     if (src->tag == Tag::array && dest->tag == Tag::array && dest->readOnly) {
         auto from = src->element, to = dest->element;
         if (from == to) return true;
@@ -93,7 +115,38 @@ Ty Program::combine(Ty a, Ty b, const Token& at) {
     if (a->tag == Tag::missing) return optional(b, a->missing);
     if (b->tag == Tag::missing) return optional(a, b->missing);
     if (definite(a) == definite(b)) return optional(definite(a), a->missing | b->missing);
-    fail(at, "unsupported union of '" + a->name + "' and '" + b->name + "'");
+    auto flags = a->missing | b->missing;
+    std::vector<Ty> variants;
+    auto add = [&](Ty type) {
+        if (std::ranges::find(variants, type) == variants.end()) variants.push_back(type);
+    };
+    for (auto type : {definite(a), definite(b)}) {
+        if (type->tag == Tag::sum) {
+            for (auto variant : type->arms)
+                add(variant);
+        } else
+            add(type);
+    }
+    if (variants.size() > 64) fail(at, "too many union alternatives");
+    for (auto& type : types)
+        if (type.tag == Tag::sum && std::ranges::is_permutation(type.arms, variants))
+            return optional(&type, flags);
+    auto& sum = types.emplace_back(Type{Tag::sum, ir::Type::pointer, ""});
+    sum.arms = std::move(variants);
+    for (auto part : sum.arms) {
+        if (!sum.name.empty()) sum.name += " | ";
+        sum.name += part->name;
+    }
+    return optional(&sum, flags);
+}
+
+Ty Program::stringLiteral(const Token& token) {
+    auto content = decodeString(token);
+    for (auto& type : types)
+        if (type.tag == Tag::literal && type.text == content) return &type;
+    auto& type = types.emplace_back(Type{Tag::literal, ir::Type::pointer, token.text});
+    type.text = std::move(content);
+    return &type;
 }
 
 Ty Program::resolve(Alias& alias) {
@@ -127,6 +180,7 @@ Ty Program::literal(std::vector<Field> fields) {
 }
 
 Ty Program::resolve(Module& module, const TypeName& name) {
+    if (name.name.kind == TokenKind::string && name.args.empty()) return stringLiteral(name.name);
     if (name.name.text == "|") {
         Ty result = nullptr;
         for (const auto& member : name.args) {

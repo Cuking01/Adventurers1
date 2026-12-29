@@ -378,6 +378,94 @@ def optional_values():
     (directory/'trap.ts').write_text('function get(v:number|null){return v!;} function main(){return get(null);}')
     invoke('--run', 'trap.ts', error='trap')
 
+
+def union_types():
+    expect("""
+        type A = {kind:'a'; a:number}
+        type B = {kind:'b'; b:number}
+        function apply(value:A|B):number {
+            gc.collect();
+            if (value.kind === 'b') return value.b;
+            return value.a;
+        }
+        function main(){
+            const left:A = {kind:'a',a:17};
+            const right:B = {b:25,kind:'b'};
+            const pair:(A|B)[]=[left,right];
+            gc.collect();
+            return apply(pair[0]) + apply(pair[1]);
+        }
+    ""","42")
+    expect("""
+        type Value = number|string|boolean|undefined;
+        function rank(value:Value):number {
+            if(typeof value === 'string') return value.length;
+            if(typeof value === 'number') return value*2;
+            if(typeof value === 'boolean') return value ? 3 : 1;
+            return 4;
+        }
+        function main(){
+            const xs:Value[]=[true,"hi",undefined,10,0,false];
+            return xs.map(rank).reduce((acc,n)=>acc+n,0);
+        }
+    ""","30")
+    expect("""
+        type Choice = 'yes' | 'no';
+        function main(){
+           const values:Choice[]=['yes','no','yes'];
+           const a = values[0];
+           const b = values[2];
+           if (a !== b || a === values[1]) return -1;
+           return values.filter(x=>x==='yes').length;
+        }
+    ""","2")
+    expect("""
+        function main(){
+            const xs: (number|string)[]=[0, '', 'yes', 1];
+            return xs.filter(x=>x).length;
+        }
+    ""","2")
+    reject("type A='left'|'right'; function f(){const a:A='other';}",'cannot assign')
+    reject('function f(v:number|string) { return v+1; }', 'narrow')
+    reject('function f(v:number|string) { return v.length; }', 'no property')
+    reject("interface A {kind:'a'} function f(v:A){v.kind='b';}",'cannot assign')
+
+
+def switches():
+    expect("""
+        let calls=0;
+        function read(n:number){++calls;return n;}
+        function main() {
+            let sum=0;
+            for(let i=0;i<5;++i){
+                switch(read(i)){
+                  case 0: continue;
+                  case 1:
+                  case 2: sum+=2;break;
+                  default: sum+=3;
+                  case 4: sum+=4;
+                }
+                sum+=10;
+            }
+            return calls*100+sum;
+        }
+    ""","555")
+    expect("""
+        function main(){
+            const items=[{p:2, v:5},{v:6,p:3}];
+            for(const obj of items){obj.p+=2;gc.collect();}
+            return items[0].p*10+items[1].p;
+        }
+    ""","45")
+    expect("""
+        function main(){
+            const items=[2,'abc',3];
+            return items.reduce((n:number,item)=>typeof item==='string' ? n+item.length : n+item,0);
+        }
+    ""","8")
+    reject('function main(){switch(1){default:break;default:break;}}','duplicate default')
+    reject('function main(){switch(1){case 1:continue;}}','outside loop')
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -435,6 +523,8 @@ if __name__ == '__main__':
         scalar_cases()
         classes()
         callbacks()
+        switches()
+        union_types()
         optional_values()
         readonly_arrays()
         text_math()

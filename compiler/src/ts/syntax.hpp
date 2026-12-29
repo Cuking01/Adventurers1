@@ -60,6 +60,7 @@ enum class Form {
     optional,
     placeholder,
     nonnull,
+    typeOf,
     cast
 };
 
@@ -69,6 +70,8 @@ enum class Builtin {
     arrayLength,
     arrayPush,
     pop,
+    discriminant,
+    commonField,
     find,
     indirect,
     map,
@@ -134,7 +137,20 @@ struct Variable {
     bool optional{};
 };
 
-enum class Stmt { empty, block, declaration, expression, if_, while_, for_, do_, return_, break_, continue_ };
+enum class Stmt {
+    empty,
+    block,
+    declaration,
+    expression,
+    if_,
+    while_,
+    for_,
+    do_,
+    switch_,
+    return_,
+    break_,
+    continue_
+};
 
 struct Statement {
     Stmt form;

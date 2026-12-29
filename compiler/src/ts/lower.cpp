@@ -29,11 +29,13 @@ void Emitter::initialize(const Program& program) {
 }
 
 Id Emitter::truth(Value value) {
+    if (value.type->tag == Tag::sum)
+        return visit(value, &boolean, [&](Value v) { return Value{&boolean, truth(v)}; }).id;
     if (value.type->tag == Tag::missing) return constant(0, Cell::mask);
     if (value.type->tag == Tag::optional) {
         auto ok = present(value);
         auto item = project(value, value.type->element, false);
-        if (item.type == &stringType)
+        if (stringLike(item.type) || item.type->tag == Tag::sum)
             return choice(
                        ok, &boolean, [&] { return Value{&boolean, truth(item)}; },
                        [&] { return Value{&boolean, constant(0, Cell::mask)}; })
@@ -42,7 +44,7 @@ Id Emitter::truth(Value value) {
         return compute(Op::AND, Cell::mask, {ok, truth(item)});
     }
     if (value.type == &boolean) return value.id;
-    if (value.type == &stringType) value = {&u64, read(value.id, Cell::u64)};
+    if (stringLike(value.type)) value = {&u64, read(value.id, Cell::u64)};
     // Both signs of zero and all NaNs are false in numeric conditions.
     if (value.type == &number) {
         auto isZero = compute(Op::FEQ, Cell::mask, {value.id, constant(0, Cell::f64)});
@@ -67,6 +69,7 @@ Id Emitter::convert(Value value, Ty to) {
 
 Value Emitter::binary(std::string_view op, Value lhs, Value rhs, Ty type) {
     if (lhs.type->missing || rhs.type->missing) return compareOptional(op, lhs, rhs, type);
+    if (lhs.type->tag == Tag::sum || rhs.type->tag == Tag::sum) return compareUnion(op, lhs, rhs);
     Id a = convert(lhs, type);
     Id b = convert(rhs, type);
     bool fp = type == &number, sign = type == &i64;
@@ -146,6 +149,8 @@ Value Emitter::evaluate(const Expression& e) {
     const auto& op = e.token.text;
     Ty type = e.type;
     switch (e.form) {
+    case Form::typeOf:
+        return typeOf(expr(args[0]));
     case Form::optional:
         return optional(e);
     case Form::placeholder:
@@ -164,6 +169,7 @@ Value Emitter::evaluate(const Expression& e) {
     case Form::array:
         return makeArray(e);
     case Form::member:
+        if (e.builtin == Builtin::discriminant) return discriminate(expr(args[0]), e.token.text);
         if (e.builtin == Builtin::arrayLength) {
             auto receiver = expr(args[0]);
             return {type, compute(Op::U2F, Cell::f64, {read(receiver.id, Cell::u64)})};
@@ -176,7 +182,7 @@ Value Emitter::evaluate(const Expression& e) {
             auto at = index(expr(args[1]));
             return arrayRead(array, at);
         }
-        if (e.form == Form::index && args[0]->type == &stringType) {
+        if (e.form == Form::index && stringLike(args[0]->type)) {
             auto text = expr(args[0]);
             auto i = index(expr(args[1]));
             guard(compute(Op::ULT, Cell::mask, {i, read(text.id, Cell::u64)}), 17);
@@ -242,6 +248,40 @@ void Emitter::scoped(const S& s) {
     release(mark);
 }
 
+void Emitter::switchStatement(const S& s) {
+    auto mark = roots;
+    auto subject = expr(s->expr);
+    auto exit = f.addBlock(), fallback = exit;
+    std::vector<Id> arms;
+    for (auto& clause : s->list) {
+        auto target = f.addBlock();
+        arms.push_back(target);
+        if (!clause->expr) {
+            fallback = target;
+            continue;
+        }
+        auto before = roots;
+        auto candidate = expr(clause->expr->args[1]);
+        auto matches = binary("===", subject, candidate, clause->expr->operands);
+        release(before);
+        auto miss = f.addBlock();
+        f.branch(block, matches.id, {target}, {miss});
+        block = miss;
+    }
+    jump(fallback);
+    auto outer = std::exchange(leave, exit);
+    auto oldBreak = std::exchange(breakRoots, roots);
+    for (std::size_t i = 0; i < arms.size(); ++i) {
+        block = arms[i];
+        scoped(s->list[i]);
+        jump(i + 1 < arms.size() ? arms[i + 1] : exit);
+    }
+    leave = outer;
+    breakRoots = oldBreak;
+    block = exit;
+    release(mark);
+}
+
 void Emitter::statement(const S& s) {
     if (!s || block == none) return;
     switch (s->form) {
@@ -274,9 +314,12 @@ void Emitter::statement(const S& s) {
         block = none;
         break;
     }
+    case Stmt::switch_:
+        switchStatement(s);
+        break;
     case Stmt::break_:
     case Stmt::continue_:
-        release(loopRoots);
+        release(s->form == Stmt::break_ ? breakRoots : loopRoots);
         jump(s->form == Stmt::break_ ? leave : next);
         block = none;
         break;
@@ -305,6 +348,7 @@ void Emitter::statement(const S& s) {
         Id mark = roots;
         statement(s->init);
         Id oldLoopRoots = std::exchange(loopRoots, roots);
+        Id oldBreakRoots = std::exchange(breakRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
         auto counter = s->init && s->init->form == Stmt::declaration ? s->init->var.binding : nullptr;
         bool copyCounter = counter && counter->captured && !counter->immutable;
@@ -334,6 +378,7 @@ void Emitter::statement(const S& s) {
         leave = outerLeave;
         next = outerNext;
         loopRoots = oldLoopRoots;
+        breakRoots = oldBreakRoots;
         release(mark);
         break;
     }

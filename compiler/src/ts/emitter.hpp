@@ -43,6 +43,9 @@ struct Layouts {
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);
     Id closureDescriptor(Id captures);
+    std::vector<Ty> tags;
+    Id tag(Ty type);
+    Id alternativeDescriptor(Ty type);
     Id adapter(Ty src, Ty dest);
     Id conversion(Ty dest);
     void finish();
@@ -53,6 +56,7 @@ class Emitter {
     ir::Function& f;
     Id block = 0;
     Id leave = none, next = none, loopRoots = 0;
+    Id breakRoots = 0;
     Id roots = 0, high = 0;
     Id secondResult = none;
     Ty result;
@@ -81,6 +85,12 @@ class Emitter {
     Value project(Value value, Ty type, bool checked = true);
     Value nullable(Value value, Ty to);
     Value optional(const Expression& e);
+    Value pack(Value value, Ty type);
+    Value unpack(Value value, Ty type, bool checked);
+    Value visit(Value value, Ty result, const std::function<Value(Value)>& apply);
+    Value typeOf(Value value);
+    Value discriminate(Value value, std::string_view key);
+    Value compareUnion(std::string_view op, Value lhs, Value rhs);
     Value compareOptional(std::string_view op, Value lhs, Value rhs, Ty operands);
     Value pop(const Expression& e);
     Value choice(Id condition, Ty type, const std::function<Value()>& yes, const std::function<Value()>& no);
@@ -95,6 +105,7 @@ class Emitter {
     void replaceBox(const Binding& b, Value value);
     Place binding(const Binding& b);
     Place field(Ty type, Id data);
+    Id fieldAddress(Value object, const Field& field);
     Place place(const Expression& expr);
     Place resolve(Place p);
     Value load(Place p);
@@ -117,6 +128,7 @@ class Emitter {
     Value expr(const E& expression);
     Value completed(const E& expression);
     void statement(const S& s);
+    void switchStatement(const S& s);
     void scoped(const S& s);
 
   public:

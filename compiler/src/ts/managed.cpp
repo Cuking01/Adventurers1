@@ -65,7 +65,12 @@ void Emitter::guard(Id valid, Word code) {
 
 Value Emitter::adapt(Value value, Ty to) {
     if (value.type == to) return value;
-    if (to->missing) return nullable(value, to);
+    if (to->missing) {
+        auto result = nullable(value, to);
+        if (definite(to)->tag == Tag::sum) protect(result.id);
+        return result;
+    }
+    if (to->tag == Tag::sum) return pack(value, to);
     if (to->tag == Tag::array && to->pair()) {
         // Nonzero view metadata identifies an original one-cell concrete
         // array. Zero denotes pairs with distinct per-element layout tables.
@@ -124,16 +129,29 @@ Id Emitter::index(Value v) {
     return i;
 }
 
+Id Emitter::fieldAddress(Value object, const Field& member) {
+    auto at = member.offset;
+    if (object.type->tag == Tag::shape) {
+        auto delta = read(offset(object.extra, at + 1), Cell::u64);
+        return compute(Op::ADD, Cell::pointer, {object.id, delta});
+    }
+    return offset(object.id, at);
+}
+
 Place Emitter::place(const Expression& e) {
     if (e.binding) return binding(*e.binding);
     auto object = expr(e.args[0]);
     if (e.form == Form::index) return {e.type, none, none, object.id, index(expr(e.args[1]))};
-    auto at = e.field->offset;
-    if (object.type->tag == Tag::shape) {
-        auto delta = read(offset(object.extra, at + 1), Cell::u64);
-        return field(e.type, compute(Op::ADD, Cell::pointer, {object.id, delta}));
+    if (e.builtin == Builtin::commonField) {
+        // Only the source object is a root. An interior address never
+        // escapes through an expression value or into the collector.
+        static const Type address{Tag::record, Cell::pointer, "$address"};
+        auto data = visit(object, &address, [&](Value part) {
+            return Value{&address, fieldAddress(part, *part.type->find(e.token.text))};
+        });
+        return field(e.type, data.id);
     }
-    return field(e.type, offset(object.id, at));
+    return field(e.type, fieldAddress(object, *e.field));
 }
 
 Place Emitter::resolve(Place p) {
@@ -158,10 +176,12 @@ Value Emitter::load(Place p) {
 }
 
 void Emitter::store(Place p, Value value) {
+    auto mark = roots;
     value = adapt(value, p.type);
     p = resolve(p);
     write(p.address, value.id);
     if (p.type->pair()) write(p.extra, value.extra);
+    release(mark);
 }
 
 Id Emitter::descriptor(Ty type, bool array) {

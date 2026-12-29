@@ -44,6 +44,7 @@ Id Emitter::present(Value value) {
 
 Value Emitter::project(Value value, Ty type, bool checked) {
     if (value.type == type) return value;
+    if (value.type->tag == Tag::sum) return unpack(value, type, checked);
     if (!value.type->missing) return adapt(value, type);
     auto tag = marker(value);
     if (checked) {
@@ -56,6 +57,11 @@ Value Emitter::project(Value value, Ty type, bool checked) {
         if (type->tag == Tag::missing) guard(compute(Op::NOT, Cell::mask, {present(value)}), 20);
     }
     if (type->tag == Tag::missing) return {type, tag};
+    if (definite(value.type)->tag == Tag::sum && definite(type) != definite(value.type)) {
+        auto unbox = [&] { return unpack({definite(value.type), value.id}, definite(type), checked); };
+        if (!type->missing) return unbox();
+        return choice(present(value), type, unbox, [&] { return Value{&nullishType, tag}; });
+    }
     return {type, value.id, type->pair() ? value.extra : none};
 }
 

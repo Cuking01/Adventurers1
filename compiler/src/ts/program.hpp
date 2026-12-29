@@ -4,7 +4,22 @@
 
 namespace advcc::ts {
 
-enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array, callable, optional, missing };
+enum class Tag {
+    unit,
+    number,
+    i64,
+    u64,
+    boolean,
+    string,
+    record,
+    shape,
+    array,
+    callable,
+    optional,
+    missing,
+    literal,
+    sum
+};
 
 enum Missing : unsigned { hasUndefined = 1, hasNull = 2, both = 3 };
 
@@ -29,6 +44,8 @@ struct Type {
     std::vector<Ty> parameters{};
     bool readOnly{};
     unsigned missing{};
+    std::vector<Word> text{};
+    std::vector<Ty> arms{};
     Id method(std::string_view key) const {
         for (Id i = 0; i < methods.size(); ++i)
             if (methods[i]->name.text == key) return i;
@@ -68,6 +85,11 @@ inline Ty missingOnly(unsigned mask) {
 inline Ty definite(Ty t) {
     return t && t->tag == Tag::optional ? t->element : t;
 }
+inline bool stringLike(Ty t) {
+    return t == &stringType || t->tag == Tag::literal;
+}
+std::string_view typeName(Ty t);
+Ty alternative(Ty src, Ty sum);
 
 inline bool integer(Ty t) {
     return t == &i64 || t == &u64;
@@ -101,6 +123,7 @@ struct Program {
     unsigned aliasDepth{};
     Ty optional(Ty value, unsigned flags);
     Ty combine(Ty a, Ty b, const Token& at);
+    Ty stringLiteral(const Token& token);
     Ty resolve(Alias& alias);
     Ty arrayOf(Ty element, bool readOnly = false);
     Ty functionOf(std::vector<Ty> parameters, Ty result);
