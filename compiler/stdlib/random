@@ -1,0 +1,20 @@
+#pragma once
+#include <type_traits>
+
+namespace std {
+// Only the generator interface is shared. The script supplies the source.
+template<class G, class = void>
+struct __adv_urbg : false_type {};
+template<class G>
+struct __adv_urbg<G, void_t<decltype(std::declval<G&>()()), decltype(G::min()), decltype(G::max()),
+                            bool_constant<(G::min() < G::max())>>> {
+    using Result = decltype(std::declval<G&>()());
+    static constexpr bool value = is_unsigned_v<Result> && is_integral_v<Result> &&
+        is_same_v<Result, decltype(G::min())> && is_same_v<Result, decltype(G::max())> &&
+        G::min() < G::max();
+};
+
+#if defined(__ADVCC__) || __cplusplus >= 202002L
+template<class G> concept uniform_random_bit_generator = __adv_urbg<G>::value;
+#endif
+}

@@ -1084,3 +1084,4 @@ constexpr void sort(It first, It last) {
 #include <__adv_range_merge>
 #include <__adv_range_copy>
 #include <__adv_range_fold>
+#include <__adv_sample>

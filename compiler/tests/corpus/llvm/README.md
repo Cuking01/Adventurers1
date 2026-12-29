@@ -43,5 +43,6 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | lcm.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.lcm/lcm.pass.cpp | Exercise signs, order, zero, common type and representable results whose naive intermediate product would overflow. |
 | midpoint_integer.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.midpoint/midpoint.integer.pass.cpp | Use script int64_t and uint64_t limits. Exercise both directions and rounding toward the first input. |
 | midpoint_pointer.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.midpoint/midpoint.pointer.pass.cpp | Use a shorter array of two-word records and check odd/even distances, both directions and const access. |
+| ranges_random.cpp | libcxx/test/std/algorithms/alg.modifying.operations/alg.random.sample/ranges_sample.pass.cpp and libcxx/test/std/algorithms/alg.modifying.operations/alg.random.shuffle/ranges_shuffle.pass.cpp | Keep the minimal callable generator and inverted bounds. Check range constraints, sampled positions and permutation integrity. The libstdc++ 13 runtime path adds result_type for its legacy dispatch. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.

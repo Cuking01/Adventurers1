@@ -1,0 +1,143 @@
+#pragma once
+#include <cstdint>
+#include <random>
+#define __ADV_SAMPLE_ALGORITHMS 1
+
+// Included by <algorithm> after the iterator and range helpers.
+namespace std {
+template<class G>
+struct __adv_uniform_index {
+    using Engine = remove_cvref_t<G>;
+    using Result = decltype(std::declval<G&>()());
+    static_assert(is_unsigned_v<Result> && is_integral_v<Result>);
+    static_assert(Engine::min() < Engine::max());
+    static constexpr uint64_t low = Engine::min();
+    // A width of zero represents the full unsigned 64-bit interval.
+    static constexpr uint64_t width = static_cast<uint64_t>(Engine::max()) - low + 1;
+
+    static constexpr uint64_t digit(G& g) { return static_cast<uint64_t>(g()) - low; }
+
+    // 1 <= limit <= width (including width == 2^64). Reject an incomplete
+    // group of residues at the top before taking the remainder.
+    static constexpr uint64_t trim(G& g, uint64_t limit) {
+        uint64_t extra = (width - limit) % limit;
+        uint64_t d = digit(g);
+        while (extra && d >= width - extra) d = digit(g);
+        return d % limit;
+    }
+    static constexpr uint64_t get(G& g, uint64_t limit) {
+        if (limit <= 1) return 0;
+        if constexpr (width != 0) {
+            if (width < limit) {
+                // Build enough base-width digits to cover the interval.
+                // The scale, high part and suffix always fit separately.
+                uint64_t scale = width;
+                uint64_t stop = (limit - 1) / width;
+                while (scale <= stop) scale *= width;
+                uint64_t top = (limit - 1) / scale + 1;
+                for (;;) {
+                    uint64_t high = trim(g, top) * scale;
+                    uint64_t suffix = 0;
+                    for (uint64_t i = 1; i < scale; i *= width)
+                        suffix = suffix * width + digit(g);
+                    if (suffix < limit - high) return high + suffix;
+                }
+            }
+        }
+        return trim(g, limit);
+    }
+};
+
+template<class I, class G>
+constexpr void shuffle(I first, I last, G&& g) {
+    if (first == last) return;
+    for (auto n = last - first; n > 1; --n) {
+        auto index = std::__adv_uniform_index<G>::get(g, static_cast<uint64_t>(n));
+        std::iter_swap(first + (n - 1), first + static_cast<iter_difference_t<I>>(index));
+    }
+}
+
+template<class I, class = void>
+struct __adv_sample_category : __adv_iter_category<I> {};
+template<class I>
+struct __adv_sample_category<I, void_t<typename I::iterator_concept>> {
+    using type = typename I::iterator_concept;
+};
+
+template<class I, class S, class O, class N, class G>
+constexpr O __adv_sample(I first, S last, O out, N n, G& g) {
+    if (n <= 0 || first == last) return out;
+    uint64_t count = static_cast<uint64_t>(n);
+    if constexpr (is_base_of_v<forward_iterator_tag, typename __adv_sample_category<I>::type>) {
+        // A multipass input admits a stable selection with sequential output.
+        uint64_t left = static_cast<uint64_t>(std::ranges::distance(first, last));
+        if (count > left) count = left;
+        for (; count; ++first, --left) {
+            if (count == left || std::__adv_uniform_index<G>::get(g, left) < count) {
+                *out = *first;
+                ++out;
+                --count;
+            }
+        }
+        return out;
+    } else {
+        // A single-pass input needs a random-access reservoir in the output.
+        uint64_t used = 0;
+        for (; used < count && first != last; ++first, ++used)
+            out[static_cast<iter_difference_t<O>>(used)] = *first;
+        uint64_t seen = used;
+        for (; first != last; ++first) {
+            auto index = std::__adv_uniform_index<G>::get(g, ++seen);
+            if (index < count) out[static_cast<iter_difference_t<O>>(index)] = *first;
+        }
+        return out + static_cast<iter_difference_t<O>>(used);
+    }
+}
+
+template<class I, class O, class N, class G>
+constexpr O sample(I first, I last, O out, N n, G&& g) {
+    static_assert(is_integral_v<N>);
+    return std::__adv_sample(std::move(first), std::move(last), std::move(out), n, g);
+}
+
+namespace ranges {
+template<class I, class O, class = void> struct __adv_sample_output : false_type {};
+template<class I, class O>
+struct __adv_sample_output<I, O, void_t<decltype(++std::declval<I&>()), decltype(++std::declval<O&>()),
+                                      decltype(*std::declval<O&>() = *std::declval<I&>())>>
+    : bool_constant<is_base_of_v<forward_iterator_tag, typename __adv_sample_category<I>::type> ||
+                    is_base_of_v<random_access_iterator_tag, typename __adv_sample_category<O>::type>> {};
+
+struct __adv_shuffle_fn {
+    template<class I, class S, class G, class = enable_if_t<__adv_pair<I, S>::value &&
+        __adv_urbg<remove_reference_t<G>>::value>, class = __adv_reorder<I>>
+    constexpr I operator()(I first, S last, G&& g) const {
+        I end = std::ranges::__adv_end_position(first, last);
+        std::shuffle(first, end, g);
+        return end;
+    }
+    template<class R, class G, class = enable_if_t<__adv_range<R>::value &&
+        __adv_urbg<remove_reference_t<G>>::value>, class = __adv_reorder<iterator_t<R>>>
+    constexpr borrowed_iterator_t<R> operator()(R&& values, G&& g) const {
+        [[maybe_unused]] auto result = (*this)(std::ranges::begin(values), std::ranges::end(values), g);
+        if constexpr (__adv_borrowed<R>) return result;
+        else return dangling{};
+    }
+};
+inline constexpr __adv_shuffle_fn shuffle{};
+
+struct __adv_sample_fn {
+    template<class I, class S, class O, class G, class = enable_if_t<__adv_pair<I, S>::value &&
+        __adv_urbg<remove_reference_t<G>>::value && __adv_sample_output<I, O>::value>>
+    constexpr O operator()(I first, S last, O out, iter_difference_t<I> n, G&& g) const {
+        return std::__adv_sample(std::move(first), std::move(last), std::move(out), n, g);
+    }
+    template<class R, class O, class G, class = enable_if_t<__adv_range<R>::value &&
+        __adv_urbg<remove_reference_t<G>>::value && __adv_sample_output<iterator_t<R>, O>::value>>
+    constexpr O operator()(R&& values, O out, range_difference_t<R> n, G&& g) const {
+        return std::__adv_sample(std::ranges::begin(values), std::ranges::end(values), std::move(out), n, g);
+    }
+};
+inline constexpr __adv_sample_fn sample{};
+}
+}
