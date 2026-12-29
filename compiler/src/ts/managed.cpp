@@ -94,9 +94,9 @@ Value Emitter::adapt(Value value, Ty to) {
         // Nonzero view metadata identifies an original one-cell concrete
         // array. Zero denotes pairs with distinct per-element layout tables.
         if (value.type->pair()) return {to, value.id, value.extra};
-        auto source = value.type->element;
+        auto source = definite(value.type->element);
         auto table = source->tag == Tag::shape ? constant(0, Cell::pointer)
-                                               : slot(true, layouts.adapter(source, to->element));
+                                               : slot(true, layouts.adapter(source, definite(to->element)));
         return {to, value.id, table};
     }
     if (to->tag != Tag::shape) return {to, convert(value, to)};
@@ -259,27 +259,34 @@ Value Emitter::arrayRead(Value array, Id index) {
     auto stride = fixed ? constant(fixed) : compute(Op::SEL, Cell::u64, {direct, constant(1), constant(2)});
     auto address = compute(Op::IMAD, Cell::pointer, {index, stride, data});
     auto object = read(address, Cell::pointer);
-    guard(compute(Op::NE, Cell::mask, {object, constant(0, Cell::pointer)}), 18);
-    if (auto exact = layouts.summary(element).exact)
-        return {element, object, slot(true, layouts.adapter(exact, element))};
-    // Do not touch address+1 on the single-cell path, even for the final
-    // element in a block at the end of memory.
-    Id table;
-    if (fixed == 1)
-        table = array.extra;
-    else if (fixed == 2)
-        table = read(offset(address, 1), Cell::pointer);
-    else {
-        auto pair = f.addBlock(), join = f.addBlock();
-        f.branch(block, direct, {join, {array.extra}}, {pair});
-        block = pair;
-        f.jump(block, join, {read(offset(address, 1), Cell::pointer)});
-        block = join;
-        table = f.parameter(block, Cell::pointer);
-    }
-    auto row = read(table, Cell::pointer);
-    auto result = read(offset(row, layouts.conversion(element)), Cell::pointer);
-    return {element, object, result};
+    if (!element->zeroable()) guard(compute(Op::NE, Cell::mask, {object, constant(0, Cell::pointer)}), 18);
+    auto view = definite(element);
+    auto projectView = [&]() -> Value {
+        if (auto exact = layouts.summary(view).exact)
+            return {view, object, slot(true, layouts.adapter(exact, view))};
+        // Do not touch address+1 on the single-cell path, even for the final
+        // element in a block at the end of memory.
+        Id table;
+        if (fixed == 1)
+            table = array.extra;
+        else if (fixed == 2)
+            table = read(offset(address, 1), Cell::pointer);
+        else {
+            auto pair = f.addBlock(), join = f.addBlock();
+            f.branch(block, direct, {join, {array.extra}}, {pair});
+            block = pair;
+            f.jump(block, join, {read(offset(address, 1), Cell::pointer)});
+            block = join;
+            table = f.parameter(block, Cell::pointer);
+        }
+        auto row = read(table, Cell::pointer);
+        auto result = read(offset(row, layouts.conversion(view)), Cell::pointer);
+        return {view, object, result};
+    };
+    if (!element->missing) return projectView();
+    // A null or undefined pair has no layout table to dereference.
+    return choice(present({element, object}), element, projectView,
+                  [&] { return Value{&nullishType, object}; });
 }
 
 Value Emitter::makeArray(const Expression& e) {

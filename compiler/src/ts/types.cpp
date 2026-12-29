@@ -84,8 +84,8 @@ bool compatible(Ty src, Ty dest) {
     if (src->tag == Tag::array && dest->tag == Tag::array && dest->readOnly) {
         auto from = src->element, to = dest->element;
         if (directlyAssignable(from, to)) return true;
-        if ((from->tag == Tag::record || from->tag == Tag::shape) &&
-            (to->tag == Tag::record || to->tag == Tag::shape))
+        if ((definite(from)->tag == Tag::record || definite(from)->tag == Tag::shape) &&
+            definite(to)->tag == Tag::shape)
             return compatible(from, to);
         return false;
     }

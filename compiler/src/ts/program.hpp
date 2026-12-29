@@ -66,7 +66,13 @@ struct Type {
     bool zeroable() const { return missing ? (missing & hasUndefined) != 0 : !managed(); }
     bool pair() const {
         if (tag == Tag::optional) return !element->managed() || element->pair();
-        return tag == Tag::shape || (tag == Tag::array && readOnly && element->tag == Tag::shape);
+        if (tag == Tag::array && readOnly) {
+            // Widening the element's nullability cannot erase a concrete
+            // array's one-cell stride or its interface layout table.
+            auto item = element->tag == Tag::optional ? element->element : element;
+            return item->tag == Tag::shape;
+        }
+        return tag == Tag::shape;
     }
     Id width() const { return pair() ? 2 : 1; }
 };

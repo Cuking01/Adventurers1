@@ -318,7 +318,7 @@ def patterns():
 
 def scalar_cases():
     for case in CASES:
-        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts'):
+        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts','maybeview.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             actual=invoke(level,'--run',case.path,'--repeat',str(len(case.results)),
