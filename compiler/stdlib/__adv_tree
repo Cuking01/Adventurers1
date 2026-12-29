@@ -441,8 +441,7 @@ public:
         return {this->lower_bound(k), this->upper_bound(k)};
     }
 
-    template<class V, enable_if_t<is_same_v<V, value_type>, int> = 0>
-    pair<iterator, bool> insert(const V& value) { return insert_at(locate(key(value)), value); }
+    pair<iterator, bool> insert(const value_type& value) { return insert_at(locate(key(value)), value); }
     pair<iterator, bool> insert(value_type&& value) {
         return insert_at(locate(key(value)), std::move(value));
     }

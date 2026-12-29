@@ -331,8 +331,7 @@ public:
         return {first, last};
     }
 
-    template<class V, enable_if_t<is_same_v<V, value_type>, int> = 0>
-    pair<iterator, bool> insert(const V& value) {
+    pair<iterator, bool> insert(const value_type& value) {
         size_type h = code(key(value));
         auto prev = previous(key(value), h);
         if (prev) return {iterator(prev->next), false};
