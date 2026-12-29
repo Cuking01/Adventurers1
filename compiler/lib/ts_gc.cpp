@@ -14,6 +14,8 @@ constexpr unsigned padded = 4;
 unsigned* roots = nullptr;
 unsigned* heap = nullptr;
 unsigned* end = nullptr;
+unsigned* top = nullptr;       // first unallocated cell beyond the last live block or hole
+unsigned* highWater = nullptr; // largest top reached during this VM instance
 unsigned* freeList = nullptr;
 unsigned* pending = nullptr;
 
@@ -50,9 +52,15 @@ void create(unsigned* p, unsigned n, unsigned* descriptor, unsigned* link, unsig
 
 void visit(unsigned addr) {
     // Null and non-heap constants (notably immutable strings) have no children.
-    if (addr < word(heap) + header || addr >= word(end)) return;
+    if (addr < word(heap) + header || addr >= word(top)) return;
     unsigned* p = pointer(addr - header);
     if (flags(p) & marked) return;
+    // Strings and raw scalar buffers have no outgoing references. Keep
+    // them alive without adding a no-op entry to the traversal stack.
+    if (!layout(p)) {
+        p[header - 1] |= marked << (64 - bits);
+        return;
+    }
     state(p, pending, flags(p) | marked);
     pending = p;
 }
@@ -65,11 +73,16 @@ void trace() {
         unsigned* p = pending;
         pending = next(p);
         unsigned* desc = layout(p);
-        if (!desc) continue;
         // A layout consists of stride, reference count, then reference
         // offsets. The same descriptor works for one object or a flat array.
         unsigned stride = desc[0], count = desc[1];
-        unsigned payload = size(p) - header - ((flags(p) & padded) != 0 ? 1u : 0u);
+        unsigned payload = size(p) - header;
+        if (header == 2 && (flags(p) & padded)) --payload;
+        if (count == 1) {
+            for (unsigned i = desc[2]; i < payload; i += stride)
+                visit(p[header + i]);
+            continue;
+        }
         for (unsigned i = 0; i < payload; i += stride)
             for (unsigned j = 0; j < count; ++j)
                 visit(p[header + i + desc[2 + j]]);
@@ -81,9 +94,11 @@ unsigned sweep() {
     unsigned reclaimed = 0;
     unsigned* tail = nullptr;
     unsigned* p = heap;
-    while (p < end) {
+    while (p < top) {
         if (flags(p) & marked) {
-            state(p, nullptr, flags(p) & padded);
+            // Remove the mark and intrusive link together. Only a wide
+            // header can contain a padding cell after the payload.
+            p[header - 1] &= bits == 16 ? 0xffffffffu : padded << (64 - bits);
             p += size(p);
             continue;
         }
@@ -94,7 +109,11 @@ unsigned sweep() {
             unsigned n = size(p);
             if (flags(p) != freeBlock) reclaimed += n;
             p += n;
-        } while (p < end && !(flags(p) & marked));
+        } while (p < top && !(flags(p) & marked));
+        if (p == top) {
+            top = begin;
+            break;
+        }
         create(begin, word(p) - word(begin), nullptr, nullptr, freeBlock);
         if (tail)
             state(tail, begin, freeBlock);
@@ -105,44 +124,64 @@ unsigned sweep() {
     return reclaimed;
 }
 
+unsigned* takeHole(unsigned need, unsigned* descriptor) {
+    unsigned* previous = nullptr;
+    unsigned* p = freeList;
+    while (p && size(p) < need) {
+        previous = p;
+        p = next(p);
+    }
+    if (!p) return nullptr;
+    unsigned available = size(p);
+    unsigned extra = available - need < header ? available - need : 0u;
+    need += extra;
+    unsigned* rest = next(p);
+    if (available > need) {
+        create(p + need, available - need, nullptr, rest, freeBlock);
+        rest = p + need;
+    }
+    if (previous)
+        state(previous, rest, freeBlock);
+    else
+        freeList = rest;
+    create(p, need, descriptor, nullptr, extra ? padded : 0u);
+    return p;
+}
+
 unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
     unsigned need = header + payload;
-    unsigned* previous = nullptr;
-    for (unsigned* p = freeList; p; p = next(p)) {
-        unsigned available = size(p);
-        if (available >= need) {
-            unsigned extra = available - need < header ? available - need : 0u;
-            need += extra;
-            unsigned* rest = next(p);
-            if (available > need) {
-                create(p + need, available - need, nullptr, rest, freeBlock);
-                rest = p + need;
-            }
-            if (previous)
-                state(previous, rest, freeBlock);
-            else
-                freeList = rest;
-            create(p, need, descriptor, nullptr, extra ? padded : 0u);
-            unsigned* value = p + header;
-            for (unsigned i = 0; i < payload; ++i)
-                value[i] = 0;
-            return value;
-        }
-        previous = p;
+    unsigned* p = freeList ? takeHole(need, descriptor) : nullptr;
+    if (!p) {
+        // The trailing free space has no header or list entry.
+        unsigned available = word(end) - word(top);
+        if (available < need) return nullptr;
+        unsigned extra = available - need < header ? available - need : 0u;
+        need += extra;
+        p = top;
+        top += need;
+        create(p, need, descriptor, nullptr, extra ? padded : 0u);
     }
-    return nullptr;
+    unsigned* value = p + header;
+    // The VM clears memory on creation. Only the part below the highest
+    // address ever allocated can contain stale payload or header cells.
+    if (value < highWater) {
+        unsigned used = word(highWater) - word(value);
+        if (used > payload) used = payload;
+        for (unsigned i = 0; i < used; ++i)
+            value[i] = 0;
+    }
+    if (top > highWater) highWater = top;
+    return value;
 }
 
 unsigned setup() {
     if (*pointer(2) > maxField + 1) __adv_trap(16);
     heap = pointer(*pointer(7));
+    top = heap;
+    highWater = heap;
     end = pointer(*pointer(8));
     unsigned n = word(end) - word(heap);
-    if (n >= header) {
-        create(heap, n, nullptr, nullptr, freeBlock);
-        freeList = heap;
-    } else
-        end = heap;
+    if (n < header) end = heap;
     return n;
 }
 unsigned initialized = setup();

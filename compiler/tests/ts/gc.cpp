@@ -86,10 +86,18 @@ int fragments() {
     auto tail = __ts_allocate(words - header - 1, nullptr);
     roots[2] = reinterpret_cast<unsigned>(tail);
     if (roots[2] != heap + header || __ts_collect()) return -4;
+    // This allocation crosses from reused storage (including interior
+    // headers) into the untouched tail. Both portions must be zeroed.
+    for (unsigned i = 0; i < words - header - 1; ++i) {
+        if (tail[i]) return -6;
+        tail[i] = i + 1;
+    }
     roots[2] = 0;
     __ts_collect();
     auto all = __ts_allocate(words - header, nullptr);
     if (reinterpret_cast<unsigned>(all) != heap + header) return -5;
+    for (unsigned i = 0; i < words - header; ++i)
+        if (all[i]) return -7;
     __ts_collect();
     return 42;
 }
