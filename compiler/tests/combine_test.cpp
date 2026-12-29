@@ -52,6 +52,105 @@ constexpr Word samples[]{0,
                          0x7ff0000000000001ull,
                          0xfff8000000001234ull};
 
+void packedOperations() {
+    std::mt19937_64 random(0xadccbee5);
+    // Always compare with the unfused instruction stream. Include negative
+    // patterns that look similar but must preserve a gap or a shared value.
+    auto check = [&](Op expected, unsigned saving, auto expression) {
+        Module m;
+        auto& f = m.functions.emplace_back("packed", Type::u64);
+        Id x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
+        auto c = [&](Word bits) { return f.constant(0, bits, Type::u64); };
+        auto op = [&](Op code, Id a, Id b = none) {
+            return f.compute(0, code, Type::u64, b == none ? std::vector{a} : std::vector{a, b});
+        };
+        f.ret(0, expression(x, y, c, op));
+        const auto original = lower(m);
+        vm::Machine before(original);
+        std::vector<PassReport> reports;
+        auto optimized = [&] {
+            if (expected != Op::NOP) return fused(m, original, expected, saving);
+            combine(m, reports);
+            verify(m);
+            return lower(m);
+        }();
+        vm::Machine after(std::move(optimized));
+        auto compare = [&](Word a, Word b) { CHECK(execute(before, {a, b}) == execute(after, {a, b})); };
+        for (Word a : samples)
+            for (Word b : {Word(0), Word(1), Word(63), Word(64), Word(65), ~Word(0)}) compare(a, b);
+        for (int i = 0; i < 64; ++i) compare(random(), random());
+    };
+    for (bool reverse : {false, true}) {
+        for (auto [op, result] : {std::pair{Op::AND, Op::BCLR}, {Op::OR, Op::BSET}, {Op::XOR, Op::BTOG}}) {
+            check(result, op == Op::AND ? 2 : 1, [=](Id x, Id n, auto c, auto emit) {
+                Id bit = emit(Op::SHL, c(1), n);
+                if (op == Op::AND) bit = emit(Op::NOT, bit);
+                return reverse ? emit(op, bit, x) : emit(op, x, bit);
+            });
+        }
+        for (Op op : {Op::SHR, Op::SAR, Op::SHL}) {
+            check(Op::BTEST, 2, [=](Id x, Id n, auto c, auto emit) {
+                Id bit = op == Op::SHL ? emit(Op::AND, x, emit(op, c(1), n))
+                                       : emit(Op::AND, c(1), emit(op, x, n));
+                return reverse ? emit(Op::NE, c(0), bit) : emit(Op::NE, bit, c(0));
+            });
+        }
+        for (Op op : {Op::ADD, Op::SUB, Op::NEG}) {
+            check(op == Op::NEG ? Op::BLSI : Op::BLSR, 1, [=](Id x, Id, auto c, auto emit) {
+                Id other = op == Op::NEG ? emit(op, x) : emit(op, x, c(op == Op::ADD ? ~Word(0) : 1));
+                return reverse ? emit(Op::AND, other, x) : emit(Op::AND, x, other);
+            });
+        }
+    }
+    for (auto [pos, width] : {std::pair{0, 1}, {0, 63}, {1, 63}, {63, 1}, {21, 21}, {42, 21}}) {
+        const Word low = ~Word(0) >> (64 - width);
+        for (Op op : {Op::SHR, Op::SAR}) {
+            check(Op::BFE, 1, [=](Id x, Id, auto c, auto emit) {
+                return emit(Op::AND, c(low), emit(op, x, c(pos + 64)));
+            });
+        }
+        check(Op::SBFE, 1, [=](Id x, Id, auto c, auto emit) {
+            return emit(Op::SAR, emit(Op::SHL, x, c(64 - pos - width)), c(64 - width));
+        });
+        for (bool first : {false, true}) {
+            check(Op::BFI, pos ? 3 : 2, [=](Id x, Id y, auto c, auto emit) {
+                Id keep = emit(Op::AND, x, c(~(low << pos)));
+                Id put = y;
+                if (first && pos) put = emit(Op::SHL, put, c(pos));
+                put = emit(Op::AND, c(first ? low << pos : low), put);
+                if (!first && pos) put = emit(Op::SHL, put, c(pos));
+                return first ? emit(Op::XOR, keep, put) : emit(Op::OR, put, keep);
+            });
+        }
+    }
+    check(Op::ROTL, 2, [](Id x, Id, auto c, auto emit) {
+        return emit(Op::OR, emit(Op::SHR, x, c(52)), emit(Op::SHL, x, c(12)));
+    });
+    check(Op::ROTL, 3, [](Id x, Id y, auto, auto emit) {
+        return emit(Op::OR, emit(Op::SHL, x, y), emit(Op::SHR, x, emit(Op::NEG, y)));
+    });
+    check(Op::ROTR, 3, [](Id x, Id y, auto c, auto emit) {
+        return emit(Op::OR, emit(Op::SHR, x, y), emit(Op::SHL, x, emit(Op::SUB, c(64), y)));
+    });
+    check(Op::NOP, 0, [](Id x, Id y, auto, auto emit) {
+        return emit(Op::XOR, emit(Op::SHL, x, y), emit(Op::SHR, x, emit(Op::NEG, y)));
+    });
+    check(Op::NOP, 0, [](Id x, Id y, auto c, auto emit) {
+        return emit(Op::OR, emit(Op::SHR, x, y), emit(Op::SHL, x, emit(Op::SUB, c(63), y)));
+    });
+    check(Op::NOP, 0, [](Id x, Id y, auto c, auto emit) {
+        Id mask = c(0xf3);
+        return emit(Op::OR, emit(Op::AND, x, c(~Word(0xff))), emit(Op::AND, mask, y));
+    });
+    check(Op::NOP, 0, [](Id x, Id, auto c, auto emit) {
+        return emit(Op::AND, emit(Op::SAR, x, c(63)), c(3));
+    });
+    check(Op::NOP, 0, [](Id x, Id y, auto c, auto emit) {
+        Id bit = emit(Op::SHL, c(1), y);
+        return emit(Op::ADD, emit(Op::OR, x, bit), bit);
+    });
+}
+
 void arithmetic() {
     for (Op inner : {Op::MUL, Op::ADD, Op::FMUL}) {
         for (bool reverse : {false, true}) {
@@ -295,6 +394,7 @@ void protectedValues() {
 } // namespace
 
 int main() {
+    packedOperations();
     arithmetic();
     offsetAndShift();
     pairedSums();

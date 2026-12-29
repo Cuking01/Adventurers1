@@ -1,8 +1,11 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "opcodes.hpp"
+#include "predicate.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 
 namespace advcc::ir {
 namespace {
@@ -93,6 +96,202 @@ void combineShift(Function& f, const Uses& uses, Id id, std::vector<bool>& erase
     }
 }
 
+// Recognize packed operations before flattening boolean trees into LOP3.
+// Only erase independent, single-use producers in the same block. Sources
+// (including loads with observable faults) remain in their original order.
+struct BitMatch {
+    Function& f;
+    const Uses& uses;
+    Id id;
+    std::vector<bool>& erase;
+
+    bool producer(Id v, Op op) const {
+        return f.nodes[v].op == op && uses.canFold(v, id);
+    }
+
+    bool literal(Id v, Word bits) const {
+        return f.nodes[v].kind == Kind::constant && f.nodes[v].data == bits;
+    }
+
+    // Find the non-constant operand of an AND and return its mask.
+    Id masked(Id v, Word& mask) const {
+        if (!producer(v, Op::AND)) return none;
+        const auto& args = f.nodes[v].inputs;
+        for (int i : {0, 1}) {
+            const auto& n = f.nodes[args[i]];
+            if (n.kind != Kind::constant) continue;
+            mask = n.data;
+            return args[1 - i];
+        }
+        return none;
+    }
+
+    bool shift(Id v, Op op, Index amount) const {
+        if (!producer(v, op)) return false;
+        const auto& n = f.nodes[f.nodes[v].inputs[1]];
+        return n.kind == Kind::constant && (n.data & 63) == amount;
+    }
+
+    void replace(Op op, std::vector<Id> args, Index control = 0) {
+        auto& node = f.nodes[id];
+        node.op = op;
+        node.inputs = std::move(args);
+        node.data = control;
+    }
+
+    // (old & ~mask) | ((value << pos) & mask), also accepting a mask
+    // applied before the left shift. The field must be contiguous.
+    bool insert(Id keep, Id put) {
+        Word clear;
+        Id old = masked(keep, clear);
+        if (old == none || !clear || !~clear) return false;
+        const Word mask = ~clear;
+        const Index pos = std::countr_zero(mask);
+        const Word low = mask >> pos;
+        if (low & (low + 1)) return false;
+        const Index width = std::bit_width(low);
+        Word bits;
+        Id value = masked(put, bits);
+        if (value != none && bits == mask) {
+            if (pos) {
+                if (!shift(value, Op::SHL, pos)) return false;
+                erase[value] = true;
+                value = f.nodes[value].inputs[0];
+            }
+        } else {
+            if (!pos || !shift(put, Op::SHL, pos)) return false;
+            value = f.nodes[put].inputs[0];
+            Id raw = masked(value, bits);
+            if (raw != none && bits == low) {
+                erase[value] = true;
+                value = raw;
+            } else if (pos + width != 64)
+                return false;
+        }
+        erase[keep] = erase[put] = true;
+        replace(Op::BFI, {old, value}, adventure::vm::bitField(pos, width));
+        return true;
+    }
+
+    bool extract(Id v, Id mask) {
+        const auto& bits = f.nodes[mask];
+        if (bits.kind != Kind::constant || !bits.data || (bits.data & (bits.data + 1))) return false;
+        if (!producer(v, Op::SHR) && !producer(v, Op::SAR)) return false;
+        const auto& args = f.nodes[v].inputs;
+        const auto& shift = f.nodes[args[1]];
+        if (shift.kind != Kind::constant) return false;
+        const Index pos = shift.data & 63, width = std::bit_width(bits.data);
+        if (pos + width > 64) return false;
+        erase[v] = true;
+        replace(Op::BFE, {args[0]}, adventure::vm::bitField(pos, width));
+        return true;
+    }
+
+    bool signedExtract(Id left, Id amount) {
+        if (!producer(left, Op::SHL)) return false;
+        const auto& args = f.nodes[left].inputs;
+        const auto& a = f.nodes[args[1]];
+        const auto& b = f.nodes[amount];
+        if (a.kind != Kind::constant || b.kind != Kind::constant) return false;
+        const Index l = a.data & 63, r = b.data & 63;
+        if (l > r) return false;
+        erase[left] = true;
+        replace(Op::SBFE, {args[0]}, adventure::vm::bitField(r - l, 64 - r));
+        return true;
+    }
+
+    // Shifts and rotations use counts modulo 64. Only OR is also valid
+    // when both shifts are zero. Do not fuse a variable-count XOR or ADD.
+    bool rotate(Id left, Id right) {
+        if (!producer(left, Op::SHL) || !producer(right, Op::SHR)) return false;
+        const auto& a = f.nodes[left].inputs;
+        const auto& b = f.nodes[right].inputs;
+        if (a[0] != b[0]) return false;
+        const auto& l = f.nodes[a[1]];
+        const auto& r = f.nodes[b[1]];
+        auto opposite = [&](Id amount, Id other) {
+            const auto& n = f.nodes[amount];
+            if (producer(amount, Op::NEG)) return n.inputs[0] == other;
+            if (!producer(amount, Op::SUB) || n.inputs[1] != other) return false;
+            const auto& bias = f.nodes[n.inputs[0]];
+            return bias.kind == Kind::constant && !(bias.data & 63);
+        };
+        bool reverse = false;
+        if (l.kind == Kind::constant && r.kind == Kind::constant) {
+            if ((l.data + r.data) & 63) return false;
+        } else if (opposite(b[1], a[1])) {
+            erase[b[1]] = true;
+        } else if (opposite(a[1], b[1])) {
+            erase[a[1]] = true;
+            reverse = true;
+        } else
+            return false;
+        erase[left] = erase[right] = true;
+        replace(reverse ? Op::ROTR : Op::ROTL, {a[0], reverse ? b[1] : a[1]});
+        return true;
+    }
+
+    bool mutate(Op op, Id value, Id flag) {
+        if (op == Op::AND) {
+            if (producer(flag, Op::NEG) && f.nodes[flag].inputs[0] == value) {
+                erase[flag] = true;
+                replace(Op::BLSI, {value});
+                return true;
+            }
+            if (producer(flag, Op::SUB) || producer(flag, Op::ADD)) {
+                const auto& n = f.nodes[flag];
+                if (n.inputs[0] == value && literal(n.inputs[1], n.op == Op::SUB ? 1 : ~Word{0})) {
+                    erase[flag] = true;
+                    replace(Op::BLSR, {value});
+                    return true;
+                }
+            }
+            if (!producer(flag, Op::NOT)) return false;
+        }
+        const Id bit = op == Op::AND ? f.nodes[flag].inputs[0] : flag;
+        if (!producer(bit, Op::SHL) || !literal(f.nodes[bit].inputs[0], 1)) return false;
+        erase[flag] = erase[bit] = true;
+        replace(op == Op::AND ? Op::BCLR : op == Op::OR ? Op::BSET : Op::BTOG,
+                {value, f.nodes[bit].inputs[1]});
+        return true;
+    }
+
+    bool test(Id expr, Id zero) {
+        if (!literal(zero, 0) || !producer(expr, Op::AND)) return false;
+        const auto& args = f.nodes[expr].inputs;
+        for (int i : {0, 1}) {
+            const Id flag = args[i], x = args[1 - i];
+            if (producer(flag, Op::SHL) && literal(f.nodes[flag].inputs[0], 1)) {
+                erase[expr] = erase[flag] = true;
+                replace(Op::BTEST, {x, f.nodes[flag].inputs[1]});
+                return true;
+            }
+            if (literal(flag, 1) && (producer(x, Op::SHR) || producer(x, Op::SAR))) {
+                erase[expr] = erase[x] = true;
+                replace(Op::BTEST, f.nodes[x].inputs);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool match(Op op) {
+        const auto& args = f.nodes[id].inputs;
+        if (args.size() != 2) return false;
+        const Id a = args[0], b = args[1];
+        if (op == Op::SAR) return signedExtract(a, b);
+        if (op == Op::NE) return test(a, b) || test(b, a);
+        if (op == Op::AND) {
+            if (extract(a, b) || extract(b, a)) return true;
+        } else if (op == Op::OR || op == Op::XOR) {
+            if (op == Op::OR && (rotate(a, b) || rotate(b, a))) return true;
+            if (insert(a, b) || insert(b, a)) return true;
+        } else
+            return false;
+        return mutate(op, a, b) || mutate(op, b, a);
+    }
+};
+
 // A shared product is normally retained. Two neighboring sums can both
 // absorb it for one less VM instruction. Skip single-use loads because
 // their value can otherwise be folded into the product by the backend.
@@ -130,26 +329,6 @@ void combinePair(Function& f, const Uses& uses, const Block& block, std::vector<
 
 bool bitwise(Op op) {
     return op == Op::AND || op == Op::OR || op == Op::XOR || op == Op::NOT;
-}
-
-// Recognize mask-producing instructions, not arbitrary words used as branch
-// conditions. A value of 1 selects just the low bit in a bitwise mux.
-bool fullMask(Op op) {
-    switch (op) {
-    case Op::EQ:
-    case Op::NE:
-    case Op::ULT:
-    case Op::ULE:
-    case Op::SLT:
-    case Op::SLE:
-    case Op::FEQ:
-    case Op::FLT:
-    case Op::FLE:
-    case Op::FTEST:
-        return true;
-    default:
-        return false;
-    }
 }
 
 // Evaluate a bounded tree symbolically on all eight possible input triples.
@@ -238,6 +417,7 @@ void combine(Module& m, std::vector<PassReport>& reports) {
                 Id id = *it;
                 if (erase[id]) continue;
                 const auto op = f.nodes[id].op;
+                if (BitMatch{f, uses, id, erase}.match(op)) continue;
                 if (op == Op::ADD || op == Op::FADD)
                     combineSum(f, uses, id, erase);
                 else if (op == Op::MUL)

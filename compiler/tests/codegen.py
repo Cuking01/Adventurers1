@@ -1,0 +1,86 @@
+"""Small code-quality contracts for the shared optimizer and advcc.
+
+Check opcodes, total instruction limits and actual decision costs. Allow the
+register allocator to choose any slots, and keep execution checks independent
+of the disassembler.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+def check(cc: Path, directory: Path) -> int:
+    source = directory / "probe.cpp"
+    count = 0
+
+    def invoke(*argv: str) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run([cc, "-O2", source, *argv], capture_output=True, text=True, timeout=60)
+        if proc.returncode:
+            raise RuntimeError(f"{source.read_text()}\n{proc.args}\n{proc.stdout}\n{proc.stderr}")
+        return proc
+
+    def probe(program, must, limit, runs=()):
+        nonlocal count
+        source.write_text(program, encoding="utf-8")
+        asm = invoke("-S").stdout
+        ops = re.findall(r"^\s*\d+\s+([A-Z0-9]+)\b", asm, re.M)
+        missing = Counter(must.split()) - Counter(ops)
+        if missing or len(ops) > limit or "RET" not in ops:
+            raise RuntimeError(f"{program}\nmissing {dict(missing)}, limit {limit}\n{asm}")
+        for args, expected, budget in runs:
+            flags = [s for a in args for s in ("--arg", str(a))]
+            proc = invoke("--stats", "--run", *flags)
+            cost = re.search(r"decision cost (\d+)/", proc.stderr)
+            if proc.stdout.strip() != str(expected) or not cost or int(cost[1]) > budget:
+                raise RuntimeError(f"{program}\n{args}: expected {expected} within {budget} steps\n"
+                                   f"{asm}\n{proc.stdout}\n{proc.stderr}")
+        count += 1
+
+    def integer(expression, required, limit, runs=(), signed=False):
+        t = "int" if signed else "unsigned"
+        probe(f"{t} decide({t} a, {t} b, {t} c) {{return {expression};}}", required, limit, runs)
+
+    args = [((-1, 0, 10), 11, 3), ((0, 0, 10), 10, 3)]
+    probe("int decide(int a, int b, int c) { c += a < b; return c; }", "SLT SUB", 3, args)
+    for expr in ("(a < b) + c", "c + (a < b ? 1 : 0)"):
+        integer(expr, "SLT SUB", 3, args, signed=True)
+    integer("c - (a < b)", "SLT ADD", 3, [((-1, 0, 1), 0, 3)], signed=True)
+    integer("c + (a < b)", "ULT SUB", 3, [((0, 1, 10), 11, 3), ((2**64-1, 0, 10), 10, 3)])
+    integer("c + (a < b ? 4 : 0)", "SLT", 4, [((1, 2, -1), 3, 4)], signed=True)
+    integer("a < 0 ? a : 0", "SMIN", 2, signed=True)
+    probe("int decide(double a, double b, int c) {return c + (a < b);}", "FLT SUB", 3,
+          [(("-0", "0", 2), 2, 3), (("-1.5", "2", 3), 4, 3)])
+    # The second use needs a real 0/1 value, even if the add uses the mask directly.
+    probe("int decide(int a, int b, int c) {bool x=a<b; c+=x; return c ^ int(x);}",
+          "SLT", 5, [((1, 2, 3), 5, 5), ((2, 1, 4), 4, 5)])
+    probe("int decide(int a, int b, int c) {bool x=a<b; return c+x+x;}",
+          "SLT", 4, [((0, 1, 10), 12, 4)])
+    integer("a < b ? c/a : 0", "SDIV", 6, [((0, 0, 2), 0, 5), ((1, 2, 3), 3, 5)], signed=True)
+
+    integer("(a >> 21) & 0x1fffffu", "BFE", 2, [((2**64-1, 0, 0), 2**21-1, 2)])
+    integer("(a & ~(0x1fffffu << 21)) | ((b & 0x1fffffu) << 21)", "BFI", 2,
+            [((2**63 + 3, 2**21 + 5, 0), 2**63 + 3 + (5 << 21), 2)])
+    for expr, op in [
+            ("a | (1u << b)", "BSET"), ("a & ~(1u << b)", "BCLR"), ("a ^ (1u << b)", "BTOG"),
+            ("a & -a", "BLSI"), ("a & (a - 1)", "BLSR"), ("(a << 12) | (a >> 52)", "ROTL")]:
+        integer(expr, op, 2)
+    integer("(a & (1u << b)) != 0", "BTEST", 4, [((2**63, 63, 0), 1, 4)])
+    for name, op in [("countl_zero", "CLZ"), ("countr_zero", "CTZ"), ("popcount", "POPCNT")]:
+        probe(f"#include <bit>\nint decide(unsigned x) {{return std::{name}(x);}}",
+              op, 2, [((0,), 0 if op == "POPCNT" else 64, 2)])
+    for name, op in [("rotl", "ROTL"), ("rotr", "ROTR")]:
+        probe(f"#include <bit>\nunsigned decide(unsigned x,int n) {{return std::{name}(x,n);}}",
+              op, 2, [((1, -1), 2**63 if name == "rotl" else 2, 2)])
+    return count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--advcc", type=Path, required=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        print(f"{check(parser.parse_args().advcc.resolve(), Path(tmp))} code quality checks passed")

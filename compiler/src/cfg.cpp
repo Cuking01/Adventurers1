@@ -308,10 +308,39 @@ bool selectValues(Function& f) {
     std::vector<Id> order;
     refreshOrder(f, order);
     std::vector<std::size_t> incoming(f.blocks.size());
+    auto countIncoming = [&] {
+        std::ranges::fill(incoming, 0);
+        for (Id b : order) {
+            const auto& end = f.blocks[b].end;
+            for (Id to : {end.yes.block, end.no.block})
+                if (to != none) ++incoming[to];
+        }
+    };
+    countIncoming();
+    // Literals in a single-entry branch arm are free immediates. Move
+    // only those definitions to expose choices such as x ? 4 : 0. Real
+    // computations and memory accesses must stay on their original paths.
+    bool moved = false;
     for (Id b : order) {
-        const auto& end = f.blocks[b].end;
-        for (Id to : {end.yes.block, end.no.block})
-            if (to != none) ++incoming[to];
+        auto& parent = f.blocks[b];
+        if (parent.end.kind != End::branch) continue;
+        for (Id arm : {parent.end.yes.block, parent.end.no.block}) {
+            if (!arm || incoming[arm] != 1) continue;
+            auto& child = f.blocks[arm];
+            if (child.code.empty() || !child.parameters.empty() ||
+                (child.end.kind != End::ret && child.end.kind != End::jump))
+                continue;
+            if (!std::ranges::all_of(child.code, [&](Id i) { return f.nodes[i].kind == Kind::constant; }))
+                continue;
+            parent.code.insert(parent.code.end(), child.code.begin(), child.code.end());
+            child.code.clear();
+            moved = true;
+        }
+    }
+    if (moved) {
+        bypassForwarders(f, order);
+        refreshOrder(f, order);
+        countIncoming();
     }
     auto result = [&](Id arm) {
         const auto& block = f.blocks[arm];
@@ -320,7 +349,7 @@ bool selectValues(Function& f) {
             return none;
         return block.end.value;
     };
-    bool changed = false;
+    bool changed = moved;
     for (Id b : order) {
         auto& end = f.blocks[b].end;
         if (end.kind != End::branch) continue;

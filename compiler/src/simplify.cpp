@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "predicate.hpp"
 #include "opcodes.hpp"
 
 #include <algorithm>
@@ -291,6 +292,19 @@ Id algebra(const Module& m, Function& f, Id id) {
                 return id;
             }
         }
+        // A comparison yields a full-word mask. Preserve the value type
+        // when turning the true arm into a bitwise conditional increment.
+        if (condition.kind == Kind::compute && fullMask(condition.op) &&
+            constant(args[2]) && !f.nodes[args[2]].data) {
+            if (constant(args[1]) && f.nodes[args[1]].data == 1) {
+                n.op = NEG;
+                args.resize(1);
+            } else {
+                n.op = AND;
+                args.resize(2);
+            }
+            return id;
+        }
     }
     if (args.size() != 2) return id;
     const Id y = args[1];
@@ -316,6 +330,27 @@ Id algebra(const Module& m, Function& f, Id id) {
             return use(x);
         default:
             break;
+        }
+    }
+    // Word arithmetic wraps, including NEG of the most negative integer.
+    // This also folds c += (a < b), where NEG normalizes a mask to 0/1.
+    if (n.op == ADD || n.op == SUB) {
+        auto negated = [&](Id value) {
+            // An unsigned accumulator can require an intervening signed
+            // to unsigned conversion. MOV preserves every bit.
+            if (f.nodes[value].op == MOV) value = f.nodes[value].inputs[0];
+            const auto& v = f.nodes[value];
+            return v.op == NEG ? v.inputs[0] : none;
+        };
+        if (auto b = negated(y); b != none) {
+            n.op = n.op == ADD ? SUB : ADD;
+            args[1] = b;
+            return id;
+        }
+        if (auto a = negated(x); a != none && n.op == ADD) {
+            n.op = SUB;
+            args = {y, a};
+            return id;
         }
     }
     if (!constant(y)) return id;
