@@ -1,3 +1,4 @@
+#include "array_init.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
@@ -557,7 +558,8 @@ void Generator::local(const Variable& var) {
     }
     if (!var.bindings.empty()) return decompose(var);
     if (var.flags.external) fail(var.name, "unsupported local storage class");
-    Ty type = resolveType(arrayBound(t, var), var.name);
+    Ty type =
+        resolveType(arrayBound(unit, var, nullptr, [&](E e) { return inspect(e).argumentType(); }), var.name);
     if (type->tag == Tag::Void || type->tag == Tag::Function) fail(var.name, "invalid object type");
     // For auto x(y) and auto x{y}, use y to deduce the destination type
     // but preserve the original initializer for direct construction.
@@ -616,7 +618,9 @@ void Translation::allocate(Variable& v) {
         fail(v.name, "external data import needs an explicit type and no initializer");
     Generator probe(*this, "$global", unit.types.unit);
     if (v.flags.constant && unit.pendingConstants.contains(v.name.text)) probe.completeConstant(v);
-    v.type = probe.storageType(v, v.flags.external ? v.type : arrayBound(unit.types, v));
+    v.type = probe.storageType(v, v.flags.external ? v.type : arrayBound(unit, v, nullptr, [&](E e) {
+                                   return probe.inspect(e).argumentType();
+                               }));
     auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
     auto& data = it->second;
     if (functions.contains(v.name.text) || (!added && !v.flags.external && !data.syntax->flags.external))

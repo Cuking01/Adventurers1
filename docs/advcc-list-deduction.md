@@ -59,8 +59,14 @@ int main() { return active.begin()[1]; }
 
 返回指向临时数组的列表不会延长数组寿命。把这种返回值保存到 `constexpr` 或 `constinit` 变量会触发诊断。函数内缺少静态存储期的非空 `constexpr` 列表同样不能带走自动存储的地址，常量求值函数内部临时计算可用普通局部列表。
 
+## 聚合初始化中的花括号省略
+
+花括号初始化可以依次展开基类、成员和数组元素。显式写出的子列表只初始化当前子对象。若下一个表达式能够直接初始化整个子对象，编译器保留这个表达式，否则继续向内匹配。外层数组推导长度时也采用同一规则。例如 `struct Pair { int x, y; }; Pair rows[]{1, 2, {3}, 4, 5};` 产生三个元素，中间的元素为 `{3, 0}`。
+
+普通初始化、常量求值、重载可行性和 new[] 都按子对象边界解释这些列表。匹配与推导只检查类型，不执行初始化表达式。圆括号聚合初始化不省略内部花括号。回归覆盖 compiler/tests/corpus/clang_sema/braces.cpp、compiler/tests/corpus/aggregates/elision_records.cpp 和 compiler/tests/corpus/allocation/elision_new.cpp。
+
 ## 当前边界
 
-数组模板形参支持常见的固定长度和直接命名的维度。复杂边界算式不会反推模板参数。列表形参支持直接写出标准类型、using 引入和单层透明类型别名。GCC 与 advcc 可通过单层别名模板推导列表元素，Clang 18 的对应写法无法完成推导。需要兼容这三者时，建议形参直接使用 std::initializer_list<T>。对复杂的用户定义转换或重载函数名组成的列表，建议显式指定元素类型。数组成员可以省略一层花括号，嵌套聚合体建议逐层写明花括号。
+数组模板形参支持常见的固定长度和直接命名的维度。复杂边界算式不会反推模板参数。列表形参支持直接写出标准类型、using 引入和单层透明类型别名。GCC 与 advcc 可通过单层别名模板推导列表元素，Clang 18 的对应写法无法完成推导。需要兼容这三者时，建议形参直接使用 std::initializer_list<T>。对复杂的用户定义转换或重载函数名组成的列表，建议显式指定元素类型。
 
 对应回归位于 compiler/tests/corpus/aggregates、compiler/tests/corpus/initializer_list 和 compiler/tests/corpus/modern/il_*.cpp。compiler/tests/cli.py 另覆盖错误诊断及三个列表最值接口的空列表行为。

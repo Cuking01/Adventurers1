@@ -500,6 +500,11 @@ class Evaluator {
     explicit Evaluator(Unit& unit, bool substituting = false)
         : unit(unit), t(unit.types), substituting(substituting) {}
 
+    ArgumentType initializer(E item) {
+        Frame frame;
+        return argumentType(argument(item, frame, false));
+    }
+
     bool convertsClosure(Ty closure, Ty target, const Function* active, Ty context) {
         Frame frame;
         frame.staticContext = context;
@@ -1192,7 +1197,7 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
 }
 
 Place Evaluator::namedStorage(const Variable& var) {
-    auto type = arrayBound(t, var);
+    auto type = arrayBound(unit, var);
     // A reference denotes its referent, never the hidden pointer cell.
     if (type->reference()) return {type->sub};
     Place place{type};
@@ -1227,7 +1232,7 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
     for (const auto& var : unit.globals) {
         if (var.name.text != name) continue;
         if (!execute) {
-            auto type = arrayBound(t, var);
+            auto type = arrayBound(unit, var);
             return {type->reference() ? type->sub : type};
         }
         return namedStorage(var);
@@ -1677,13 +1682,7 @@ Place Evaluator::byValue(Ty type, Argument source, const Token& at, const Frame&
 ArgumentType Evaluator::singleArgument(E init, Frame& frame) {
     if (!init || init->args.size() != 1 || init->args.front()->form == Form::list) return {};
     auto item = init->args.front();
-    auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
-    // Defer overload resolution until the field supplies the signature.
-    bool function = source->form == Form::name && !source->local &&
-                    (unit.functionTemplates.contains(source->token.text) ||
-                     std::ranges::any_of(unit.functions,
-                                         [&](const auto& fn) { return fn.name.text == source->token.text; }));
-    return function ? ArgumentType{} : argumentType(argument(item, frame, false));
+    return callbackInitializer(unit, item) ? ArgumentType{} : argumentType(argument(item, frame, false));
 }
 
 void Evaluator::construct(Place dest, E init, Frame& frame, const Token& at, Initialization mode) {
@@ -1824,8 +1823,10 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
             initializers.emplace(name.text, value);
     std::size_t next = 0;
     bool designated = count && init->args.front()->form == Form::list && !init->args.front()->member.empty();
+    auto shape = [&](E e) { return argumentType(argument(e, frame, false)); };
     for (auto base : record.bases) {
         E value{};
+        ArrayCursor cursor{unit, init, next};
         if (ctor) {
             if (auto entry = initializers.find(base.type->name); entry != initializers.end()) {
                 value = entry->second;
@@ -1833,7 +1834,8 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
             }
         } else if (!designated && next < count) {
             if (base.access != Access::public_) fail(at, "inaccessible aggregate base");
-            value = init->args[next++];
+            value = cursor.take(base.type, shape);
+            next = cursor.next;
         }
         auto partObject = unit.record(base.type).empty ? baseView(dest, base.type, base.offset, at)
                                                        : part(dest, base.type, base.offset, at);
@@ -1882,9 +1884,9 @@ void Evaluator::members(Place dest, E init, Frame& frame, const Token& at, Initi
                     initialize(place, value->args.front(), frame, var.name, mode);
                     continue;
                 }
-            } else if (var.type->tag == Tag::Array) {
-                ArrayCursor cursor{init, next};
-                initialize(place, cursor.take(var.type), frame, var.name, mode);
+            } else if (var.type->object()) {
+                ArrayCursor cursor{unit, init, next};
+                initialize(place, cursor.take(var.type, shape), frame, var.name, mode);
                 next = cursor.next;
                 continue;
             } else {
@@ -2009,9 +2011,10 @@ void Evaluator::initialize(Place dest, E init, Frame& frame, const Token& at, In
             return;
         }
         if (init && init->form != Form::list) fail(at, "invalid array initializer");
-        ArrayCursor cursor{init};
+        ArrayCursor cursor{unit, init};
+        auto shape = [&](E e) { return argumentType(argument(e, frame, false)); };
         for (Index i = 0; i < type->count; ++i) {
-            initialize(element(dest, i, at), cursor.take(type->sub), frame, at,
+            initialize(element(dest, i, at), cursor.take(type->sub, shape), frame, at,
                        {.zero = mode.zero || init, .staticStorage = mode.staticStorage});
         }
         if (init && cursor.next != init->args.size())
@@ -2049,7 +2052,7 @@ ConstantObject Evaluator::object(Variable& var, const Function* active, Ty conte
     frame.staticContext = context;
     if (auto it = unit.staticMembers.find(var.name.text); it != unit.staticMembers.end())
         frame.staticContext = it->second.owner;
-    auto pattern = arrayBound(t, var);
+    auto pattern = arrayBound(unit, var);
     if (t.plain(pattern) == t.exact) {
         auto init = var.init;
         if (!init) fail(var.name, "decltype(auto) requires an initializer");
@@ -2176,8 +2179,9 @@ void Evaluator::declare(const Variable& var, Frame& frame) {
         frame.locals.push_back({var.name.text, immutable(it->first)});
         return;
     }
-    auto type =
-        listDeduction(arrayBound(t, var, typeContext(frame).resolve(var.type, var.name)), var.init, frame);
+    auto type = listDeduction(arrayBound(unit, var, typeContext(frame).resolve(var.type, var.name),
+                                         [&](E e) { return argumentType(argument(e, frame, false)); }),
+                              var.init, frame);
     if (var.flags.placeholder && !type->undeduced())
         typeContext(frame).checkPlaceholder(var.flags, var.type, type);
     if (type->reference() || type->undeduced() || !var.bindings.empty()) {
@@ -2322,9 +2326,10 @@ Literal Evaluator::probeStorage(E e, Frame& frame) {
                 return;
             }
             if (list->form != Form::list) mismatch(at, "invalid array initializer");
-            ArrayCursor cursor{list};
+            ArrayCursor cursor{unit, list};
             Word provided = 0;
-            while (auto item = cursor.take(element)) {
+            while (auto item =
+                       cursor.take(element, [&](E e) { return argumentType(argument(e, frame, false)); })) {
                 ++provided;
                 if (bound && provided > *bound) mismatch(at, "too many initializers for new array");
                 if (element->tag == Tag::Array) {
@@ -4066,6 +4071,10 @@ Flow Evaluator::switchBody(S body, Frame& frame, Literal key) {
     return Flow::normal;
 }
 } // namespace
+
+ArgumentType initializerType(Unit& unit, E item) {
+    return Evaluator(unit).initializer(item);
+}
 
 bool validClosureConversion(Unit& unit, Ty closure, Ty target, const Function* active, Ty context) {
     return Evaluator(unit, true).convertsClosure(closure, target, active, context);

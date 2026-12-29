@@ -1,3 +1,4 @@
+#include "array_init.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
 
@@ -335,8 +336,11 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
     std::size_t i = 0;
     bool designated =
         !values.empty() && !values.front()->member.empty() && values.front()->form == Form::list;
+    auto shape = [&](E e) { return inspect(e).argumentType(); };
     for (auto b : rec.bases) {
-        auto value = !designated && i < values.size() ? values[i++] : nullptr;
+        ArrayCursor cursor{unit, init, i};
+        auto value = designated ? nullptr : cursor.take(b.type, shape);
+        i = cursor.next;
         construct(offset(dest, b.offset), b.type, value, at, true, lifetimeOwner);
     }
     installTables({rec.type, dest});
@@ -359,9 +363,9 @@ void Generator::construct(Id dest, Ty type, E init, const Token& at, bool subobj
             continue;
         }
         if (!accessible(type, var.flags.access)) fail(at, "inaccessible member '" + var.name.text + "'");
-        ArrayCursor cursor{init, i};
-        if (!designated && var.type->tag == Tag::Array) {
-            value = cursor.take(var.type);
+        ArrayCursor cursor{unit, init, i};
+        if (!designated && var.type->object()) {
+            value = cursor.take(var.type, shape);
             i = cursor.next;
         } else
             ++i;

@@ -1,6 +1,6 @@
 #pragma once
 #include "advcc/link.hpp"
-#include "array_init.hpp"
+#include "ast.hpp"
 #include "numeric.hpp"
 
 #include <span>

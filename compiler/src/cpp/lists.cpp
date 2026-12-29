@@ -104,23 +104,42 @@ bool aggregateList(Unit& unit, const Record& record, std::span<const ArgumentTyp
         static const auto empty = std::make_shared<const std::vector<ArgumentType>>();
         return acceptsList(unit, unit.record(type), empty);
     };
-    auto consume = [&](Ty type) {
+    auto take = [&](auto& self, Ty type) -> bool {
+        if (items.empty()) return omitted(type);
         auto item = items.front();
-        items = items.subspan(1);
-        if (type->tag != Tag::Array || item.elements) return canPass(unit, item, type);
-        // A character string initializes the array as a whole. Other
-        // braceless initializers consume consecutive element positions.
-        if (item.type->tag == Tag::Array && unit.types.plain(type->sub) == unit.types.character &&
-            unit.types.plain(item.type->sub) == unit.types.character)
-            return item.type->count <= type->count;
-        if (!canPass(unit, item, type->sub)) return false;
-        for (Index i = 1; i < type->count; ++i) {
-            if (items.empty()) return omitted(type->sub);
-            if (!items.front().designator.empty() || !canPass(unit, items.front(), type->sub)) return false;
+        if (item.elements || !item.designator.empty() || !type->object()) {
             items = items.subspan(1);
+            return canPass(unit, item, type);
+        }
+        if (type->tag == Tag::Array) {
+            if (item.type->tag == Tag::Array && unit.types.plain(type->sub) == unit.types.character &&
+                unit.types.plain(item.type->sub) == unit.types.character) {
+                items = items.subspan(1);
+                return item.type->count <= type->count;
+            }
+            for (Index i = 0; i < type->count; ++i) {
+                if (items.empty()) return omitted(type->sub);
+                if (!items.front().designator.empty() || !self(self, type->sub)) return false;
+            }
+            return true;
+        }
+        if (canPass(unit, item, type)) {
+            items = items.subspan(1);
+            return true;
+        }
+        const auto& nested = unit.record(type);
+        if (!nested.aggregate() || (nested.fields.empty() && nested.bases.empty())) return false;
+        for (auto base : nested.bases)
+            if (!self(self, base.type)) return false;
+        for (const auto& field : nested.fields) {
+            if (items.empty() && field.var.init) continue;
+            if (!items.empty() && !items.front().designator.empty()) return false;
+            if (!self(self, field.var.type)) return false;
+            if (nested.union_) break;
         }
         return true;
     };
+    auto consume = [&](Ty type) { return take(take, type); };
     if (record.union_) {
         if (items.empty()) return true;
         for (auto& field : record.fields)

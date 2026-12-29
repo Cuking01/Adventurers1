@@ -1,4 +1,6 @@
+#include "array_init.hpp"
 #include "generator.hpp"
+#include "overload.hpp"
 
 #include <algorithm>
 
@@ -10,60 +12,92 @@ E characterInitializer(Ty element, E init) {
     return init->form == Form::literal && init->token.kind == TokenKind::string ? init : nullptr;
 }
 
-namespace {
-// An explicit brace, even {}, consumes exactly one subobject. A bare
-// scalar starts a row only when we're at its boundary. Never iterate
-// past the supplied clauses to account for implicit zero initialization.
-bool elided(Ty type, E item) {
-    return type->tag == Tag::Array && item->form != Form::list && !characterInitializer(type->sub, item);
+bool callbackInitializer(const Unit& unit, E item) {
+    auto source = item->form == Form::unary && item->token.text == "&" ? item->args.front() : item;
+    // Defer overload resolution until the field supplies the signature.
+    return source->form == Form::name && !source->local &&
+           (unit.functionTemplates.contains(source->token.text) ||
+            std::ranges::any_of(unit.functions,
+                                [&](const auto& fn) { return fn.name.text == source->token.text; }));
 }
 
-void advance(Ty type, const std::vector<E>& items, std::size_t& next) {
-    if (!type->count) fail(items[next]->token, "missing inner array bound");
-    for (Index i = 0; i < type->count && next < items.size(); ++i) {
-        if (elided(type->sub, items[next]))
-            advance(type->sub, items, next);
-        else
-            ++next;
+namespace {
+// A braced clause, even {}, consumes one subobject. Otherwise descend
+// until the expression can initialize the current element as a whole.
+// Never iterate over absent clauses just to account for implicit zeros.
+struct Clauses {
+    Unit& unit;
+    const std::vector<E>& items;
+    std::size_t& next;
+    const InitProbe& probe;
+
+    bool take(Ty type) {
+        auto item = items[next];
+        if (item->form != Form::list) {
+            if (type->tag == Tag::Array && !characterInitializer(type->sub, item)) {
+                if (!type->count) fail(item->token, "missing inner array bound");
+                for (Index i = 0; i < type->count && next < items.size(); ++i)
+                    take(type->sub);
+                return true;
+            }
+            if (type->tag == Tag::Record && elided(type, item)) {
+                const auto& rec = unit.record(type);
+                for (auto b : rec.bases) {
+                    if (next == items.size()) break;
+                    take(b.type);
+                }
+                for (const auto& field : rec.fields) {
+                    if (next == items.size()) break;
+                    take(field.var.type);
+                    if (rec.union_) break;
+                }
+                return true;
+            }
+        }
+        ++next;
+        return false;
     }
-}
+
+    bool elided(Ty type, E item) {
+        const auto& rec = unit.record(type);
+        if (!rec.aggregate() || (rec.fields.empty() && rec.bases.empty())) return false;
+        if (item->form == Form::literal || callbackInitializer(unit, item)) return true;
+        auto arg = probe ? probe(item) : initializerType(unit, item);
+        return !canPass(unit, arg, type);
+    }
+};
 } // namespace
 
-E ArrayCursor::take(Ty element) {
+E ArrayCursor::take(Ty element, const InitProbe& probe) {
     if (!init || next == init->args.size()) return nullptr;
+    if (init->token.text != "{") return init->args[next++];
     auto start = next;
-    auto item = init->args[next];
-    if (init->token.text != "{" || !elided(element, item)) return init->args[next++];
-    advance(element, init->args, next);
-    group.token = {TokenKind::symbol, "{", item->token.location};
+    if (!Clauses{unit, init->args, next, probe}.take(element)) return init->args[start];
+    group.token = {TokenKind::symbol, "{", init->args[start]->token.location};
     group.args.assign(init->args.begin() + start, init->args.begin() + next);
     group.listElement = true;
     return &group;
 }
 
-std::size_t arrayElements(Ty element, E init) {
+std::size_t arrayElements(Unit& unit, Ty element, E init, const InitProbe& probe) {
     if (!init) return 0;
     if (auto literal = characterInitializer(element, init)) return decodeLiteral(literal->token).size() + 1;
-    if (element->tag != Tag::Array || init->token.text != "{") return init->args.size();
+    if (!element->object() || init->token.text != "{") return init->args.size();
     std::size_t count = 0;
-    for (std::size_t next = 0; next < init->args.size(); ++count) {
-        if (elided(element, init->args[next]))
-            advance(element, init->args, next);
-        else
-            ++next;
-    }
+    for (std::size_t next = 0; next < init->args.size(); ++count)
+        Clauses{unit, init->args, next, probe}.take(element);
     return count;
 }
 
-Ty arrayBound(Types& t, const Variable& var, Ty type) {
+Ty arrayBound(Unit& unit, const Variable& var, Ty type, const InitProbe& probe) {
     if (!type) type = var.type;
     if (type->tag != Tag::Array || type->count) return type;
     if (!var.init) fail(var.name, "missing array bound");
     if (var.init->form != Form::list && !characterInitializer(type->sub, var.init))
         fail(var.name, "expected an array initializer");
-    auto n = arrayElements(type->sub, var.init);
+    auto n = arrayElements(unit, type->sub, var.init, probe);
     if (!n || n >= none) fail(var.name, "invalid array bound");
-    return t.array(type->sub, Index(n));
+    return unit.types.array(type->sub, Index(n));
 }
 
 // Mutable arrays with entirely static scalar initializers belong in the
@@ -90,7 +124,7 @@ bool Generator::staticArray(Index index, Ty type, E init, const Token& at) {
         }
         if (value->form != Form::list) return false;
         auto stride = unit.cells(ty->sub, at.location);
-        ArrayCursor cursor{value};
+        ArrayCursor cursor{unit, value};
         Index i = 0;
         while (auto child = cursor.take(ty->sub)) {
             if (i++ == ty->count) return false;
@@ -153,8 +187,8 @@ void Generator::initializeArray(Id dest, Ty type, E init, const Token& at, Id li
         }
     } else if (init) {
         if (init->form != Form::list) fail(at, "invalid array initializer");
-        ArrayCursor cursor{init};
-        while (auto child = cursor.take(type->sub)) {
+        ArrayCursor cursor{unit, init};
+        while (auto child = cursor.take(type->sub, [&](E e) { return inspect(e).argumentType(); })) {
             if (first == type->count) fail(child->token, "invalid array initializer");
             initialize(offset(dest, first * stride), type->sub, child, at, lifetimeOwner);
             ++first;

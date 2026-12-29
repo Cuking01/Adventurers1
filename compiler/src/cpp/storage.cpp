@@ -1,3 +1,4 @@
+#include "array_init.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
@@ -57,7 +58,7 @@ E Parser::allocation() {
         if (!init || init->args.empty()) fail(token, "missing new array bound");
         auto count = token;
         count.kind = TokenKind::number;
-        count.text = std::to_string(arrayElements(type, init));
+        count.text = std::to_string(arrayElements(unit, type, init));
         length = unit.make(Form::literal, count);
     }
     if (type->undeduced() && (array || !init || init->args.size() != 1 || type->tag != Tag::Auto))
@@ -100,7 +101,8 @@ Value Generator::allocate(E e) {
         !canDefaultInitialize(unit, at, type, inDefaultMember ? self.type : staticContext, !length))
         fail(at, "const object requires an initializer");
     auto size = constant(stride, t.natural);
-    auto provided = length ? arrayElements(type, init) : 0;
+    auto shape = [&](E e) { return inspect(e).argumentType(); };
+    auto provided = length ? arrayElements(unit, type, init, shape) : 0;
     Id count = none;
     bool allExplicit = false;
     if (length) {
@@ -145,9 +147,9 @@ Value Generator::allocate(E e) {
         if (characterInitializer(type, init)) {
             initialize(start, t.array(type, Index(provided)), init, at);
         } else {
-            ArrayCursor cursor{init};
+            ArrayCursor cursor{unit, init};
             for (Index i = 0; i < provided; ++i)
-                initialize(offset(start, i * stride), type, cursor.take(type), at);
+                initialize(offset(start, i * stride), type, cursor.take(type, shape), at);
         }
         if (!allExplicit) {
             auto rest = provided ? op(Op::SUB, t.natural, {count, constant(provided, t.natural)}) : count;

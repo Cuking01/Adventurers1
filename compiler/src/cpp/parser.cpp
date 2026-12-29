@@ -731,7 +731,7 @@ S Parser::declarations(bool globalScope, bool terminate) {
             // array even if the initializer expressions need runtime values.
             if (!discarded && binding && v.init && v.type->tag == Tag::Array && !v.type->count &&
                 !v.type->needsLookup())
-                binding->type = v.type = arrayBound(types, v);
+                binding->type = v.type = arrayBound(unit, v);
             if (!discarded && d.type->deducedClass()) deducedInitializer(v);
             if (spec.constant && !v.init && !d.type->object())
                 fail(d.name, "constexpr requires an initializer");
