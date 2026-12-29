@@ -21,6 +21,13 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | ctor_deduction.cpp | cxx1z-class-template-argument-deduction.cpp, default_args_from_ctor and PR32673 | Constructor templates with defaults, empty and nonempty parameter packs |
 | union_special.cpp | cxx0x-deleted-default-ctor.cpp, bad_union and bad_union2 | Separate availability of union default construction, destruction, copy and assignment through arrays |
 | variant_init.cpp | cxx0x-nontrivial-union.cpp, GH48416 | Select one default member initializer while other alternatives remain inactive |
+| bind_reference.cpp | cxx1z-decomposition.cpp | Bind a template argument by reference and decompose a temporary during constant evaluation |
+| capture_array.cpp | cxx1z-constexpr-lambdas.cpp, test_capture_array | Capture local arrays by reference for a local call and by value for a returned closure |
+| capture_nested.cpp | cxx1z-constexpr-lambdas.cpp, test_captures_1::ns2 and ns3 | Distinguish a reference to a mutable closure member from an independent copy |
+| capture_object.cpp | cxx1z-lambda-star-this.cpp, test_star_this | Capture *this by value and modify the captured object through an inner lambda |
+| init_template.cpp | cxx1z-init-statement-template.cpp | Check if and switch initializers in a function template, including evaluation count |
+| member_elision.cpp | cxx1z-copy-omission.cpp, AsMember | Construct a non-copyable member or parameter from a prvalue and check destruction |
+| ../modern/pack_capture_ref.cpp | lambda-pack-expansion.cpp, GH49266 | C++20 reference init-capture of empty and nonempty packs of non-copyable objects |
 | ../modern/three_way_overload.cpp | cxx2a-three-way-comparison.cpp | C++20 free and member spaceship operators with an integer result and relational rewrites |
 | ../cpp23/explicit_operators.cpp | cxx2b-deducing-this-constexpr.cpp, test | Explicit object calls with subscripts, arithmetic, comparisons and parameter packs |
 | ../cpp23/explicit_lambda.cpp | cxx2b-deducing-this-constexpr.cpp, GH68070 | Constexpr capture access through an explicitly named closure, extended with recursion |
