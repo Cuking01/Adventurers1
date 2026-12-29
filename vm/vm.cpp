@@ -20,6 +20,8 @@ Word logic(Word a, Word b, Word c, Index table) {
 // Both the VM loader and evaluate() validate the control word first.
 constexpr Word fieldMask(Index control) { return ~Word{0} >> (64 - fieldWidth(control)); }
 
+inline Word squareRootBits(Word x) { return rounded(std::sqrt(real(x))); }
+
 Word calculate(Op op, Word x, Word y, Word z, Index extra) {
     using enum Op;
     switch (op) {
@@ -88,7 +90,7 @@ Word calculate(Op op, Word x, Word y, Word z, Index extra) {
     case FMUL: return rounded(real(x) * real(y));
     case FDIV: return rounded(real(x) / real(y));
     case FMAD: return rounded(real(x) * real(y) + real(z)); // built with contraction disabled
-    case FSQRT: return rounded(std::sqrt(real(x)));
+    case FSQRT: return squareRootBits(x);
     case FMIN:
     case FMAX: return minmax(x, y, op == FMIN);
     case FEQ: return mask(real(x) == real(y));
@@ -261,6 +263,13 @@ Result Machine::invoke(Index function, Index budget) {
                 } catch (...) {
                     throw Fault::host;
                 }
+                ++pc;
+                break;
+            }
+            case FSQRT: {
+                // Unary arithmetic needs no reads of operands 2 and 3.
+                const Word dest = address(ins.mode(0), v[0]);
+                data[dest] = squareRootBits(read(1));
                 ++pc;
                 break;
             }
