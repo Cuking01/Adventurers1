@@ -29,6 +29,18 @@ void Emitter::initialize(const Program& program) {
 }
 
 Id Emitter::truth(Value value) {
+    if (value.type->tag == Tag::missing) return constant(0, Cell::mask);
+    if (value.type->tag == Tag::optional) {
+        auto ok = present(value);
+        auto item = project(value, value.type->element, false);
+        if (item.type == &stringType)
+            return choice(
+                       ok, &boolean, [&] { return Value{&boolean, truth(item)}; },
+                       [&] { return Value{&boolean, constant(0, Cell::mask)}; })
+                .id;
+        if (item.type->managed()) return ok;
+        return compute(Op::AND, Cell::mask, {ok, truth(item)});
+    }
     if (value.type == &boolean) return value.id;
     if (value.type == &stringType) value = {&u64, read(value.id, Cell::u64)};
     // Both signs of zero and all NaNs are false in numeric conditions.
@@ -54,6 +66,7 @@ Id Emitter::convert(Value value, Ty to) {
 }
 
 Value Emitter::binary(std::string_view op, Value lhs, Value rhs, Ty type) {
+    if (lhs.type->missing || rhs.type->missing) return compareOptional(op, lhs, rhs, type);
     Id a = convert(lhs, type);
     Id b = convert(rhs, type);
     bool fp = type == &number, sign = type == &i64;
@@ -103,32 +116,6 @@ Value Emitter::binary(std::string_view op, Value lhs, Value rhs, Ty type) {
     return {type, compute(code, type->abi, {a, b})};
 }
 
-// The unselected arm can have side effects or fail. Let the common optimizer
-// decide whether a branch can safely become a single SEL instruction.
-Value Emitter::select(const Expression& e) {
-    auto condition = expr(e.args[0]);
-    auto yes = f.addBlock(), no = f.addBlock(), join = f.addBlock();
-    f.branch(block, truth(condition), {yes}, {no});
-    auto arm = [&](Id start, const E& operand) {
-        block = start;
-        auto mark = roots;
-        auto value = adapt(operand ? expr(operand) : condition, e.type);
-        release(mark);
-        std::vector<Id> values{value.id};
-        if (e.type->pair()) values.push_back(value.extra);
-        f.jump(block, join, std::move(values));
-    };
-    if (e.form == Form::conditional) {
-        arm(yes, e.args[1]);
-        arm(no, e.args[2]);
-    } else {
-        arm(yes, e.token.text == "&&" ? e.args[1] : nullptr);
-        arm(no, e.token.text == "||" ? e.args[1] : nullptr);
-    }
-    block = join;
-    return {e.type, f.parameter(join, e.type->abi), e.type->pair() ? f.parameter(join, Cell::pointer) : none};
-}
-
 Value Emitter::expr(const E& expression) {
     Id mark = roots;
     auto value = evaluate(*expression);
@@ -159,6 +146,14 @@ Value Emitter::evaluate(const Expression& e) {
     const auto& op = e.token.text;
     Ty type = e.type;
     switch (e.form) {
+    case Form::optional:
+        return optional(e);
+    case Form::placeholder:
+        return placeholder;
+    case Form::nonnull:
+        return project(expr(args[0]), type);
+    case Form::missing:
+        return {type, constant(e.bits, Cell::pointer)};
     case Form::closure:
         return makeClosure(e);
     case Form::object:
@@ -188,7 +183,7 @@ Value Emitter::evaluate(const Expression& e) {
             auto at = compute(Op::U2F, Cell::f64, {i});
             return {type, invoke(Service::slice, {text.id, at, at, constant(2)})};
         }
-        return load(place(e));
+        return project(load(place(e)), type);
     case Form::string:
         return {type, slot(true, layouts.string(e.characters))};
     case Form::number:
@@ -198,7 +193,7 @@ Value Emitter::evaluate(const Expression& e) {
     case Form::postfix: {
         if (op == "++" || op == "--") {
             auto target = place(*args[0]);
-            auto operand = load(target);
+            auto operand = project(load(target), type);
             Value one{type, constant(type == &number ? std::bit_cast<Word>(1.0) : 1, type->abi)};
             auto updated = binary(op.substr(0, 1), operand, one, type);
             store(target, updated);
@@ -217,7 +212,7 @@ Value Emitter::evaluate(const Expression& e) {
             store(target, value);
             return value;
         }
-        auto old = load(target);
+        auto old = project(load(target), type);
         if (old.type->managed()) protect(old.id);
         auto rhs = expr(args[1]);
         auto value = adapt(binary(op.substr(0, op.size() - 1), old, rhs, e.operands), type);
@@ -225,7 +220,7 @@ Value Emitter::evaluate(const Expression& e) {
         return value;
     }
     case Form::binary: {
-        if (op == "||" || op == "&&") return select(e);
+        if (op == "||" || op == "&&" || op == "??") return select(e);
         auto lhs = expr(args[0]);
         auto rhs = expr(args[1]);
         return binary(op, lhs, rhs, e.operands);
@@ -370,14 +365,14 @@ Object lower(Program& program) {
             fn.id = Id(m.functions.size());
             auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
             auto& f = m.functions.emplace_back(label, fn.result->abi);
-            bool scalar = !fn.owner && !fn.lambda && !fn.result->managed();
+            bool scalar = !fn.owner && !fn.lambda && !fn.result->managed() && !fn.result->pair();
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
             if (fn.owner || fn.lambda) f.parameter(0, Cell::pointer);
             for (auto& param : fn.params) {
                 auto type = param.binding->type;
                 f.parameter(0, type->abi);
                 if (type->pair()) f.parameter(0, Cell::pointer);
-                scalar &= !type->managed();
+                scalar &= !type->managed() && !type->pair();
             }
             // Managed values never enter through the host's untyped argument list.
             if (scalar && module == &program.modules.front())

@@ -65,6 +65,7 @@ void Emitter::guard(Id valid, Word code) {
 
 Value Emitter::adapt(Value value, Ty to) {
     if (value.type == to) return value;
+    if (to->missing) return nullable(value, to);
     if (to->tag == Tag::array && to->pair()) {
         // Nonzero view metadata identifies an original one-cell concrete
         // array. Zero denotes pairs with distinct per-element layout tables.
@@ -149,9 +150,11 @@ Value Emitter::load(Place p) {
     auto value = read(p.address, p.type->abi);
     // A virtual call during construction or top-level initialization can
     // observe fields before the corresponding initializer has executed.
-    if (p.checkRead && p.type->managed())
-        guard(compute(Op::NE, Cell::mask, {value, constant(0, Cell::pointer)}), 18);
-    return {p.type, value, p.type->pair() ? read(p.extra, Cell::pointer) : none};
+    auto extra = p.type->pair() ? read(p.extra, Cell::pointer) : none;
+    if (p.checkRead && !p.type->zeroable())
+        guard(compute(Op::NE, Cell::mask, {p.type->managed() ? value : extra, constant(0, Cell::pointer)}),
+              18);
+    return {p.type, value, extra};
 }
 
 void Emitter::store(Place p, Value value) {
@@ -243,6 +246,8 @@ Value Emitter::construct(const Expression& e) {
 
 Value Emitter::call(const Expression& e) {
     switch (e.builtin) {
+    case Builtin::pop:
+        return pop(e);
     case Builtin::indirect: {
         auto callee = expr(e.args[0]);
         std::vector<Value> args;
@@ -256,6 +261,7 @@ Value Emitter::call(const Expression& e) {
     case Builtin::some:
     case Builtin::every:
     case Builtin::findIndex:
+    case Builtin::find:
     case Builtin::forEach:
         return arrayMethod(e);
     default:

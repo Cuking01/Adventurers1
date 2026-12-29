@@ -4,13 +4,16 @@
 
 namespace advcc::ts {
 
-enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array, callable };
+enum class Tag { unit, number, i64, u64, boolean, string, record, shape, array, callable, optional, missing };
+
+enum Missing : unsigned { hasUndefined = 1, hasNull = 2, both = 3 };
 
 struct Field {
     std::string name;
     Ty type;
     bool immutable;
     Id offset;
+    bool optional{};
 };
 
 struct Type {
@@ -25,6 +28,7 @@ struct Type {
     std::vector<Function*> methods{};
     std::vector<Ty> parameters{};
     bool readOnly{};
+    unsigned missing{};
     Id method(std::string_view key) const {
         for (Id i = 0; i < methods.size(); ++i)
             if (methods[i]->name.text == key) return i;
@@ -36,7 +40,9 @@ struct Type {
         return nullptr;
     }
     bool managed() const { return abi == ir::Type::pointer; }
+    bool zeroable() const { return missing ? (missing & hasUndefined) != 0 : !managed(); }
     bool pair() const {
+        if (tag == Tag::optional) return !element->managed() || element->pair();
         return tag == Tag::shape || (tag == Tag::array && readOnly && element->tag == Tag::shape);
     }
     Id width() const { return pair() ? 2 : 1; }
@@ -48,6 +54,20 @@ inline const Type i64{Tag::i64, ir::Type::i64, "i64"};
 inline const Type u64{Tag::u64, ir::Type::u64, "u64"};
 inline const Type boolean{Tag::boolean, ir::Type::mask, "boolean"};
 inline const Type stringType{Tag::string, ir::Type::pointer, "string"};
+inline Type missingType(std::string name, unsigned mask) {
+    Type type{Tag::missing, ir::Type::pointer, std::move(name)};
+    type.missing = mask;
+    return type;
+}
+inline const auto nullType = missingType("null", hasNull);
+inline const auto undefinedType = missingType("undefined", hasUndefined);
+inline const auto nullishType = missingType("null | undefined", both);
+inline Ty missingOnly(unsigned mask) {
+    return mask == hasNull ? &nullType : mask == hasUndefined ? &undefinedType : &nullishType;
+}
+inline Ty definite(Ty t) {
+    return t && t->tag == Tag::optional ? t->element : t;
+}
 
 inline bool integer(Ty t) {
     return t == &i64 || t == &u64;
@@ -78,6 +98,10 @@ struct Program {
     std::vector<Module*> order;
     std::deque<Binding> bindings;
     std::deque<Type> types;
+    unsigned aliasDepth{};
+    Ty optional(Ty value, unsigned flags);
+    Ty combine(Ty a, Ty b, const Token& at);
+    Ty resolve(Alias& alias);
     Ty arrayOf(Ty element, bool readOnly = false);
     Ty functionOf(std::vector<Ty> parameters, Ty result);
     Ty literal(std::vector<Field> fields);

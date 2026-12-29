@@ -304,6 +304,80 @@ def readonly_arrays():
     reject('function main() { const xs:readonly number[] = [1]; let ys:number[]=xs; }', 'cannot assign')
     reject('function main() { const xs:i64[] = [1]; let ys:readonly number[]=xs; }', 'cannot assign')
 
+
+def optional_values():
+    expect("""
+        function main() {
+            let item:number|null = 3;
+            let sum = 0;
+            while (item != null) {
+                sum+=item;
+                item = item>0 ? item-1 : null;
+            }
+            return sum;
+        }
+    ""","6")
+    expect("""
+        interface Unit { hp:number; bonus?:number; }
+        function score(unit:Unit|null|undefined):number {
+            if (unit === null) return 2;
+            if (unit === undefined) return 3;
+            return unit.hp + (unit.bonus ?? 0);
+        }
+        function main() {
+            const u:Unit = {hp:42};
+            const list:(Unit|null)[]=[null, u];
+            return score(list.pop()) + score(list.pop()) + score(list.pop());
+        }
+    """, "47")
+    expect("""
+        function check(s:string|null) { return s ? s.length : 0; }
+        function main(){
+            const data:(number|null|undefined)[]=[0,null,undefined,-2];
+            if (data[1]===data[2] || data[1]!=data[2] || data[1]!==null) return -1;
+            let total=0;
+            for(const x of data) {
+                if (x != null && x<0) total-=x;
+                total+=x??10;
+            }
+            return total + check('') + check(null)+check("hi");
+        }
+    """, "22")
+    expect("""
+        let n=0;
+        function bump() { return ++n; }
+        function call(f:((x:number)=>number)|undefined) {return f?.(bump())??0;}
+        function main(){
+            const xs=new Array<number|undefined>(3);
+            if (xs[0]!==undefined) return -1;
+            return call(undefined)+call(x=>x+40)+n;
+        }
+    ""","42")
+    expect("""
+        class Node {
+            next: Node | null = null;
+            constructor(public x:number) {}
+        }
+        function sum(node:Node|null) {
+            let value=0;
+            while(node) { value+=node.x; node=node.next; }
+            return value;
+        }
+        function main(){
+            const n = new Node(20);
+            n.next = new Node(22);
+            gc.collect();
+            return sum(n);
+        }
+    ""","42")
+    reject('function f(t:number|null) {return t+1;}', 'possibly null')
+    reject('function f(t:string|null){return t.length;}', 'no property')
+    reject('function f() {const t:number=null;}', 'cannot assign')
+    reject('type A=B; type B=A;', 'cyclic')
+    reject('function f(){ const x = new Array<number|null>(1); }', 'non-null')
+    (directory/'trap.ts').write_text('function get(v:number|null){return v!;} function main(){return get(null);}')
+    invoke('--run', 'trap.ts', error='trap')
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -361,6 +435,7 @@ if __name__ == '__main__':
         scalar_cases()
         classes()
         callbacks()
+        optional_values()
         readonly_arrays()
         text_math()
         managed_cases(args.advcc.resolve() if args.advcc else None)

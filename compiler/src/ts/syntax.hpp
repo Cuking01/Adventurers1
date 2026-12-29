@@ -56,6 +56,10 @@ enum class Form {
     object,
     construct,
     closure,
+    missing,
+    optional,
+    placeholder,
+    nonnull,
     cast
 };
 
@@ -64,6 +68,8 @@ enum class Builtin {
     collect,
     arrayLength,
     arrayPush,
+    pop,
+    find,
     indirect,
     map,
     filter,
@@ -108,6 +114,7 @@ struct Expression {
     Function* callee{};
     Id method = none;
     bool direct{};
+    bool predicate{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};
@@ -124,6 +131,7 @@ struct Variable {
     bool immutable{};
     Binding* binding{};
     Ty declared{};
+    bool optional{};
 };
 
 enum class Stmt { empty, block, declaration, expression, if_, while_, for_, do_, return_, break_, continue_ };
@@ -178,11 +186,22 @@ struct Import {
     Token path;
 };
 
+struct Alias {
+    Token name;
+    TypeName definition;
+    Module* module;
+    bool exported;
+    Ty type{};
+    bool resolving{};
+};
+
 struct Module {
     std::string name;
     std::deque<Function> functions;
     std::deque<Record> records;
     std::map<std::string, Record*> types;
+    std::deque<Alias> typeAliases;
+    std::map<std::string, Alias*> aliases;
     std::vector<S> statements;
     std::vector<Import> imports;
     std::map<std::string, Function*> names;

@@ -4,6 +4,7 @@
 #include "runtime.hpp"
 
 #include <algorithm>
+#include <functional>
 
 namespace advcc::ts {
 using ir::Kind;
@@ -57,6 +58,7 @@ class Emitter {
     Ty result;
     Function* owner{};
     Id environment = none;
+    Value placeholder{&unit, none};
 
     Id constant(Word word, Cell type = Cell::u64) { return f.constant(block, word, type); }
     Id compute(Op op, Cell type, std::initializer_list<Id> args) { return f.compute(block, op, type, args); }
@@ -74,6 +76,14 @@ class Emitter {
     }
     void guard(Id valid, Word code);
     Id truth(Value value);
+    Id marker(Value value);
+    Id present(Value value);
+    Value project(Value value, Ty type, bool checked = true);
+    Value nullable(Value value, Ty to);
+    Value optional(const Expression& e);
+    Value compareOptional(std::string_view op, Value lhs, Value rhs, Ty operands);
+    Value pop(const Expression& e);
+    Value choice(Id condition, Ty type, const std::function<Value()>& yes, const std::function<Value()>& no);
     Id convert(Value value, Ty to);
     Value adapt(Value value, Ty to);
     Id reserve();

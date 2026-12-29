@@ -42,10 +42,19 @@ class Loader {
                 if (!dep) fail(imp.path, "cannot find module '" + path + "'");
                 dependency = &load(*dep);
             }
+            auto alias = dependency->aliases.find(imp.name.text);
+            if (alias != dependency->aliases.end() && alias->second->exported &&
+                alias->second->module == dependency) {
+                if (module.types.contains(imp.local.text) ||
+                    !module.aliases.emplace(imp.local.text, alias->second).second)
+                    fail(imp.local, "duplicate imported type");
+                continue;
+            }
             auto type = dependency->types.find(imp.name.text);
             if (type != dependency->types.end() && type->second->exported &&
                 type->second->module == dependency) {
-                if (!module.types.emplace(imp.local.text, type->second).second)
+                if (module.aliases.contains(imp.local.text) ||
+                    !module.types.emplace(imp.local.text, type->second).second)
                     fail(imp.local, "duplicate imported type");
                 continue;
             }
@@ -120,6 +129,15 @@ class Checker {
     bool callingBase{};
     std::size_t depth;
     Checker* enclosing;
+    using Flow = std::map<Binding*, Ty>;
+    Flow flow;
+    void assume(const E& e, bool yes);
+    void merge(const Flow& other) {
+        std::erase_if(flow, [&](const auto& entry) {
+            auto i = other.find(entry.first);
+            return i == other.end() || i->second != entry.second;
+        });
+    }
 
     Binding* lookup(const Token& at) {
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i)
@@ -165,6 +183,7 @@ class Checker {
 
     Ty expr(const E& e, Ty hint = nullptr) {
         if (!e->type) e->type = infer(*e, hint);
+        hint = definite(hint);
         if (hint && hint->tag == Tag::shape) {
             for (auto method : hint->methods) {
                 auto slot = e->type->method(method->name.text);
@@ -174,6 +193,12 @@ class Checker {
             }
         }
         return e->type;
+    }
+    Ty condition(const E& e) {
+        if (e->form == Form::binary && (e->token.text == "&&" || e->token.text == "||")) e->predicate = true;
+        auto t = expr(e);
+        if (t == &unit) fail(e->token, "expected condition");
+        return t;
     }
     Ty infer(Expression& e, Ty hint);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
@@ -202,7 +227,54 @@ class Checker {
     void function();
 };
 
+// Facts belong to bindings, not source spellings. A shadowing declaration
+// cannot accidentally inherit a fact about its outer namesake.
+void Checker::assume(const E& e, bool yes) {
+    auto& op = e->token.text;
+    auto& args = e->args;
+    if (e->form == Form::unary && op == "!") {
+        assume(args[0], !yes);
+        return;
+    }
+    if (e->form == Form::binary && ((op == "&&" && yes) || (op == "||" && !yes))) {
+        assume(args[0], yes);
+        assume(args[1], yes);
+        return;
+    }
+    auto binding = e->binding;
+    unsigned mask = both;
+    bool retain = !yes;
+    if (e->form == Form::binary && (op == "==" || op == "!=" || op == "===" || op == "!==")) {
+        auto i = args[0]->form == Form::missing ? 0 : 1;
+        if (args[i]->form != Form::missing) return;
+        if (op.size() == 3) mask = args[i]->type->missing;
+        binding = args[1 - i]->binding;
+        retain = yes == (op[0] == '=');
+    } else if (binding && retain) {
+        auto type = definite(binding->type);
+        if (!type->managed() || type == &stringType) return;
+    }
+    if (!binding || !binding->type->missing) return;
+    auto type = flow.contains(binding) ? flow.at(binding) : binding->type;
+    if (!type->missing) return;
+    if (retain) {
+        if (auto bits = type->missing & mask) flow[binding] = missingOnly(bits);
+    } else if (type->tag == Tag::optional) {
+        flow[binding] = program.optional(type->element, type->missing & ~mask);
+    }
+}
+
 Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
+    if (lhs->missing || rhs->missing) {
+        if (!(op == "==" || op == "!=" || op == "===" || op == "!=="))
+            fail(e.token, "possibly null or undefined");
+        if (lhs->tag == Tag::missing || rhs->tag == Tag::missing) {
+            e.operands = &nullishType;
+            return &boolean;
+        }
+        lhs = definite(lhs);
+        rhs = definite(rhs);
+    }
     if (lhs == &stringType || rhs == &stringType) {
         if (lhs != rhs || (!compare(op) && op != "+")) fail(e.token, "expected string operands");
         e.operands = lhs;
@@ -315,6 +387,8 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         e.builtin = Builtin::some;
     else if (name == "every")
         e.builtin = Builtin::every;
+    else if (name == "find")
+        e.builtin = Builtin::find;
     else if (name == "findIndex")
         e.builtin = Builtin::findIndex;
     else if (name == "forEach")
@@ -352,6 +426,7 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
     if (e.builtin == Builtin::map) return program.arrayOf(type->element);
     if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
     if (e.builtin == Builtin::findIndex) return &number;
+    if (e.builtin == Builtin::find) return program.optional(array->element, hasUndefined);
     return &boolean;
 }
 
@@ -393,6 +468,12 @@ Ty Checker::invoke(Expression& e) {
             e.builtin = Builtin::arrayPush;
             return &number;
         }
+        if (type->tag == Tag::array && callee->token.text == "pop") {
+            if (type->readOnly) fail(callee->token, "cannot pop through a readonly array");
+            if (e.args.size() != 1) fail(callee->token, "pop takes no arguments");
+            e.builtin = Builtin::pop;
+            return program.optional(type->element, hasUndefined);
+        }
         if (type->tag == Tag::array) return arrayMethod(e, type);
         if (type->find(callee->token.text)) return indirect(e);
         fail(callee->token, "unknown method '" + callee->token.text + "'");
@@ -414,7 +495,7 @@ Ty Checker::invoke(Expression& e) {
     if (Ty target = primitive(token.text); target && target != &unit) {
         if (e.args.size() != 2) fail(token, "expected one conversion argument");
         auto from = expr(e.args[1]);
-        if (from == &unit || target->managed() || (from->managed() && target != &boolean))
+        if (from == &unit || target->managed() || ((from->managed() || from->missing) && target != &boolean))
             fail(token, "unsupported conversion");
         return target;
     }
@@ -439,7 +520,23 @@ Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
 Ty Checker::infer(Expression& e, Ty hint) {
     const auto& op = e.token.text;
     auto& args = e.args;
+    if (e.form != Form::conditional) hint = definite(hint);
     switch (e.form) {
+    case Form::missing:
+        e.bits = op == "null" ? ~Word(0) : 0;
+        return op == "null" ? &nullType : &undefinedType;
+    case Form::optional: {
+        auto receiver = expr(args[0]);
+        if (receiver->tag == Tag::missing) fail(e.token, "optional chain has no value type");
+        args[1]->type = definite(receiver);
+        auto t = expr(args[2], hint);
+        return t == &unit || !receiver->missing ? t : program.optional(t, hasUndefined);
+    }
+    case Form::nonnull: {
+        auto t = expr(args[0]);
+        if (t->tag == Tag::missing) fail(e.token, "non-null assertion has no value type");
+        return definite(t);
+    }
     case Form::array: {
         Ty element = hint && hint->tag == Tag::array ? hint->element : nullptr;
         for (auto& arg : args) {
@@ -453,6 +550,17 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::object: {
         std::vector<Field> fields;
         std::set<std::string> seen;
+        if (hint)
+            for (const auto& field : hint->fields) {
+                if (!field.optional ||
+                    std::ranges::any_of(e.keys, [&](const auto& key) { return key.text == field.name; }))
+                    continue;
+                auto key = e.token;
+                key.text = field.name;
+                e.keys.push_back(key);
+                key.text = "undefined";
+                args.push_back(std::make_shared<Expression>(Form::missing, key, std::vector<E>{}));
+            }
         for (std::size_t i = 0; i < e.keys.size(); ++i) {
             const auto& key = e.keys[i];
             if (!seen.insert(key.text).second) fail(key, "duplicate field");
@@ -507,7 +615,8 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (t->readOnly) fail(e.token, "ReadonlyArray is a view, not a constructor");
         if (!args.empty()) {
             if (!numeric(expr(args[0]))) fail(e.token, "expected array length");
-            if (t->element->managed()) fail(e.token, "cannot fabricate non-null elements");
+            if (!t->element->zeroable() && !(args[0]->form == Form::number && args[0]->bits == 0))
+                fail(e.token, "cannot fabricate non-null elements");
         }
         return t;
     }
@@ -538,12 +647,15 @@ Ty Checker::infer(Expression& e, Ty hint) {
             return &number;
         }
         if (!e.binding) fail(e.token, "unknown binding '" + op + "'");
+        if (auto it = flow.find(e.binding); it != flow.end()) return it->second;
         return e.binding->type;
     case Form::postfix:
     case Form::unary: {
         Ty t;
         if (op == "-" && args[0]->form == Form::number)
             t = args[0]->type = parseNumber(*args[0], hint, true);
+        else if (op == "!")
+            t = condition(args[0]);
         else
             t = expr(args[0], hint);
         if (op == "!" && t != &unit) return &boolean;
@@ -555,31 +667,54 @@ Ty Checker::infer(Expression& e, Ty hint) {
     case Form::assign: {
         auto lhs = expr(args[0]);
         writable(args[0]);
+        if (op == "=" && args[0]->binding) lhs = args[0]->binding->type;
         auto rhs = expr(args[1], lhs);
         if (op != "=") rhs = arithmetic(e, std::string_view(op).substr(0, op.size() - 1), lhs, rhs);
         assignable(rhs, lhs, e.token);
+        if (auto b = args[0]->binding; b && op == "=") {
+            flow.erase(b);
+            if (b->type->missing && !rhs->missing) flow[b] = definite(b->type);
+        }
         return lhs;
     }
     case Form::binary: {
         if (op == "&&" || op == "||") {
-            auto left = expr(args[0], hint);
-            auto right = expr(args[1], left);
+            auto left = e.predicate ? condition(args[0]) : expr(args[0], hint);
+            auto old = flow;
+            assume(args[0], op == "&&");
+            auto right = e.predicate ? condition(args[1]) : expr(args[1], left);
+            merge(old);
+            if (e.predicate) return &boolean;
+            if (op == "||" && left->tag == Tag::optional && left->element == right) return right;
             if (left == &unit || left != right)
                 fail(e.token, "logical operands must have the same non-void type");
             return left;
         }
-        if (op == "??") fail(e.token, "expected nullable operand");
+        if (op == "??") {
+            auto left = expr(args[0], hint);
+            auto right = expr(args[1], hint ? hint : definite(left));
+            if (left == &unit || right == &unit) fail(e.token, "expected value operands");
+            if (right->tag == Tag::missing && left->tag != Tag::missing)
+                return program.combine(definite(left), right, e.token);
+            return left->tag == Tag::missing ? right : common(definite(left), right, e.token);
+        }
         Ty first = literal(args[0]) && !literal(args[1]) ? expr(args[1], hint) : hint;
         auto left = expr(args[0], first);
         auto right = expr(args[1], left);
         return arithmetic(e, op, left, right);
     }
     case Form::conditional: {
-        if (expr(args[0]) == &unit) fail(e.token, "expected condition");
+        condition(args[0]);
+        auto incoming = flow;
+        assume(args[0], true);
         auto yes = expr(args[1], hint);
+        auto afterYes = std::exchange(flow, incoming);
+        assume(args[0], false);
         auto no = expr(args[2], hint ? hint : yes);
+        merge(afterYes);
         if (yes == &unit || no == &unit) fail(e.token, "conditional expression requires values");
         if (hint && compatible(yes, hint) && compatible(no, hint)) return hint;
+        if (yes->tag == Tag::missing || no->tag == Tag::missing) return program.combine(yes, no, e.token);
         return common(yes, no, e.token);
     }
     case Form::call:
@@ -616,6 +751,7 @@ bool Checker::statement(const S& s) {
         auto value = expr(var.value, t);
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
+        if (t && t->missing && !value->missing && !var.binding->global) flow[var.binding] = definite(t);
         break;
     }
     case Stmt::return_: {
@@ -629,9 +765,17 @@ bool Checker::statement(const S& s) {
         expr(s->expr);
         break;
     case Stmt::if_: {
-        if (expr(s->expr) == &unit) fail(s->token, "expected condition");
+        condition(s->expr);
+        auto incoming = flow;
+        assume(s->expr, true);
         bool yes = nested(s->body);
+        auto afterYes = std::exchange(flow, incoming);
+        assume(s->expr, false);
         bool no = s->alternate && nested(s->alternate);
+        if (!yes && no)
+            flow = std::move(afterYes);
+        else if (!yes)
+            merge(afterYes);
         return yes && no;
     }
     case Stmt::break_:
@@ -643,12 +787,17 @@ bool Checker::statement(const S& s) {
     case Stmt::do_:
         scopes.emplace_back();
         statement(s->init);
-        if (s->expr && expr(s->expr) == &unit) fail(s->token, "expected condition");
+        // A loop header has a second predecessor through its back edge.
+        // Facts about mutable bindings from before the loop do not hold there.
+        std::erase_if(flow, [](const auto& item) { return !item.first->immutable; });
+        if (s->expr) condition(s->expr);
         if (s->step) expr(s->step);
+        if (s->expr && s->form != Stmt::do_) assume(s->expr, true);
         ++loops;
         nested(s->body);
         --loops;
         scopes.pop_back();
+        flow.clear();
         break;
     case Stmt::empty:
         break;
@@ -686,6 +835,8 @@ void check(Program& program) {
         }
     }
     for (auto* module : program.order) {
+        for (auto& alias : module->typeAliases)
+            program.resolve(alias);
         for (auto& fn : module->functions) {
             if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
             if (fn.constructor) fn.result = &unit;

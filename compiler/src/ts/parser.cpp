@@ -61,10 +61,23 @@ class Parser {
         if (!accept(";") && !at("}") && !eof() && !newline()) fail(peek(), "expected ';' or line break");
     }
     TypeName type() {
+        auto first = typeAtom();
+        if (!at("|")) return first;
+        TypeName sum{peek(), {}};
+        sum.args.push_back(std::move(first));
+        while (accept("|"))
+            sum.args.push_back(typeAtom());
+        return sum;
+    }
+    TypeName typeAtom() {
         Guard guard(*this);
         auto readOnly = accept("readonly");
         TypeName t;
-        if (accept("(")) {
+        if (at("{")) {
+            t.name = peek();
+            t.name.text = "$shape#" + std::to_string(module.records.size());
+            record(false, true, t.name);
+        } else if (accept("(")) {
             if (at(")") || (peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":")) {
                 if (!at(")")) {
                     do {
@@ -115,12 +128,13 @@ class Parser {
     E arrow();
     E primary();
     E postfix();
+    E postfixTail(E left);
     Variable variable(bool iterator = false);
     S forOf(S loop);
     S block();
     S statement();
     void function(bool exported);
-    void record(bool exported, bool shape);
+    void record(bool exported, bool shape, Token id = {});
     void parameters(Function& function);
     void constructor(Record& owner);
     void imports();
@@ -140,7 +154,14 @@ class Parser {
                 record(exported, true);
             else if (accept("class"))
                 record(exported, false);
-            else {
+            else if (accept("type")) {
+                auto id = name();
+                require("=");
+                auto& alias = module.typeAliases.emplace_back(Alias{id, type(), &module, exported});
+                if (module.types.contains(id.text) || !module.aliases.emplace(id.text, &alias).second)
+                    fail(id, "duplicate type alias");
+                endStatement();
+            } else {
                 if (exported) fail(peek(), "expected exported declaration");
                 module.statements.push_back(statement());
             }
@@ -156,13 +177,14 @@ E node(Form form, Token token, std::vector<E> args = {}) {
     return e;
 }
 
-void Parser::record(bool exported, bool shape) {
+void Parser::record(bool exported, bool shape, Token id) {
     auto& r = module.records.emplace_back();
-    r.name = name();
+    r.name = id.text.empty() ? name() : std::move(id);
     r.module = &module;
     r.exported = exported;
     r.isInterface = shape;
-    if (!module.types.emplace(r.name.text, &r).second) fail(r.name, "duplicate type");
+    if (module.aliases.contains(r.name.text) || !module.types.emplace(r.name.text, &r).second)
+        fail(r.name, "duplicate type");
     if (accept("extends")) {
         do
             r.bases.push_back(name());
@@ -206,11 +228,13 @@ void Parser::record(bool exported, bool shape) {
             continue;
         }
         if (override_) fail(id, "override requires a method");
+        bool optional = accept("?");
         auto t = annotation();
         E init;
         if (!shape && accept("=")) init = expression();
         if (!t && !init) fail(id, "field requires a type or initializer");
         r.fields.push_back({id, std::move(t), init, readonly});
+        r.fields.back().optional = optional;
         if (!shape || !accept(",")) endStatement();
     }
     if (!shape) constructor(r);
@@ -291,7 +315,8 @@ bool Parser::startsArrow() const {
             ++level;
         else if (token == ")" && --level == 0)
             return tokens[i + 1].text == "=>" || (typed && tokens[i + 1].text == ":");
-        else if (level == 1 && token == ":")
+        else if (level == 1 && token == ":" && i >= 2 &&
+                 (tokens[i - 2].text == "(" || tokens[i - 2].text == ","))
             typed = true;
     }
     return false;
@@ -371,6 +396,7 @@ E Parser::primary() {
         return object;
     }
     if (at("true") || at("false")) return node(Form::boolean, take());
+    if (at("null") || at("undefined")) return node(Form::missing, take());
     if (peek().kind == TokenKind::number) return node(Form::number, take());
     if (peek().kind == TokenKind::string) return node(Form::string, take());
     if (peek().kind == TokenKind::identifier) return node(Form::name, take());
@@ -382,10 +408,21 @@ E Parser::postfix() {
         auto op = take();
         return node(Form::unary, op, {expression(13)});
     }
-    auto left = primary();
+    return postfixTail(primary());
+}
+
+E Parser::postfixTail(E left) {
     for (unsigned i = 0;; ++i) {
         if (i > 96) fail(peek(), "postfix nesting limit exceeded");
-        if (at("(")) {
+        if (at("?.")) {
+            Guard guard(*this);
+            auto token = take();
+            auto temp = node(Form::placeholder, token);
+            auto body = at("(") || at("[") ? temp : node(Form::member, name(), {temp});
+            return node(Form::optional, token, {left, temp, postfixTail(body)});
+        } else if (!newline() && at("!")) {
+            left = node(Form::nonnull, take(), {left});
+        } else if (at("(")) {
             auto call = node(Form::call, take(), {left});
             if (!at(")")) {
                 do

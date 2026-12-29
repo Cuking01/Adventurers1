@@ -18,6 +18,7 @@ Value Emitter::arrayMethod(const Expression& e) {
     bool map = operation == Builtin::map, filter = operation == Builtin::filter;
     bool some = operation == Builtin::some, every = operation == Builtin::every;
     bool findIndex = operation == Builtin::findIndex;
+    bool find = operation == Builtin::find;
     Binding state{e.type, false, false};
     if (map || filter)
         initial = allocateArray(e.type, map ? length : constant(0));
@@ -25,6 +26,8 @@ Value Emitter::arrayMethod(const Expression& e) {
         initial = {&boolean, constant(every ? ~Word(0) : 0, Cell::mask)};
     else if (findIndex)
         initial = {&number, constant(std::bit_cast<Word>(-1.), Cell::f64)};
+    else if (find)
+        initial = {&undefinedType, constant(0, Cell::pointer)};
     if (e.type != &unit) bind(state, initial);
 
     auto head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
@@ -49,21 +52,24 @@ Value Emitter::arrayMethod(const Expression& e) {
         store(binding(state), value);
     } else if (filter) {
         auto keep = f.addBlock(), next = f.addBlock();
-        f.branch(block, truth(value), {keep}, {next});
+        auto test = truth(value);
+        f.branch(block, test, {keep}, {next});
         block = keep;
         auto ptr =
             invoke(Service::append, {initial.id, constant(element->width()), descriptor(element, true)});
         store(field(element, ptr), item);
         jump(next);
         block = next;
-    } else if (some || every || findIndex) {
+    } else if (some || every || findIndex || find) {
         auto stop = f.addBlock(), next = f.addBlock();
         auto pass = truth(value);
         if (every) pass = compute(Op::NOT, Cell::mask, {pass});
         release(mark);
         f.branch(block, pass, {stop}, {next});
         block = stop;
-        if (findIndex)
+        if (find)
+            store(binding(state), item);
+        else if (findIndex)
             store(binding(state), {&number, index});
         else
             store(binding(state), {&boolean, constant(some ? ~Word(0) : 0, Cell::mask)});
@@ -74,6 +80,7 @@ Value Emitter::arrayMethod(const Expression& e) {
     auto increment = compute(Op::ADD, Cell::u64, {i, constant(1)});
     f.jump(block, head, {increment});
     block = done;
+    if (map) write(initial.id, i);
     if (e.type == &unit) return {&unit, none};
     return load(binding(state));
 }
