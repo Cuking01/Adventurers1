@@ -4,15 +4,18 @@
 #include "advcc/runtime.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace {
 namespace fs = std::filesystem;
@@ -53,10 +56,12 @@ class Corpus {
         return headers.emplace(path, load(path)).first->second;
     }
 
-    static vm::Index cost(const char* phase, const vm::Result& status) {
-        if (!status)
-            throw std::runtime_error(std::string(phase) + " fault " + std::to_string(int(status.fault)) +
+    static vm::Index cost(const vm::Result& status, std::optional<vm::Index> turn = {}) {
+        if (!status) {
+            const auto phase = turn ? "decision " + std::to_string(*turn) : "initialization";
+            throw std::runtime_error(phase + " fault " + std::to_string(int(status.fault)) +
                                      " at pc " + std::to_string(status.pc));
+        }
         return vm::Options{}.budget - status.remaining;
     }
 
@@ -66,7 +71,7 @@ class Corpus {
             throw std::runtime_error("expected a new artifact directory");
     }
 
-    void run(const std::string& name, vm::Index stack, bool allocation) {
+    void run(const std::string& name, vm::Index stack, bool allocation, vm::Index repeat) {
         if (allocation && runtime.empty()) {
             std::ifstream lib("libnew.a", std::ios::binary);
             if (!lib) throw std::runtime_error("cannot open libnew.a");
@@ -87,11 +92,15 @@ class Corpus {
                 const auto slots = std::ranges::max_element(image.program.functions, {},
                                                              &vm::Function::slots)->slots;
                 Instance instance(std::move(image));
-                const auto setup = cost("initialization", instance.initialize());
-                const auto decision = cost("decision", instance.run());
-                if (!instance.result()) throw std::runtime_error("missing integer result");
-                std::cout << std::int64_t(*instance.result()) << ' ' << instructions << ' ' << slots
-                          << ' ' << setup << ' ' << decision << '\n';
+                const auto setup = cost(instance.initialize());
+                // Each optimization level starts with fresh globals. A
+                // sequence of decisions shares that level's instance.
+                for (vm::Index i = 0; i < repeat; ++i) {
+                    const auto decision = cost(instance.run(), i);
+                    if (!instance.result()) throw std::runtime_error("missing integer result");
+                    std::cout << std::int64_t(*instance.result()) << ' ' << instructions << ' ' << slots
+                              << ' ' << setup << ' ' << decision << '\n';
+                }
             } catch (const std::exception& error) {
                 throw std::runtime_error("-O" + std::to_string(level) + ": " + error.what());
             }
@@ -104,11 +113,28 @@ class Corpus {
 int main(int argc, char** argv) {
     std::string name;
     try {
-        if (argc != 2 && (argc != 4 || std::string_view(argv[2]) != "--artifacts" || !*argv[3]))
-            throw std::runtime_error("usage: advcc_corpus LIST [--artifacts NEW_DIRECTORY]");
+        constexpr auto usage = "usage: advcc_corpus LIST [--artifacts NEW_DIRECTORY] [--repeat COUNT]";
+        if (argc < 2 || argc % 2) throw std::runtime_error(usage);
+        fs::path output;
+        vm::Index repeat = 1;
+        bool repeated = false;
+        for (int i = 2; i < argc; i += 2) {
+            const std::string_view option = argv[i], argument = argv[i + 1];
+            if (option == "--artifacts" && output.empty() && !argument.empty()) {
+                output = argument;
+            } else if (option == "--repeat" && !repeated) {
+                const auto end = argument.data() + argument.size();
+                const auto result = std::from_chars(argument.data(), end, repeat);
+                if (result.ec != std::errc{} || result.ptr != end || !repeat)
+                    throw std::runtime_error(usage);
+                repeated = true;
+            } else {
+                throw std::runtime_error(usage);
+            }
+        }
         std::ifstream list(argv[1]);
         if (!list) throw std::runtime_error("cannot read fixture list");
-        Corpus corpus(argc == 4 ? argv[3] : "");
+        Corpus corpus(std::move(output));
         std::string line;
         while (std::getline(list, line)) {
             std::istringstream row(line);
@@ -116,7 +142,7 @@ int main(int argc, char** argv) {
             bool allocation;
             if (!(row >> stack >> allocation) || !std::getline(row >> std::ws, name) || name.empty())
                 throw std::runtime_error("invalid fixture list");
-            corpus.run(name, stack, allocation);
+            corpus.run(name, stack, allocation, repeat);
         }
         if (!list.eof() || name.empty()) throw std::runtime_error("incomplete fixture list");
     } catch (const std::exception& error) {

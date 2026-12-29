@@ -15,10 +15,12 @@ from pathlib import Path
 import random
 import shutil
 from string import Template
+import subprocess
 import sys
 import tempfile
 
 from differential import execute
+import strategy_device
 
 
 # Every score expression is pure. Division, remainder and shifts are valid
@@ -369,6 +371,9 @@ def failure(args: argparse.Namespace, seed: int, program: str, why: str) -> None
 
 
 def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str]) -> int:
+    if args.android_dir:
+        return strategy_device.run(args, temp, program_for, failure)
+    device = strategy_device.read(args.device_results, args.inputs) if args.device_results else None
     passed = 0
     end = args.seed + args.generated
     for start in range(args.seed, end, args.batch_size):
@@ -378,12 +383,14 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str])
             lo, hi = i * args.inputs, (i + 1) * args.inputs
             observed = {cxx: output[lo:hi] for cxx, output in references.items()}
             try:
-                if not args.native_only:
+                if device is not None:
+                    observed["Android -O0/-O1/-O2"] = strategy_device.replay(device, seed, program, args.inputs)
+                elif not args.native_only:
                     source = temp / f"strategy_{seed}.cpp"
                     source.write_text(program, encoding="utf-8")
                     for level in ("-O0", "-O1", "-O2"):
                         # Generated strategies stress recursive calls before optimization.
-                        command = [args.advcc, level, "--stack-words", "4096", "--run",
+                        command = [args.advcc, level, "--stack-words", str(strategy_device.STACK), "--run",
                                    "--repeat", str(args.inputs), str(source)]
                         observed[level] = results(command, args.inputs, args.timeout)
                 for decision in range(args.inputs):
@@ -396,8 +403,9 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str])
                     return 1
             else:
                 passed += 1
+    mode = "Android report" if device is not None else "native only" if args.native_only else "advcc"
     print(f"{passed}/{args.generated} strategies passed, {args.inputs} decisions each, "
-          f"first seed {args.seed}, native UBSan {', '.join(args.cxx)}")
+          f"first seed {args.seed}, {mode}, native UBSan {', '.join(args.cxx)}")
     return int(passed != args.generated)
 
 
@@ -414,7 +422,13 @@ def main(program_for: Callable[[int], str] | None = None, *,
     parser.add_argument("--batch-size", type=int, default=16, help="native programs per translation unit")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per subprocess")
     parser.add_argument("--save-failures", type=Path, metavar="DIR")
-    parser.add_argument("--native-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--native-only", action="store_true")
+    mode.add_argument("--android-dir", type=Path,
+                      help="use an Android advcc_corpus batch instead of running desktop compilers")
+    mode.add_argument("--device-results", type=Path,
+                      help="compare a verified strategy report with native compilers, no adb or advcc")
+    parser.add_argument("--device-output", type=Path, help="save an Android batch after all levels agree")
     parser.add_argument("--keep-going", action="store_true")
     parser.add_argument("--emit", action="store_true", help="print the first generated program and exit")
     args = parser.parse_args()
@@ -427,14 +441,19 @@ def main(program_for: Callable[[int], str] | None = None, *,
     if args.emit:
         sys.stdout.write(program_for(args.seed))
         return 0
-    args.cxx = list(dict.fromkeys(args.cxx or ["g++"]))
-    for command in args.cxx + ([] if args.native_only else [args.advcc]):
+    if args.device_output and not args.android_dir:
+        parser.error("--device-output requires --android-dir")
+    if args.android_dir and args.cxx:
+        parser.error("use --cxx with --device-results after capturing a device batch")
+    args.cxx = [] if args.android_dir else list(dict.fromkeys(args.cxx or ["g++"]))
+    desktop = not (args.native_only or args.android_dir or args.device_results)
+    for command in args.cxx + ([args.advcc] if desktop else []):
         if not shutil.which(command):
             parser.error(f"compiler unavailable: {command}")
     with tempfile.TemporaryDirectory(prefix="advcc-strategy-") as directory:
         try:
             return run(args, Path(directory), program_for)
-        except RuntimeError as error:
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             print(error, file=sys.stderr)
             return 1
 

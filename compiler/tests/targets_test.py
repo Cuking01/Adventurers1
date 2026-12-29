@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -9,6 +10,8 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+
+import strategy_device
 
 runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/test-advcc-targets.py"))
 
@@ -42,6 +45,51 @@ class CorpusTests(unittest.TestCase):
                         self.assertEqual(checked[name]["source"], hashlib.sha256(data).hexdigest())
                         if batch:
                             self.assertEqual((checked[name]["stack_words"], checked[name]["new"]), (0, False))
+
+
+class StrategyTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = ["-1 27 9 1 10", "-9223372036854775808 27 9 1 11"] * 3
+        self.program = "unsigned long long decide() {return 1;}"
+
+    def test_order_and_unsigned_results(self):
+        self.rows[-1] = "-9223372036854775808 27 9 1 8"
+        entry = strategy_device.record(7, self.program, 2, self.rows)
+        self.assertEqual(entry["results"], [(1 << 64) - 1, 1 << 63])
+        self.assertEqual(entry["levels"][2]["decision_costs"], [10, 8])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            report = dict(schema=strategy_device.FORMAT, turns=2, stack=strategy_device.STACK,
+                          cases={"7": entry})
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(RuntimeError, "inputs"):
+                strategy_device.read(path, 3)
+            cases = strategy_device.read(path, 2)
+            self.assertEqual(strategy_device.replay(cases, 7, self.program, 2), entry["results"])
+            with self.assertRaisesRegex(RuntimeError, "stale"):
+                strategy_device.replay(cases, 7, self.program + " ", 2)
+            cases["7"]["results"][0] = True
+            with self.assertRaisesRegex(RuntimeError, "malformed"):
+                strategy_device.replay(cases, 7, self.program, 2)
+
+    def test_mismatches_and_truncation(self):
+        for last, message in (("0 27 9 1 11", "turn 1.*-O2"),
+                              ("-9223372036854775808 21 9 1 11", "layout"),
+                              ("9223372036854775808 27 9 1 11", "signed word"),
+                              ("1 2 3", "invalid -O2")):
+            with self.subTest(last=last), self.assertRaisesRegex(RuntimeError, message):
+                strategy_device.record(7, self.program, 2, self.rows[:-1] + [last])
+        with self.assertRaisesRegex(RuntimeError, "expected 6 rows"):
+            strategy_device.record(7, self.program, 2, self.rows[:-1])
+
+    def test_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "inputs.tar"
+            strategy_device.pack(path, {70: self.program, 71: self.program + "\n"})
+            with tarfile.open(path) as archive:
+                self.assertEqual(archive.extractfile("strategy_71.cpp").read(), self.program.encode() + b"\n")
+                self.assertEqual(archive.extractfile("cases.txt").read(),
+                                 b"4096 0 strategy_70.cpp\n4096 0 strategy_71.cpp\n")
 
 
 class TargetTests(unittest.TestCase):

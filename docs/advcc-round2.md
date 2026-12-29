@@ -212,6 +212,12 @@ VM 的 MOV 先检查目的地址，再检查源地址。普通的间接读后接
 - 290af66 的 Android ARM64 独立构建通过 24 项单测、ADVO/ADVA 读写及 15 组 CLI 编译和映像重载，六组 TS 程序在 gc16/gc32、三个优化档均通过。1,834 个固定 C++ 程序在设备上各档返回值一致。这里记录的是设备内部对照，后续另做原生编译器比对。
 - compiler/bench/corpus_costs.py 支持对比两轮设备结果，同输入严格模式已用 35d9b93 至 3108c5f 的实际设备批次重新验证。4 项费用工具测试和 8 项差分运行器测试通过。设备 TS 命令使用 JS 与设备共享清单，最新 28 项含 7 组上游改编的命令已在 Linux 预演，独立于以上 Android 快照结果。
 
+## 连续策略差分
+
+在 8e08fa7 的 Android ARM64 构建上增量链接支持 --repeat 的 advcc_corpus，使用同一实例连续执行，逐次比较返回值。strategy、alias、union 三组各跑两批。第一批每组从 0xAD00 开始的 96 个程序各运行 64 次，第二批从 0xB700 开始的 1024 个程序各运行 128 次。三档优化全部一致。三组各取两批的前 16 个程序，与 GCC 13、Clang 18 打开 UBSan 后的结果逐项对照。另从第一批各取 8 个程序与 Linux 版新工具对照返回值、布局和费用。所有对照通过。命令见 docs/advcc-differential.md。
+
+第二批的 3072 个程序中，只有 alias 种子 47137 的 O2 决策总费用高于 O1，60873→61489，尽管静态条数从 127 降至 122。问题已在 Linux 上复现，保留为后端回归的输入。
+
 ## 宿主集成
 
 advcc 组件提供基础 CMake 包。向同一安装前缀添加 advtsc 后可使用 advcc::ts 和 advcc::advtsc。Linux 通过 advcc_installed 和 advtsc_installed 两项 CTest。在移动过且含空格的目录中，从宿主编译并连续执行 TS 策略，紧凑和宽地址 GC 均返回 11、22、33。另验过补装前后 find_package 对必须和可选组件的识别。复现命令见 docs/advcc-host.md。交叉构建通过 ADVCC_HOST_TOOLS 提供本机编译器和归档器。

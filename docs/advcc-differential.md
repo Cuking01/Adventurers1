@@ -76,3 +76,30 @@ python3 -B compiler/tests/alias_differential.py \
 表宽在 2 到 6 之间。指针运算、顺序比较和求差都限制在同一数组内，允许计算尾后位置但不读取。跨次保存的数据指针始终指向全局数组。带写入的调用和可能读取同一单元的运算通过语句、短路条件或条件运算符明确求值次序。回绕计算用无符号 64 位值，余数运算保证除数非零，移位量限制在 0 到 63。
 
 具备原生 UBSan 的构建会注册 CTest 项 advcc_alias_differential。以 5d778e4 加自尾递归复查改动的独立 Release 构建执行上面的命令，524288 个决策位置在三档优化下均与 GCC 和 Clang 的 UBSan 参照一致。另用 Clang ASan 和 UBSan 构建编译器，复查前 64 个种子各 64 次。种子 0 到 31 在 Linux 和 MinGW 交叉编译的 Windows 工具上生成的同档 ADVM 逐字节一致，连续决策 128 次的结果与重新加载后相同。
+
+## 在 Android 批量验证连续决策
+
+strategy_differential.py、alias_differential.py 和 union_differential.py 共用同一入口。先构建 Android 版 advcc_corpus。给出 --android-dir 时，在设备编译、链接并执行，主机只负责生成输入和检查结果。无需在设备上安装 Python，也不调用主机版编译器。每个策略只编译一次，O0、O1、O2 分别链接、建立实例和初始化。每档的全部决策都在同一个实例里连续运行。每个决策单独核对返回值，区别于只比最终值或总和。
+
+~~~sh
+cmake --build build/android/arm64-v8a --target advcc_corpus
+for group in strategy alias union; do
+    python3 -B compiler/tests/${group}_differential.py \
+        --android-dir build/android/arm64-v8a --device-output build/${group}-arm.json \
+        --seed 0xB700 --generated 1024 --inputs 128 --timeout 360
+done
+~~~
+
+--timeout 在设备模式下用于整批 VM 编译与执行。报告只在三档都通过后写入，保存每个种子的源码摘要、决策序列、每档指令数、最大帧、初始化和逐次决策费用。检查时将工具输出的有符号 64 位结果还原为无符号字。一次设备运行失败时，按提示的种子和 --inputs 复现，也可用 --emit 输出该份源码。
+
+完成采集后，可以断开设备。--device-results 只编译原生对照。可复核全部或部分种子，调用次数需与采集时相同。脚本拒绝缺失、过期和格式不符的数据。三组报告不可互换。
+
+~~~sh
+for group in strategy alias union; do
+    python3 -B compiler/tests/${group}_differential.py \
+        --device-results build/${group}-arm.json --cxx g++ --cxx clang++ \
+        --seed 0xB700 --generated 16 --inputs 128 --timeout 360
+done
+~~~
+
+底层 advcc_corpus LIST --repeat N 的记录顺序依次为清单行、优化级、决策序号。每行五个十进制数，依次为返回值、静态指令数、最大帧、初始化费用、本次决策费用。省略 --repeat 时每档只运行一次。--artifacts DIR 仍只写每个翻译单元的一个对象和三份映像。
