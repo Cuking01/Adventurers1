@@ -256,6 +256,10 @@ Token Parser::templateOperatorName() {
 }
 
 void Parser::templateFormals(Pattern& decl) {
+    templateFormals(decl, {});
+}
+
+void Parser::templateFormals(Pattern& decl, const std::map<std::string, std::string>& guideAliases) {
     expect("(");
     if (!eat(")")) {
         do {
@@ -282,6 +286,23 @@ void Parser::templateFormals(Pattern& decl) {
                 // position. In T&& range, the declarator may shadow a
                 // visible concept with the same name.
                 const bool typeStart = formal.empty() || (formal.size() == 1 && formal[0].text == "const");
+                if (decl.implicitGuide && typeStart && nesting.at(0) && !defaulted &&
+                    peek().kind == TokenKind::identifier && !at("const")) {
+                    // Resolve simple aliases in both the deduction pattern and
+                    // the signature replay. A losing candidate must not need
+                    // the class definition just to resolve its size_type.
+                    auto parameter = [&](const std::string& name) {
+                        return std::ranges::any_of(decl.parameters,
+                                                   [&](const auto& p) { return p.name.text == name; });
+                    };
+                    auto& name = tokens[pos].text;
+                    if (!parameter(name)) {
+                        auto alias = guideAliases.find(name);
+                        if (alias != guideAliases.end() && !alias->second.empty()) name = alias->second;
+                        if (!parameter(name) && !guideAliases.contains(name))
+                            if (auto type = findType(name)) decl.context.back().aliases[name] = type;
+                    }
+                }
                 if (typeStart && nesting.at(0) && !defaulted && !invented && !at("auto") &&
                     std::ranges::none_of(decl.parameters,
                                          [&](const auto& p) { return p.name.text == peek().text; })) {

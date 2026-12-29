@@ -25,8 +25,7 @@ struct AliasProjection {
     AliasProjection(const Pattern& alias, const Pattern& target, std::vector<std::vector<Token>> slots)
         : alias(alias), target(target), slots(std::move(slots)), positions(alias.fixed()) {
         auto invalid = [&] { fail(alias.name, "expected a direct class template alias for deduction"); };
-        if (alias.variadic() || target.variadic() || !alias.leadingConstraint.empty() ||
-            this->slots.size() > target.fixed())
+        if (alias.variadic() || target.variadic() || this->slots.size() > target.fixed())
             invalid();
         for (std::size_t i = 0; i < alias.fixed(); ++i) {
             const auto& parameter = alias.parameter(i);
@@ -180,12 +179,13 @@ void Parser::instantiateGuide() {
 // uninstantiated body looking for possible deduction candidates.
 void Parser::implicitGuides(Pattern& primary) {
     auto& guides = unit.functionTemplates[guideKey(primary.name.text)];
-    // A direct alias of a type parameter is still deducible. Track only
-    // these identities here. Other alias declarations are resolved during
-    // guide instantiation, without expanding declarators as token macros.
-    std::map<std::string, std::string> parameters;
-    for (const auto& param : primary.parameters)
-        if (!param.valueType && !param.head) parameters.emplace(param.name.text, param.name.text);
+    // Resolve chains of simple aliases. Empty entries hide outer names
+    // that need full class lookup, e.g. using X = typename T::type.
+    std::map<std::string, std::string> aliases;
+    auto remember = [&](const Token& name, const Token& type) {
+        auto found = aliases.find(type.text);
+        aliases[name.text] = found == aliases.end() ? type.text : found->second;
+    };
     auto add = [&](std::vector<Token> params, Tokens head = {}) {
         Pattern guide;
         guide.name = primary.name;
@@ -213,16 +213,10 @@ void Parser::implicitGuides(Pattern& primary) {
         }
         params.push_back({TokenKind::end, {}, primary.name.location});
         Parser sub(unit, std::move(params));
-        sub.templateFormals(guide);
-        for (auto& formal : guide.formals) {
-            auto i = std::size_t(!formal.empty() && formal.front().text == "const");
-            if (i == formal.size()) continue;
-            auto found = parameters.find(formal[i].text);
-            if (found == parameters.end()) continue;
-            auto ctor = std::span(guide.parameters).subspan(primary.parameters.size());
-            if (std::ranges::none_of(ctor, [&](auto& param) { return param.name.text == found->first; }))
-                formal[i].text = found->second;
-        }
+        sub.space = guide.space;
+        sub.names = guide.context;
+        guide.context.emplace_back();
+        sub.templateFormals(guide, aliases);
         guide.tokens = std::move(sub.tokens);
         guides.push_back(std::move(guide));
     };
@@ -244,16 +238,18 @@ void Parser::implicitGuides(Pattern& primary) {
             pos += 2;
             continue;
         }
-        if (at("using") && peek(1).kind == TokenKind::identifier && peek(2).text == "=" &&
-            peek(3).kind == TokenKind::identifier && peek(4).text == ";") {
-            if (auto source = parameters.find(peek(3).text); source != parameters.end())
-                parameters.emplace(peek(1).text, source->second);
+        if (at("using") && peek(1).kind == TokenKind::identifier && peek(2).text == "=") {
+            if (peek(3).kind == TokenKind::identifier && peek(4).text == ";")
+                remember(peek(1), peek(3));
+            else
+                aliases[peek(1).text] = {};
         }
         if (at("typedef") && peek(1).kind == TokenKind::identifier &&
             peek(2).kind == TokenKind::identifier && peek(3).text == ";") {
-            if (auto source = parameters.find(peek(1).text); source != parameters.end())
-                parameters.emplace(peek(2).text, source->second);
+            remember(peek(2), peek(1));
         }
+        if ((at("class") || at("struct") || at("enum")) && peek(1).kind == TokenKind::identifier)
+            aliases[peek(1).text] = {};
         auto first = pos;
         Tokens head;
         if (at("template") && peek(1).text == "<") {
@@ -382,7 +378,7 @@ Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
     }
     if (e->token.text == "{" && !args.empty()) {
         auto sequence = [&] { return std::make_shared<const std::vector<ArgumentType>>(args); };
-        if (auto guide = listOverload(unit, key, sequence); guide && matches(guide->type->sub))
+        if (auto guide = listOverload(unit, key, sequence, nullptr, false, matches))
             return guide->type->sub;
     }
     auto candidates = specialize(unit, key, {}, args);

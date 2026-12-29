@@ -117,6 +117,7 @@ class Parser {
     void classTemplate(Pattern decl, const Token& start, bool explicitSpecialization,
                        std::vector<TemplateArgument> arguments);
     void templateFormals(Pattern& decl);
+    void templateFormals(Pattern& decl, const std::map<std::string, std::string>& guideAliases);
     std::size_t memberQualifier(std::size_t first, std::size_t member) const;
     Record& functionTemplateOwner(Pattern& decl, std::size_t qualifier, std::size_t member);
     void functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvironment* outer);

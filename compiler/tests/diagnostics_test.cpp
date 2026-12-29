@@ -1444,6 +1444,9 @@ constexpr Invalid cases[] = {
      "template<class T>Tagged(T)->Tagged<T,7>;template<class T>using Nine=Tagged<T,9>;"
      "int main(){Nine tag(4);}",
      "cannot deduce class template 'Nine'"},
+    {"template<class T>struct Bucket{T value;};template<class T>requires false using Empty=Bucket<T>;"
+     "int main(){Empty bucket{42};}",
+     "cannot deduce class template 'Empty'"},
     {"template<class T>struct Box{T value;};Box(int)->int;", "must return its own class template"},
     {"template<class T>struct Box{T value;};int main(){Box* p=nullptr;}",
      "invalid class deduction declarator"},

@@ -42,7 +42,8 @@ template <class Inspect> BracedElements inspectList(E list, Inspect inspect) {
 Ty listElement(Unit& unit, Ty target);
 Ty deducedListType(Unit& unit, E expr, const std::function<Ty(E)>& inspect);
 Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
-                       const Record* record = nullptr, bool empty = false);
+                       const Record* record = nullptr, bool empty = false,
+                       const std::function<bool(Ty)>& accepts = {});
 Function* listConstructor(Unit& unit, const Record& record, E init,
                           const std::function<ArgumentType(E)>& inspect);
 Ty checkedListElement(Types& t, const Record& rec, const Token& at);

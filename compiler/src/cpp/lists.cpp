@@ -50,13 +50,14 @@ Ty Generator::deduceList(E expr) {
 // initializer_list constructors or deduction guides. Only if none is
 // viable do ordinary overloads receive separate arguments.
 static Function* listCandidate(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
-                               const Record* record, bool empty, bool probe) {
+                               const Record* record, bool empty, bool probe,
+                               const std::function<bool(Ty)>& accepts = {}) {
     std::vector<Function*> candidates;
     const std::size_t skip = record ? 1 : 0;
     auto collect = [&](Function* fn) {
         const auto& params = fn->parameters;
         if (params.size() > skip && (params.size() == skip + 1 || params[skip + 1].init) &&
-            listElement(unit, params[skip].type))
+            listElement(unit, params[skip].type) && (!accepts || accepts(fn->type->sub)))
             candidates.push_back(fn);
     };
     if (record) {
@@ -86,8 +87,8 @@ static Function* listCandidate(Unit& unit, const Token& name, const std::functio
 }
 
 Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
-                       const Record* record, bool empty) {
-    return listCandidate(unit, name, inspect, record, empty, false);
+                       const Record* record, bool empty, const std::function<bool(Ty)>& accepts) {
+    return listCandidate(unit, name, inspect, record, empty, false, accepts);
 }
 
 namespace {
