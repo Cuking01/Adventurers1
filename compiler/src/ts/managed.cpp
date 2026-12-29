@@ -358,6 +358,9 @@ Value Emitter::call(const Expression& e) {
     case Builtin::arrayIncludes:
     case Builtin::arrayIndexOf:
     case Builtin::arrayLastIndexOf:
+    case Builtin::arrayWith:
+    case Builtin::arrayToSpliced:
+    case Builtin::arrayToReversed:
     case Builtin::arraySlice:
     case Builtin::arraySplice:
     case Builtin::arrayReverse:

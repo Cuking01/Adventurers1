@@ -686,6 +686,7 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
     """Check saved TS objects with both collector implementations on ARM64."""
     tests = ROOT / "compiler/tests/ts"
     rejections = runpy.run_path(str(tests / "rejected.py"))
+    bounds = runpy.run_path(str(tests / "cases.py"))
     bad = tmp / "rejected"
     bad.mkdir()
     rejected = 0
@@ -740,11 +741,15 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
                 rejected += 1
         # Exercise the internal runtime ABI, including a 512-node cycle,
         # fragmented free blocks and objects beyond the compact address range.
+        print(f"./advtsc -c {bounds['COPY_BOUNDS'].name} -o bounds.o", file=out)
         print("./advtsc -c high.ts -o high.o", file=out)
         for level in range(3):
             expect(f"high -O{level}", f"./advtsc -O{level} high.o -L. -lgc32 --run --words 70000 "
                    "--init-budget 5000000", [42])
             for width in (16, 32):
+                print(f"./advtsc -O{level} bounds.o -L. -lgc{width} -o bounds.advm", file=out)
+                for index in bounds["INVALID_INDICES"]:
+                    reject(f"./advtsc --run bounds.advm --arg {index}", "code 17")
                 for entry, words in (("decide", 1024), ("chain", 4096), ("fragments", 1024),
                                      ("recycled", 1024)):
                     expect(f"{entry} -O{level} gc{width}",

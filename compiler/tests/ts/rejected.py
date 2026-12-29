@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'with_missing': ('function f(a: number[]){return a.with(1);}', 'wrong number of arguments'),
+    'with_value': ('function f(a: readonly number[]){return a.with(-1, "bad");}', 'cannot assign'),
+    'with_index': ('function f(a: number[]){return a.with(undefined, 1);}', 'cannot assign'),
+    'splice_insert': ('function f(a: readonly number[]){return a.toSpliced(0, 0, "x");}', 'cannot assign'),
+    'splice_count': ('function f(a: number[]){return a.toSpliced(0, undefined, 2);}', 'cannot assign'),
+    'reverse_arg': ('function f(a: string[]){return a.toReversed(1);}', 'wrong number of arguments'),
     'default_class_late': ('const n=1;export default Hero;class Hero{}', 'class used before its declaration'),
     'default_class_twice': ('class Hero{}export default Hero;export {Hero as default};', 'duplicate export'),
     'recheck_empty_tag': ('function f(x:{kind:"hit"}|{kind:"wait"}|null){'

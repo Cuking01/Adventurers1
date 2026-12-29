@@ -64,3 +64,33 @@ the subset.
 | test/built-ins/Array/prototype/includes/search-found-returns-true.js | 8239b9076b5a41af84a024c11f07a58d8e503f0f |
 | test/built-ins/Array/prototype/includes/search-not-found-returns-false.js | 79c0ec0abe2a91a552cc46b06e4a1527a036a324 |
 | test/built-ins/Array/prototype/includes/fromIndex-equal-or-greater-length-returns-false.js | fbb10381b1bd9844f89a754b4402f9bb0c0109a7 |
+
+## Array change by copy
+
+change.ts covers ordinary dense arrays, independent results, relative offsets,
+omitted versus explicitly undefined delete counts and length clamping. A
+readonly view stands in for a frozen array. The tests exclude dynamic
+properties, sparse indices and custom array-like receivers. copy-bounds.ts
+uses a numeric selector for eight invalid indices. Node reports RangeError,
+and the VM reports the usual array bounds trap (17). Both files retain the
+source notices and use the same LICENSE as the rest of this directory.
+
+| Upstream path | Git blob |
+| --- | --- |
+| test/built-ins/Array/prototype/toReversed/frozen-this-value.js | 0f150b23746ae4515fec5a55b4a94f5ecc39d722 |
+| test/built-ins/Array/prototype/toReversed/immutable.js | 55d4baf61649aa0fb337c384101cde2558ee7cb4 |
+| test/built-ins/Array/prototype/toReversed/zero-or-one-element.js | 478c4add1a4cc7e7b125b581751899133f1c8c78 |
+| test/built-ins/Array/prototype/toSpliced/deleteCount-clamped-between-zero-and-remaining-count.js | 3b027add18e1cf0459c6cb1f742c1f5731133096 |
+| test/built-ins/Array/prototype/toSpliced/deleteCount-missing.js | b7ebc7529c9ee30df4483f5ef1e917da00ad449e |
+| test/built-ins/Array/prototype/toSpliced/deleteCount-undefined.js | 43fd32c1bf0d9e353f864f19c2710efa703c0cae |
+| test/built-ins/Array/prototype/toSpliced/immutable.js | 7771bc16caed869596d29c20445e69273ab0a181 |
+| test/built-ins/Array/prototype/toSpliced/start-bigger-than-length.js | bfa46d7359bbb6ca9c41f0844892c7a2957e6ec0 |
+| test/built-ins/Array/prototype/toSpliced/start-neg-infinity-is-zero.js | 99cb442efc486c6bc956444b53a9b452e65e30f2 |
+| test/built-ins/Array/prototype/toSpliced/start-neg-less-than-minus-length-is-zero.js | e0c2beb98a3291f548ebcf6785edf6b2384b2720 |
+| test/built-ins/Array/prototype/toSpliced/start-neg-subtracted-from-length.js | e13163e02a4bc87949a18e77a621732285b3459f |
+| test/built-ins/Array/prototype/toSpliced/unmodified.js | 032d3ee5a25ddbbf45b4741a4451c8f34d63b0bf |
+| test/built-ins/Array/prototype/with/immutable.js | b1dae8e3c1862b9c297b64fcf96d77d32f3c7bc1 |
+| test/built-ins/Array/prototype/with/index-bigger-or-eq-than-length.js | 5b05d12b205e79a27305f894e178a94a5637c9da |
+| test/built-ins/Array/prototype/with/index-negative.js | f4db686c1725fed9edd70d2077c44d33ef0511bf |
+| test/built-ins/Array/prototype/with/index-smaller-than-minus-length.js | a24a36fa0e3a4511fa5d03689fccb178cb26f59f |
+| test/built-ins/Array/prototype/with/negative-fractional-index-truncated-to-zero.js | ab50faeb4f2da1d2fd1b2439baa80c2babc003fe |

@@ -204,7 +204,17 @@ Value Emitter::arrayOperation(const Expression& e) {
     }
     auto one = constant(1);
     auto start = [&](std::size_t i, Id fallback, Position mode = Position::start) {
-        return i >= args.size() ? fallback : position(args[i], length, mode);
+        if (i >= args.size()) return fallback;
+        auto arg = args[i];
+        if (!arg.type->missing) return position(arg, length, mode);
+        // An explicit undefined normally uses the default. In splice it
+        // removes zero items, and in lastIndexOf it starts at index zero.
+        if (mode == Position::count) fallback = zero;
+        if (mode == Position::through)
+            fallback = compute(Op::UMIN, Cell::u64, {length, constant(1)});
+        if (arg.type->tag == Tag::missing) return fallback;
+        auto index = position(project(arg, &number, false), length, mode);
+        return compute(Op::SEL, Cell::u64, {present(arg), index, fallback});
     };
     auto add = [&](Id a, Id b) { return compute(Op::ADD, Cell::u64, {a, b}); };
     auto sub = [&](Id a, Id b) { return compute(Op::SUB, Cell::u64, {a, b}); };
@@ -249,6 +259,15 @@ Value Emitter::arrayOperation(const Expression& e) {
             },
             [&] { return Value{&undefinedType, constant(0, Cell::pointer)}; });
     }
+    if (op == Builtin::arrayToReversed) {
+        auto result = allocateArray(e.type, length);
+        protect(result.id);
+        indices(length, [&](Id i) {
+            auto item = arrayRead(array, sub(sub(length, one), i));
+            store({element, none, none, result.id, i}, item);
+        });
+        return result;
+    }
     if (op == Builtin::arrayReverse) {
         auto count = compute(Op::SHR, Cell::u64, {length, one});
         indices(count, [&](Id i) {
@@ -275,15 +294,19 @@ Value Emitter::arrayOperation(const Expression& e) {
         return array;
     }
 
-    bool unshift = op == Builtin::arrayUnshift;
-    auto first = unshift ? zero : start(0, zero);
+    const bool unshift = op == Builtin::arrayUnshift;
+    const bool replace = op == Builtin::arrayWith;
+    const bool copying = replace || op == Builtin::arrayToSpliced;
+    auto first = unshift ? zero : start(0, zero, replace ? Position::exact : Position::start);
+    if (replace) guard(compute(Op::ULT, Cell::mask, {first, length}), 17);
     auto available = sub(length, first);
-    auto remove = unshift ? zero
-                  : op == Builtin::arraySlice
-                      ? span(first, start(1, length))
-                      : compute(Op::UMIN, Cell::u64, {available, start(1, available, Position::count)});
+    Id remove = zero;
+    if (replace) remove = one;
+    else if (op == Builtin::arraySlice) remove = span(first, start(1, length));
+    else if (!unshift)
+        remove = compute(Op::UMIN, Cell::u64, {available, start(1, available, Position::count)});
     Value removed{&unit, none};
-    if (!unshift) {
+    if (!unshift && !copying) {
         removed = allocateArray(e.type, remove);
         protect(removed.id);
         indices(remove, [&](Id i) {
@@ -292,13 +315,19 @@ Value Emitter::arrayOperation(const Expression& e) {
         });
         if (op == Builtin::arraySlice) return removed;
     }
-    std::size_t begin = unshift ? 0 : std::min<std::size_t>(2, args.size());
+    std::size_t begin = unshift ? 0 : replace ? 1 : std::min<std::size_t>(2, args.size());
     if (!e.packed)
         for (std::size_t i = begin; i < args.size(); ++i)
             args[i] = adapt(args[i], element);
     auto insert = e.packed ? read(args.back().id, Cell::u64) : constant(args.size() - begin);
     auto nextLength = add(sub(length, remove), insert);
-    if (args.size() > begin) {
+    Value result = array;
+    if (copying) {
+        // A readonly receiver can be a view over a different element
+        // stride. Copy only the retained elements through arrayRead.
+        result = allocateArray(e.type, nextLength);
+        protect(result.id);
+    } else if (args.size() > begin) {
         indices(span(length, nextLength), [&](Id) {
             invoke(Service::append, {array.id, constant(element->width()), descriptor(element, true)});
         });
@@ -308,15 +337,25 @@ Value Emitter::arrayOperation(const Expression& e) {
     auto tail = sub(available, remove);
     auto destination = add(first, insert);
     auto source = add(first, remove);
-    move(source, destination, tail);
+    auto output = [&](Id i) { return Place{element, none, none, result.id, i}; };
+    if (copying) {
+        indices(first, [&](Id i) { store(output(i), arrayRead(array, i)); });
+        indices(tail, [&](Id i) {
+            auto item = arrayRead(array, add(source, i));
+            store(output(add(destination, i)), item);
+        });
+    } else {
+        move(source, destination, tail);
+    }
     if (e.packed)
         indices(insert, [&](Id i) {
             auto item = arrayRead(args.back(), i);
-            store(target(add(first, i)), item);
+            store(output(add(first, i)), item);
         });
     else
         for (std::size_t i = begin; i < args.size(); ++i)
-            store(target(add(first, constant(i - begin))), args[i]);
+            store(output(add(first, constant(i - begin))), args[i]);
+    if (copying) return result;
     if (!unshift) {
         // Clear old references before shortening: the collector scans all
         // capacity to preserve references while an append is in progress.

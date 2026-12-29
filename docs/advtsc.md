@@ -423,3 +423,11 @@ export default Name 支持已声明或导入的类标识符、接口和类型别
 收集器只需清零新对象中曾经分配过的负载单元。当前实现将这段范围按八格分组，尾部逐格处理，不越过相邻存活对象的头部。空闲链、标记链共用的字段在初次分配和清扫存活对象时都归零。宽头还保留一格填充标记，扫描引用时排除填充。
 
 compiler/tests/ts/gc.cpp 的 recycled 入口逐个测试 1 到 33 格的负载。原块多出一格时，紧凑版保留空闲头，宽版保留填充。用旧指针污染这格后，检查新负载全零、相邻对象的自引用完好、无根对象按预期回收。两种布局都检查连续两次调用，避免只覆盖 VM 初始清零后的状态。
+
+## 2026-12-30　数组的复制与替换
+
+可写数组与 readonly 数组均提供 toReversed、toSpliced、with。与已有的 toSorted 一样，返回独立的可写数组。各自的元素槽独立，槽内指向的对象仍共享身份。具体类数组经只读接口视图复制时，按原步长读取，再按目标元素布局写入。toSpliced 支持插入项展开，包括把接收数组展开到自身的副本里。
+
+with 的相对下标向零截断，负数从尾部计数，NaN 取零。越界时触发 VM 故障码 17，对照 Node 的 RangeError。toSpliced 和 splice 至少传起点，省略删除数量时一直删除到尾部，显式传 undefined 时删除零项。有插入项时按严格 TypeScript 重载要求传入数值删除数量。lastIndexOf 的起点省略时从尾部搜索，显式传 undefined 时从下标零开始。slice、fill、copyWithin、indexOf 和 includes 的可选位置也接受 number | undefined。
+
+对照环境需要 Node 实现以上 ES2023 方法。compiler/tests/ts/corpus/test262/README.md 记录本组 17 份上游输入及许可。compiler/tests/ts/copy-views.ts 检查视图、实参改变接收数组长度和回收期间的别名。compiler/tests/ts/copy-sequence.ts 在同一个实例上连续生成不同的操作序列，每次执行 80 步，返回滚动校验值。

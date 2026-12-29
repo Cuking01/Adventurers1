@@ -5,7 +5,7 @@ import argparse
 import subprocess
 import tempfile
 
-from cases import CASES
+from cases import CASES, COPY_BOUNDS, INVALID_INDICES
 from rejected import SYNTAX, TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -395,13 +395,19 @@ def projection_guards():
 def scalar_cases():
     for case in CASES:
         if case.path.name not in ('sequence.ts', 'numbers.ts', 'remainder.ts', 'paths.ts',
-                                  'maybeview.ts', 'recheck.ts'):
+                                  'maybeview.ts', 'recheck.ts', 'copy-views.ts', 'optional-index.ts',
+                                  'change.ts', 'copy-sequence.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             flags = ('--stack-words', str(stack)) if stack else ()
             actual = invoke(level, '--run', case.path, '--repeat', str(len(case.results)),
                             '--budget', str(case.budget), *flags)
             assert actual == list(map(str, case.results)), (case.path, level, actual)
+    invoke('-c', COPY_BOUNDS, '-o', 'copy-bounds.o')
+    for level in LEVELS:
+        invoke(level, 'copy-bounds.o', '-o', 'copy-bounds.advm')
+        for index in INVALID_INDICES:
+            invoke('--run', 'copy-bounds.advm', '--arg', str(index), error='code 17')
     example = ROOT / 'examples/ts/lineup.ts'
     invoke("-c", example, "-o", "example.o")
     for level in LEVELS:

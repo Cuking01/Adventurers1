@@ -242,6 +242,9 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         {"lastIndexOf", Builtin::arrayLastIndexOf, 1, 2, false},
         {"includes", Builtin::arrayIncludes, 1, 2, false},
         {"slice", Builtin::arraySlice, 0, 2, false},
+        {"with", Builtin::arrayWith, 2, 2, false},
+        {"toSpliced", Builtin::arrayToSpliced, 1, none, false},
+        {"toReversed", Builtin::arrayToReversed, 0, 0, false},
         {"splice", Builtin::arraySplice, 1, none, true},
         {"reverse", Builtin::arrayReverse, 0, 0, true},
         {"shift", Builtin::arrayShift, 0, 0, true},
@@ -256,25 +259,33 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
         if (method.mutating && array->readOnly) fail(at, "cannot modify a readonly array");
         e.builtin = method.operation;
-        if ((name == "push" || name == "unshift" || name == "splice") && hasSpread(e)) {
-            auto fixed = name == "splice" ? 2 : 0;
+        const bool splice = name == "splice" || name == "toSpliced";
+        if ((name == "push" || name == "unshift" || splice) && hasSpread(e)) {
+            auto fixed = splice ? 2 : 0;
             pack(e, 1, 1 + fixed, fixed);
         }
         auto count = e.args.size() - 1;
         if (count < method.min || count > method.max) fail(at, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
             auto& arg = e.args[i];
-            bool value = name == "push" || name == "unshift" || (name == "splice" && i > 2) ||
+            bool value = name == "push" || name == "unshift" || (splice && i > 2) ||
+                         (name == "with" && i == 2) ||
                          (i == 1 && (name == "fill" || name == "indexOf" || name == "includes" ||
                                      name == "lastIndexOf"));
+            const bool optionalIndex = name == "slice" || (name == "copyWithin" && i == 3) ||
+                                       (splice && i == 2 && count == 2) ||
+                                       (i >= 2 && (name == "fill" || name == "indexOf" ||
+                                                   name == "lastIndexOf" || name == "includes"));
             Ty target = e.packed && i == count ? program.arrayOf(array->element)
                         : value                ? array->element
+                        : optionalIndex        ? program.optional(&number, hasUndefined)
                                                : &number;
             assignable(expr(arg, target), target, arg->token);
         }
         if (name == "pop" || name == "shift" || name == "at")
             return program.optional(array->element, hasUndefined);
-        if (name == "slice" || name == "splice") return program.arrayOf(array->element);
+        if (name == "slice" || splice || name == "with" || name == "toReversed")
+            return program.arrayOf(array->element);
         if (name == "reverse" || name == "fill" || name == "copyWithin") return array;
         if (name == "includes") return &boolean;
         return &number;

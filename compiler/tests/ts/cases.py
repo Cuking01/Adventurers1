@@ -3,6 +3,9 @@
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Tuple
 
+COPY_BOUNDS = Path(__file__).resolve().with_name("copy-bounds.ts")
+INVALID_INDICES = tuple(range(8))
+
 
 class Case(NamedTuple):
     path: Path
@@ -62,6 +65,10 @@ def cases():
         Case(tests / 'aliasing.ts', [], [104309156, 91028620, 583070527, 585610080, 76656384, 60663441],
              budget=4000000, stack=large, words=3072),
         Case(tests / 'sequence.ts', [], [278906802, 821295129, 279281006], budget=2000000, stack=large),
+        Case(tests / 'copy-views.ts', [], [42, 42], budget=500000, stack=large, words=4096),
+        Case(tests / 'optional-index.ts', [], [42, 42], budget=500000, stack=large),
+        Case(tests / 'copy-sequence.ts', [], [778873272, 227654962, 958977469],
+             budget=2500000, stack=large, words=4096),
         Case(tests / 'numbers.ts', [], [238462871, 238462871], budget=500000, stack=large),
         Case(tests / 'remainder.ts', [], [42, 42], budget=5000),
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),

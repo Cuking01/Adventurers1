@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from cases import CASES
+from cases import CASES, COPY_BOUNDS, INVALID_INDICES
 from rejected import SYNTAX, TYPES
 
 
@@ -25,7 +25,7 @@ def check_diagnostics(tsc, tmp):
             path.write_text('export ' + source, encoding='utf-8')
             paths.append(path)
         run = subprocess.run([tsc, '--noEmit', '--pretty', 'false', '--strict', '--skipLibCheck',
-                              '--target', 'es2020', '--module', 'commonjs', *paths],
+                              '--target', 'es2020', '--lib', 'es2023', '--module', 'commonjs', *paths],
                              text=True, capture_output=True, cwd=tmp, timeout=60)
         missing = [path.name for path in paths if path.name + '(' not in run.stdout]
         assert run.returncode and not missing, (missing, run.stdout, run.stderr)
@@ -34,7 +34,7 @@ def check_diagnostics(tsc, tmp):
 def check(compiler, tsc, node, sources, tmp):
     # Type-check all sources in one invocation and execute in fresh Node
     # processes to avoid sharing modules across independent tests.
-    paths = [case.path for case in sources]
+    paths = [case.path for case in sources] + [COPY_BOUNDS]
     base = Path(os.path.commonpath([path.parent for path in paths]))
     # GC scheduling and accounting are VM-specific. This test compares only
     # the program-visible state, so JS can use a no-op collection request.
@@ -42,6 +42,11 @@ def check(compiler, tsc, node, sources, tmp):
     declaration.write_text('declare const gc: {collect(): number};', encoding='utf-8')
     execute(tsc, '--strict', '--skipLibCheck', '--target', 'es2020', '--lib', 'es2023', '--module', 'commonjs',
             '--rootDir', base, '--outDir', tmp, declaration, *paths, cwd=tmp)
+    bounds = tmp / COPY_BOUNDS.relative_to(base).with_suffix('.js')
+    code = ('const m = require(process.argv[1]); for (const arg of process.argv.slice(2)) {'
+            'try { m.decide(Number(arg)); } catch (e) { if (e instanceof RangeError) continue; throw e; }'
+            'throw new Error("expected RangeError at input " + arg); }')
+    execute(node, '-e', code, str(bounds), *map(str, INVALID_INDICES), cwd=tmp)
     for case in sources:
         path = case.path
         count = len(case.results)
