@@ -41,6 +41,6 @@ if __name__ == '__main__':
              (examples / 'inheritance.ts', [], 3), (examples / 'labels.ts', [], 2),
              (examples / 'callbacks.ts', [], 3), (examples / 'views.ts', [], 3),
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
-             (examples / 'switch.ts', [], 3)]
+             (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3)]
     with tempfile.TemporaryDirectory(prefix='advtsc-diff-') as directory:
         check(args.compiler.resolve(), args.tsc, args.node, cases, Path(directory))

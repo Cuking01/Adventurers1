@@ -452,15 +452,27 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         fail(at, "unknown array method '" + name + "'");
     bool reduce = e.builtin == Builtin::reduce;
     if (e.args.size() != (reduce ? 3u : 2u)) fail(at, "wrong number of arguments");
+    Ty requested = nullptr;
+    if (!e.typeArguments.empty()) {
+        if (e.typeArguments.size() != 1 || (!reduce && e.builtin != Builtin::map))
+            fail(at, "unexpected type arguments");
+        requested = program.resolve(module, e.typeArguments[0]);
+        if (requested == &unit) fail(at, "expected a result type");
+    }
     std::vector<Ty> available;
     if (reduce) {
-        auto initial = expr(e.args[2]);
+        auto initial = expr(e.args[2], requested);
+        if (requested) {
+            assignable(initial, requested, e.args[2]->token);
+            initial = requested;
+        }
         if (initial == &unit) fail(at, "reduce requires an initial value");
         available.push_back(initial);
     }
     available.insert(available.end(), {array->element, &number, array});
     auto& callback = e.args[1];
     if (callback->form == Form::closure) {
+        if (!callback->callee->result && requested) callback->callee->result = requested;
         auto& params = callback->callee->params;
         for (std::size_t i = 0; i < std::min(params.size(), available.size()); ++i)
             if (!params[i].declared) params[i].declared = available[i];
@@ -476,7 +488,10 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         assignable(type->element, available[0], at);
         return available[0];
     }
-    if (e.builtin == Builtin::map) return program.arrayOf(type->element);
+    if (e.builtin == Builtin::map) {
+        if (requested) assignable(type->element, requested, at);
+        return program.arrayOf(requested ? requested : type->element);
+    }
     if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
     if (e.builtin == Builtin::findIndex) return &number;
     if (e.builtin == Builtin::find) return program.optional(array->element, hasUndefined);
@@ -485,6 +500,16 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
 
 Ty Checker::invoke(Expression& e) {
     const auto& callee = e.args[0];
+    if (!e.typeArguments.empty()) {
+        if (callee->form == Form::name) {
+            auto it = module.names.find(callee->token.text);
+            if (lookup(callee->token) || it == module.names.end() || it->second->generics.empty())
+                fail(callee->token, "not a generic function");
+        } else if (callee->form == Form::member && expr(callee->args[0])->tag == Tag::array)
+            return arrayMethod(e, callee->args[0]->type);
+        else
+            fail(callee->token, "unexpected type arguments");
+    }
     if (callee->form == Form::member) {
         const auto& receiver = callee->args.front();
         if (receiver->form == Form::name && !lookup(receiver->token)) {
@@ -554,7 +579,18 @@ Ty Checker::invoke(Expression& e) {
     }
     auto found = module.names.find(token.text);
     if (found == module.names.end()) fail(token, "unknown function '" + token.text + "'");
-    return arguments(e, *found->second, 1);
+    auto target = found->second;
+    if (!target->generics.empty()) {
+        Types actual;
+        if (e.typeArguments.empty()) {
+            actual = program.infer(*target->module, target->generics, target->params, e.args, 1, e.token,
+                                   [&](const E& arg) { return expr(arg); });
+        } else
+            for (auto& explicitType : e.typeArguments)
+                actual.push_back(program.resolve(module, explicitType));
+        target = &program.instantiate(*target, std::move(actual), e.token);
+    }
+    return arguments(e, *target, 1);
 }
 
 Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
@@ -704,7 +740,16 @@ Ty Checker::infer(Expression& e, Ty hint) {
         return stringLike(type) ? &stringType : type->element;
     }
     case Form::construct: {
-        auto t = program.resolve(module, e.annotation);
+        Ty t = nullptr;
+        if (auto it = module.types.find(e.annotation.name.text);
+            e.annotation.args.empty() && !e.annotation.concrete && it != module.types.end() &&
+            !it->second->generics.empty() && it->second->constructor) {
+            auto& pattern = *it->second;
+            auto actual = program.infer(*pattern.module, pattern.generics, pattern.constructor->params, args,
+                                        0, e.token, [&](const E& arg) { return expr(arg); });
+            t = program.instantiate(pattern, std::move(actual), e.token);
+        } else
+            t = program.resolve(module, e.annotation);
         if (t->tag == Tag::record && t->declaration) {
             arguments(e, *t->declaration->constructor, 0);
             return t;
@@ -737,6 +782,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         e.binding = lookup(e.token);
         if (!e.binding) {
             if (auto it = module.names.find(op); it != module.names.end()) {
+                if (!it->second->generics.empty()) fail(e.token, "generic function requires a call");
                 e.form = Form::closure;
                 e.callee = it->second;
                 return callable(*e.callee, hint);
@@ -973,6 +1019,7 @@ void Checker::function() {
 void check(Program& program) {
     for (auto* module : program.order) {
         for (auto& record : module->records) {
+            if (!record.generics.empty()) continue;
             Tag tag = record.isInterface ? Tag::shape : Tag::record;
             record.type = &program.types.emplace_back(Type{tag, ir::Type::pointer, record.name.text});
             record.type->declaration = &record;
@@ -980,27 +1027,33 @@ void check(Program& program) {
     }
     for (auto* module : program.order) {
         for (auto& alias : module->typeAliases)
-            program.resolve(alias);
-        for (auto& fn : module->functions) {
-            if (fn.annotation) fn.result = program.resolve(*module, fn.annotation);
-            if (fn.constructor) fn.result = &unit;
-            for (auto& param : fn.params) {
-                if (fn.lambda && !param.annotation) continue;
-                param.declared = program.resolve(*module, param.annotation);
-                if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
-            }
-        }
+            if (alias.generics.empty()) program.resolve(alias);
+        for (std::size_t i = 0; i < module->functions.size(); ++i)
+            program.signature(module->functions[i]);
     }
     for (auto* module : program.order)
-        for (auto& record : module->records)
-            program.declare(record);
-    for (auto* module : program.order) {
+        for (std::size_t i = 0; i < module->records.size(); ++i)
+            if (module->records[i].generics.empty()) program.declare(module->records[i]);
+    for (auto* module : program.order)
         Checker(program, *module).globals();
-        for (auto& fn : module->functions)
-            if (fn.body && !fn.lambda) Checker(program, *module, &fn).function();
-        for (auto& record : module->records)
-            program.checkContracts(record);
-    }
+    // A generic imported from a module already visited may add functions
+    // back into that module. Drain the per-module queues before lowering.
+    std::map<Module*, std::size_t> cursor;
+    bool progress;
+    do {
+        progress = false;
+        for (auto* module : program.order) {
+            auto& i = cursor[module];
+            while (i < module->functions.size()) {
+                auto& fn = module->functions[i++];
+                if (fn.body && !fn.pattern && !fn.lambda) Checker(program, *module, &fn).function();
+                progress = true;
+            }
+        }
+    } while (progress);
+    for (auto* module : program.order)
+        for (std::size_t i = 0; i < module->records.size(); ++i)
+            if (module->records[i].generics.empty()) program.checkContracts(module->records[i]);
 }
 
 Object compileObject(Source source, const CompileOptions& options) {

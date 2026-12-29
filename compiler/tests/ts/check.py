@@ -466,6 +466,45 @@ def switches():
     reject('function main(){switch(1){default:break;default:break;}}','duplicate default')
     reject('function main(){switch(1){case 1:continue;}}','outside loop')
 
+
+def generics():
+    expect("""
+        type Node<T> = { data:T; next: Node<T>|null };
+        function size<T>(n:Node<T>|null):number {
+            if (n === null) return 0;
+            return size<T>(n.next)+1;
+        }
+        function main(){
+            const n:Node<number>={data:4,next:{data:6,next:null}};
+            gc.collect();
+            return size<number>(n);
+        }
+    ""","2")
+    expect("""
+        function first<T>(list:T[]):T { return list[0]; }
+        function unwrap<T>(item:T):()=>T {
+            return ()=>{gc.collect();return item;};
+        }
+        function main(){
+            const xs=[1,2,3];
+            return first(xs)+unwrap("hi")().length + unwrap(first(xs))();
+        }
+    ""","4")
+    expect("""
+        interface A {x:number}
+        function main(){
+            const xs=[1,2,3];
+            const ys=xs.map<A>(n=>({x:n}));
+            return ys.reduce<number>((n,a)=>n+a.x,0);
+        }
+    ""","6")
+    reject('function f<T extends {hp:number}>(x:T){return x.hp;} function main(){return f({mp:2});}',
+           'cannot assign')
+    reject('function f<T>(x:T){return x;} function main(){return f<number>(true);}', 'cannot assign')
+    reject('function f(){return 1;} function main(){return f<number>();}', 'not a generic')
+    reject('function f<T>(x:T){return x;} function main(){return f<number,string>(3);}', 'too many')
+    reject('function f<T>():number{return 2;} function main(){return f();}', 'cannot infer')
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -523,6 +562,7 @@ if __name__ == '__main__':
         scalar_cases()
         classes()
         callbacks()
+        generics()
         switches()
         union_types()
         optional_values()

@@ -180,6 +180,7 @@ Ty Program::literal(std::vector<Field> fields) {
 }
 
 Ty Program::resolve(Module& module, const TypeName& name) {
+    if (name.concrete) return name.concrete;
     if (name.name.kind == TokenKind::string && name.args.empty()) return stringLiteral(name.name);
     if (name.name.text == "|") {
         Ty result = nullptr;
@@ -198,6 +199,18 @@ Ty Program::resolve(Module& module, const TypeName& name) {
         }
         return functionOf(std::move(parameters), resolve(module, name.args.back()));
     }
+    auto args = [&] {
+        Types actual;
+        for (auto& argument : name.args)
+            actual.push_back(resolve(module, argument));
+        return actual;
+    };
+    if (auto it = module.aliases.find(name.name.text);
+        it != module.aliases.end() && !it->second->generics.empty())
+        return instantiate(*it->second, args(), name.name);
+    if (auto it = module.types.find(name.name.text);
+        it != module.types.end() && !it->second->generics.empty())
+        return instantiate(*it->second, args(), name.name);
     if (name.args.empty()) {
         if (auto t = primitive(name.name.text)) return t;
         if (auto it = module.aliases.find(name.name.text); it != module.aliases.end())
@@ -216,6 +229,11 @@ void Program::declare(Record& record, unsigned depth) {
     if (record.state == Record::active) fail(record.name, "cyclic inheritance");
     if (depth > 96) fail(record.name, "inheritance depth limit exceeded");
     record.state = Record::active;
+    if (record.constructor) signature(*record.constructor);
+    for (auto method : record.methods)
+        signature(*method);
+    for (auto& contract : record.contracts)
+        resolve(*record.module, contract);
     Type& type = *record.type;
     bool shape = record.isInterface;
     auto add = [&](const Token& at, Field field) {
@@ -231,11 +249,10 @@ void Program::declare(Record& record, unsigned depth) {
     };
     if (!shape) type.cells = 1; // shared vtable pointer, even in a base with no methods
     for (auto& base : record.bases) {
-        auto it = record.module->types.find(base.text);
-        if (it == record.module->types.end()) fail(base, "unknown base '" + base.text + "'");
-        if (shape != it->second->isInterface) fail(base, "incompatible base type");
-        declare(*it->second, depth + 1);
-        Ty parent = it->second->type;
+        Ty parent = resolve(*record.module, base);
+        if (!parent->declaration || shape != parent->declaration->isInterface)
+            fail(base.name, "incompatible base type");
+        declare(*parent->declaration, depth + 1);
         if (!shape) type.base = parent;
         if (record.inheritConstructor) {
             // Forward resolved types verbatim. The base class's module may
@@ -250,13 +267,13 @@ void Program::declare(Record& record, unsigned depth) {
             }
         }
         for (auto& field : parent->fields)
-            add(base, field);
+            add(base.name, field);
         for (auto method : parent->methods) {
             auto i = type.method(method->name.text);
             if (i == none)
                 type.methods.push_back(method);
             else if (!matching(*type.methods[i], *method))
-                fail(base, "incompatible inherited method");
+                fail(base.name, "incompatible inherited method");
         }
     }
     for (auto& var : record.fields) {
@@ -289,16 +306,16 @@ void Program::declare(Record& record, unsigned depth) {
 void Program::checkContracts(Record& record) {
     auto& type = *record.type;
     for (const auto& base : record.bases) {
-        auto parent = record.module->types.at(base.text)->type;
+        auto parent = resolve(*record.module, base);
         for (auto method : parent->methods) {
             auto& replacement = *type.methods[type.method(method->name.text)];
             if (!matching(*method, replacement)) fail(replacement.name, "override signature mismatch");
         }
     }
     for (auto& name : record.contracts) {
-        auto it = record.module->types.find(name.text);
-        if (it == record.module->types.end() || !it->second->isInterface) fail(name, "expected an interface");
-        assignable(&type, it->second->type, name);
+        auto expected = resolve(*record.module, name);
+        if (expected->tag != Tag::shape) fail(name.name, "expected an interface");
+        assignable(&type, expected, name.name);
     }
     // Require an unconditional write for non-nullable object fields. Reads
     // through constructor callbacks are also guarded at run time.

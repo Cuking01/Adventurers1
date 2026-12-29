@@ -1,6 +1,7 @@
 #pragma once
 
 #include "syntax.hpp"
+#include <functional>
 
 namespace advcc::ts {
 
@@ -121,6 +122,15 @@ struct Program {
     std::deque<Binding> bindings;
     std::deque<Type> types;
     unsigned aliasDepth{};
+    unsigned instantiations{}, instantiationDepth{};
+    void signature(Function& fn);
+    Types arguments(Module& module, const Parameters& params, Types args, const Token& at);
+    Types infer(Module& module, const Parameters& params, const std::vector<Variable>& formal,
+                const std::vector<E>& args, std::size_t start, const Token& at,
+                const std::function<Ty(const E&)>& getType);
+    Function& instantiate(Function& pattern, Types arguments, const Token& at);
+    Ty instantiate(Record& pattern, Types arguments, const Token& at);
+    Ty instantiate(Alias& pattern, Types arguments, const Token& at);
     Ty optional(Ty value, unsigned flags);
     Ty combine(Ty a, Ty b, const Token& at);
     Ty stringLiteral(const Token& token);

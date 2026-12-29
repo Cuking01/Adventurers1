@@ -35,9 +35,18 @@ using Ty = const Type*;
 
 struct TypeName {
     Token name{};
-    std::vector<TypeName> args;
+    std::vector<TypeName> args{};
+    Ty concrete{};
     explicit operator bool() const { return !name.text.empty(); }
 };
+
+struct TypeParameter {
+    Token name;
+    TypeName bound;
+    TypeName fallback;
+};
+using Parameters = std::vector<TypeParameter>;
+using Types = std::vector<Ty>;
 
 enum class Form {
     name,
@@ -109,6 +118,7 @@ struct Expression {
     std::vector<E> args;
     std::vector<Token> keys; // object literal, in evaluation order
     TypeName annotation;
+    std::vector<TypeName> typeArguments;
     // Populated by the type checker.
     unsigned height = 1;
     Ty type{};
@@ -177,6 +187,9 @@ struct Function {
     bool overridden{};
     bool lambda{};
     bool escapes{};
+    bool pattern{}, specialized{}, signatureReady{};
+    Parameters generics;
+    std::vector<std::pair<Types, Function*>> instances;
     Id callable = none;
     std::vector<Binding*> captures;
     enum { pending, active, done } state{};
@@ -188,7 +201,11 @@ struct Record {
     Module* module{};
     bool exported{}, isInterface{};
     std::vector<Variable> fields;
-    std::vector<Token> bases, contracts;
+    std::vector<TypeName> bases, contracts;
+    Parameters generics;
+    Record* origin{};
+    Types arguments;
+    std::vector<std::pair<Types, Record*>> instances;
     std::vector<Function*> methods;
     Function* constructor{};
     bool inheritConstructor{};
@@ -209,6 +226,8 @@ struct Alias {
     bool exported;
     Ty type{};
     bool resolving{};
+    Parameters generics{};
+    std::vector<std::pair<Types, Ty>> instances{};
 };
 
 struct Module {

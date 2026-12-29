@@ -406,11 +406,12 @@ Object lower(Program& program) {
     for (auto* module : program.order) {
         initialized |= !module->statements.empty();
         for (auto& fn : module->functions) {
-            if (!fn.body) continue;
+            if (!fn.body || fn.pattern) continue;
             fn.id = Id(m.functions.size());
             auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
             auto& f = m.functions.emplace_back(label, fn.result->abi);
-            bool scalar = !fn.owner && !fn.lambda && !fn.result->managed() && !fn.result->pair();
+            bool scalar =
+                !fn.owner && !fn.lambda && !fn.specialized && !fn.result->managed() && !fn.result->pair();
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
             if (fn.owner || fn.lambda) f.parameter(0, Cell::pointer);
             for (auto& param : fn.params) {
@@ -436,7 +437,7 @@ Object lower(Program& program) {
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            if (fn.body) Emitter(layouts, fn.id, fn.result).emit(fn);
+            if (fn.body && !fn.pattern) Emitter(layouts, fn.id, fn.result).emit(fn);
     layouts.finish();
     return out;
 }
