@@ -32,6 +32,13 @@ public:
         : address_(reinterpret_cast<uintptr_t>(std::addressof(f))),
           thunk_(&__adv_ref_thunk<T, R, Args...>::invoke) {}
 
+    function_ref(const function_ref&) = default;
+    function_ref& operator=(const function_ref&) = default;
+    // Accept another wrapper or a function pointer. An arbitrary temporary
+    // receiver would be destroyed at the end of the assignment expression.
+    template<class T, enable_if_t<!is_same_v<T, function_ref> && !is_pointer_v<T>, int> = 0>
+    function_ref& operator=(T) = delete;
+
     R operator()(Args... args) const {
         return thunk_(address_, std::forward<Args>(args)...);
     }
@@ -65,9 +72,10 @@ class __adv_function<Copy, R(Args...)> {
     }
     void clear() {
         if (manager_) {
-            manager_(0, &data_, nullptr);
+            auto destroy = manager_;
             manager_ = nullptr;
             thunk_ = nullptr;
+            destroy(0, &data_, nullptr);
         }
     }
     void take(__adv_function& source) {
@@ -95,7 +103,7 @@ public:
     template<class F, class T = decay_t<F>,
         enable_if_t<!is_same_v<T, __adv_function>, int> = 0,
         enable_if_t<is_invocable_r_v<R, T&, Args...> && is_constructible_v<T, F&&> &&
-                    (!Copy || is_copy_constructible_v<T>), int> = 0>
+                    (Copy ? is_copy_constructible_v<T> : is_invocable_r_v<R, T, Args...>), int> = 0>
     __adv_function(F&& f) {
         if constexpr (!is_function_v<remove_reference_t<F>> &&
                       (is_pointer_v<T> || is_member_pointer_v<T> || __adv_is_function_wrapper<T>::value)) {
@@ -103,9 +111,17 @@ public:
         }
         init<T>(std::forward<F>(f));
     }
-    template<class T, enable_if_t<!Copy && is_invocable_r_v<R, T&, Args...>, int> = 0, class... A>
+    template<class T, class... A, class U = decay_t<T>,
+        enable_if_t<!Copy && is_invocable_r_v<R, U&, Args...> && is_invocable_r_v<R, U, Args...> &&
+                    is_constructible_v<U, A...>, int> = 0>
     explicit __adv_function(in_place_type_t<T>, A&&... a) {
-        init<T>(std::forward<A>(a)...);
+        init<U>(std::forward<A>(a)...);
+    }
+    template<class T, class V, class... A, class U = decay_t<T>,
+        enable_if_t<!Copy && is_invocable_r_v<R, U&, Args...> && is_invocable_r_v<R, U, Args...> &&
+                    is_constructible_v<U, initializer_list<V>&, A...>, int> = 0>
+    explicit __adv_function(in_place_type_t<T>, initializer_list<V> values, A&&... a) {
+        init<U>(values, std::forward<A>(a)...);
     }
     ~__adv_function() { clear(); }
     __adv_function& operator=(nullptr_t) {
@@ -126,7 +142,8 @@ public:
         }
         return *this;
     }
-    template<class F, enable_if_t<!is_same_v<decay_t<F>, __adv_function>, int> = 0>
+    template<class F, enable_if_t<!is_same_v<decay_t<F>, __adv_function>, int> = 0,
+        enable_if_t<is_constructible_v<__adv_function, F&&>, int> = 0>
     __adv_function& operator=(F&& fn) {
         __adv_function tmp(std::forward<F>(fn));
         this->swap(tmp);

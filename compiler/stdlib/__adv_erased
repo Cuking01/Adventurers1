@@ -20,17 +20,23 @@ struct __adv_erased_target {
     static constexpr bool local = sizeof(T) <= sizeof(Storage) && alignof(T) <= alignof(Storage) &&
                                   (is_move_constructible_v<T> || is_copy_constructible_v<T>);
 
-    static T* get(Storage* p) {
-        if constexpr (local) return reinterpret_cast<T*>(p->cells);
-        else return *reinterpret_cast<T**>(p->cells);
+    using Payload = conditional_t<local, T, T*>;
+    static Payload* slot(Storage* p) {
+        return reinterpret_cast<Payload*>(p->cells);
     }
-    static void put_pointer(Storage* p, T* value) {
-        std::__adv_construct(reinterpret_cast<T**>(p->cells), value);
+    static T* get(Storage* p) {
+        auto live = slot(p);
+#ifndef __ADVCC__
+        // Only launder pointers into already-constructed byte storage.
+        live = __builtin_launder(live);
+#endif
+        if constexpr (local) return live;
+        else return *live;
     }
     template<class... A>
     static void init(Storage* p, A&&... a) {
-        if constexpr (local) std::__adv_construct(get(p), std::forward<A>(a)...);
-        else put_pointer(p, new T(std::forward<A>(a)...));
+        if constexpr (local) std::__adv_construct(slot(p), std::forward<A>(a)...);
+        else std::__adv_construct(slot(p), new T(std::forward<A>(a)...));
     }
     // op 0 destroys the source, 1 transfers ownership, 2 makes a copy.
     // op 3 queries the stored type without touching the payload.
@@ -44,9 +50,9 @@ struct __adv_erased_target {
             else delete value;
         } else if (op == 1) {
             if constexpr (local) {
-                std::__adv_relocate(get(dest), *value);
+                std::__adv_relocate(slot(dest), *value);
                 value->~T();
-            } else put_pointer(dest, value);
+            } else std::__adv_construct(slot(dest), value);
         } else if constexpr (Copy) init(dest, static_cast<const T&>(*value));
         return nullptr;
     }
