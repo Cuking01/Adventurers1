@@ -365,6 +365,34 @@ void globalIndices() {
     test(Op::UREM, 0, 7, false, divideByZero);
 }
 
+void subtractedMasks() {
+    using enum Type;
+    for (Op op : {Op::SLT, Op::BTEST, Op::FLT, Op::NOP}) {
+        Module m;
+        auto& f = m.functions.emplace_back("mask index", u64);
+        f.locals = 2;
+        Id x = f.parameter(0, op == Op::NOP ? mask : u64);
+        Id y = f.parameter(0, u64);
+        Id index = op == Op::NOP ? x : f.compute(0, op, mask, {x, y});
+        Id base = local(f, 0);
+        store(f, base, x);
+        store(f, local(f, 1), y);
+        f.ret(0, load(f, f.compute(0, Op::SUB, pointer, {base, index}), u64));
+        if (op == Op::NOP) {
+            unchanged(m); // a mask-typed parameter can be any 64-bit word
+            continue;
+        }
+        vm::Machine before(lower(m));
+        CHECK(scalarize(f));
+        verify(m);
+        optimize(m, 2);
+        vm::Machine after(lower(m));
+        for (Word a : {Word(0), ~Word(0), Word(5), Word(0x8000000000000000ULL)})
+            for (Word b : {Word(1), Word(2), Word(63), Word(0x7ff8000000000001ULL)})
+                CHECK(execute(before, {a, b}) == execute(after, {a, b}));
+    }
+}
+
 void rejectIndices() {
     using enum Type;
     Module signedIndex;
@@ -693,6 +721,7 @@ int main() {
     mixedTypes();
     rawWordCopies();
     indexedRecords();
+    subtractedMasks();
     selectorEffects();
     rejectIndices();
     globalIndices();

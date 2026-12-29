@@ -51,7 +51,13 @@ def check(cc: Path, directory: Path) -> int:
         integer(expr, "SLT SUB", 3, args, signed=True)
     integer("c - (a < b)", "SLT ADD", 3, [((-1, 0, 1), 0, 3)], signed=True)
     integer("c + (a < b)", "ULT SUB", 3, [((0, 1, 10), 11, 3), ((2**64-1, 0, 10), 10, 3)])
-    integer("c + (a < b ? 4 : 0)", "SLT", 4, [((1, 2, -1), 3, 4)], signed=True)
+    integer("c + (a < b ? 4 : 0)", "SLT IMAD", 3, [((1, 2, -1), 3, 3)], signed=True)
+    integer("c - (a < b ? 4 : 0)", "SLT IMAD", 3, [((1, 2, 3), -1, 3)], signed=True)
+    integer("a * b - 3", "IMAD", 2, [((4, 5, 0), 17, 2)], signed=True)
+    integer("a + b - 3", "IADD3", 2, [((4, 5, 0), 6, 2)], signed=True)
+    # Simplifying a boolean subscript must preserve scalar replacement.
+    probe("unsigned decide(unsigned a,unsigned b) {unsigned v[2]={a,b};return v[a<b];}",
+          "UMAX", 2, [((3, 4), 4, 2), ((9, 2), 9, 2)])
     integer("a < 0 ? a : 0", "SMIN", 2, signed=True)
     probe("int decide(double a, double b, int c) {return c + (a < b);}", "FLT SUB", 3,
           [(("-0", "0", 2), 2, 3), (("-1.5", "2", 3), 4, 3)])

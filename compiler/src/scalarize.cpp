@@ -2,6 +2,7 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
 #include "global_bounds.hpp"
+#include "predicate.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -68,10 +69,7 @@ struct LocalAccesses {
             // untrusted, so require the actual comparison instruction.
             delta = choice.inputs[0];
             const Node& test = f.nodes[delta];
-            using enum Op;
-            if (test.kind != Kind::compute || (test.op != EQ && test.op != NE && test.op != SLT &&
-                                               test.op != SLE && test.op != ULT && test.op != ULE))
-                return false;
+            if (!fullMask(test.op)) return false;
         } else {
             return false;
         }
@@ -97,8 +95,15 @@ struct LocalAccesses {
             if (n.op != Op::ADD && !(n.op == Op::SUB && base == 0)) return false;
             const Id other = n.inputs[1 - base];
             const Node& delta = f.nodes[other];
-            if (delta.type != Type::i64 && delta.type != Type::u64) return false;
-            if (delta.kind == Kind::constant) {
+            // base + bool(test) can already be base - mask(test). Only
+            // comparison producers guarantee 0 or -1, never a raw argument.
+            if (n.op == Op::SUB && fullMask(delta.op)) {
+                if (address.conditional() || address.first + 1 >= f.locals) return false;
+                address.second = address.first + 1;
+                address.condition = other;
+            } else if (delta.type != Type::i64 && delta.type != Type::u64) {
+                return false;
+            } else if (delta.kind == Kind::constant) {
                 // Accept signed negative indices, checking before narrowing.
                 const bool negative = delta.type == Type::i64 && (delta.data >> 63);
                 const Word magnitude = negative ? -delta.data : delta.data;

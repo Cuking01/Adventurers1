@@ -61,6 +61,42 @@ void combineSum(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) 
     }
 }
 
+// Materialize a new immediate in the absorbed node. The original literal
+// can have other uses (even in other blocks) and must not be changed.
+bool combineOffset(Function& f, const Uses& uses, Id id) {
+    auto& sum = f.nodes[id];
+    // Keep address adjustments visible to the backend. Opposite base
+    // adjustments can cancel there and make indirect accesses direct.
+    if (sum.type == Type::pointer) return false;
+    const bool sub = sum.op == Op::SUB;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto input = sum.inputs[i], other = sum.inputs[1 - i];
+        if (!uses.canFold(input, id)) continue;
+        auto& n = f.nodes[input];
+        // A comparison folded late can leave (x*y) - (-1), or an
+        // analogous three-term sum. Restore the fused immediate form.
+        if (sub && i == 0 && (n.op == Op::ADD || n.op == Op::MUL) &&
+            f.nodes[other].kind == Kind::constant) {
+            sum.op = n.op == Op::ADD ? Op::IADD3 : Op::IMAD;
+            sum.inputs = {n.inputs[0], n.inputs[1], input};
+            n = {Kind::constant, f.nodes[other].type, -f.nodes[other].data};
+            return true;
+        }
+        if (n.op != Op::AND || (sub && !i)) continue;
+        auto mask = n.inputs[0], bits = n.inputs[1];
+        if (!fullMask(f.nodes[mask].op)) std::swap(mask, bits);
+        if (!fullMask(f.nodes[mask].op) || f.nodes[bits].kind != Kind::constant) continue;
+        // A full comparison mask is 0 or -1. Accumulating a conditional
+        // constant needs no separate AND, even when that constant is INT_MIN.
+        const auto amount = f.nodes[bits].data;
+        n = {Kind::constant, n.type, sub ? amount : -amount};
+        sum.op = Op::IMAD;
+        sum.inputs = {mask, input, other};
+        return true;
+    }
+    return false;
+}
+
 // (x +/- bias) * scale = x * scale +/- bias * scale modulo 2^64.
 // Reuse the old single-use offset node for the folded immediate. This
 // saves a VM instruction even when the IR node count remains unchanged.
@@ -408,7 +444,7 @@ void combine(Module& m, std::vector<PassReport>& reports) {
         const Uses uses(f, cfg);
         std::vector<bool> erase(f.nodes.size());
         std::size_t before = cfg.order.size(), removed = 0;
-        bool scaled = false;
+        bool rewritten = false;
         for (Id b : cfg.order) {
             auto& code = f.blocks[b].code;
             before += code.size();
@@ -418,10 +454,14 @@ void combine(Module& m, std::vector<PassReport>& reports) {
                 if (erase[id]) continue;
                 const auto op = f.nodes[id].op;
                 if (BitMatch{f, uses, id, erase}.match(op)) continue;
+                if ((op == Op::ADD || op == Op::SUB) && combineOffset(f, uses, id)) {
+                    rewritten = true;
+                    continue;
+                }
                 if (op == Op::ADD || op == Op::FADD)
                     combineSum(f, uses, id, erase);
                 else if (op == Op::MUL)
-                    scaled |= combineScale(f, uses, id);
+                    rewritten |= combineScale(f, uses, id);
                 else if (op == Op::SHL || op == Op::SHR || op == Op::SAR)
                     combineShift(f, uses, id, erase);
                 else if (bitwise(op))
@@ -430,7 +470,7 @@ void combine(Module& m, std::vector<PassReport>& reports) {
             combinePair(f, uses, f.blocks[b], erase);
             removed += std::erase_if(code, [&](Id id) { return erase[id]; });
         }
-        if (removed || scaled) reports.push_back({f.name, "combine", before, before - removed});
+        if (removed || rewritten) reports.push_back({f.name, "combine", before, before - removed});
     }
 }
 

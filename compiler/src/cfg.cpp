@@ -324,14 +324,25 @@ bool selectValues(Function& f) {
     for (Id b : order) {
         auto& parent = f.blocks[b];
         if (parent.end.kind != End::branch) continue;
-        for (Id arm : {parent.end.yes.block, parent.end.no.block}) {
-            if (!arm || incoming[arm] != 1) continue;
+        // Only expose a return pair or a common successor. Bypassing an
+        // unrelated literal arm can turn a fall-through into an extra jump.
+        const Id yes = parent.end.yes.block, no = parent.end.no.block;
+        auto literalArm = [&](Id arm) {
+            const auto& child = f.blocks[arm];
+            return arm && incoming[arm] == 1 && child.parameters.empty() &&
+                   std::ranges::all_of(child.code, [&](Id i) { return f.nodes[i].kind == Kind::constant; });
+        };
+        auto successor = [&](Id arm) {
+            const auto& end = f.blocks[arm].end;
+            return end.kind == End::jump && literalArm(arm) ? end.yes.block : arm;
+        };
+        const bool returns = f.blocks[yes].end.kind == End::ret && f.blocks[no].end.kind == End::ret &&
+                             literalArm(yes) && literalArm(no);
+        const Id dest = successor(yes);
+        if (!returns && (dest != successor(no) || incoming[dest] != 2)) continue;
+        for (Id arm : {yes, no}) {
             auto& child = f.blocks[arm];
-            if (child.code.empty() || !child.parameters.empty() ||
-                (child.end.kind != End::ret && child.end.kind != End::jump))
-                continue;
-            if (!std::ranges::all_of(child.code, [&](Id i) { return f.nodes[i].kind == Kind::constant; }))
-                continue;
+            if (child.code.empty() || (!returns && arm == dest)) continue;
             parent.code.insert(parent.code.end(), child.code.begin(), child.code.end());
             child.code.clear();
             moved = true;
