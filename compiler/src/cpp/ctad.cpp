@@ -66,10 +66,12 @@ void Parser::guideDeclaration(Pattern guide) {
 // are substituted by the same parser as a normal function template.
 void Parser::instantiateGuide() {
     expect("(");
-    auto args = parameters();
-    bool written = eat("->");
+    std::vector<Variable> args;
+    bool written = !pattern->implicitGuide;
     Ty result;
     if (written) {
+        args = parameters();
+        expect("->");
         result = typeId();
     } else {
         // Constructor templates contribute trailing guide parameters, but
@@ -78,6 +80,12 @@ void Parser::instantiateGuide() {
         auto arguments = instance->arguments;
         if (!primary.variadic()) arguments.resize(primary.parameters.size());
         result = instantiate(unit, primary, std::move(arguments)).type;
+        // A constructor parameter may name a private alias or a dependent
+        // nested type. Resolve it inside the concrete class, just as the
+        // constructor declaration itself does after deduction.
+        unit.record(result);
+        Scope owner(*this, result);
+        args = parameters();
     }
     if (!result || result->tag != Tag::Record || unit.record(result).primary != pattern->deductionTarget)
         fail(pattern->name, "invalid deduction guide result");
@@ -97,6 +105,12 @@ void Parser::instantiateGuide() {
 // uninstantiated body looking for possible deduction candidates.
 void Parser::implicitGuides(Pattern& primary) {
     auto& guides = unit.functionTemplates[guideKey(primary.name.text)];
+    // A direct alias of a type parameter is still deducible. Track only
+    // these identities here. Other alias declarations are resolved during
+    // guide instantiation, without expanding declarators as token macros.
+    std::map<std::string, std::string> parameters;
+    for (const auto& param : primary.parameters)
+        if (!param.valueType && !param.head) parameters.emplace(param.name.text, param.name.text);
     auto add = [&](std::vector<Token> params, Tokens head = {}) {
         Pattern guide;
         guide.name = primary.name;
@@ -125,6 +139,15 @@ void Parser::implicitGuides(Pattern& primary) {
         params.push_back({TokenKind::end, {}, primary.name.location});
         Parser sub(unit, std::move(params));
         sub.templateFormals(guide);
+        for (auto& formal : guide.formals) {
+            auto i = std::size_t(!formal.empty() && formal.front().text == "const");
+            if (i == formal.size()) continue;
+            auto found = parameters.find(formal[i].text);
+            if (found == parameters.end()) continue;
+            auto ctor = std::span(guide.parameters).subspan(primary.parameters.size());
+            if (std::ranges::none_of(ctor, [&](auto& param) { return param.name.text == found->first; }))
+                formal[i].text = found->second;
+        }
         guide.tokens = std::move(sub.tokens);
         guides.push_back(std::move(guide));
     };
@@ -145,6 +168,16 @@ void Parser::implicitGuides(Pattern& primary) {
             if (!at("public")) aggregate = false;
             pos += 2;
             continue;
+        }
+        if (at("using") && peek(1).kind == TokenKind::identifier && peek(2).text == "=" &&
+            peek(3).kind == TokenKind::identifier && peek(4).text == ";") {
+            if (auto source = parameters.find(peek(3).text); source != parameters.end())
+                parameters.emplace(peek(1).text, source->second);
+        }
+        if (at("typedef") && peek(1).kind == TokenKind::identifier &&
+            peek(2).kind == TokenKind::identifier && peek(3).text == ";") {
+            if (auto source = parameters.find(peek(1).text); source != parameters.end())
+                parameters.emplace(peek(2).text, source->second);
         }
         auto first = pos;
         Tokens head;
