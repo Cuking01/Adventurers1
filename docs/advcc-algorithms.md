@@ -280,6 +280,14 @@ int main() {
 - partition_copy 要求输入和两个输出区间互不重叠。transform、partial_sum、adjacent_difference 及四种 scan 支持从输入起点原地写回，空区间直接返回输出起点。
 - 当前按顺序执行，未提供并行执行策略。已列出的 ranges 重排、分组和堆接口可用，查询接口见 docs/advcc-range-queries.md。模板声明中的 constexpr 对常量求值的支持仍受前端限制。
 
+## 整数周期和中点
+
+`<numeric>` 的 gcd 和 lcm 接收 bool 以外的整数，结果类型取两个参数的 common_type_t。负数按幅值处理，gcd(0, 0) 为 0，任意参数为 0 时 lcm 为 0。调用者应保证两个幅值和结果都可用公共类型表示。lcm 会先除以最大公约数再相乘，避免结果可以表示但中间乘积溢出的情况。
+
+midpoint 可处理整数、double 或同一个数组中的两个对象指针。整数结果向第一个参数取整，因此 midpoint(1, 4) 为 2，交换参数得到 3。数组指针也按这个方向取整。对浮点数会按大小选择计算顺序，避免两个大数相加溢出或两个非正规数先分别减半丢失精度。语义见 C++ 草案的 [gcd](https://eel.is/c++draft/numeric.ops.gcd)、[lcm](https://eel.is/c++draft/numeric.ops.lcm) 和 [midpoint](https://eel.is/c++draft/numeric.ops.midpoint)。
+
+对应验证位于 compiler/tests/corpus/llvm 的 gcd.cpp、lcm.cpp、midpoint_integer.cpp、midpoint_pointer.cpp 和 compiler/tests/corpus/modern/midpoint.cpp。
+
 ## 按固定顺序归约
 
 `<algorithm>` 提供 C++23 的 std::ranges::fold_left、fold_left_first、fold_left_with_iter、fold_left_first_with_iter、fold_right 和 fold_right_last。用初值 100 和减法处理 10、4、2，左折叠计算 ((100 - 10) - 4) - 2，得到 84。右折叠计算 10 - (4 - (2 - 100))，得到 -92。右折叠要求能反向遍历。

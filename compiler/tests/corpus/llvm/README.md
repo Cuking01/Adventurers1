@@ -39,5 +39,9 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | queue_deduce.cpp | libcxx/test/std/containers/container.adaptors/queue/queue.cons/deduct.pass.cpp | Use a deque in place of list and omit allocator cases. Check type, order and a copy. |
 | priority_deduce.cpp | libcxx/test/std/containers/container.adaptors/priority.queue/priqueue.cons/deduct.pass.cpp | Check a comparator with a container and iterator pairs with default and custom comparisons. Use a deque for the explicit range destination. |
 | deque_deduce.cpp | libcxx/test/std/containers/sequences/deque/deque.cons/deduct.pass.cpp | Deduce from a const array iterator pair, copy, and list. Omit allocator cases. |
+| gcd.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.gcd/gcd.pass.cpp | Check both parameter orders, signs, zeros, common result type, and a signed minimum with an unsigned result. |
+| lcm.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.lcm/lcm.pass.cpp | Exercise signs, order, zero, common type and representable results whose naive intermediate product would overflow. |
+| midpoint_integer.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.midpoint/midpoint.integer.pass.cpp | Use script int64_t and uint64_t limits. Exercise both directions and rounding toward the first input. |
+| midpoint_pointer.cpp | libcxx/test/std/numerics/numeric.ops/numeric.ops.midpoint/midpoint.pointer.pass.cpp | Use a shorter array of two-word records and check odd/even distances, both directions and const access. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.
