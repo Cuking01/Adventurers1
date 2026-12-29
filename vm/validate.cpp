@@ -60,6 +60,11 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
             const auto id = ins.extra;
             const auto offset = ins.value[0];
             switch (ins.op) {
+            case FILL:
+                if (id < 2 || id > maxFill) reject("invalid fill width");
+                if (ins.mode(0) == Mode::local && id > slots - offset) reject("fill outside frame");
+                if (ins.mode(0) == Mode::absolute && id > options.words - offset) reject("fill outside memory");
+                break;
             case CALL:
                 if (ins.mode(0) != Mode::immediate || offset > slots) reject("invalid frame offset");
                 if (id >= functions.size()) reject("unknown function");

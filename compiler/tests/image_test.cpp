@@ -77,7 +77,7 @@ void golden() {
         reject([&] { decode(tmp); });
     };
     // Invalid magic, version, entry, initializer, extension, section lengths.
-    for (auto offset : {0, 4, 5, 6, 7, 8, 12, 16, 23, 27, 31, 35, 36, 40, 41, 48, 52})
+    for (auto offset : {0, 4, 5, 6, 7, 8, 12, 19, 23, 27, 31, 35, 36, 40, 41, 48, 52})
         mutate(offset, 128);
     mutate(53, 10);   // line break in function label
     mutate(36, 1);    // non-void result doesn't fit the declared empty frame
@@ -92,6 +92,24 @@ void golden() {
     reject([&] { encode(image); });
     image.names.clear();
     reject([&] { disassemble(image); });
+}
+
+void fills() {
+    Image image;
+    image.names = {"clear"};
+    image.program.functions = {{0, vm::maxFill}};
+    image.program.code = {{Op::FILL, vm::local(0), vm::imm(42), {}, {}, vm::maxFill}, Op::RET};
+    image.program.extensions = vm::blockFill;
+    const auto data = encode(image);
+    const auto copy = decode(data);
+    CHECK(encode(copy) == data && copy.program.extensions == vm::blockFill);
+    const auto text = disassemble(copy);
+    CHECK(text.find("FILL ") != std::string::npos && text.find(", 8\n") != std::string::npos);
+    vm::Machine machine(copy.program);
+    CHECK(machine.execute() && machine.entryFrame().back() == 42);
+    reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::blockFill}); });
+    image.program.code[0].extra = 1;
+    reject([&] { decode(encode(image)); });
 }
 
 void integralRounding() {
@@ -202,6 +220,7 @@ void roundTrip() {
 int main() {
     golden();
     permutation();
+    fills();
     integralRounding();
     comparisonJumps();
     roundTrip();

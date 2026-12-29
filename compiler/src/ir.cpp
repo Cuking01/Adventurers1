@@ -254,9 +254,7 @@ void verifyFunction(const Module& m, const Function& f) {
                 break;
             case Kind::compute: {
                 auto sig = adventure::vm::signature(n.op);
-                require(sig.writes && n.op != Op::SYS && n.op != Op::GETSP && n.op != Op::GETBUDGET &&
-                            n.op != Op::GETPC && n.op != Op::LEA && n.op != Op::CMOV &&
-                            sig.count == count + 1,
+                require(adventure::vm::isComputation(n.op) && sig.count == count + 1,
                         "invalid computation");
                 require(adventure::vm::validComputeControl(n.op, n.data), "invalid compute control");
                 break;

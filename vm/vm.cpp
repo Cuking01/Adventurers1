@@ -38,6 +38,13 @@ Word reverseGroups(Word x, Index control) {
     return x;
 }
 
+#if __has_cpp_attribute(gnu::noinline)
+[[gnu::noinline]]
+#endif
+void fillCells(Word* dest, Index count, Word value) {
+    std::fill_n(dest, count, value);
+}
+
 // Round the magnitude using integer cells. The operation is independent
 // of host libm and retains both the sign of zero and all NaN payload bits.
 // Keep this uncommon operation out of the main dispatch loop.
@@ -256,6 +263,14 @@ Result Machine::invoke(Index function, Index budget) {
             };
             switch (ins.op) {
             case NOP: ++pc; break;
+            case FILL: {
+                const Word dest = address(ins.mode(0), v[0]);
+                if (id > options_.words - dest) throw Fault::address;
+                const Word value = read(1);
+                fillCells(data + dest, id, value);
+                ++pc;
+                break;
+            }
             case TRAP: trapCode = read(0); throw Fault::trap;
             case GETSP:
                 data[address(ins.mode(0), v[0])] = frame + functions[function].slots;

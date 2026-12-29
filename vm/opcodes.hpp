@@ -23,6 +23,7 @@ constexpr Signature signature(Op op) {
 #define ADV_VM_DATA(op, count, feature) case op: return {#op, count, feature};
 #include "computations.inc"
 #undef ADV_VM_DATA
+    case FILL: return {"FILL", 2, blockFill};
     case LEA: return {"LEA", 2};
     case JMP: return {"JMP", 0, 0, false};
     case JZ: return {"JZ", 1, 0, false};
@@ -46,6 +47,17 @@ constexpr Signature signature(Op op) {
     case CALLR: return {"CALLR", 2, 0, false};
     }
     throw std::invalid_argument("unknown VM opcode");
+}
+
+// Only scalar computations can be folded or emitted as pure IR expressions.
+constexpr bool isComputation(Op op) {
+    switch (op) {
+#define ADV_VM_DATA(op, count, feature) case Op::op:
+#include "computations.inc"
+#undef ADV_VM_DATA
+        return true;
+    default: return false;
+    }
 }
 
 constexpr bool isConditionalJump(Op op) {

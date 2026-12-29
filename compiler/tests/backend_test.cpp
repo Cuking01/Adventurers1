@@ -1333,6 +1333,82 @@ void indirectCopies() {
     }
 }
 
+void repeatedStores() {
+    using enum Type;
+    constexpr Word marker = 0x7ff80000ff000001ULL;
+    for (auto kind : {Kind::global, Kind::local}) {
+        Module m;
+        m.globals.resize(10);
+        auto& f = m.functions.emplace_back("fixed fill");
+        if (kind == Kind::local) f.locals = 10;
+        for (Index i = 10; i > 0; --i) {
+            const Id cell = f.emit(0, {kind, pointer, kind == Kind::local ? i - 1 : i});
+            const Id value = f.constant(0, marker, u64);
+            f.emit(0, {Kind::store, unit, 0, {cell, value}});
+        }
+        f.ret(0);
+        const auto p = lower(m);
+        CHECK(p.extensions == vm::blockFill && p.code.size() == 3);
+        CHECK(p.code[0].op == Op::FILL && p.code[0].extra == 8);
+        CHECK(p.code[1].op == Op::FILL && p.code[1].extra == 2);
+        vm::Machine machine(p);
+        CHECK(machine.execute());
+        const auto begin = vm::globalBase + (kind == Kind::local ? 10 : 0);
+        for (Index i = 0; i < 10; ++i) CHECK(machine.memory()[begin + i] == marker);
+    }
+
+    // Exercise the two possible endpoint failures and 64-bit wraparound.
+    // A partially executed sequence must leave exactly the same writes.
+    constexpr Index words = 128;
+    for (Index width = 2; width <= vm::maxFill; ++width) {
+        enum class Order { endpoints, forward, backward, gap, mixed, reused };
+        using enum Order;
+        for (auto order : {endpoints, forward, backward, gap, mixed, reused}) {
+            Module m;
+            auto& f = m.functions.emplace_back("dynamic fill");
+            const Id base = f.parameter(0, pointer);
+            Id saved = none;
+            for (Index i = 0; i < width; ++i) {
+                Index offset = i ? width - i : 0;
+                if (order == forward) offset = i;
+                if (order == backward) offset = width - i - 1;
+                if (order == gap && offset == 1) continue;
+                Id dest = base;
+                if (offset) {
+                    Id delta = f.constant(0, offset, u64);
+                    dest = i & 1 ? f.compute(0, Op::ADD, pointer, {base, delta})
+                                 : f.compute(0, Op::ADD, pointer, {delta, base});
+                }
+                if (i == 1) saved = dest;
+                const Id value = f.constant(0, order == mixed && i == 1 ? 17 : marker, u64);
+                f.emit(0, {Kind::store, unit, 0, {dest, value}});
+            }
+            if (order == reused) f.emit(0, {Kind::store, unit, 0, {saved, f.constant(0, 13)}});
+            f.ret(0);
+            const auto current = lower(m), plain = lower(m, false);
+            CHECK(!(plain.extensions & vm::blockFill));
+            if (order == endpoints) {
+                CHECK(current.code.size() == 3 && current.code[0].op == Op::MOV);
+                CHECK(current.code[1].op == Op::FILL && current.code[1].extra == width);
+            } else if (order != forward)
+                CHECK(!(current.extensions & vm::blockFill));
+            for (Index i = 0; i <= width; ++i) {
+                for (Word target : {Word(words - i), Word(0) - i, Word(1)}) {
+                    vm::Machine a(plain, {.words = words}), b(current, {.words = words});
+                    a.entryFrame()[0] = b.entryFrame()[0] = target;
+                    CHECK(a.execute().fault == b.execute().fault);
+                    // Only 0..width and the last width cells are reachable.
+                    // Cell 9 describes the different instruction counts.
+                    CHECK(a.memory()[Index(vm::Metadata::codeSize)] == plain.code.size());
+                    CHECK(b.memory()[Index(vm::Metadata::codeSize)] == current.code.size());
+                    CHECK(std::ranges::equal(a.memory().first(width + 1), b.memory().first(width + 1)));
+                    CHECK(std::ranges::equal(a.memory().last(width), b.memory().last(width)));
+                }
+            }
+        }
+    }
+}
+
 void indexedStores() {
     using enum Type;
     for (bool indexed : {false, true}) {
@@ -1924,6 +2000,7 @@ int main() {
     operandReads();
     referenceInputs();
     indirectCopies();
+    repeatedStores();
     indexedStores();
     fixedInputs();
     pointerCells();

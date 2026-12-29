@@ -180,7 +180,10 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
         auto cursor = value;
         auto stop = value + bulk;
         while (cursor != stop) {
-            cursor[0] = cursor[1] = cursor[2] = cursor[3] =
+            // Store the endpoints first. A checked block write may
+            // then replace the remaining stores without hiding a fault.
+            cursor[0] = 0;
+            cursor[1] = cursor[2] = cursor[3] =
                 cursor[4] = cursor[5] = cursor[6] = cursor[7] = 0;
             cursor += 8;
         }

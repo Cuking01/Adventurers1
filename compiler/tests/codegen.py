@@ -56,6 +56,13 @@ def probes() -> list[Probe]:
         t = "int" if signed else "unsigned"
         probe(f"{t} decide({t} a, {t} b, {t} c) {{return {expression};}}", required, limit, runs)
 
+    # Static stores and endpoints-first stores through a variable pointer.
+    probe("int row[8]; int decide(int i){row[0]=row[1]=row[2]=row[3]="
+          "row[4]=row[5]=row[6]=row[7]=42; return row[i];}",
+          "FILL", 5, [((0,), 42, 5), ((7,), 42, 5)])
+    probe("int row[9]; int decide(int i){int* p=row+i; p[0]=42;"
+          "p[1]=p[2]=p[3]=p[4]=p[5]=p[6]=p[7]=42; return row[7];}",
+          "FILL", 6, [((0,), 42, 6), ((1,), 42, 6)])
     args = [((-1, 0, 10), 11, 3), ((0, 0, 10), 10, 3)]
     probe("int decide(int a, int b, int c) { c += a < b; return c; }", "SLT SUB", 3, args)
     for expr in ("(a < b) + c", "c + (a < b ? 1 : 0)"):

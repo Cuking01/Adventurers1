@@ -238,6 +238,39 @@ void integers() {
     }
 }
 
+void fills() {
+    constexpr Word marker = 0x7ff80000ff000001ULL;
+    // The last cell is a legal endpoint. Read the source once, even
+    // when it or the pointer cell is part of the destination.
+    for (Index width = 2; width <= maxFill; ++width) {
+        Machine vm(make({{FILL, b, local(width), {}, {}, width}, RET}, width + 1), {.budget = 2});
+        vm.entryFrame()[width] = marker;
+        const auto result = vm.execute();
+        CHECK(result && !result.remaining && vm.entryFrame()[0] == 0);
+        for (Index i = 1; i <= width; ++i) CHECK(vm.entryFrame()[i] == marker);
+    }
+    auto self = make({{FILL, indirectAbsolute(globalBase), indirect(0), {}, {}, 3}, RET});
+    self.globals = {globalBase, marker, 3};
+    Machine alias(self);
+    alias.entryFrame()[0] = globalBase + 1;
+    CHECK(alias.execute());
+    for (Index i = 0; i < 3; ++i) CHECK(alias.memory()[globalBase + i] == marker);
+    constexpr Index end = globalBase + 4;
+    Machine last(make({{FILL, absolute(end - 2), imm(3), {}, {}, 2}, RET}), {.words = end});
+    CHECK(last.execute() && last.entryFrame()[2] == 3 && last.entryFrame()[3] == 3);
+    for (Word dst : {Word(0), Word(end - 1), Word(end), ones}) {
+        Machine bad(make({{FILL, indirect(0), imm(3), {}, {}, 2}, RET}), {.words = end});
+        bad.entryFrame()[0] = dst;
+        const auto result = bad.execute();
+        CHECK(result.fault == Fault::address && result.pc == 0 && !bad.entryFrame()[3]);
+    }
+    Machine badSource(make({{FILL, c, indirect(0), {}, {}, 2}, RET}));
+    badSource.entryFrame()[2] = 7;
+    CHECK(badSource.execute().fault == Fault::address && badSource.entryFrame()[2] == 7);
+    Machine exhausted(make({{FILL, a, imm(3), {}, {}, 4}, RET}), {.budget = 0});
+    CHECK(exhausted.execute().fault == Fault::budget && exhausted.entryFrame()[0] == 0);
+}
+
 void addressing() {
     Program p = make({{LEA, a, d},
                       {MOV, d, imm(5)},
@@ -469,6 +502,17 @@ void validation() {
         reject(make({{SBFE, a, b, {}, {}, bad}, RET}));
         reject(make({{BFI, a, b, c, {}, bad}, RET}));
     }
+    for (Index width : {0u, 1u, maxFill + 1, ~Index{}})
+        reject(make({{FILL, a, b, {}, {}, width}, RET}, maxFill));
+    reject(make({{FILL, d, a, {}, {}, 2}, RET}));
+    reject(make({{FILL, absolute(8191), imm(3), {}, {}, 2}, RET}));
+    reject(make({{FILL, imm(1), a, {}, {}, 3}, RET}));
+    reject(make({{FILL, b, a, c, {}, 3}, RET}));
+    auto fill = make({{FILL, a, b, {}, {}, 2}, RET});
+    fill.extensions = 0;
+    reject(fill);
+    fill.extensions = blockFill;
+    reject(fill, {.enabled = allExtensions ^ blockFill});
     reject(make({{FRINT, a, b, {}, {}, 5}, RET}));
     reject(make({{FRINT, a, b, {}, {}, 256}, RET}));
     auto round = make({{FRINT, a, b, {}, {}, 4}, RET});
@@ -525,6 +569,7 @@ int main() {
     fields();
     permutations();
     integralRounds();
+    fills();
     addressing();
     calls();
     indirectControl();

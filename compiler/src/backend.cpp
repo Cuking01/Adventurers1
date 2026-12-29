@@ -748,6 +748,79 @@ class Emitter {
         return none;
     }
 
+    // Combine identical literal stores. Direct cells are always valid.
+    // For a variable pointer we must also preserve earlier writes when
+    // a later address faults, even when a 64-bit offset wraps to zero.
+    bool fill(const Block& block, std::size_t prefix, std::size_t& first) {
+        using vm::Mode;
+        const auto& initial = fn.nodes[block.code[first]];
+        const Operand value = frame.value[initial.inputs[1]];
+        if (value.mode != Mode::immediate) return false;
+        const Id base = initial.inputs[0];
+        const bool fixed = fixedCell(base);
+        if (!fixed && frame.value[base].mode != Mode::local) return false;
+        auto dest = dereference(base);
+        auto skip = [&](std::size_t cursor) {
+            while (cursor < prefix) {
+                const Id id = block.code[cursor];
+                const auto mode = frame.value[id].mode;
+                if (mode != Mode::immediate && !(mode == Mode::unused && frame.local(id) != none)) break;
+                ++cursor;
+            }
+            return cursor;
+        };
+        std::size_t last = first;
+        Index width = 1, required = 0;
+        while (width < vm::maxFill) {
+            auto cursor = skip(last + 1);
+            if (cursor == prefix) break;
+            const Id step = block.code[cursor];
+            if (!fixed) {
+                // Match offsets 0, N-1, N-2, ..., 1. The first store
+                // proves the low end; the second checks the high end.
+                const auto& add = fn.nodes[step];
+                if (add.kind != Kind::compute || add.type != Type::pointer || add.op != Op::ADD ||
+                    frame.local(step) != none || frame.uses[step] != 1)
+                    break;
+                Id origin = add.inputs[0], delta = add.inputs[1];
+                if (origin != base) std::swap(origin, delta);
+                const auto& offset = fn.nodes[delta];
+                if (origin != base || offset.kind != Kind::constant || !offset.data ||
+                    offset.data >= vm::maxFill)
+                    break;
+                if (width == 1) required = Index(offset.data + 1);
+                if (offset.data != required - width) break;
+                cursor = skip(cursor + 1);
+                if (cursor == prefix) break;
+            }
+            const auto& store = fn.nodes[block.code[cursor]];
+            if (store.kind != Kind::store) break;
+            const auto next = frame.value[store.inputs[1]];
+            if (next.mode != Mode::immediate || next.value != value.value) break;
+            const Id ptr = store.inputs[0];
+            if (fixed) {
+                if (!fixedCell(ptr)) break;
+                const auto cell = dereference(ptr);
+                if (cell.mode != dest.mode) break;
+                if (cell.value + 1 == dest.value)
+                    dest.value = cell.value;
+                else if (cell.value != dest.value + width)
+                    break;
+            } else if (ptr != step)
+                break;
+            last = cursor;
+            if (++width == required) break;
+        }
+        if (width == 1 || (!fixed && width != required)) return false;
+        // Keep the original first write. A failed FILL then leaves
+        // exactly that cell modified.
+        if (!fixed) move(dest, value);
+        p.extensions |= vm::blockFill;
+        emit({Op::FILL, dest, value, {}, {}, width});
+        first = last;
+        return true;
+    }
+
     void instructions(Id b) {
         const auto& block = fn.blocks[b];
         const auto prefix = frame.branch(fn, block).prefix;
@@ -756,6 +829,7 @@ class Emitter {
             auto dest = frame.value[id];
             if (dest.mode == vm::Mode::immediate) continue;
             const auto& n = fn.nodes[id];
+            if (optimize && n.kind == Kind::store && fill(block, prefix, i)) continue;
             const auto uses = optimize ? frame.uses[id] : 0;
             if (dest.mode == vm::Mode::local &&
                 (uses == 1 || (uses == 2 && (n.kind == Kind::load || isCall(n.kind))))) {

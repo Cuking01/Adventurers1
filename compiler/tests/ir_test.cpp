@@ -134,6 +134,7 @@ int main() {
     bad([](auto& f) { f.blocks[4].end.value = 3; });
     bad([](auto& f) { f.nodes[3].inputs[0] = 3; }); // use before def
     bad([](auto& f) { f.nodes[3].op = Op::CMOV; });
+    bad([](auto& f) { f.nodes[3] = {Kind::compute, Type::i64, 0, {1}, Op::FILL}; });
     bad([](auto& f) { f.nodes[3].op = Op::JZ; });
     bad([](auto& f) { f.nodes[3].op = Op::LOP3; });
     bad([](auto& f) { f.nodes[3].type = Type::f64; });
