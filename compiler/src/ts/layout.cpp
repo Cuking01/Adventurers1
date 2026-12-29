@@ -44,10 +44,17 @@ Id Layouts::adapter(Ty src, Ty dest) {
 }
 
 Id Layouts::vtable(Ty src) {
+    if (std::ranges::none_of(src->methods, [&](auto fn) { return dynamicMethods.contains(fn->name.text); }))
+        return 0;
     auto& words = object.module.globals;
     auto [it, fresh] = vtables.emplace(src, Id(words.size()) + 1);
     if (fresh) {
         for (auto fn : src->methods) {
+            if (!dynamicMethods.contains(fn->name.text)) {
+                words.push_back(0);
+                continue;
+            }
+            if (fn->id == none) throw std::logic_error("unresolved virtual method");
             object.functionCells.push_back(Id(words.size()));
             words.push_back(fn->id + 1);
         }

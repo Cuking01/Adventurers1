@@ -391,7 +391,76 @@ void Emitter::statement(const S& s) {
     }
 }
 
+namespace {
+bool entry(const Function& fn) {
+    if (!fn.body || fn.pattern || fn.owner || fn.lambda || fn.specialized || fn.result->managed() ||
+        fn.result->pair())
+        return false;
+    return std::ranges::none_of(fn.params,
+                                [](auto& p) { return p.declared->managed() || p.declared->pair(); });
+}
+
+// A generic collection can have many valid methods that no expression
+// references. Resolve reachability before emitting their frames, descriptors,
+// runtime imports and address-taken virtual entries. Every ordinary scalar
+// entry in the root module stays externally selectable with --entry.
+class Reachability {
+    std::deque<Function*> pending;
+    std::map<std::string, std::vector<Function*>> methods;
+    void include(Function* fn) {
+        if (fn->body && !fn->pattern && live.insert(fn).second) pending.push_back(fn);
+    }
+    void scan(const E& e) {
+        if (!e) return;
+        if (e->callee) {
+            if (virtualCall(*e)) {
+                auto& name = e->callee->name.text;
+                if (dynamic.insert(name).second)
+                    for (auto* candidate : methods[name])
+                        include(candidate);
+            } else
+                include(e->callee);
+            if (e->form == Form::closure && !e->callee->lambda) namedValues.insert(e->callee);
+        }
+        for (auto& child : e->args)
+            scan(child);
+    }
+    void scan(const S& stmt) {
+        if (!stmt) return;
+        scan(stmt->var.value);
+        scan(stmt->expr);
+        scan(stmt->step);
+        scan(stmt->init);
+        scan(stmt->body);
+        scan(stmt->alternate);
+        for (auto& child : stmt->list)
+            scan(child);
+    }
+
+  public:
+    std::set<Function*> live, namedValues;
+    std::set<std::string> dynamic;
+    explicit Reachability(Program& program) {
+        for (auto module : program.order)
+            for (auto& fn : module->functions) {
+                if (fn.owner && !fn.constructor && !fn.pattern && fn.body)
+                    methods[fn.name.text].push_back(&fn);
+                if (module == &program.modules.front() && entry(fn)) include(&fn);
+            }
+        for (auto module : program.order)
+            for (auto& top : module->statements)
+                scan(top);
+        while (!pending.empty()) {
+            auto fn = pending.front();
+            pending.pop_front();
+            scan(fn->body);
+        }
+    }
+};
+} // namespace
+
 Object lower(Program& program) {
+    Reachability reachable(program);
     Object out;
     auto& m = out.module;
     out.name = program.modules.front().name;
@@ -412,38 +481,36 @@ Object lower(Program& program) {
     for (auto* module : program.order) {
         initialized |= !module->statements.empty();
         for (auto& fn : module->functions) {
-            if (!fn.body || fn.pattern) continue;
+            if (!reachable.live.contains(&fn)) continue;
             fn.id = Id(m.functions.size());
             auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
             auto& f = m.functions.emplace_back(label, fn.result->abi);
-            bool scalar =
-                !fn.owner && !fn.lambda && !fn.specialized && !fn.result->managed() && !fn.result->pair();
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
             if (fn.owner || fn.lambda) f.parameter(0, Cell::pointer);
             for (auto& param : fn.params) {
                 auto type = param.binding->type;
                 f.parameter(0, type->abi);
                 if (type->pair()) f.parameter(0, Cell::pointer);
-                scalar &= !type->managed() && !type->pair();
             }
             // Managed values never enter through the host's untyped argument list.
-            if (scalar && module == &program.modules.front())
+            if (entry(fn) && module == &program.modules.front())
                 out.symbols.push_back({fn.name.text, SymbolKind::function, fn.id, 0, "$advts.v1"});
         }
     }
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            if (fn.escapes) namedClosure(out, fn);
+            if (reachable.namedValues.contains(&fn)) namedClosure(out, fn);
     if (initialized) {
         out.initializers.push_back({Id(m.functions.size())});
         m.functions.emplace_back("$ts.init");
     }
     Layouts layouts(out);
+    layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;
     if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
     for (auto* module : program.order)
         for (auto& fn : module->functions)
-            if (fn.body && !fn.pattern) Emitter(layouts, fn.id, fn.result).emit(fn);
+            if (fn.id != none) Emitter(layouts, fn.id, fn.result).emit(fn);
     layouts.finish();
     return out;
 }

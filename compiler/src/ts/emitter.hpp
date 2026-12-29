@@ -5,11 +5,16 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 
 namespace advcc::ts {
 using ir::Kind;
 using ir::Op;
 using Cell = ir::Type;
+inline bool virtualCall(const Expression& e) {
+    return e.method != none && !e.direct && (e.callee->owner->isInterface || e.callee->overridden) &&
+           e.args[0]->args[0]->form != Form::construct;
+}
 
 struct Value {
     Ty type;
@@ -39,6 +44,7 @@ struct Layouts {
     std::vector<Ty> conversions;
     std::vector<Ty> concrete;
     std::map<Ty, Id> vtables;
+    std::set<std::string> dynamicMethods;
     Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);

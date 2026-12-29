@@ -546,6 +546,32 @@ def collections():
     reject("function main(){const s=new Set([1]);s.size=0;}","assignable")
     reject("function main(){const p:[string,number]=['x',1];return p[2];}","tuple index")
 
+
+def reachability():
+    source = """
+        class Thing {
+            constructor(public value:number) {}
+            unused(){return this.value+1;}
+            read(){return this.value;}
+        }
+        function select(){return 12;}
+        function main(){return new Thing(42).read();}
+    """
+    expect(source, "42")
+    expect(source, "12", "--entry", "select")
+    ir = '\n'.join(invoke("-O0", "--emit-ir", "test.ts"))
+    assert "Thing.read" in ir and "Thing.unused" not in ir, ir
+    expect("""
+        interface Item { value(): number }
+        class A { value(){return 2;} }
+        class B { value(){return 4;} }
+        function read(item: Item) { return item.value(); }
+        const f = read;
+        const x = f(new A());
+        function main(){ return f(new B())*10 + x; }
+    """, "42")
+
+
 def classes():
     example = ROOT / 'examples/ts/inheritance.ts'
     for level in LEVELS:
@@ -604,6 +630,7 @@ if __name__ == '__main__':
         classes()
         callbacks()
         collections()
+        reachability()
         generics()
         switches()
         union_types()

@@ -131,3 +131,9 @@ build/advcc/advtsc -O0 --stack-words 1536 --run compiler/examples/ts/collections
 - Map 提供 size、get、set、has、delete、clear、keys、values、entries、forEach。Set 提供 size、add、has、delete、clear、keys、values、entries、forEach。按插入顺序遍历，按对象身份或字符串内容查找，同一类型的 NaN 互相匹配，正负零视作同一键。使用线性表，适合小集合。删除回收引用，按需压缩空槽。forEach 允许边遍历边删除、清空或追加。
 - keys、values 和 entries 返回新数组，直接 for...of 集合也先取快照。这里与 JS 的活动迭代器有区别。初始化可传适配的数组，Map 可从第一个键值元组推断类型。无初值时推荐显式写明类型参数。
 - 支持有类型上下文的固定长度元组、只读元组、常量索引、数组和元组的一层解构、类的 private 字段与方法、只读 getter、具名函数和方法的尾部可选参数。具有函数类型上下文的箭头可省略后续形参，返回 void 的回调可忽略表达式结果。
+
+### 链接前裁剪
+
+从根模块的所有可选标量入口和模块顶层初始化出发，只为可达函数生成 IR、运行时引用和布局表。虚派发保留所有同名候选方法。仅在实际取得具名函数值时生成包装器。compiler/tests/ts/check.py 同时验证 O0 下未用类方法消失、--entry 仍可选其他入口、顶层函数值和动态方法正常执行。
+
+在相同的本机开发版后端与运行库上，compiler/examples/ts/collections.ts 的 -O2 静态指令从 2684 降到 1856，全局单元从 75 降到 42，决策费用从 8674 降到 8671。这里主要节省映像容量，费用会随公共优化器与运行库版本变化。

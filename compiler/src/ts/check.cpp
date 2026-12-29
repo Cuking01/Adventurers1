@@ -427,7 +427,6 @@ Ty Checker::callable(Function& target, Ty hint) {
         Checker(program, *target.module, &target, depth + 1, this).function();
     } else {
         if (!target.result) Checker(program, *target.module, &target, depth + 1).function();
-        target.escapes = true;
     }
     return program.functionOf(std::move(types), target.result);
 }

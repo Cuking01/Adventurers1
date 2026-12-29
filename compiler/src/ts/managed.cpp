@@ -259,7 +259,7 @@ Value Emitter::construct(const Expression& e) {
     auto ptr = invoke(Service::allocate, {constant(e.type->cells), descriptor(e.type)});
     protect(ptr);
     args[0] = ptr;
-    if (!e.type->methods.empty()) write(ptr, slot(true, layouts.vtable(e.type)));
+    if (auto table = layouts.vtable(e.type)) write(ptr, slot(true, table));
     f.emit(block, {Kind::call, Cell::unit, e.callee->id, std::move(args)});
     return {e.type, ptr};
 }
@@ -310,8 +310,7 @@ Value Emitter::call(const Expression& e) {
         second = slot(false, f.locals++);
         inputs.push_back(second);
     }
-    bool dynamic = e.method != none && !e.direct && (e.callee->owner->isInterface || e.callee->overridden) &&
-                   e.args[0]->args[0]->form != Form::construct;
+    bool dynamic = virtualCall(e);
     if (e.callee->owner) {
         const auto& callee = e.args[0];
         auto receiver = expr(e.method == none ? callee : callee->args[0]);

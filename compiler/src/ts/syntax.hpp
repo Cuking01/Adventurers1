@@ -188,7 +188,6 @@ struct Function {
     bool override_{};
     bool overridden{};
     bool lambda{};
-    bool escapes{};
     bool pattern{}, specialized{}, signatureReady{};
     bool restricted{}, getter{}, discardResult{};
     Parameters generics;
