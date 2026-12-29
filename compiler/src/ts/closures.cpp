@@ -23,26 +23,38 @@ void namedClosure(Object& object, Function& fn) {
     wrapper.ret(0, fn.result == &unit ? none : value);
 }
 
-Id Layouts::closureDescriptor(Id captures) {
-    if (!captures) return 0;
-    std::vector<Word> data{captures + 1, captures};
-    for (Id i = 1; i <= captures; ++i)
-        data.push_back(i);
+std::pair<Id, Id> Layouts::closureDescriptor(const Function& fn) {
+    // Copy immutable bindings directly into the environment. Managed
+    // values and mutable boxes each contribute exactly one traced cell.
+    Id width = 1;
+    std::vector<Word> data{0, 0};
+    for (auto binding : fn.captures) {
+        if (binding->boxed() || binding->type->managed()) data.push_back(width);
+        width += binding->captureWidth();
+    }
+    if (data.size() == 2) return {width, 0};
+    data[0] = width;
+    data[1] = data.size() - 2;
     auto& words = object.module.globals;
     auto [it, fresh] = descriptors.emplace(data, Id(words.size()) + 1);
     if (fresh) words.insert(words.end(), data.begin(), data.end());
-    return it->second;
+    return {width, it->second};
 }
 
-// A binding captured through multiple closures has just one box. Inner
-// functions borrow its address from their own environment, never a stack
-// offset in an outer frame. Globals are already stable and need no box.
+Id Emitter::captureSlot(const Binding& b) {
+    Id at = 1;
+    for (auto capture : owner->captures) {
+        if (capture == &b) return offset(environment, at);
+        at += capture->captureWidth();
+    }
+    throw std::logic_error("missing lexical capture");
+}
+
+// A reassigned binding captured through multiple closures has one shared
+// box. No address into the creating function's stack escapes.
 Id Emitter::box(const Binding& b) {
     if (b.owner == owner) return read(slot(false, b.slot), Cell::pointer);
-    auto& captures = owner->captures;
-    auto it = std::ranges::find(captures, &b);
-    if (it == captures.end()) throw std::logic_error("missing lexical capture");
-    return read(offset(environment, Id(it - captures.begin()) + 1), Cell::pointer);
+    return read(captureSlot(b), Cell::pointer);
 }
 
 void Emitter::replaceBox(const Binding& b, Value value) {
@@ -58,12 +70,21 @@ void Emitter::replaceBox(const Binding& b, Value value) {
 Value Emitter::makeClosure(const Expression& e) {
     auto& fn = *e.callee;
     if (!fn.lambda) return {e.type, slot(true, fn.callable)};
-    auto descriptor = layouts.closureDescriptor(Id(fn.captures.size()));
-    auto p = invoke(Service::allocate, {constant(fn.captures.size() + 1),
-                                        descriptor ? slot(true, descriptor) : constant(0, Cell::pointer)});
+    auto [width, descriptor] = layouts.closureDescriptor(fn);
+    auto p = invoke(Service::allocate,
+                    {constant(width), descriptor ? slot(true, descriptor) : constant(0, Cell::pointer)});
     write(p, f.emit(block, {Kind::function, Cell::pointer, fn.id}));
-    for (Id i = 0; i < fn.captures.size(); ++i)
-        write(offset(p, i + 1), box(*fn.captures[i]));
+    Id at = 1;
+    for (auto b : fn.captures) {
+        if (b->boxed())
+            write(offset(p, at), box(*b));
+        else {
+            auto value = load(binding(*b));
+            write(offset(p, at), value.id);
+            if (b->type->pair()) write(offset(p, at + 1), value.extra);
+        }
+        at += b->captureWidth();
+    }
     return {e.type, p};
 }
 

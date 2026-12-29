@@ -357,7 +357,7 @@ void Emitter::statement(const S& s) {
         Id oldBreakRoots = std::exchange(breakRoots, roots);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
         auto counter = s->init && s->init->form == Stmt::declaration ? s->init->var.binding : nullptr;
-        bool copyCounter = counter && counter->captured && !counter->immutable;
+        bool copyCounter = counter && counter->boxed();
         auto step = s->step || copyCounter ? f.addBlock() : head;
         auto [outerLeave, outerNext] = std::pair{leave, next};
         leave = exit;

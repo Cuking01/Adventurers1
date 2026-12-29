@@ -116,6 +116,9 @@ struct Binding {
     Id extra = none;
     Function* owner{};
     bool captured{};
+    bool written{};
+    bool boxed() const { return captured && written; }
+    Id captureWidth() const { return boxed() ? 1 : type->width(); }
 };
 
 struct Program {

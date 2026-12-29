@@ -73,6 +73,7 @@ if __name__ == '__main__':
              (examples / 'callbacks.ts', [], 3), (examples / 'views.ts', [], 3),
              (examples / 'uniform.ts', [], 3),
              (examples / 'arrays.ts', [], 3),
+             (examples / 'captures.ts', [], 3),
              (examples / 'nullable.ts', [], 3), (examples / 'union.ts', [], 3),
              (examples / 'switch.ts', [], 3), (examples / 'generics.ts', [], 3),
              (examples / 'collections.ts', [], 2), (Path(__file__).resolve().with_name('roots.ts'), [], 3)]

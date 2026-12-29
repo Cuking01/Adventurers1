@@ -271,6 +271,44 @@ def text_math():
 
 
 def callbacks():
+    example = ROOT / 'examples/ts/captures.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3') == ['36', '72', '108']
+    expect("""
+        interface NumberRef { n:number }
+        function make(a:NumberRef, b:number|undefined) {
+            let n=5;
+            const freeze=()=>()=>a.n+(b??0)+ ++n;
+            const read=freeze();
+            return {read:read,bump:()=>++n};
+        }
+        function main(){
+            const pair=make({n:20},10);
+            gc.collect();
+            pair.bump();
+            return pair.read()+5;
+        }
+    """, "42")
+    expect("""
+        function main(){
+            let x=1;
+            const get=()=>x;
+            x=40;
+            gc.collect();
+            return get()+2;
+        }
+    """, "42")
+    expect("""
+        function view(xs:readonly {n:number}[]) {
+            const index=1;
+            return ()=>++xs[index].n;
+        }
+        function main(){
+            const get=view([{n:1},{n:41}]);
+            gc.collect();
+            return get();
+        }
+    """, "42")
     expect("""
         interface Counter {
             inc: () => number;

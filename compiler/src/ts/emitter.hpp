@@ -59,7 +59,7 @@ struct Layouts {
     Id vtable(Ty src);
     explicit Layouts(Object& object) : object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);
-    Id closureDescriptor(Id captures);
+    std::pair<Id, Id> closureDescriptor(const Function& fn);
     std::vector<Ty> tags;
     Id tag(Ty type);
     Id alternativeDescriptor(Ty type);
@@ -120,6 +120,7 @@ class Emitter {
     void frame(Id globals = 0);
     void bind(Binding& b, Value value);
     Id box(const Binding& b);
+    Id captureSlot(const Binding& b);
     void replaceBox(const Binding& b, Value value);
     Place binding(const Binding& b);
     Place field(Ty type, Id data);

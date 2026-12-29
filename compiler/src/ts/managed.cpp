@@ -93,13 +93,14 @@ Value Emitter::adapt(Value value, Ty to) {
 }
 
 Place Emitter::binding(const Binding& b) {
-    if (b.captured) return field(b.type, box(b));
+    if (b.boxed()) return field(b.type, box(b));
+    if (b.captured && b.owner != owner) return field(b.type, captureSlot(b));
     return {b.type,  slot(b.global, b.slot), b.extra == none ? none : slot(b.global, b.extra), none, none,
             b.global};
 }
 
 void Emitter::bind(Binding& b, Value value) {
-    if (b.captured) {
+    if (b.boxed()) {
         b.slot = reserve();
         replaceBox(b, value);
         return;

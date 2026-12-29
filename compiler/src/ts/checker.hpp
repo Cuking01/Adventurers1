@@ -98,6 +98,7 @@ class Checker {
         }
         if (!lhs->binding) fail(lhs->token, "expected assignable expression");
         if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
+        lhs->binding->written = true;
     }
 
     Ty expr(const E& e, Ty hint = nullptr) {
