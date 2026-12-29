@@ -215,6 +215,14 @@ void Parser::templateFormals(Pattern& decl) {
             // Declarations keep their attributes in the replayed source,
             // but attributes cannot participate in argument deduction.
             attributes();
+            if (at("this")) {
+                bool lambda = !unit.lambdaTemplates.empty() && &unit.lambdaTemplates.back() == &decl;
+                if ((!decl.owner && !lambda) || !decl.formals.empty())
+                    fail(peek(), "explicit object parameter must be first in a member template");
+                // Keep 'this' for replay, but the deduction pattern begins
+                // with the type, exactly as for an ordinary parameter.
+                take();
+            }
             TemplateNesting nesting;
             bool defaulted = false, invented = false;
             std::optional<std::size_t> enclosingPack;

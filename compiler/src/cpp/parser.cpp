@@ -451,6 +451,7 @@ Flags Parser::flags(bool* explicitSpecifier) {
 
 Variable Parser::parameter() {
     auto attrs = attributes();
+    bool explicitObject = eat("this");
     if (at("...")) fail(peek(), "C variadic functions are not supported");
     auto d = declarator(specifier(), true);
     if (d.type->tag == Tag::Array) d.type = types.pointer(d.type->sub);
@@ -476,6 +477,8 @@ Variable Parser::parameter() {
     }
     if (init && init->form == Form::list) init->copyList = true;
     Variable v{std::move(d.name), d.type, init};
+    if (explicitObject && init) fail(v.name, "explicit object parameter cannot have a default argument");
+    v.flags.explicit_ = explicitObject;
     if (attrs && attrs->nodiscard) unit.warn(v.name, "attributes", "nodiscard ignored on parameter");
     v.flags.attributes = attrs;
     return v;
@@ -489,6 +492,7 @@ std::vector<Variable> Parser::parameters() {
         return args;
     }
     do {
+        if (!args.empty() && at("this")) fail(peek(), "explicit object parameter must be first");
         if (!expand(PackUse::parameter, [&](Parser& item) { args.push_back(item.parameter()); }))
             args.push_back(parameter());
     } while (eat(","));
@@ -551,6 +555,7 @@ std::vector<Parser::Layer> Parser::layers(Token& name, bool allowUnnamed, bool a
             expect("]");
             result.push_back({Tag::Array, op, false, count});
         } else if (at("(") && ((peek(1).text == "[" && peek(2).text == "[") ||
+                               (peek(1).text == "this" && startsType(2)) ||
                                (startsType(1) && peek(2).text != "{" &&
                                 (peek(2).text != "(" || oneOf(peek(3).text, {"&", "&&", "*"}) ||
                                  memberPointerStart(3))) ||

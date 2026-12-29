@@ -756,6 +756,18 @@ bool Parser::skipInactiveMember(Special special) {
 }
 
 bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
+    if (!d.parameters.empty() && d.parameters.front().flags.explicit_) {
+        if (!owner || spec.internal || spec.virtual_ || special != Special::ordinary)
+            fail(d.name, "explicit object parameter requires a non-static, non-virtual member function");
+        auto object = d.parameters.front().type;
+        if (object->reference()) object = object->sub;
+        if (object->tag != Tag::Record || !unit.base(object, owner->type))
+            rejectOperand(substituting, d.name, "invalid explicit object parameter type");
+        // The declared object argument is already part of the signature.
+        // Keep normal member access checking, but no implicit this pointer.
+        spec.internal = true;
+        if (d.name.text == "operator=") fail(d.name, "explicit object assignment is not supported");
+    }
     if (d.name.text == "operator<=>" || d.name.text.ends_with("::operator<=>")) {
         bool explicitObject = !d.parameters.empty() && d.parameters.front().flags.explicit_;
         if ((owner && spec.internal && !explicitObject) ||
@@ -834,7 +846,9 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
     }
     Function* prior = nullptr;
     if (owner && owner->size && !instance) {
-        if (spec.internal || spec.virtual_ || spec.explicit_) fail(d.name, "invalid out-of-class specifier");
+        bool self = !d.parameters.empty() && d.parameters.front().flags.explicit_;
+        if ((spec.internal && !self) || spec.virtual_ || spec.explicit_)
+            fail(d.name, "invalid out-of-class specifier");
         prior = memberDeclaration(*owner, d, special, isConst, ref);
         if (!prior)
             fail(d.name,

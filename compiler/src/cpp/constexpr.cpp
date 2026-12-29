@@ -1,3 +1,4 @@
+#include "explicit_object.hpp"
 #include "comparison.hpp"
 #include "array_init.hpp"
 #include "bindings.hpp"
@@ -399,7 +400,7 @@ class Evaluator {
     Argument memberValue(E e, Frame& frame, bool execute, Ty callbackType = nullptr);
     template <class Select>
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
-                                    const Function*& selected, Select select);
+                                    const Function*& selected, Select select, std::size_t prefix = 0);
     void bind(Frame& frame, const Variable& param, Argument arg, const Frame& caller);
     void decompose(Frame& frame, const Variable& var, Argument source, bool execute = true);
     Argument iteratorValue(Place source, const RangeAccess& access, Frame& frame, const Token& name,
@@ -2574,7 +2575,7 @@ Argument Evaluator::subscript(E e, Frame& frame, bool execute) {
 
 template <class Select>
 std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame& frame, bool execute,
-                                           const Function*& selected, Select select) {
+                                           const Function*& selected, Select select, std::size_t prefix) {
     // A braced argument cannot be evaluated before its parameter type
     // is known. Probe all arguments first, then materialize in source order.
     if (!selected && std::ranges::any_of(expressions, [](E e) { return e->form == Form::list; })) {
@@ -2588,7 +2589,7 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
     for (auto e : expressions) {
         auto arg =
             execute && selected && e->form == Form::list
-                ? listArgument(e, selected->parameters[args.size() + std::size_t(selected->method())].type,
+                ? listArgument(e, selected->parameters[prefix + args.size() + std::size_t(selected->method())].type,
                                frame)
                 : argument(e, frame, execute);
         // Even a scalar may invoke a converting constructor. Resolve its
@@ -2601,7 +2602,7 @@ std::vector<Argument> Evaluator::arguments(std::span<const E> expressions, Frame
             selected = &select(types);
         }
         if (selected) {
-            auto& param = selected->parameters[args.size() + std::size_t(selected->method())];
+            auto& param = selected->parameters[prefix + args.size() + std::size_t(selected->method())];
             arg = converted(arg, frame, e->token, true, param.type);
             // Construct the by-value parameter in source order. Capturing
             // just the storage would defer a forwarding constructor until
@@ -3388,6 +3389,7 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
             auto [fn, part] = chooseOperator(unit, owner ? owner->type : nullptr, name, candidates, types, {},
                                              substituting);
             if (!fn) return {};
+            if (explicitObject(*fn)) return invoke({fn}, frame, name, rest, execute);
             if (!fn->method()) return invoke({fn}, frame, name, rest, execute);
             auto self = methodOwner(first.place, name, frame);
             if (!unit.accessible(self.type, part.access, frame.active, frame.context()))
@@ -3403,6 +3405,7 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
     if (!self.type) return {};
     Expr member{Form::member, name};
     member.member = name.text;
+    if (explicitObjectGroup(unit, self.type, name)) rest.insert(rest.begin(), first);
     return invoke(select(&member, rest, self, frame), frame, name, rest, execute);
 }
 
@@ -3591,10 +3594,29 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         selected = select(callee, args, self, frame);
         return *selected.fn;
     };
-    auto args = arguments(std::span(e->args).subspan(1), frame, execute, fn, pick);
+    auto expressions = std::span(e->args).subspan(1);
+    if (self.type && explicitObjectGroup(unit, self.type, name)) {
+        auto receiver = capture(self, name, execute);
+        std::vector<Argument> shapes{receiver};
+        for (auto expr : expressions)
+            shapes.push_back(callShape(expr, frame));
+        fn = &pick(shapes);
+        if (!execute) return invoke(selected, frame, name, shapes, false);
+        auto type = fn->parameters[std::size_t(fn->method())].type;
+        if (type->tag == Tag::Record && (fn->method() || !expressions.empty())) {
+            receiver.place = byValue(type, receiver, name, frame);
+            receiver.place.category = Category::temporary;
+            if (fn->method()) selected.self = receiver.place;
+        }
+        auto args = arguments(expressions, frame, true, fn, pick, 1);
+        args.insert(args.begin(), receiver);
+        return invoke(selected, frame, name, args, true);
+    }
+    auto args = arguments(expressions, frame, execute, fn, pick);
     if (!self.type && args.empty())
         if (auto result = intrinsicConstant(t, name.text)) return {*result};
     if (!fn) pick(args);
+    if (explicitObject(*selected.fn)) mismatch(name, "explicit object member requires a receiver");
     return invoke(selected, frame, name, args, execute);
 }
 

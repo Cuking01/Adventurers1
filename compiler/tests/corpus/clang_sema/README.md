@@ -1,8 +1,8 @@
 # Clang semantic regression cases
 
-These C++17 programs adapt LLVM's Clang tests at https://github.com/llvm/llvm-project/tree/llvmorg-18.1.8/clang/test/SemaCXX (Apache-2.0 WITH LLVM-exception). The full Clang notice is in compiler/tests/corpus/llvm/clang-notice. The directory compiler/tests/corpus/llvm also contains the project's license.
+These programs adapt LLVM's Clang tests at https://github.com/llvm/llvm-project/tree/llvmorg-18.1.8/clang/test/SemaCXX (Apache-2.0 WITH LLVM-exception). The full Clang notice is in compiler/tests/corpus/llvm/clang-notice. The directory compiler/tests/corpus/llvm also contains the project's license.
 
-Each case replaces the original diagnostic harness with a standalone program. It uses executable operations and returns the same checksum on the script VM and the native compilers. The adaptations omit exception handling, unsupported host integer widths, GNU-only syntax and diagnostic wording. Run compiler/tests/differential.py --suite clang_sema to compare GCC or Clang with all three advcc optimization levels.
+Each case replaces the original diagnostic harness with a standalone program. It uses executable operations and returns the same checksum on the script VM and the native compilers. The adaptations omit exception handling, unsupported host integer widths, GNU-only syntax and diagnostic wording. Run compiler/tests/differential.py --suite clang_sema to compare GCC or Clang with all three advcc optimization levels. Tests in sibling suites use their own standard, modern for C++20 and cpp23 for C++23. Use a host compiler supporting explicit object parameters for cpp23, such as Clang 18.
 
 | Fixture | Upstream file and test | Coverage |
 |---|---|---|
@@ -22,3 +22,5 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | union_special.cpp | cxx0x-deleted-default-ctor.cpp, bad_union and bad_union2 | Separate availability of union default construction, destruction, copy and assignment through arrays |
 | variant_init.cpp | cxx0x-nontrivial-union.cpp, GH48416 | Select one default member initializer while other alternatives remain inactive |
 | ../modern/three_way_overload.cpp | cxx2a-three-way-comparison.cpp | C++20 free and member spaceship operators with an integer result and relational rewrites |
+| ../cpp23/explicit_operators.cpp | cxx2b-deducing-this-constexpr.cpp, test | Explicit object calls with subscripts, arithmetic, comparisons and parameter packs |
+| ../cpp23/explicit_lambda.cpp | cxx2b-deducing-this-constexpr.cpp, GH68070 | Constexpr capture access through an explicitly named closure, extended with recursion |

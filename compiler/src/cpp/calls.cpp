@@ -1,3 +1,4 @@
+#include "explicit_object.hpp"
 #include "comparison.hpp"
 #include "generator.hpp"
 #include "overload.hpp"
@@ -365,16 +366,34 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
         if (target.syntax->method()) args.front().id = adjust(receiver, subobject, name).id;
         return invokeSelected(target, name, std::move(args), destination, mode == CallMode::dynamic);
     }
+    const bool object = receiver.type && explicitObjectGroup(unit, receiver.type, name);
     std::vector<Callable> specialized;
-    if (unit.functionTemplates.contains(name.text)) {
-        std::vector<Value> shapes;
+    std::vector<Value> shapes;
+    if (object || unit.functionTemplates.contains(name.text)) {
+        if (object) shapes.push_back(receiver);
         for (auto expr : expressions)
             shapes.push_back(callShape(expr));
+    }
+    if (unit.functionTemplates.contains(name.text)) {
         specialized = explicitArgs ? specialize(name, shapes, *explicitArgs, true) : specialize(name, shapes);
         if (specialized.empty()) fail(name, "no matching function for '" + name.text + "'");
     } else if (explicitArgs)
         fail(name, "expected a member template");
     const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
+    if (object) {
+        auto selected = select(name, shapes, choices);
+        auto type = selected.syntax->parameters[std::size_t(selected.syntax->method())].type;
+        if (type->tag == Tag::Record && (receiver.place || t.plain(receiver.type) != t.plain(type))) {
+            auto dest = temporary(type, name);
+            copy(dest, type, receiver, name);
+            receiver = {type, dest};
+        }
+        std::vector<Value> args;
+        if (selected.syntax->method()) args.push_back({t.pointer(receiver.type), receiver.id});
+        args.push_back(receiver);
+        arguments(args, expressions, selected.syntax->type);
+        return invokeSelected(selected, name, std::move(args), destination, false);
+    }
     return callSet(name, choices, expressions, receiver, destination, mode, delayedReceiver);
 }
 
@@ -389,6 +408,7 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
     // pointer. Static overloads in the same set need no pointer at all.
     auto implicit = [&](Callable fn) -> std::size_t { return receiver.type && fn.syntax->method(); };
     auto call = [&](Callable target) {
+        if (explicitObject(*target.syntax)) fail(name, "explicit object member requires a receiver");
         std::vector<Value> prefix;
         if (implicit(target)) prefix.push_back({t.pointer(receiver.type), receiver.id});
         arguments(prefix, expressions, target.syntax->type);
@@ -477,6 +497,7 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
         return invokeSelected(target, name, std::move(args), destination, dispatch);
     }
     name.text = base.type->name + "::" + name.text;
+    if (explicitObjectGroup(unit, base.type, name)) args.insert(args.begin(), base);
     std::vector<Callable> specialized;
     if (unit.functionTemplates.contains(name.text)) {
         specialized = specialize(name, args);
@@ -555,6 +576,7 @@ std::optional<Value> Generator::overloaded(const Token& at, std::string symbol, 
             auto [fn, part] = chooseOperator(unit, owner ? owner->type : nullptr, name, free, types,
                                              [&] { tx.synchronize(); });
             if (!fn) return {};
+            if (explicitObject(*fn)) return invokeFree(memberTarget(name, owner->type, fn, part));
             if (!fn->method()) {
                 auto entry = std::ranges::find(group, fn, &Callable::syntax);
                 return invokeFree(requireSelected(name, *entry, fn->owner, fn->flags.access));

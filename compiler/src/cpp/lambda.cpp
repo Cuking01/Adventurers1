@@ -1,3 +1,4 @@
+#include "explicit_object.hpp"
 #include "generator.hpp"
 #include "parser.hpp"
 
@@ -68,6 +69,8 @@ E Parser::lambda() {
         return result;
     }
     if (eat("(")) lambda.parameters = parameters();
+    if (!lambda.parameters.empty() && lambda.parameters.front().flags.explicit_)
+        fail(result->token, "an explicit lambda object must name the closure type");
     for (auto& [name, items] : std::exchange(pendingPacks, {}))
         if (!names.back().packs.emplace(name, std::move(items)).second)
             fail(result->token, "lambda parameter pack conflicts with a capture");
@@ -143,6 +146,9 @@ void Parser::lambdaTemplate(Lambda& lambda) {
     }
     auto first = pos;
     templateFormals(decl);
+    bool explicitObject = tokens[first + 1].text == "this";
+    if (explicitObject && (at("static") || at("mutable")))
+        fail(peek(), "an explicit object lambda cannot be static or mutable");
     lambdaQualifiers(lambda);
     if (eat("->")) {
         while (!at("{") && !at("requires")) {
@@ -184,6 +190,15 @@ void Parser::instantiateLambda(Record& closure) {
     while (at("static") || at("mutable") || at("constexpr"))
         if (take().text == "constexpr") flags.constant = true;
     bool mutable_ = closure.lambda->mutable_;
+    if (!params.empty() && params.front().flags.explicit_) {
+        auto self = params.front().type;
+        if (self->reference()) self = self->sub;
+        if (self->tag != Tag::Record || !unit.base(self, closure.type))
+            rejectOperand(substituting, pattern->name, "invalid explicit lambda object parameter type");
+        // A capture is accessed through the same receiver as the named
+        // parameter, including its deduced const qualification.
+        mutable_ = !readOnly(self);
+    }
     auto result = eat("->") ? trailingReturnType(&flags) : types.deduced;
     if (at("requires") && !constraint(constraintClause(), true))
         rejectOperand(substituting, pattern->name, "lambda constraints not satisfied");
@@ -659,18 +674,31 @@ Value Generator::callClosure(Value closure, E call, Value destination) {
     auto& rec = unit.record(closure.type);
     if (closure.type->readOnly && rec.lambda->mutable_)
         fail(call->token, "mutable lambda requires a non-const closure");
+    bool explicitObject = explicitObjectLambda(*rec.lambda);
     std::vector<Value> args;
+    if (explicitObject) args.push_back(closure);
     for (std::size_t i = 1; i < call->args.size(); ++i)
         args.push_back(callShape(call->args[i]));
     auto target = closureFunction(rec, args, call->token, call->args.front()->templateId());
     args.clear();
+    if (explicitObject) {
+        auto type = target.syntax->parameters[std::size_t(target.syntax->method())].type;
+        if (type->tag == Tag::Record && closure.place) {
+            auto dest = temporary(type, call->token);
+            copy(dest, type, closure, call->token);
+            closure = {type, dest};
+        }
+    }
     if (target.syntax->method()) args.push_back({t.pointer(closure.type), closure.id});
+    if (explicitObject) args.push_back(closure);
     arguments(args, std::span(call->args).subspan(1), target.syntax->type);
     return invokeSelected(target, call->token, std::move(args), destination, false);
 }
 
 Value Generator::closurePointer(Value closure, Ty target, const Token& at) {
     auto& rec = unit.record(closure.type);
+    if (explicitObjectLambda(*rec.lambda))
+        fail(at, "cannot convert an explicit object lambda to a function pointer");
     if (!rec.fields.empty() || rec.lambda->captureDefault)
         fail(at, "cannot convert a capturing lambda to a function pointer");
     std::vector<Value> args;

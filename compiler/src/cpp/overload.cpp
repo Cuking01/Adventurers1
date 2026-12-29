@@ -1,3 +1,4 @@
+#include "explicit_object.hpp"
 #include "comparison.hpp"
 #include "overload.hpp"
 #include "numeric.hpp"
@@ -1177,15 +1178,18 @@ MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<F
                             std::span<const ArgumentType> operands, const std::function<void()>& synchronize,
                             bool substituting) {
     std::vector<MemberChoice> members;
-    if (owner) members = memberCandidates(unit, owner, name, operands.subspan(1), nullptr, true);
+    if (owner) {
+        auto skip = std::size_t(!explicitObjectGroup(unit, owner, name));
+        members = memberCandidates(unit, owner, name, operands.subspan(skip), nullptr, true);
+    }
     if (synchronize) synchronize();
     std::vector<Function*> all(free.begin(), free.end());
     for (auto& member : members)
-        if (member.fn->method()) all.push_back(member.fn);
+        if (member.fn->method() || explicitObject(*member.fn)) all.push_back(member.fn);
     auto winner =
         resolveOverload(unit, name, all, operands, {}, substituting, owner,
                         sequencedOperator(name.text) || comparisonOperator(name.text));
-    if (!winner || !winner->method()) return {winner, {}};
+    if (!winner || (!winner->method() && !explicitObject(*winner))) return {winner, {}};
     return *std::ranges::find(members, winner, &MemberChoice::fn);
 }
 
