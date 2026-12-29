@@ -14,6 +14,8 @@ SYNTAX = {
 }
 
 TYPES = {
+    'default_class_late': ('const n=1;export default Hero;class Hero{}', 'class used before its declaration'),
+    'default_class_twice': ('class Hero{}export default Hero;export {Hero as default};', 'duplicate export'),
     'recheck_empty_tag': ('function f(x:{kind:"hit"}|{kind:"wait"}|null){'
                           'const set=()=>{x={kind:"hit"};};if(x!==null)return 0;set();'
                           'return x?.kind==="hit"?42:0;}', 'optional chain has no value type'),

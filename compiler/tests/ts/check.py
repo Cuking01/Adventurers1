@@ -102,14 +102,16 @@ def modules():
     reject("import {Entity} from './bridge';function main(){return new Entity().x;}",'type-only import')
     reject("import type {C} from './opaque'; class B extends C {}",'type-only import')
     reject("import type {C} from './opaque';function f(x:C){return x instanceof C;}",'type-only import')
-    (directory / 'active.ts').write_text('export class Player { score(){return 42;} }')
-    (directory / 'relay.ts').write_text('export {Player} from "./active";')
+    (directory / 'active.ts').write_text('class Player { score(){return 42;} } export default Player;')
+    (directory / 'relay.ts').write_text('import Local from "./active"; export default Local;')
     expect("""
-        import type {Player} from "./active";
-        import {Player as Live} from "./relay";
+        import type Player from "./active";
+        import Live from "./relay";
         function read(x:Player|null){return x?.score()??0;}
         function main(){return read(new Live());}
     """, "42")
+    (directory / 'typed.ts').write_text('import type Local from "./active"; export default Local;')
+    reject('import Live from "./typed";function main(){return new Live().score();}', 'type-only import')
     reject("export {missing};", 'no export named')
     reject("export {n,n} from './log';", 'duplicate export')
     (directory/'named.ts').write_text("""
@@ -125,6 +127,16 @@ def modules():
             return initial+current;
         }
     """, "42 44 46", "--repeat", "3")
+    (directory / 'dual.ts').write_text("""
+        interface Amount { n:number }
+        let Amount=20;
+        export default Amount;
+        Amount=22;
+    """)
+    expect("""
+        import Amount from "./dual";
+        function main(){const item:Amount={n:22};return Amount+item.n;}
+    """, "42")
     (directory/'entry.ts').write_text("export default function(x:number){return 40+x;}")
     expect("export {default as decide} from './entry';", "42", "--arg", "2")
     (directory/'coord.ts').write_text("export default interface Coord{x:number}")

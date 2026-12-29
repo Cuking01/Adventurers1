@@ -1,4 +1,5 @@
-import type {Counter,Dormant} from "./type-only";
+import type Dormant from "./type-only";
+import type {Counter} from "./type-only";
 
 class AddOne { read(step:number){return step+1;} }
 function typeOnly(input:Dormant|null, active:Counter) {

@@ -60,6 +60,37 @@ class Loader {
         return result;
     }
 
+    // For 'export default Name' the parser initially records a value
+    // snapshot. A class or type behind Name is known only after imports
+    // have been bound. Forward that symbol without reading a VM cell.
+    static void defaultIdentifier(Module& module) {
+        auto found = module.exportedValues.find("default");
+        if (found == module.exportedValues.end()) return;
+        const auto& expr = found->second->value;
+        if (expr->form != Form::name) return;
+        auto binding = local(module, expr->token.text);
+        if (!binding.type && !binding.alias) return;
+        auto& published = module.published.at("default");
+        if (binding.value || binding.function) {
+            // A separate interface and a mutable value can share a name.
+            // Forward the type, retaining the evaluated default value.
+            published.type = binding.type;
+            published.alias = binding.alias;
+            return;
+        }
+        if (auto* type = binding.type; type && !type->isInterface && type->module == &module) {
+            auto& use = expr->token.location;
+            auto& declaration = type->name.location;
+            if (std::pair(use.line, use.column) < std::pair(declaration.line, declaration.column))
+                fail(expr->token, "class used before its declaration");
+        }
+        published = binding;
+        auto statement =
+            std::ranges::find(module.statements, found->second, [](const S& s) { return &s->var; });
+        module.exportedValues.erase(found);
+        module.statements.erase(statement);
+    }
+
   public:
     Loader(Program& p, const CompileOptions& opts) : program(p), options(opts) {}
     // A module first reached through a type edge can later be imported as
@@ -108,6 +139,7 @@ class Loader {
             if (it == dependency->published.end()) fail(imp.name, "no export named '" + imp.name.text + "'");
             expose(module, imp, it->second);
         }
+        defaultIdentifier(module);
         for (auto& imp : module.forwards)
             expose(module, imp, local(module, imp.name.text));
         for (auto& [name, type] : module.types) {
