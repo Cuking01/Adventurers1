@@ -1508,6 +1508,27 @@ def collections():
 
 
 def reachability():
+    # Both paths introduce the same two-arm union in opposite orders.
+    # The host deque can put x and y in different address orders depending
+    # on how many unrelated locals were checked before this function.
+    body = """
+        type V = number|string|boolean;
+        function pick(flag:boolean){
+            let x:V="";let y:V="";
+            if(flag){x=41;y=false;}else{x=true;y=42;}
+            return (typeof x==="number"?x:0)+(typeof y==="number"?y:0);
+        }
+        function main(){return pick(false);}
+    """
+    expect(body, "42")
+    versions = set()
+    for count in (0, 1, 7, 8, 9, 10, 15, 31, 63):
+        locals_ = ''.join(f'let v{i}={i};' for i in range(count))
+        source = 'function skipped(){' + locals_ + 'return 1;}' + body
+        (directory / 'test.ts').write_text(source, encoding='utf-8')
+        ir = '\n'.join(invoke('-O0', '--emit-ir', 'test.ts'))
+        versions.add(ir.split(' pick -> ', 1)[1].split(' main -> ', 1)[0])
+    assert len(versions) == 1, "union dispatch depends on host allocation order"
     # A static literal and a leaf accepting that reference need no GC
     # archive or compact-address initialization even at -O0.
     expect('function size(s:string){return s.length+40;}function main(){return size("ok");}',

@@ -132,6 +132,7 @@ Ty Program::tupleOf(Types elements, bool readOnly, const Token& at) {
         if (!type.fields.empty()) type.name += ", ";
         type.name += member->name;
         type.fields.push_back({std::to_string(type.fields.size()), member, readOnly, type.cells});
+        type.fields.back().ordinal = ++fieldCount;
         type.cells += member->width();
     }
     type.name += "]";
@@ -239,6 +240,7 @@ Ty Program::literal(std::vector<Field> fields, bool shape) {
         if (field.immutable) type.name += "readonly ";
         type.name += field.name + ": " + field.type->name;
         field.offset = type.cells;
+        field.ordinal = ++fieldCount;
         type.cells += shape ? 1 : field.type->width();
     }
     type.name += "}";
@@ -319,6 +321,7 @@ void Program::declare(Record& record, unsigned depth) {
         }
         if (type.method(field.name) != none) fail(at, "name already used by a method");
         field.offset = type.cells;
+        field.ordinal = ++fieldCount;
         type.cells += shape ? 1 : field.type->width();
         type.fields.push_back(std::move(field));
     };

@@ -27,7 +27,13 @@ class Checker {
         std::vector<const Field*> fields;
         Access(Binding* root) : root(root) {}
         explicit operator bool() const { return root != nullptr; }
-        auto operator<=>(const Access&) const = default;
+        // Flow joins can intern a new union. Visiting refinements by host
+        // address can change the first spelling and emitted dispatch order.
+        bool operator<(const Access& other) const {
+            if (root != other.root) return !root || (other.root && root->ordinal < other.root->ordinal);
+            return std::ranges::lexicographical_compare(fields, other.fields, {}, &Field::ordinal,
+                                                        &Field::ordinal);
+        }
         Ty declared() const { return fields.empty() ? root->type : fields.back()->type; }
         bool immutable() const {
             return root->immutable &&
@@ -140,6 +146,7 @@ class Checker {
         bool global = !fn && scopes.empty();
         auto& scope = global ? module.globals : scopes.back();
         auto* binding = &program.bindings.emplace_back(Binding{type, var.immutable, global});
+        binding->ordinal = Id(program.bindings.size());
         binding->inactive = global && !module.runtime;
         binding->owner = fn;
         auto [entry, fresh] = scope.emplace(var.name.text, binding);

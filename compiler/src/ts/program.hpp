@@ -32,6 +32,7 @@ struct Field {
     Id offset;
     bool optional{};
     Record* restricted{};
+    Id ordinal{};
 };
 
 struct Type {
@@ -136,6 +137,7 @@ struct Binding {
     bool written{};
     bool inactive{};
     Function* guard{};
+    Id ordinal{};
     bool boxed() const { return captured && written; }
     Id captureWidth() const { return boxed() ? 1 : type->width(); }
 };
@@ -146,6 +148,7 @@ struct Program {
     std::vector<Module*> initialization;
     std::deque<Binding> bindings;
     std::deque<Type> types;
+    Id fieldCount{};
     unsigned aliasDepth{};
     Module* collectionModule{};
     void loadCollections();
