@@ -129,6 +129,26 @@ def test(cc, ar):
     pair(layout + "int get(D*); int decide(){D d{}; d.n=42; return get(&d);}",
          layout + "int get(D* d){return d->n;}", "42 42")
     pair("struct E{}; struct D:E{const E e;}; int decide(){return sizeof(D);}", "", "2 2")
+    packed = "struct H{unsigned left:21,right:21,parent:21; bool red:1;}; "
+    pair(packed + "static_assert(sizeof(H)==1); int get(H); int decide(){return get({1,2,3,true});}",
+         packed + "int get(H h){return h.left+h.right*10+h.parent*100+h.red*1000;}", "1321 1321")
+    # Different packing can have the same total size and cell offsets.
+    pair(packed + "extern H h; int decide(){return h.left;}",
+         packed.replace("left:21", "left:20") + "H h;", error="incompatible")
+    pair("struct H{int :3, x:4;}; extern H h; int decide(){return h.x;}",
+         "struct H{int :2, x:4;}; H h;", error="incompatible")
+    pair("struct H{int a:33,b:32; int :0, c:3;}; int decide(){return sizeof(H);}", "", "3 3")
+    # Clang 18 has no codegen for a conditional lvalue selecting different bit ranges.
+    parts = "struct Parts{unsigned lo:4, hi:6; unsigned full;}; "
+    pair(parts + "void change(Parts&, int); int decide(){Parts p{2,4,7};"
+         "for(int i=0;i<3;++i)change(p,i); return p.lo*100+p.hi*10+p.full;}",
+         parts + "void change(Parts& p,int i){(i==0?p.full:(i==1?p.lo:p.hi))+=1;}", "358 358")
+    # Script argument order is left-to-right, unlike native C++.
+    pair(parts + "int diff(const unsigned&, unsigned); int decide(){Parts p{1};return diff(p.lo,++p.lo);}",
+         "int diff(const unsigned& a, unsigned b){return 10*a+b;}", "12 12")
+    empty = "struct E{}; struct D{int n; [[no_unique_address]] E value;}; "
+    pair(empty + "int get(D); int decide(){return get({42,{}});}",
+         empty + "static_assert(sizeof(D)==1); int get(D d){return d.n;}", "42 42")
     pair('int f(); extern int n; int decide(){return sizeof(f())+sizeof(n);}', '', '2 2')
     pair('struct C{static int n;}; int decide(){return C::n++;}',
          'struct C{static int n;}; int C::n=42;', '42 43')
