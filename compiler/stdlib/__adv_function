@@ -1,0 +1,209 @@
+#pragma once
+#include <__adv_sequence>
+#include <cstdint>
+
+namespace std {
+// A borrowed callable occupies one address and one invocation thunk.
+// A function pointer must be captured by value even when passed as a prvalue.
+template<class T, class R, class... Args>
+struct __adv_ref_thunk {
+    static R invoke(uintptr_t address, Args&&... args) {
+        return std::invoke_r<R>(*reinterpret_cast<T*>(address), std::forward<Args>(args)...);
+    }
+};
+template<class Signature> class function_ref;
+#define __ADV_HAS_FUNCTION_REF 1
+template<class R, class... Args>
+class function_ref<R(Args...)> {
+    using Thunk = R(*)(uintptr_t, Args&&...);
+    uintptr_t address_;
+    Thunk thunk_;
+public:
+    template<class Fn, enable_if_t<is_function_v<Fn> && is_invocable_r_v<R, Fn*, Args...>, int> = 0>
+    function_ref(Fn* fn)
+        : address_(reinterpret_cast<uintptr_t>(fn)), thunk_(&__adv_ref_thunk<Fn, R, Args...>::invoke) {
+        if (!fn) std::__adv_sequence_fail(12);
+    }
+    template<class F, class T = remove_reference_t<F>,
+        enable_if_t<!is_same_v<remove_cvref_t<F>, function_ref> && !is_pointer_v<T> &&
+                    !is_function_v<T> && !is_member_pointer_v<T>, int> = 0,
+        enable_if_t<is_invocable_r_v<R, T&, Args...>, int> = 0>
+    function_ref(F&& f)
+        : address_(reinterpret_cast<uintptr_t>(std::addressof(f))),
+          thunk_(&__adv_ref_thunk<T, R, Args...>::invoke) {}
+
+    R operator()(Args... args) const {
+        return thunk_(address_, std::forward<Args>(args)...);
+    }
+};
+
+// Leave the payload uninitialized until construction. The live type is
+// determined exclusively by the manager and invoker pointers.
+struct __adv_call_storage {
+#ifdef __ADVCC__
+    unsigned cells[3];
+#else
+    alignas(void*) unsigned char cells[3 * sizeof(void*)];
+#endif
+};
+template<class T, bool Copy>
+struct __adv_call_target {
+    using Storage = __adv_call_storage;
+    static constexpr bool local = sizeof(T) <= sizeof(Storage) && alignof(T) <= alignof(Storage) &&
+                                  (is_move_constructible_v<T> || is_copy_constructible_v<T>);
+
+    static T* get(Storage* p) {
+        if constexpr (local) return reinterpret_cast<T*>(p->cells);
+        else return *reinterpret_cast<T**>(p->cells);
+    }
+    static void put_pointer(Storage* p, T* value) {
+        std::__adv_construct(reinterpret_cast<T**>(p->cells), value);
+    }
+    template<class... A>
+    static void init(Storage* p, A&&... a) {
+        if constexpr (local) std::__adv_construct(get(p), std::forward<A>(a)...);
+        else put_pointer(p, new T(std::forward<A>(a)...));
+    }
+    // op 0 destroys the source, 1 transfers ownership, 2 makes a copy.
+    static void manage(int op, Storage* src, Storage* dest) {
+        T* value = get(src);
+        if (!op) {
+            if constexpr (local) value->~T();
+            else delete value;
+        } else if (op == 1) {
+            if constexpr (local) {
+                std::__adv_relocate(get(dest), *value);
+                value->~T();
+            } else put_pointer(dest, value);
+        } else if constexpr (Copy) init(dest, static_cast<const T&>(*value));
+    }
+};
+template<class T, bool Copy, class R, class... Args>
+struct __adv_call_thunk {
+    static R invoke(__adv_call_storage* p, Args&&... args) {
+        return std::invoke_r<R>(*__adv_call_target<T, Copy>::get(p), std::forward<Args>(args)...);
+    }
+};
+template<bool Copy, class Signature> class __adv_function;
+template<class T> struct __adv_is_function_wrapper : false_type {};
+template<bool Copy, class S> struct __adv_is_function_wrapper<__adv_function<Copy, S>> : true_type {};
+template<bool Copy, class R, class... Args>
+class __adv_function<Copy, R(Args...)> {
+    using Storage = __adv_call_storage;
+    using Manager = void(*)(int, Storage*, Storage*);
+    using Thunk = R(*)(Storage*, Args&&...);
+    using CopyArg = conditional_t<Copy, const __adv_function&, const __adv_no_assignment&>;
+    mutable Storage data_;
+    Manager manager_ = nullptr;
+    Thunk thunk_ = nullptr;
+
+    template<class T, class... A>
+    void init(A&&... a) {
+        using Target = __adv_call_target<T, Copy>;
+        Target::init(&data_, std::forward<A>(a)...);
+        manager_ = &Target::manage;
+        thunk_ = &__adv_call_thunk<T, Copy, R, Args...>::invoke;
+    }
+    void clear() {
+        if (manager_) {
+            manager_(0, &data_, nullptr);
+            manager_ = nullptr;
+            thunk_ = nullptr;
+        }
+    }
+    void take(__adv_function& source) {
+        if (source.manager_) {
+            manager_ = source.manager_;
+            thunk_ = source.thunk_;
+            source.manager_ = nullptr;
+            source.thunk_ = nullptr;
+            manager_(1, &source.data_, &data_);
+        }
+    }
+public:
+    using result_type = R;
+    __adv_function() = default;
+    __adv_function(nullptr_t) {}
+    __adv_function(CopyArg source) {
+        if (source.manager_) {
+            manager_ = source.manager_;
+            thunk_ = source.thunk_;
+            manager_(2, &source.data_, &data_);
+        }
+    }
+    __adv_function(__adv_function&& source) { take(source); }
+
+    template<class F, class T = decay_t<F>,
+        enable_if_t<!is_same_v<T, __adv_function>, int> = 0,
+        enable_if_t<is_invocable_r_v<R, T&, Args...> && is_constructible_v<T, F&&> &&
+                    (!Copy || is_copy_constructible_v<T>), int> = 0>
+    __adv_function(F&& f) {
+        if constexpr (!is_function_v<remove_reference_t<F>> &&
+                      (is_pointer_v<T> || is_member_pointer_v<T> || __adv_is_function_wrapper<T>::value)) {
+            if (!f) return;
+        }
+        init<T>(std::forward<F>(f));
+    }
+    template<class T, enable_if_t<!Copy && is_invocable_r_v<R, T&, Args...>, int> = 0, class... A>
+    explicit __adv_function(in_place_type_t<T>, A&&... a) {
+        init<T>(std::forward<A>(a)...);
+    }
+    ~__adv_function() { clear(); }
+    __adv_function& operator=(nullptr_t) {
+        clear();
+        return *this;
+    }
+    __adv_function& operator=(CopyArg source) {
+        if (this != &source) {
+            __adv_function tmp(source);
+            this->swap(tmp);
+        }
+        return *this;
+    }
+    __adv_function& operator=(__adv_function&& source) {
+        if (this != &source) {
+            clear();
+            take(source);
+        }
+        return *this;
+    }
+    template<class F, enable_if_t<!is_same_v<decay_t<F>, __adv_function>, int> = 0>
+    __adv_function& operator=(F&& fn) {
+        __adv_function tmp(std::forward<F>(fn));
+        this->swap(tmp);
+        return *this;
+    }
+    void swap(__adv_function& other) {
+        if (this == &other) return;
+        __adv_function tmp(std::move(other));
+        other.take(*this);
+        take(tmp);
+    }
+    explicit operator bool() const { return thunk_ != nullptr; }
+#if defined(__ADVCC__) || __cplusplus >= 202002L
+    R operator()(Args... args) requires (!Copy) {
+        if (!thunk_) std::__adv_sequence_fail(12);
+        return thunk_(&data_, std::forward<Args>(args)...);
+    }
+    R operator()(Args... args) const requires Copy {
+#else
+    R operator()(Args... args) const {
+#endif
+        if (!thunk_) std::__adv_sequence_fail(12);
+        return thunk_(&data_, std::forward<Args>(args)...);
+    }
+};
+template<bool C, class S>
+bool operator==(const __adv_function<C, S>& f, nullptr_t) { return !f; }
+template<bool C, class S>
+bool operator==(nullptr_t, const __adv_function<C, S>& f) { return !f; }
+template<bool C, class S>
+bool operator!=(const __adv_function<C, S>& f, nullptr_t) { return bool(f); }
+template<bool C, class S>
+bool operator!=(nullptr_t, const __adv_function<C, S>& f) { return bool(f); }
+template<bool C, class S>
+void swap(__adv_function<C, S>& a, __adv_function<C, S>& b) { a.swap(b); }
+
+template<class S> using function = __adv_function<true, S>;
+template<class S> using move_only_function = __adv_function<false, S>;
+}

@@ -15,6 +15,7 @@ inline void __adv_sequence_fail(int code) {
 #ifdef __ADVCC__
     __adv_trap(code);
 #else
+    (void)code;
     __builtin_trap();
 #endif
 }

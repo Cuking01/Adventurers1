@@ -169,3 +169,5 @@ __ADV_UNARY_FUNCTOR(bit_not, T, ~)
 #undef __ADV_BINARY_FUNCTOR
 #undef __ADV_UNARY_FUNCTOR
 }
+
+#include <__adv_function>

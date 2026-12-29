@@ -1,0 +1,34 @@
+# advcc 回调对象
+
+`<functional>` 提供三种运行时可替换目标的回调。形参和返回值写为 `R(Args...)`。首版支持无 cv 和引用限定的签名。
+
+| 类型 | 保存内容 | 复制 | 适用场合 |
+| --- | --- | --- | --- |
+| std::function_ref | 借用对象的地址或普通函数指针，另存调用入口，共两格 | 共享目标 | 同步调用、遍历和筛选 |
+| std::function | 拥有目标，附带调用和管理入口 | 复制目标 | 需要复制的策略或谓词 |
+| std::move_only_function | 拥有目标，附带调用和管理入口 | 只能移动 | 捕获 unique_ptr、队列存储任务 |
+
+```cpp
+#include <functional>
+#include <memory>
+
+int apply(std::function_ref<int(int)> op, int value) {
+    return op(value);
+}
+
+int choose() {
+    int bonus = 5;
+    auto score = [bonus](int hp) { return hp + bonus; };
+    std::move_only_function<int()> task =
+        [p = std::make_unique<int>(8)] { return *p; };
+    return apply(score, task());
+}
+```
+
+借用对象必须活到最后一次调用结束。临时 lambda 可以直接传给同步函数，保存后下一条语句再使用就可能悬空。普通函数指针按值保存。要在拥有型包装中显式共享同一个对象，可以传入 std::ref。
+
+两个拥有型包装都占五格。能移动或复制并且不超过三格的目标直接存入包装。更大的目标或既不能移动也不能复制的对象单独分配，由全局 operator new/delete 管理。后者可传 std::in_place_type 给 move_only_function 原地构造。只有用到动态分配的代码才需要 -lnew 或自行提供分配运算符。
+
+允许空的拥有型包装，可用布尔上下文或与 nullptr 比较来检测。调用空包装和用空函数指针构造 function_ref 会触发 TRAP 12。包装调用复用 std::invoke_r 的成员访问、引用返回和 void 规则。首版未提供 target、target_type、函数签名推导或 function_ref 的非类型模板参数绑定。
+
+用例位于 compiler/tests/corpus/erasure。原生编译器未提供 C++26 function_ref 时，借用用例通过 std::function 配合 std::ref 对照调用结果。
