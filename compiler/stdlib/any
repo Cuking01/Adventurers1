@@ -1,0 +1,138 @@
+#pragma once
+#include <__adv_erased>
+
+namespace std {
+template<class T> struct __adv_any_tag : false_type {};
+template<class T> struct __adv_any_tag<in_place_type_t<T>> : true_type {};
+
+class any {
+    mutable __adv_erased_storage data_;
+    __adv_erased_manager manager_ = nullptr;
+
+    template<class T, class... A>
+    T& init(A&&... args) {
+        using Target = __adv_erased_target<T, true>;
+        Target::init(&data_, std::forward<A>(args)...);
+        manager_ = &Target::manage;
+        return *Target::get(&data_);
+    }
+    void take(any& source) {
+        if (!source.manager_) return;
+        manager_ = source.manager_;
+        source.manager_ = nullptr;
+        manager_(1, &source.data_, &data_);
+    }
+public:
+    any() = default;
+    any(const any& source) {
+        if (source.manager_) {
+            manager_ = source.manager_;
+            manager_(2, &source.data_, &data_);
+        }
+    }
+    any(any&& source) { take(source); }
+    template<class T, class U = decay_t<T>,
+             enable_if_t<!is_same_v<U, any> && !__adv_any_tag<U>::value, int> = 0,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, T&&>, int> = 0>
+    any(T&& value) { init<U>(std::forward<T>(value)); }
+
+    template<class T, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    explicit any(in_place_type_t<T>, A&&... args) {
+        init<U>(std::forward<A>(args)...);
+    }
+    template<class T, class V, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    explicit any(in_place_type_t<T>, initializer_list<V> values, A&&... args) {
+        init<U>(values, std::forward<A>(args)...);
+    }
+    ~any() { reset(); }
+    any& operator=(const any& source) {
+        if (this != &source) {
+            any tmp(source);
+            this->swap(tmp);
+        }
+        return *this;
+    }
+    any& operator=(any&& source) {
+        if (this != &source) {
+            reset();
+            take(source);
+        }
+        return *this;
+    }
+    template<class T, class U = decay_t<T>,
+             enable_if_t<!is_same_v<U, any>, int> = 0,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, T&&>, int> = 0>
+    any& operator=(T&& value) {
+        any tmp(std::forward<T>(value));
+        this->swap(tmp);
+        return *this;
+    }
+    template<class T, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    U& emplace(A&&... args) {
+        reset();
+        return init<U>(std::forward<A>(args)...);
+    }
+    template<class T, class V, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    U& emplace(initializer_list<V> values, A&&... args) {
+        reset();
+        return init<U>(values, std::forward<A>(args)...);
+    }
+    void reset() {
+        if (manager_) {
+            auto destroy = manager_;
+            manager_ = nullptr;
+            destroy(0, &data_, nullptr);
+        }
+    }
+    void swap(any& other) {
+        if (this == &other) return;
+        any tmp(std::move(other));
+        other.take(*this);
+        take(tmp);
+    }
+    bool has_value() const { return manager_ != nullptr; }
+    const type_info& type() const { return std::__adv_erased_type(manager_); }
+
+    template<class T>
+    T* __adv_target() { return std::__adv_erased_cast<T>(manager_, &data_); }
+    template<class T>
+    const T* __adv_target() const { return std::__adv_erased_cast<T>(manager_, &data_); }
+};
+
+inline void swap(any& left, any& right) { left.swap(right); }
+
+template<class T>
+T* any_cast(any* value) {
+    return value ? value->__adv_target<T>() : nullptr;
+}
+template<class T>
+const T* any_cast(const any* value) {
+    return value ? value->__adv_target<T>() : nullptr;
+}
+template<class T>
+T any_cast(any& value) {
+    auto p = std::any_cast<remove_cv_t<remove_reference_t<T>>>(&value);
+    if (!p) std::__adv_sequence_fail(14);
+    return static_cast<T>(*p);
+}
+template<class T>
+T any_cast(const any& value) {
+    auto p = std::any_cast<remove_cv_t<remove_reference_t<T>>>(&value);
+    if (!p) std::__adv_sequence_fail(14);
+    return static_cast<T>(*p);
+}
+template<class T>
+T any_cast(any&& value) {
+    auto p = std::any_cast<remove_cv_t<remove_reference_t<T>>>(&value);
+    if (!p) std::__adv_sequence_fail(14);
+    return static_cast<T>(std::move(*p));
+}
+template<class T, class... A>
+any make_any(A&&... args) {
+    return any(in_place_type<T>, std::forward<A>(args)...);
+}
+template<class T, class V, class... A>
+any make_any(initializer_list<V> values, A&&... args) {
+    return any(in_place_type<T>, values, std::forward<A>(args)...);
+}
+}

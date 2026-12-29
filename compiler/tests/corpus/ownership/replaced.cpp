@@ -1,3 +1,4 @@
+#include <any>
 #include <deque>
 #include <functional>
 #include <map>
@@ -103,8 +104,35 @@ int check_merge() {
     return 0;
 }
 
+int check_any() {
+#ifdef __ADVCC__
+    const unsigned count = calls;
+    static_assert(sizeof(std::any) == 4);
+#endif
+    {
+        std::any small = 6;
+        std::any copy = small;
+#ifdef __ADVCC__
+        if (calls != count) return -13;
+#endif
+        copy.emplace<Large>();
+        std::any more = copy;
+        auto moved = std::move(copy);
+        std::any_cast<Large&>(more).items[0] = 20;
+        if (std::any_cast<int>(small) != 6 || std::any_cast<Large&>(moved).items[0] != 0) return -14;
+#ifdef __ADVCC__
+        if (calls != count + 2 || live != 2) return -15;
+#endif
+    }
+#ifdef __ADVCC__
+    if (live) return -16;
+#endif
+    return 0;
+}
+
 int main() {
     int code = check_ownership();
     if (!code) code = check_merge();
+    if (!code) code = check_any();
     return code ? code : 42;
 }

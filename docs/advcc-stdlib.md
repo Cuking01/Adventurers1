@@ -9,11 +9,13 @@
 | 头 | 常用接口 | 使用条件与示例 |
 |---|---|---|
 | algorithm | 最值、筛选与计数、序列查找、复制、变换、排序、二分查找、堆、排列、归并和集合运算 | 针对小数组选择算法和估算开销，见 docs/advcc-algorithms.md。列表版最值要求非空，见 docs/advcc-list-deduction.md |
+| any | 可复制类型的单值存储、make_any 和 any_cast | 查询与故障约定见 docs/advcc-any.md |
 | array | array、元素访问、迭代器、fill、swap、get 和 to_array | 允许零长度，下标不检查边界。to_array 接收一维数组 |
 | bit | bit_cast、位计数、位宽、bit_floor、bit_ceil、循环移位 | 以 64 位字为单位。bit_cast 只支持脚本整数和 double，见 docs/advcc-bit.md |
 | bitset | 定长位集合、单个位访问、计数、移位、逻辑运算和整数转换 | 支持跨字操作，见 docs/advcc-bitset.md |
 | charconv | from_chars、to_chars 和结果类型 | 在指定字符区间读写整数，见 docs/advcc-charconv.md |
 | cmath | sqrt、fabs、浮点分类、signbit、copysign、trunc、floor、ceil、round | 使用 binary64，见 docs/advcc-bit.md |
+| compare | 强序、弱序、偏序、is_eq 等判断、compare_three_way 及其结果类型 | 见 docs/advcc-comparisons.md |
 | concepts | 类型关系、算术类别、派生、转换和调用约束 | 覆盖脚本类型和表达式可以检查的部分，见 docs/advcc-constraints.md |
 | cstddef | size_t、ptrdiff_t、nullptr_t | 描述单元数、元素间距和 nullptr 的类型 |
 | cstdint | int64_t、uint64_t、intptr_t、uintptr_t | 在 VM 上对应 int、unsigned，不提供窄整数 |
@@ -39,12 +41,34 @@
 | string_view | 只读文字视图、切片、比较、查找和前后缀判断 | 按 Unicode 标量计数，不延长底层数组寿命，见 docs/advcc-string-view.md |
 | system_error | errc | 只提供 charconv 用到的三个错误名，errc{} 表示成功 |
 | tuple | tuple、get、make_tuple、tie、forward_as_tuple、tuple_cat、apply、make_from_tuple | 引用元素不会延长实参寿命，见 docs/advcc-tuple.md |
+| typeinfo、typeindex | type_info 标识和可复制的 type_index 键 | 跨翻译单元身份与多态查询见 docs/advcc-rtti.md |
 | type_traits | integral_constant、类型判断与变换、数组维度、公共类型与引用、条件类型、构造、赋值与交换检查、调用结果推导 | 反映脚本类型系统。构造、转换和可调用性检查有各自的适用范围，见下文 |
 | unordered_map | 唯一键哈希映射 | 可定制散列与等价判断，见 docs/advcc-hash.md |
 | unordered_set | 唯一键哈希集合 | 重建目录时保留元素地址，见 docs/advcc-hash.md |
 | utility | pair、make_pair、swap、move、forward、exchange、as_const、cmp 系列、in_range、to_underlying 和整数序列 | 支持仅可移动对象的交换。make_pair 对普通参数取衰变类型，对引用包装器保留引用 |
 | variant | variant、monostate、get、get_if、holds_alternative、visit 和比较 | 候选类型内联存储，支持多对象访问。按值构造要求精确匹配，见 docs/advcc-variant.md |
 | vector | 动态扩容、插入、移除、复制、移动和连续迭代 | 使用全局分配运算符，见 docs/advcc-vector.md |
+
+## 故障码
+
+advcc 生成的检查和脚本库用 TRAP 结束当前实例。表中只列 C++ 前端和库约定的编号。脚本自己也能调用 __adv_trap，排查时应结合故障指令位置判断。脚本的未检查访问不保证产生表中的故障。
+
+| 编号 | 触发条件 |
+|---|---|
+| 0 | 非 void 函数执行到末尾，缺少返回值。返回 int 的 main 允许隐式返回 0。 |
+| 1 | 递归进入尚未完成的局部静态对象初始化。 |
+| 2 | 分配失败、数组长度或初值数量不合法、容器容量越界，或原位构造地址为空。 |
+| 3 | 对空 optional 调用 value()。 |
+| 4 | 对失败的 expected 调用 value()。 |
+| 5 | bitset 的受检位置越界。 |
+| 6 | bitset 转换到整数时第 64 位及以上有置位。 |
+| 7 | variant 的受检访问与当前候选不符。 |
+| 8 | min、max 或 minmax 的初始化列表为空。 |
+| 9 | 受检元素或字符串位置越界、map 或 unordered_map 的 at() 未命中，或哈希容器装载因子无效。 |
+| 11 | 程序用到紧凑红黑树且初始化时 VM 内存超过 2²¹ 个单元。 |
+| 12 | 调用空 function 或 move_only_function，或用空函数指针创建 function_ref。 |
+| 13 | typeid 解引用空的多态对象指针。 |
+| 14 | any_cast 的值或引用形式未找到所请求的类型，包含空 any。指针形式返回空指针。 |
 
 ## 部署与验证
 

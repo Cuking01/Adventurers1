@@ -295,6 +295,8 @@ int decide(int n) {
         run("--check", f"-DREJECT_CASE={case}", bindings, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
+    erased = Path(__file__).resolve().parent / "targets" / "erased_failure.cpp"
+    identity = erased.parent / "erased_identity"
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
     variant = Path(__file__).resolve().parent / "corpus" / "variant" / "bounds.cpp"
     for case, message in enumerate((
@@ -320,6 +322,11 @@ int decide(int n) {
         run("--check", f"-DREJECT_CASE={case}", results, fails=True, contains=message)
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        output("42\n", opt, "--run", identity / "consumer.cpp", identity / "producer.cpp", "-lnew")
+        run(opt, "--entry", "inspect", "-o", file, erased, "-lnew")
+        output("42\n", "--run", "--arg", 0, file)
+        for mode, code in ((1, 12), (2, 12), (3, 12), (4, 14), (5, 14), (6, 14), (7, 14)):
+            run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
         run(opt, "--entry", "checked_value", "-o", file, results)
         for mode, code in ((1, 3), (2, 4), (3, 4)):
             run("--run", "--arg", mode, file, fails=True, contains=f"(trap) code {code}")
