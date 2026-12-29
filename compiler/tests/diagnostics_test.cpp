@@ -687,6 +687,8 @@ constexpr Invalid cases[] = {
      "no matching conversion"},
     {"template<class T> T pick(T); int main(){return pick(1);}", "no definition for function"},
     {"template<class T> auto pick(T); int main(){return pick(1);}", "return type deduction requires"},
+    {"template<class T>T& source();struct Loop{decltype(source<Loop>().read()) read();};int main(){}",
+     "recursive use before deduction of function signature"},
     {"template<class T> T pick(T); template<class U> constexpr U pick(U u){return u;} int main(){}",
      "inconsistent constexpr specifier"},
     {"template<class T> T pick(T); template<class U> U pick(U x=U(0)){return x;} int main(){}",

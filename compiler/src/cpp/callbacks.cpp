@@ -203,7 +203,7 @@ Function& Unit::symbolicFunction(Word value, const Token& at) {
 
 Callable Translation::callableFor(Function& fn) {
     if (declared < unit.functions.size()) synchronize();
-    auto& group = functions.at(fn.name.text);
+    auto& group = overloads(fn.name);
     auto entry = std::ranges::find(group, &fn, &Callable::syntax);
     if (entry == group.end()) {
         // A constexpr table can be declared between a forward declaration

@@ -58,10 +58,10 @@ void Translation::synchronize() {
         declared = unit.functions.size();
         const auto end = declared;
         for (auto i = first; i < end; ++i)
-            if (unit.functions[i].templateInstance) queuedInstances.insert(&unit.functions[i]);
+            queuedDeclarations.insert(&unit.functions[i]);
         for (auto i = first; i < end; ++i) {
             auto& fn = unit.functions[i];
-            if (!fn.templateInstance || queuedInstances.erase(&fn)) declare(fn);
+            if (queuedDeclarations.erase(&fn)) declare(fn);
         }
     }
     declaring = nested;
@@ -73,10 +73,31 @@ void Translation::synchronize() {
     if (layoutDone.size() != unit.layoutCount) dispatchTables();
 }
 
+void Translation::publish(const std::string& key) {
+    // A member's dependent return type may need another class whose
+    // methods were discovered later in this same declaration batch.
+    // Publish just that overload set, in source order. Nested declarations
+    // can grow the deque, so retain indices rather than iterators.
+    if (!declaring || queuedDeclarations.empty()) return;
+    const auto end = declared;
+    for (std::size_t i = 0; i < end; ++i) {
+        auto& fn = unit.functions[i];
+        if (fn.name.text == key && queuedDeclarations.erase(&fn)) declare(fn);
+    }
+}
+
+std::vector<Callable>& Translation::overloads(const Token& name) {
+    publish(name.text);
+    auto entry = functions.find(name.text);
+    if (entry == functions.end() || entry->second.empty())
+        fail(name, "recursive use before deduction of function signature");
+    return entry->second;
+}
+
 Callable Translation::specialized(Function& fn, const Token& at) {
     // Constant evaluation may already have formed the instance, so it
     // can belong to a suspended batch rather than the most recent one.
-    if (queuedInstances.erase(&fn)) declare(fn);
+    if (queuedDeclarations.erase(&fn)) declare(fn);
     auto entry = functions.find(fn.name.text);
     if (entry == functions.end() || entry->second.empty())
         fail(at, "recursive use before deduction of function signature");

@@ -619,6 +619,10 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
     auto base = specifier(false, &spec);
     do {
         auto d = declarator(base, at(":"));
+        // A data member takes part in layout immediately. Resolve aliases
+        // such as decltype(declval<T&>().begin()) in the class context,
+        // while preserving deferred member-function signatures.
+        if (d.type->tag != Tag::Function) d.type = resolveDeclaredType(d.type, d.name);
         auto flags = spec;
         if (attributeStart()) {
             auto local = attributes(false, true);

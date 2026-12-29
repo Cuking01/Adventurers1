@@ -314,6 +314,7 @@ std::vector<Callable> Generator::specialize(const Token& name, std::span<const V
         types.push_back(v.argumentType());
     auto instances = Parser::specialize(unit, name, explicitArgs, types, visible);
     tx.synchronize();
+    tx.publish(name.text);
     std::vector<Callable> candidates;
     if (!onlyTemplates && explicitArgs.empty() && tx.functions.contains(name.text))
         for (auto& item : tx.functions.at(name.text))
@@ -336,7 +337,7 @@ std::pair<Callable, Base> Generator::importedTarget(Value receiver, const Token&
 }
 
 Callable Generator::memberTarget(const Token& name, Ty owner, Function* fn, Base& subobject) {
-    auto& group = tx.functions.at(fn->name.text);
+    auto& group = tx.overloads(fn->name);
     auto match = std::ranges::find(group, fn, &Callable::syntax);
     if (match == group.end()) fail(name, "missing declaration for selected member");
     auto target = requireSelected(name, *match, owner, subobject.access);
@@ -379,7 +380,7 @@ Value Generator::callNamed(const Token& name, std::span<const E> expressions, Va
         if (specialized.empty()) fail(name, "no matching function for '" + name.text + "'");
     } else if (explicitArgs)
         fail(name, "expected a member template");
-    const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
+    const auto& choices = specialized.empty() ? tx.overloads(name) : specialized;
     if (object) {
         auto selected = select(name, shapes, choices);
         auto type = selected.syntax->parameters[std::size_t(selected.syntax->method())].type;
@@ -436,7 +437,7 @@ Value Generator::callSet(const Token& name, const std::vector<Callable>& choices
 }
 
 Value Generator::direct(Token name, std::vector<Value> args, Value receiver) {
-    auto target = select(name, args, tx.functions.at(name.text), receiver);
+    auto target = select(name, args, tx.overloads(name), receiver);
     if (target.syntax->method()) args.insert(args.begin(), {t.pointer(receiver.type), receiver.id});
     return invokeSelected(target, name, std::move(args), {}, false);
 }
@@ -503,7 +504,7 @@ Value Generator::method(Value base, Token name, std::vector<Value> args, Value d
         specialized = specialize(name, args);
         if (specialized.empty()) fail(name, "no matching member function");
     }
-    const auto& choices = specialized.empty() ? tx.functions.at(name.text) : specialized;
+    const auto& choices = specialized.empty() ? tx.overloads(name) : specialized;
     auto selected = select(name, args, choices, base);
     if (selected.syntax->method()) args.insert(args.begin(), {t.pointer(base.type), base.id});
     return invokeSelected(selected, name, std::move(args), destination, dispatch);
@@ -517,6 +518,7 @@ std::vector<Callable> Generator::associated(const Token& name, std::span<const V
     bool onlyTemplates = source && source->templateId();
     std::vector<Callable> candidates;
     for (const auto& [full, visible] : names) {
+        tx.publish(full);
         if (unit.functionTemplates.contains(full) &&
             std::ranges::all_of(args, [](auto arg) { return arg.type != nullptr; })) {
             Token target = name;

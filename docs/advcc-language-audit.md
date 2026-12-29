@@ -13,6 +13,8 @@
 | 模板模板形参 | 替换时实参数量与传入的类模板或别名模板不匹配，会移除相应候选。类体中的错误仍正常报告 | compiler/tests/corpus/template_template/arity_substitution.cpp |
 | 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |
 | 丢弃值的常量表达式 | 显式转为 void 的操作数仍会执行，保留副作用。条件表达式中只有实际执行的 __adv_trap 会阻止常量求值 | compiler/tests/corpus/constants/discarded.cpp |
+| 别名模板推导 | 支持固定参数、换序、作用域内的默认实参和约束过滤。脚本容器覆盖 vector、set 和 map | docs/advcc-templates.md |
+| 成员类型与签名 | 布局前确定数据成员的 decltype。若某个成员的返回类型要查询另一类尚未处理的重载，按声明顺序先补齐该组签名 | compiler/tests/corpus/decltype/field_layout.cpp、compiler/tests/corpus/decltype/pending_operator.cpp、compiler/tests/corpus/decltype/pending_overloads.cpp、compiler/tests/corpus/tree/reverse_lookup.cpp |
 | 右值引用重载 | const T& 与 T&& 同时接收可构造 T 的列表时出现歧义。可直接绑定临时对象的右值引用优先 | compiler/tests/corpus/overloads/list_temporary.cpp |
 | 数组引用重载 | 直接绑定数组时错误地偏好先退化再增加元素 const 的指针候选 | compiler/tests/corpus/clang_sema/array_reference.cpp |
 | 多层指针引用 | 指针经过安全的多层限定转换后，引用仍需观察原地址的写入。补足函数返回、成员、常量求值及重载中的处理 | compiler/tests/corpus/overloads/reference_qualification.cpp、compiler/tests/trait_differential.py |

@@ -126,7 +126,7 @@ Value Generator::comparison(Id mask, bool invert) {
 // conversions. Template lookup may have added the selected definition.
 Callable Generator::conversionTarget(Function& fn, const Token& name) {
     tx.synchronize();
-    auto& group = tx.functions.at(fn.name.text);
+    auto& group = tx.overloads(fn.name);
     auto match = std::ranges::find(group, &fn, &Callable::syntax);
     if (match == group.end()) fail(name, "missing conversion declaration");
     return requireSelected(name, *match, fn.owner, fn.flags.access);
