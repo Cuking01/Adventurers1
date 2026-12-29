@@ -12,34 +12,40 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 
-def check(cc: Path, directory: Path) -> int:
-    source = directory / "probe.cpp"
-    count = 0
+class Probe(NamedTuple):
+    program: str
+    must: str
+    limit: int
+    runs: tuple
 
-    def invoke(*argv: str) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run([cc, "-O2", source, *argv], capture_output=True, text=True, timeout=60)
-        if proc.returncode:
-            raise RuntimeError(f"{source.read_text()}\n{proc.args}\n{proc.stdout}\n{proc.stderr}")
-        return proc
+    def commands(self):
+        yield ["-S"]
+        for args, _, _ in self.runs:
+            yield ["--stats", "--run", *(s for a in args for s in ("--arg", str(a)))]
+
+    def verify(self, responses: list[tuple[str, str]]) -> None:
+        if len(responses) != 1 + len(self.runs):
+            raise RuntimeError(f"{self.program}\nincomplete codegen results")
+        asm = responses[0][0]
+        ops = re.findall(r"^\s*\d+\s+([A-Z0-9]+)\b", asm, re.M)
+        missing = Counter(self.must.split()) - Counter(ops)
+        if missing or len(ops) > self.limit or "RET" not in ops:
+            raise RuntimeError(f"{self.program}\nmissing {dict(missing)}, limit {self.limit}\n{asm}")
+        for (args, expected, budget), (value, stats) in zip(self.runs, responses[1:]):
+            cost = re.search(r"decision cost (\d+)/", stats)
+            if value.strip() != str(expected) or not cost or int(cost[1]) > budget:
+                raise RuntimeError(f"{self.program}\n{args}: expected {expected} within {budget} steps\n"
+                                   f"{asm}\n{value}\n{stats}")
+
+
+def probes() -> list[Probe]:
+    cases = []
 
     def probe(program, must, limit, runs=()):
-        nonlocal count
-        source.write_text(program, encoding="utf-8")
-        asm = invoke("-S").stdout
-        ops = re.findall(r"^\s*\d+\s+([A-Z0-9]+)\b", asm, re.M)
-        missing = Counter(must.split()) - Counter(ops)
-        if missing or len(ops) > limit or "RET" not in ops:
-            raise RuntimeError(f"{program}\nmissing {dict(missing)}, limit {limit}\n{asm}")
-        for args, expected, budget in runs:
-            flags = [s for a in args for s in ("--arg", str(a))]
-            proc = invoke("--stats", "--run", *flags)
-            cost = re.search(r"decision cost (\d+)/", proc.stderr)
-            if proc.stdout.strip() != str(expected) or not cost or int(cost[1]) > budget:
-                raise RuntimeError(f"{program}\n{args}: expected {expected} within {budget} steps\n"
-                                   f"{asm}\n{proc.stdout}\n{proc.stderr}")
-        count += 1
+        cases.append(Probe(program, must, limit, tuple(runs)))
 
     def integer(expression, required, limit, runs=(), signed=False):
         t = "int" if signed else "unsigned"
@@ -90,7 +96,22 @@ def check(cc: Path, directory: Path) -> int:
     for name, op in [("rotl", "ROTL"), ("rotr", "ROTR")]:
         probe(f"#include <bit>\nunsigned decide(unsigned x,int n) {{return std::{name}(x,n);}}",
               op, 2, [((1, -1), 2**63 if name == "rotl" else 2, 2)])
-    return count
+    return cases
+
+
+def check(cc: Path, directory: Path) -> int:
+    source = directory / "probe.cpp"
+    cases = probes()
+    for case in cases:
+        source.write_text(case.program, encoding="utf-8")
+        responses = []
+        for flags in case.commands():
+            proc = subprocess.run([cc, "-O2", source, *flags], capture_output=True, text=True, timeout=60)
+            if proc.returncode:
+                raise RuntimeError(f"{case.program}\n{proc.args}\n{proc.stdout}\n{proc.stderr}")
+            responses.append((proc.stdout, proc.stderr))
+        case.verify(responses)
+    return len(cases)
 
 
 if __name__ == "__main__":

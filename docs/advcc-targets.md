@@ -118,12 +118,14 @@ python3 compiler/tests/differential.py --suite chibicc --suite llvm --check-head
 可选测试目标 advcc_corpus 使用与命令行相同的编译、链接、映像和运行时接口。每个测试用例只编译一次，各优化级别分别链接并各建一个新 VM 实例。进程内只缓存不可变的头文件文本和运行库归档。各翻译单元独立预处理，头文件保护、宏及 VM 状态不会跨程序复用。只用于仓库中的可信固定输入。
 
 ~~~bash
-cmake --build build/android/arm64-v8a --target advcc_corpus advtsc
+cmake --build build/android/arm64-v8a --target advcc_corpus advcc advtsc
 python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
   --skip-cli --tests --device-suites all --device-batch --device-output build/arm-costs.json
 python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
-  --skip-cli --tests --device-ts
+  --skip-cli --tests --device-ts --device-codegen
 ~~~
+
+--device-codegen 只需要 Android 版 advcc。主机和设备共用 compiler/tests/codegen.py 的输入、期望操作码、静态指令上限和各组参数的结果及费用上限。脚本把所有源程序和脚本头文件一次发到设备，在同一个 shell 会话里编译、反汇编和执行，再把各次运行的标准输出和统计信息分开校验。可单独使用这个选项。
 
 批量模式在 JSON 的 levels 中按 O0、O1、O2 顺序增加四项指标。instructions 是整份映像的静态指令数，max_slots 是所有函数里最大的单个栈帧格数，不等同于运行时最大栈顶。init_cost 和 decision_cost 分别是一次初始化和一次调用实际扣除的 VM 预算。去掉 --device-batch 可用独立 CLI 进程重测。该路径覆盖命令行解析和逐次启动，适合交叉检查批量执行器。
 

@@ -357,6 +357,33 @@ def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None
     check_corpus(payload[0], cases, results, batch, output)
 
 
+def device_codegen(build: Path, tmp: Path) -> None:
+    """Reuse the host's codegen checks in a single shell session on the device."""
+    cases = runpy.run_path(str(ROOT / "compiler/tests/codegen.py"))["probes"]()
+    folder = tmp / "probes"
+    folder.mkdir()
+    script = tmp / "codegen.sh"
+    with script.open("w", encoding="utf-8") as out:
+        print("set -eu", file=out)
+        for index, case in enumerate(cases):
+            source = folder / f"{index}.cpp"
+            source.write_text(case.program, encoding="utf-8")
+            for flags in case.commands():
+                cmd = ["./advcc", "-nostdinc++", "-Istdlib", "-O2", f"probes/{source.name}", *flags]
+                # Keep the disassembly, program result and stats separate. None
+                # of these trusted, numeric probes prints a record separator.
+                print(f"{shlex.join(cmd)} 2>stats || {{ cat probes/{source.name} stats >&2; exit 1; }}", file=out)
+                print(r"printf '\036'; cat stats; printf '\036'", file=out)
+    with android(build, ["advcc"], tmp, [script, folder, ROOT / "compiler/stdlib"]) as (invoke, _):
+        fields = invoke("/system/bin/sh", "codegen.sh", timeout=180).split("\x1e")
+    if len(fields) != 2 * sum(1 + len(c.runs) for c in cases) + 1 or fields[-1]:
+        raise RuntimeError("unexpected codegen response length")
+    values = iter(fields)
+    for case in cases:
+        case.verify([(next(values), next(values)) for _ in case.commands()])
+    print(f"android: {len(cases)} code quality checks passed")
+
+
 def device_typescript(build: Path, tmp: Path) -> None:
     """Check saved TS objects with both collector implementations on ARM64."""
     directory = ROOT / "compiler/examples/ts"
@@ -420,7 +447,7 @@ def device_typescript(build: Path, tmp: Path) -> None:
                    [141])
         reject("./advtsc --run ts-combat.o -L. -lgc16 --words 65537", "code 16")
     files = [directory, upstream, script, lib / "libgc16.a", lib / "libgc32.a",
-             tests / "roots.ts", tests / "high.ts", tests / "gc.cpp"]
+             *sorted(tests.glob("*.ts")), tests / "gc.cpp"]
     with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
         lines = invoke("/system/bin/sh", "typescript.sh", timeout=180).splitlines()
     for tag, expected in labels:
@@ -450,6 +477,8 @@ def main() -> None:
                         help="save verified tablet outputs for differential.py --device-results")
     parser.add_argument("--device-batch", action="store_true",
                         help="use advcc_corpus to link all levels in one device process and collect costs")
+    parser.add_argument("--device-codegen", action="store_true",
+                        help="check generated opcodes, results and instruction costs on Android")
     parser.add_argument("--device-ts", action="store_true",
                         help="also run managed TS examples and both GC layouts on Android")
     parser.add_argument("--skip-android", action="store_true")
@@ -465,7 +494,10 @@ def main() -> None:
         parser.error("--device-output and --device-batch require --device-suites")
     if options.device_ts and not options.android_only:
         parser.error("--device-ts requires --android-only")
-    if not options.tests and options.skip_cli and not options.device_suites and not options.device_ts:
+    if options.device_codegen and not options.android_only:
+        parser.error("--device-codegen requires --android-only")
+    if options.skip_cli and not any((options.tests, options.device_suites, options.device_ts,
+                                     options.device_codegen)):
         parser.error("no checks selected")
 
     names = [command(name)[0] for name in options.tests]
@@ -473,6 +505,8 @@ def main() -> None:
         names.extend(("advcc", "advar"))
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
+        if options.device_codegen:
+            device_codegen(options.android_dir, tmp)
         if options.device_ts:
             device_typescript(options.android_dir, tmp)
         if options.device_suites:
