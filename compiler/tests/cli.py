@@ -295,6 +295,8 @@ int decide(int n) {
         run("--check", f"-DREJECT_CASE={case}", bindings, fails=True, contains=message)
     trap = root / "trap.cpp"
     trap.write_text("int decide(int n){ if(n) __adv_trap(n+2); return 9; }")
+    assertion = root / "assertion.cpp"
+    assertion.write_text("#include <cassert>\nint decide(int n){\n assert(n);\n return 3;\n}\n")
     erased = Path(__file__).resolve().parent / "targets" / "erased_failure.cpp"
     identity = erased.parent / "erased_identity"
     bits = Path(__file__).resolve().parent / "corpus" / "bitset" / "bounds.cpp"
@@ -322,6 +324,8 @@ int decide(int n) {
         run("--check", f"-DREJECT_CASE={case}", results, fails=True, contains=message)
     file = root / "test.advm"
     for opt in ["-O0", "-O1", "-O2"]:
+        run(opt, "--run", "--arg", 0, assertion, fails=True, contains="(trap) code 3")
+        output("3\n", opt, "--run", "--arg", 0, "-DNDEBUG", assertion)
         output("42\n", opt, "--run", identity / "consumer.cpp", identity / "producer.cpp", "-lnew")
         run(opt, "--entry", "inspect", "-o", file, erased, "-lnew")
         output("42\n", "--run", "--arg", 0, file)
