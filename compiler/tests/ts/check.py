@@ -629,6 +629,39 @@ def callbacks():
 
 
 def readonly_arrays():
+    example = ROOT / 'examples/ts/invariant.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3')==['194']*3
+    expect("""
+        interface Counter{n:number; step():number}
+        class A{n=1;step(){return 1;}}
+        class B{pad=99;n=2;step(){return 2;}}
+        function work(a:Counter,b:Counter){
+            let current:Counter=a;
+            const flip=()=>{current=b;};
+            for(let i=0;i<4;++i){
+                if(i===2)flip();
+                current.n+=current.step();
+                gc.collect();
+            }
+            return a.n*10+b.n;
+        }
+        function main(){return work(new A(),new B());}
+    """, "36")
+    expect("""
+        interface Score {n:number}
+        function work(a:Score,b:Score){
+            const update=()=>{++a.n;gc.collect();};
+            let sum=0;
+            for(let i=0;i<4;++i) {
+                const v:Score=i<2?a:b;
+                update();
+                sum+=v.n;
+            }
+            return sum;
+        }
+        function main(){return work({n:1},{pad:23,n:20});}
+    """, "45")
     example = ROOT / 'examples/ts/uniform.ts'
     ir = '\n'.join(invoke('-O0', '--emit-ir', example))
     assert 'call.indirect' not in ir, ir

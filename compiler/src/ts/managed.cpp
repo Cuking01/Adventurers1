@@ -117,6 +117,17 @@ void Emitter::bind(Binding& b, Value value) {
             f.scalars.push_back(b.extra);
         }
     }
+    if (auto use = layouts.loopUses.find(&b); use != layouts.loopUses.end()) {
+        // The binding remains a live root. Nonmoving objects, immutable
+        // layout tables and fixed virtual dispatch let us reuse addresses,
+        // never the mutable field contents, across loop iterations and calls.
+        auto& view = stable[&b];
+        view.receiver = value = adapt(value, b.type);
+        for (auto slot : use->second.fields)
+            view.fields[slot] = fieldAddress(value, b.type->fields[slot]);
+        for (auto slot : use->second.methods)
+            if (!layouts.summary(b.type).methods[slot]) view.targets[slot] = methodTarget(value, slot);
+    }
     store(binding(b), value);
 }
 
@@ -143,8 +154,25 @@ Id Emitter::fieldAddress(Value object, const Field& member) {
     return offset(object.id, at);
 }
 
+Id Emitter::methodTarget(Value receiver, Id method) {
+    auto table = read(receiver.id, Cell::pointer);
+    Id address;
+    if (receiver.type->tag == Tag::shape) {
+        auto field = offset(receiver.extra, 1 + receiver.type->cells + method);
+        auto delta = read(field, Cell::u64);
+        address = compute(Op::ADD, Cell::pointer, {table, delta});
+    } else
+        address = offset(table, method);
+    return read(address, Cell::pointer);
+}
+
 Place Emitter::place(const Expression& e) {
     if (e.binding) return binding(*e.binding);
+    if (e.field)
+        if (auto view = stableView(e.args[0])) {
+            auto it = view->fields.find(e.field->offset);
+            if (it != view->fields.end()) return field(e.field->type, it->second);
+        }
     auto object = expr(e.args[0]);
     if (e.form == Form::index && !e.field) return {e.type, none, none, object.id, index(expr(e.args[1]))};
     if (e.builtin == Builtin::commonField) {
@@ -357,7 +385,9 @@ Value Emitter::call(const Expression& e) {
     Function* target = e.callee;
     if (e.callee->owner) {
         const auto& callee = e.args[0];
-        auto receiver = expr(e.method == none ? callee : callee->args[0]);
+        auto& self = e.method == none ? callee : callee->args[0];
+        auto view = stableView(self);
+        auto receiver = view ? view->receiver : expr(self);
         if (dynamic) {
             if (auto actual = layouts.summary(receiver.type).methods[e.method]) {
                 target = actual;
@@ -365,15 +395,9 @@ Value Emitter::call(const Expression& e) {
             }
         }
         if (dynamic) {
-            auto table = read(receiver.id, Cell::pointer);
-            Id address;
-            if (receiver.type->tag == Tag::shape) {
-                auto field = offset(receiver.extra, 1 + receiver.type->cells + e.method);
-                auto delta = read(field, Cell::u64);
-                address = compute(Op::ADD, Cell::pointer, {table, delta});
-            } else
-                address = offset(table, e.method);
-            inputs.insert(inputs.begin(), read(address, Cell::pointer));
+            auto pointer = view && view->targets.contains(e.method) ? view->targets.at(e.method)
+                                                                    : methodTarget(receiver, e.method);
+            inputs.insert(inputs.begin(), pointer);
         }
         inputs.push_back(receiver.id);
     }

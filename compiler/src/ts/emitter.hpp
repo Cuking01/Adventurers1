@@ -78,6 +78,11 @@ struct Layouts {
         Id stride{};
     };
     std::map<Ty, Summary> summaries;
+    struct LoopUses {
+        std::set<Id> fields;
+        std::set<Id> methods;
+    };
+    std::map<const Binding*, LoopUses> loopUses;
     std::set<Ty> origins;
     std::vector<Record*> classTests;
     Id classWords() const { return Id((classTests.size() + 63) / 64); }
@@ -106,6 +111,18 @@ class Emitter {
     Function* owner{};
     Id environment = none;
     Value placeholder{&unit, none};
+    struct StableView {
+        Value receiver{&unit, none};
+        std::map<Id, Id> fields;
+        std::map<Id, Id> targets;
+    };
+    std::map<const Binding*, StableView> stable;
+    const StableView* stableView(const E& receiver) const {
+        if (receiver->form != Form::name || !receiver->binding || receiver->type != receiver->binding->type)
+            return nullptr;
+        auto it = stable.find(receiver->binding);
+        return it == stable.end() ? nullptr : &it->second;
+    }
 
     Id constant(Word word, Cell type = Cell::u64) { return f.constant(block, word, type); }
     Id compute(Op op, Cell type, std::initializer_list<Id> args) { return f.compute(block, op, type, args); }
@@ -154,6 +171,7 @@ class Emitter {
     Place binding(const Binding& b);
     Place field(Ty type, Id data);
     Id fieldAddress(Value object, const Field& field);
+    Id methodTarget(Value receiver, Id method);
     Place place(const Expression& expr);
     Place resolve(Place p);
     Value load(Place p);

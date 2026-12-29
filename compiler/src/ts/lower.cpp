@@ -423,6 +423,15 @@ bool entry(const Function& fn) {
 class Reachability {
     std::deque<Function*> pending;
     std::map<std::string, std::vector<Function*>> methods;
+    Function* owner{};
+    unsigned loops{};
+    const Binding* stable(const E& receiver) const {
+        auto b = receiver->binding;
+        if (!loops || receiver->form != Form::name || !b || b->owner != owner || b->global || b->written ||
+            receiver->type != b->type)
+            return nullptr;
+        return b;
+    }
     void include(Function* fn) {
         if (fn->body && !fn->pattern && live.insert(fn).second) pending.push_back(fn);
     }
@@ -436,8 +445,11 @@ class Reachability {
             ((e->type->tag == Tag::array && !e->type->readOnly) ||
              (e->type->tag == Tag::record && (e->form == Form::object || e->form == Form::construct))))
             origins.insert(e->type);
+        if (e->field && e->form == Form::member && e->args[0]->type->tag == Tag::shape)
+            if (auto b = stable(e->args[0])) loopUses[b].fields.insert(e->field->offset);
         if (e->callee) {
             if (virtualCall(*e)) {
+                if (auto b = stable(e->args[0]->args[0])) loopUses[b].methods.insert(e->method);
                 auto& name = e->callee->name.text;
                 if (dynamic.insert(name).second)
                     for (auto* candidate : methods[name])
@@ -452,6 +464,8 @@ class Reachability {
     }
     void scan(const S& stmt) {
         if (!stmt) return;
+        bool loop = stmt->form == Stmt::while_ || stmt->form == Stmt::for_ || stmt->form == Stmt::do_;
+        if (loop) ++loops;
         scan(stmt->var.value);
         scan(stmt->expr);
         scan(stmt->step);
@@ -460,12 +474,14 @@ class Reachability {
         scan(stmt->alternate);
         for (auto& child : stmt->list)
             scan(child);
+        if (loop) --loops;
     }
 
   public:
     std::set<Function*> live, namedValues;
     std::set<std::string> dynamic;
     std::set<Ty> origins;
+    std::map<const Binding*, Layouts::LoopUses> loopUses;
     std::vector<Record*> classTests;
     explicit Reachability(Program& program) {
         for (auto module : program.order)
@@ -480,6 +496,7 @@ class Reachability {
         while (!pending.empty()) {
             auto fn = pending.front();
             pending.pop_front();
+            owner = fn;
             for (auto& parameter : fn->params)
                 scan(parameter.setup);
             scan(fn->body);
@@ -535,6 +552,7 @@ Object lower(Program& program) {
     }
     Layouts layouts(out);
     layouts.origins = std::move(reachable.origins);
+    layouts.loopUses = std::move(reachable.loopUses);
     layouts.classTests = std::move(reachable.classTests);
     layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;

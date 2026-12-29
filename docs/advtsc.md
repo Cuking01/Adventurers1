@@ -280,3 +280,9 @@ compiler/examples/ts/chain.ts 展示嵌套可选链、空值、判别字段和 t
 ## 2026-12-30　原生库中的变长实参
 
 compiler/examples/ts/varargs.ts 覆盖 Math.min、Math.max、Array.push、unshift 和 splice 中的展开。splice 只在前两个位置实参之后接收展开。数值极值按源顺序读完每段后再求值后续表达式，无需先构造实参数组，同时保持 NaN 和正负零规则。单次 push 展开固定读取原长度，自身追加也能正确处理。需要移动旧内容的 unshift 和 splice 则先保存参数快照。
+
+## 2026-12-30　循环中的接口访问
+
+对于当前函数中从未重新赋值的局部接收者，若在循环中访问字段或虚方法，则在建立绑定时计算所需的字段地址和动态调用目标。原始对象仍由正常根槽保护。对象不会移动，布局表及方法表不可变，字段内容仍然每次重新读取。全局变量、通过闭包重新绑定的值、需要运行时收窄的接收者继续逐次检查。
+
+compiler/examples/ts/invariant.ts 在字段顺序与虚方法槽均不同的两个类上执行循环。在相同开发版后端与 -O2 下，决策费用从 5452 降至 4278。compiler/examples/ts/uniform.ts 从 6099 降至 5524。views、combat、callbacks、spread、logical、rest 和 varargs 的静态指令数与决策费用均未变化。另测循环内触发 GC、闭包更换接收者、局部变量逐次初始化与外部修改可见性。
