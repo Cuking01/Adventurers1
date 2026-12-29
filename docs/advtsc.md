@@ -307,3 +307,7 @@ compiler/tests/ts/graph.ts 维护两种类实例组成的异构接口数组。�
 compiler/examples/ts/forward.ts 将另一个模块的默认函数作为 decide 导出，连续输出 42、43、44。支持具名和默认导入、别名、本地导出列表、具名再导出、import type、export type 以及列表内的 type 修饰符。export default 表达式保留当时的计算结果，通过 export { x as default } 转发的变量则持续反映原绑定的更新。仍未提供命名空间导入、动态导入、星号再导出和循环依赖。
 
 仅类型依赖会检查源码，不触发顶层初始化、根注册或生成入口。普通导入保持显式运行时依赖，不根据后续使用情况自动擦除。若同一模块也被运行时代码依赖，按实际运行时依赖的首次到达次序初始化一次。仅类型导入的类不能用于 new、instanceof 或继承。可供宿主调用的标量函数允许再导出。ADVO 的函数符号与函数编号一一对应，额外入口名称使用简单转发函数，脚本内部仍然共用原实现。
+
+## 2026-12-30　上游编译器回归扩充
+
+compiler/tests/ts/corpus/typescript/README.md 新增 8 份 Microsoft TypeScript v5.9.3 上游来源与改编说明。params.ts 覆盖剩余形参、泛型对象剩余字段和回调解构。keys.ts 对照 keyof 上下文、只读复制和派生类数组视图。缺失必选参数、Pick 排除的属性及反向数组变型作为独立拒绝例运行。

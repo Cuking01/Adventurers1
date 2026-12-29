@@ -19,6 +19,14 @@ https://github.com/microsoft/TypeScript/tree/v5.9.3/tests/cases/compiler.
 | guard.ts | narrowingByTypeofInSwitch.ts | 8f6e23e1b1f9b0269ce3d703daec8aadb64555ad |
 | guard.ts | narrowingByDiscriminantInLoop.ts | f394018d2ce2c58d432577475a18e67390cf6c1a |
 | guard.ts | controlFlowArrays.ts | 786b61aea211bd83da8a1d8b3e9eedbbe43a1674 |
+| params.ts | controlFlowDestructuringParameters.ts | 3efcd8c48140e23ce4933b2eef59de1eb3b30ffc |
+| params.ts | restParameterTypeInstantiation.ts | 177576af57c268582aa01297b007c7321729274c |
+| params.ts | restParameterWithBindingPattern2.ts | d7057885040c5ef2cdce7929e5bca101a9ad0d35 |
+| params.ts | restParameters.ts | be6f9fd710b98390b04b2d3393a6a55e7362f64b |
+| params.ts | restParamsWithNonRestParams.ts | 0ad87d4edd62ea7ec0c93a65797be4bb9949eef6 |
+| keys.ts | arrayOfSubtypeIsAssignableToReadonlyArray.ts | d621cf460bcb1c6831f0190d360e17ec54a64329 |
+| keys.ts | spreadTypeRemovesReadonly.ts | bfadf23857cb97268581c8a25a2be7c337c45285 |
+| keys.ts | keyofIsLiteralContexualType.ts | dd14de9228947fea099a7b437bda204b464249d4 |
 | defaults.ts | defaultParameterAddsUndefinedWithStrictNullChecks.ts | d2e167c83a350fb3fe3f3e6632b1feabc2874076 |
 | defaults.ts | controlFlowInitializedDestructuringVariables.ts | d87dba83a0f42eedb5e1661d0482bede3a28d11b |
 | defaults.ts | optionalParameterRetainsNull.ts | a3b50a82d2cddf4c2638acd02b1ae3b8a4e1e363 |
@@ -42,12 +50,20 @@ source files.
   unions in place of intersections and unknown. It omits local type aliases.
 - guard.ts tests narrowing in a switch and in a for-of loop. It selects
   supported alternatives and uses a typed array with explicit element types.
+- params.ts combines generic object rest, contextual arrow bindings, typed
+  array rest destructuring, optional and omitted positional arguments. It
+  substitutes an ordinary generic function for the generic arrow.
+- keys.ts tests keyof contextual array literals, writable copies of
+  read-only fields and a read-only array view of subclass instances.
+  It omits array subclassing, strings with arbitrary keys and ambient data.
 - defaults.ts tests omission and explicit undefined, destructuring defaults,
   nullable optional values, typed callbacks, and forwarding a constructor
   through a generic class. A length read replaces unary numeric coercion.
 - ../../rejected.py holds separately named negative cases for inconsistent
-  generic arguments, an incompatible derived property, and accessing a
-  field after testing for null. These run through the two frontends only.
+  generic arguments, an incompatible derived property, accessing a field
+  after testing for null, omitted required arguments, fields excluded by
+  Pick and reversing a read-only array conversion. These run through the
+  two frontends only.
 
 Run compiler/tests/ts/check.py for the fixed VM results. The independent
 compiler/tests/ts/differential.py harness checks strict tsc diagnostics and

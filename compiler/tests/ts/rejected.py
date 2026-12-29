@@ -59,6 +59,11 @@ TYPES = {
     'invalid_satisfies': ('function main(){const x={a:1} satisfies {a:string};}', 'cannot assign'),
     # Adapted and modified from Microsoft TypeScript v5.9.3 under Apache-2.0.
     # Source paths, Git blobs and license in corpus/typescript.
+    'upstream_rest': ('function foo(a:string,...b:number[]){} foo();','wrong number'),
+    'upstream_pick': ('interface T{a:number;b:number;c:number} '
+                      'function f(x:Pick<T,"a"|"c">){return x.b;}', 'no property'),
+    'upstream_variance': ('class Parent{a=1;}class Child extends Parent{b=2;}'
+                          'function f(xs:Parent[]){const ys:ReadonlyArray<Child>=xs;}', 'cannot assign'),
     'upstream_generic': ('function pair<T>(obj:{x:T,y:T},z:T){return z;}'
                          'const result=pair<number>({x:3,y:""},4);', 'cannot assign'),
     'upstream_inherited': ('class C{p=0;}class D extends C{constructor(public p?:number){super();}}',
