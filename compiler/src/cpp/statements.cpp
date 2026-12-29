@@ -187,7 +187,12 @@ void Generator::emit(S s) {
     case Stmt::expression:
         // Inspect dependent aliases in their declaration scope, before
         // another block can shadow a name used in decltype.
-        if (s->aliasType) (void)resolveType(s->aliasType, s->token);
+        if (s->aliasType) {
+            auto saved = staticContext;
+            if (!active && s->classContext) staticContext = s->classContext;
+            (void)resolveType(s->aliasType, s->token);
+            staticContext = saved;
+        }
         if (s->fallthrough) {
             if (switches.empty() || switches.back().current == none)
                 fail(s->token, "fallthrough outside switch case");

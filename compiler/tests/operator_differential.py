@@ -24,7 +24,7 @@ def programs():
         yield (f"struct A {{ {member}constexpr int operator-({m}) {qual} {{return 1;}} }};\n"
                f"struct B : A {{}};\n"
                f"{free}constexpr int operator-({recv.replace('@', owner)}, {f}) {{return 2;}}\n",
-               obj, "1")
+               obj, "@ - 1")
 
     # Partial ordering needs the member's implicit object as an extra
     # parameter. The right operand remains a pointer lvalue throughout.
@@ -38,7 +38,65 @@ def programs():
         yield (f"{prefix}struct A {{ template<class P> constexpr int operator-({m}) {qual}"
                f" {{return 1;}} }};\nusing B = {owner};\n"
                f"template<{parameters}> constexpr int operator-({recv.replace('@', owner)}, {f})"
-               " {return 2;}\n", obj, "p")
+               " {return 2;}\n", obj, "@ - p")
+
+
+def comparisons():
+    # Keep the operator expression dependent in the native requires check,
+    # but spell it directly for the VM so a rejection also needs a diagnostic.
+    expressions = ("@ == 1", "1 == @", "@ != 1", "1 != @")
+    for family, variation in itertools.product(
+            ("member", "free", "friend", "member_template", "free_template"),
+            ("alone", "matching", "different", "deleted", "integer")):
+        def function(unequal: bool) -> str:
+            member = family.startswith("member")
+            template = family.endswith("_template")
+            t = "U" if unequal else "T"
+            suffix = " const" if member else ""
+            intro = f"template<class {t}> " if template else "friend " if family == "friend" else ""
+            param = t if template else "int"
+            if unequal and variation == "different":
+                param = t + "*" if template else "double"
+            if not member:
+                param = "B, " + param
+            symbol = "!=" if unequal else "=="
+            result = "int" if not unequal and variation == "integer" else "bool"
+            body = "{ return false; }" if unequal else "{ return true; }"
+            if unequal and variation == "deleted":
+                body = "= delete;"
+            return f"{intro}constexpr {result} operator{symbol}({param}){suffix} {body}\n"
+
+        functions = function(False)
+        if variation in ("matching", "different", "deleted"):
+            functions += function(True)
+        declaration = ("struct B {};\n" + functions if family.startswith("free")
+                       else "struct B {\n" + functions + "};\n")
+        for expr in expressions:
+            yield declaration, "x", f"({expr}) ? 2 : 1"
+
+    # In a mixed member/free match, partial ordering should compare the
+    # receiver with the parameter occupying its position after reversal.
+    for member, free, rhs in (("T", "U*", "p"), ("T*", "U", "p"), ("T", "U", "p"),
+                              ("T", "Box<U>", "Box<int>{}"),
+                              ("const T&", "const Box<U>&", "Box<int>{}")):
+        for obj, receiver in itertools.product(("x", "cx", "B{}"), ("B", "const B&")):
+            declaration = ("template<class T> struct Box {};\n"
+                           "struct B { template<class T> constexpr bool operator==("
+                           f"{member}) const {{ return false; }} }};\n"
+                           f"template<class U> constexpr bool operator==({free}, {receiver})"
+                           " { return true; }\n")
+            for expr in expressions:
+                yield declaration, obj, f"({expr.replace('1', rhs)}) ? 2 : 1"
+
+    for direct, spaceship in (("double", "int"), ("int", "double"), ("int", "int")):
+        for op, reverse in (("<", ">"), ("<=", ">="), (">", "<"), (">=", "<=")):
+            order = -1 if op[0] == "<" else 1
+            declaration = ("struct B { constexpr int operator<=>(" + spaceship + ") const"
+                           f" {{ return {order}; }} }};\n"
+                           f"constexpr bool operator{op}(B, {direct}) {{ return false; }}\n"
+                           f"constexpr bool operator{reverse}({direct}, B) {{ return false; }}\n")
+            for expr in (f"@ {op} 1", f"1 {reverse} @"):
+                yield declaration, "x", f"({expr}) ? 2 : 1"
 
 
 LOCALS = "B x{}; const B cx{};"
@@ -48,8 +106,8 @@ def reference(cases, directory, cxx):
     # A dependent requires-expression distinguishes a rejected expression
     # from any unexpected failure to compile the oracle itself.
     lines = ['extern "C" int putchar(int);']
-    for i, (declaration, obj, rhs) in enumerate(cases):
-        expr = f"static_cast<X&&>(value) - {rhs}"
+    for i, (declaration, obj, expression) in enumerate(cases):
+        expr = expression.replace("@", "static_cast<X&&>(value)")
         lines += [f"namespace Case{i} {{", declaration,
                   "template<class X> int probe(X&& value) { int* p = nullptr;",
                   f"if constexpr (requires {{ {expr}; }}) return {expr}; else return 0; }}",
@@ -68,8 +126,9 @@ def reference(cases, directory, cxx):
 
 
 def check(advcc, directory, i, case, expected):
-    decl, obj, rhs = case
-    source = (decl + f"constexpr int run() {{ {LOCALS} int* p = nullptr; return {obj} - {rhs}; }}\n"
+    decl, obj, expression = case
+    expr = expression.replace("@", obj)
+    source = (decl + f"constexpr int run() {{ {LOCALS} int* p = nullptr; return {expr}; }}\n"
               f"static_assert(run() == {expected});\nint main() {{ return run(); }}\n")
     path = directory / f"case{i}.cpp"
     path.write_text(source, encoding="utf-8")
@@ -79,7 +138,10 @@ def check(advcc, directory, i, case, expected):
     finally:
         path.unlink()
     if expected == "0":
-        if result.returncode > 0 and ("no matching" in result.stderr or "ambiguous" in result.stderr):
+        errors = ("no matching", "ambiguous")
+        if "operator==" in decl:
+            errors += ("use of deleted function", "rewritten operator== must return bool")
+        if result.returncode == 1 and any(text in result.stderr for text in errors):
             return
     elif result.returncode == 0 and result.stdout.strip() == expected:
         return
@@ -92,10 +154,13 @@ def main():
     parser.add_argument("--advcc", required=True)
     parser.add_argument("--cxx", action="append", required=True, help="repeat for each native compiler")
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--group", choices=("original", "comparisons", "all"), default="all")
     args = parser.parse_args()
     if len(set(args.cxx)) < 2 or args.jobs < 1:
         parser.error("supply at least two different --cxx commands and a positive --jobs")
-    cases = list(programs())
+    cases = list(programs()) if args.group != "comparisons" else []
+    if args.group != "original":
+        cases.extend(comparisons())
     with tempfile.TemporaryDirectory(prefix="advcc-operators-") as tmp:
         directory = Path(tmp)
         answers = [reference(cases, directory, cxx) for cxx in args.cxx]

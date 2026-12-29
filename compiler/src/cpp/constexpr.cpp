@@ -461,6 +461,8 @@ class Evaluator {
     Place methodOwner(Place object, const Token& method, const Frame& frame) {
         return memberOwner(object, method.text, frame, method, true);
     }
+    Argument invokeOperator(Function* fn, Base part, const Token& name, std::vector<Argument>& args,
+                            Frame& frame, bool execute);
     std::optional<Argument> overloaded(const Token& at, std::string symbol, Argument first,
                                        std::vector<Argument> rest, Frame& frame, bool execute,
                                        E source = nullptr);
@@ -3302,7 +3304,10 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         if (lhs == (op == "||")) return {{t.boolean, lhs}};
         return {{t.boolean, truth(e->args[1], frame, execute)}};
     }
-    auto second = argument(e->args[1], frame, execute);
+    // Even a scalar LHS can construct a class parameter before a
+    // reversed comparison. Probe the RHS without running its effects.
+    bool delayed = execute && comparisonOperator(op);
+    auto second = argument(e->args[1], frame, execute && !delayed);
     auto threeWay = [&](Literal a, Literal b) {
         auto name = at;
         name.text = "std::__adv_compare_scalar";
@@ -3315,22 +3320,53 @@ Argument Evaluator::operation(E e, Frame& frame, bool execute, Ty callbackType) 
         return invoke({&fn}, frame, name, args, execute);
     };
     if (first.type()->operatorOperand() || second.type()->operatorOperand()) {
-        if (auto result = overloaded(at, op, first, {second}, frame, execute, e)) return *result;
-        auto lookup = [&](const char* symbol, bool reverse) {
-            return reverse ? overloaded(at, symbol, second, {first}, frame, execute, e)
-                           : overloaded(at, symbol, first, {second}, frame, execute, e);
-        };
-        auto negate = [&](Argument value) { return Argument{{t.boolean, !boolean(value)}}; };
-        auto compare = [&](Argument order, bool reverse) {
-            Argument zero{{t.integer, 0}};
-            zero.nullConstant = true;
-            if (reverse) std::swap(zero, order);
-            if (auto result = overloaded(at, op, order, {zero}, frame, execute, e)) return *result;
-            if (op == "<=>") return threeWay(number(order), number(zero));
-            return Argument{binary(at, number(order), number(zero), execute)};
-        };
-        if (auto result = rewrittenComparison<Argument>(op, lookup, negate, compare)) return *result;
+        if (!comparisonOperator(op)) {
+            if (auto result = overloaded(at, op, first, {second}, frame, execute, e)) return *result;
+        } else {
+            auto lookup = [&](const Token& name, bool reverse) {
+                std::vector<Argument> args{first, second};
+                if (reverse) std::swap(args.front(), args.back());
+                auto owner = unit.memberPath(args.front().type(), name.text, true, frame.active,
+                                             frame.context(), [&] { charge(name); });
+                return ComparisonGroup{owner, freeFunctions(name, args, e)};
+            };
+            auto choice = chooseComparison(unit, e, {argumentType(first), argumentType(second)}, lookup, {},
+                                           substituting);
+            if (choice) {
+                auto [name, target, owner, rewrite] = *choice;
+                auto [fn, part] = target;
+                bool reversed = rewrite == Rewrite::reversed;
+                if (delayed) {
+                    if (reversed || !fn->method()) {
+                        auto param = fn->parameters[reversed].type;
+                        first = converted(first, frame, access->token, true, param);
+                        if (param->tag == Tag::Record) {
+                            first.place = byValue(param, first, access->token, frame);
+                            first.place.category = Category::temporary;
+                        }
+                    }
+                    second = argument(e->args[1], frame, true);
+                }
+                std::vector<Argument> args{first, second};
+                if (reversed) std::swap(args.front(), args.back());
+                auto result = invokeOperator(fn, part, name, args, frame, execute);
+                if (rewrite != Rewrite::none && name.text == "operator==" &&
+                    (result.type()->tag != Tag::Bool || result.lvalue() || result.xvalue()))
+                    mismatch(at, "rewritten operator== must return bool");
+                auto negate = [&](Argument value) { return Argument{{t.boolean, !boolean(value)}}; };
+                auto compare = [&](Argument order, bool reverse) {
+                    Argument zero{{t.integer, 0}};
+                    zero.nullConstant = true;
+                    if (reverse) std::swap(zero, order);
+                    if (auto result = overloaded(at, op, order, {zero}, frame, execute, e)) return *result;
+                    if (op == "<=>") return threeWay(number(order), number(zero));
+                    return Argument{binary(at, number(order), number(zero), execute)};
+                };
+                return comparisonResult(op, rewrite, result, negate, compare);
+            }
+        }
     }
+    if (delayed) second = argument(e->args[1], frame, true);
     if (op == "<=>") return threeWay(number(first), number(second));
     auto a = number(first);
     auto b = number(second);
@@ -3475,6 +3511,18 @@ Place Evaluator::memberOwner(Place object, std::string_view name, const Frame& f
     return baseView(object, t.qualified(found->type, readOnly(object.type)), found->offset, at);
 }
 
+Argument Evaluator::invokeOperator(Function* fn, Base part, const Token& name, std::vector<Argument>& args,
+                                   Frame& frame, bool execute) {
+    if (!fn->method()) return invoke({fn}, frame, name, args, execute);
+    auto self = methodOwner(args.front().place, name, frame);
+    if (!unit.accessible(self.type, part.access, frame.active, frame.context()))
+        mismatch(name, "inaccessible member function");
+    if (part.type != t.plain(self.type))
+        self = baseView(self, t.qualified(part.type, readOnly(self.type)), part.offset, name);
+    args.erase(args.begin());
+    return invoke({fn, self, true}, frame, name, args, execute);
+}
+
 std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbol, Argument first,
                                               std::vector<Argument> rest, Frame& frame, bool execute,
                                               E source) {
@@ -3510,15 +3558,7 @@ std::optional<Argument> Evaluator::overloaded(const Token& at, std::string symbo
             auto [fn, part] = chooseOperator(unit, owner ? owner->type : nullptr, name, candidates, types, {},
                                              substituting);
             if (!fn) return {};
-            if (explicitObject(*fn)) return invoke({fn}, frame, name, rest, execute);
-            if (!fn->method()) return invoke({fn}, frame, name, rest, execute);
-            auto self = methodOwner(first.place, name, frame);
-            if (!unit.accessible(self.type, part.access, frame.active, frame.context()))
-                mismatch(name, "inaccessible member function");
-            if (part.type != t.plain(self.type))
-                self = baseView(self, t.qualified(part.type, readOnly(self.type)), part.offset, name);
-            rest.erase(rest.begin());
-            return invoke({fn, self, true}, frame, name, rest, execute);
+            return invokeOperator(fn, part, name, rest, frame, execute);
         }
         rest.erase(rest.begin());
     }

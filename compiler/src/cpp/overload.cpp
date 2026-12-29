@@ -267,45 +267,62 @@ struct Candidate {
     std::vector<Rank> ranks;
     // Static functions do not participate in implicit object ranking.
     std::optional<ObjectRank> object{};
+    Ty operatorOwner{};
+    Rewrite rewrite = Rewrite::none;
+    bool reversed() const { return rewrite == Rewrite::reversed; }
 };
 
 // A lower sum is insufficient: a candidate must not lose on any argument.
 // If no argument distinguishes the functions, prefer a non-template.
-bool better(Unit& unit, const Candidate& a, const Candidate& b, Ty operatorOwner) {
-    bool operators = operatorOwner != nullptr;
+bool better(Unit& unit, const Candidate& a, const Candidate& b) {
+    bool operators = a.operatorOwner || b.operatorOwner;
     bool wins = false;
-    if (a.object && b.object) {
+    bool sameObject =
+        a.object && b.object && a.reversed() == b.reversed() && a.operatorOwner == b.operatorOwner;
+    if (sameObject) {
         int order = compare(*a.object, *b.object);
         if (order > 0) return false;
         wins = order < 0;
     }
     for (std::size_t i = 0; i < a.ranks.size(); ++i) {
         auto left = a.ranks[i], right = b.ranks[i];
-        if (operators && !i) {
-            if (a.object && b.object) continue; // already compared above
+        if (operators) {
+            if (sameObject && i == a.reversed()) continue; // already compared above
             // An unqualified member accepts a temporary without gaining
             // the rvalue preference of an explicitly &&-qualified one.
-            if (a.object && a.object->ref == RefQualifier::none) left.rvalueBinding = right.rvalueBinding;
-            if (b.object && b.object->ref == RefQualifier::none) right.rvalueBinding = left.rvalueBinding;
+            if (a.object && i == a.reversed() && a.object->ref == RefQualifier::none)
+                left.rvalueBinding = right.rvalueBinding;
+            if (b.object && i == b.reversed() && b.object->ref == RefQualifier::none)
+                right.rvalueBinding = left.rvalueBinding;
         }
         int order = compare(unit, left, right);
         if (order > 0) return false;
         wins |= order < 0;
     }
     if (wins) return true;
-    if (a.object || b.object) {
-        // A non-generic closure also uses lazy code generation, but it is
-        // an ordinary overload. Its lack of captures can elide the VM 'this'.
-        if (bool(a.fn->origin) != bool(b.fn->origin)) return !a.fn->origin;
-        if (!a.fn->origin) return preferredMember(*a.fn, *b.fn);
-        if (operators && bool(a.object) != bool(b.object)) {
-            if (a.object) return orderOperatorPatterns(unit, operatorOwner, *a.fn, *b.fn, a.ranks.size()) < 0;
-            return orderOperatorPatterns(unit, operatorOwner, *b.fn, *a.fn, a.ranks.size()) > 0;
+    auto preferred = [&](const Candidate& x, const Candidate& y) {
+        if (x.reversed() != y.reversed() && x.fn->origin && y.fn->origin)
+            return orderReversedPatterns(unit, x.operatorOwner, *x.fn, y.operatorOwner, *y.fn) < 0;
+        if (x.object || y.object) {
+            // A non-generic closure also uses lazy code generation, but it is
+            // an ordinary overload. Its lack of captures can elide the VM 'this'.
+            if (bool(x.fn->origin) != bool(y.fn->origin)) return !x.fn->origin;
+            if (!x.fn->origin) return preferredMember(*x.fn, *y.fn);
+            if (operators && bool(x.object) != bool(y.object)) {
+                if (x.object)
+                    return orderOperatorPatterns(unit, x.operatorOwner, *x.fn, *y.fn, x.ranks.size()) < 0;
+                return orderOperatorPatterns(unit, y.operatorOwner, *y.fn, *x.fn, x.ranks.size()) > 0;
+            }
+            return orderPatterns(*x.fn->origin, *y.fn->origin, x.ranks.size() - operators, true) < 0;
         }
-        return orderPatterns(*a.fn->origin, *b.fn->origin, a.ranks.size() - operators, true) < 0;
-    }
-    if (!a.fn->origin && !b.fn->origin) return preferredMember(*a.fn, *b.fn);
-    return preferredTemplate(*a.fn, *b.fn, a.ranks.size());
+        if (!x.fn->origin && !y.fn->origin) return preferredMember(*x.fn, *y.fn);
+        return preferredTemplate(*x.fn, *y.fn, x.ranks.size());
+    };
+    if (preferred(a, b)) return true;
+    // After normal overload tie-breaks, prefer the written operator, then
+    // a forward rewrite over a reversed one. Never compensate for a worse
+    // conversion on either operand.
+    return a.rewrite < b.rewrite && !preferred(b, a);
 }
 
 } // namespace
@@ -1024,9 +1041,9 @@ std::optional<bool> memberConst(Unit& unit, const Function& fn) {
     return {};
 }
 
-Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
-                          std::span<const ArgumentType> operands, ArgumentType receiver, bool substituting,
-                          Ty operatorOwner = nullptr, bool mayUseBuiltin = false) {
+std::vector<Candidate> viableOverloads(Unit& unit, std::span<Function* const> candidates,
+                                       std::span<const ArgumentType> operands, ArgumentType receiver,
+                                       Ty operatorOwner) {
     std::vector<Candidate> viable;
     for (auto fn : candidates) {
         // The hidden this pointer is never a source argument. For a
@@ -1045,7 +1062,7 @@ Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* con
         for (auto i = args.size() + skip; i < fn->parameters.size(); ++i)
             if (!defaultArgument(unit, *fn, i)) complete = false;
         if (!complete) continue;
-        Candidate candidate{fn, {}};
+        Candidate candidate{fn, {}, {}, operatorOwner};
         if (memberOperator) {
             auto object = operands.front();
             bool isConst = fn->parameters.front().type->sub->readOnly;
@@ -1076,14 +1093,26 @@ Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* con
         else if (fn->body)
             prior->fn = fn;
     }
-    if (viable.empty() && mayUseBuiltin) return nullptr;
+    return viable;
+}
+
+Candidate& bestCandidate(Unit& unit, const Token& name, std::vector<Candidate>& viable, bool substituting) {
     if (viable.empty()) rejectOperand(substituting, name, "no matching call to '" + name.text + "'");
     auto* best = &viable.front();
     for (auto& candidate : viable)
-        if (better(unit, candidate, *best, operatorOwner)) best = &candidate;
+        if (better(unit, candidate, *best)) best = &candidate;
     for (auto& candidate : viable)
-        if (&candidate != best && !better(unit, *best, candidate, operatorOwner))
+        if (&candidate != best && !better(unit, *best, candidate))
             rejectOperand(substituting, name, "ambiguous call to '" + name.text + "'");
+    return *best;
+}
+
+Function* resolveOverload(Unit& unit, const Token& name, std::span<Function* const> candidates,
+                          std::span<const ArgumentType> operands, ArgumentType receiver, bool substituting,
+                          Ty operatorOwner = nullptr, bool mayUseBuiltin = false) {
+    auto viable = viableOverloads(unit, candidates, operands, receiver, operatorOwner);
+    if (viable.empty() && mayUseBuiltin) return nullptr;
+    auto* best = &bestCandidate(unit, name, viable, substituting);
     if (best->fn->inherited && !validInheritedConstructor(unit, *best->fn))
         rejectOperand(substituting, name, "implicitly deleted inherited constructor");
     if (best->fn->method() && !receiver.type && !operatorOwner)
@@ -1197,18 +1226,147 @@ std::vector<MemberChoice> memberCandidates(Unit& unit, Ty owner, const Token& na
     return group;
 }
 
+namespace {
+// Search the scope of the declared operator, not the argument-associated
+// namespaces of an expression using !=. A hidden friend participates in
+// ADL but does not by itself suppress an equality rewrite.
+bool rewriteTarget(Unit& unit, const Function& equality, Ty object, std::size_t through) {
+    auto corresponding = [&](const Function& other) {
+        if (equality.origin || other.origin) return false;
+        auto left = equality.restriction, right = other.restriction;
+        if (left != right &&
+            (!left || !right ||
+             !std::ranges::equal(left->spelling, right->spelling, {}, &Token::text, &Token::text)))
+            return false;
+        if (equality.refQualifier != RefQualifier::none && other.refQualifier != RefQualifier::none &&
+            equality.refQualifier != other.refQualifier)
+            return false;
+        auto args = [](const Function& fn) {
+            return std::span(fn.type->parameters).subspan(fn.method() || explicitObject(fn));
+        };
+        return std::ranges::equal(args(equality), args(other),
+                                  [&](Ty a, Ty b) { return unit.types.plain(a) == unit.types.plain(b); });
+    };
+    auto pattern = [&](const Pattern& other) {
+        auto first = equality.origin;
+        return first && sameTemplateParameters(*first, other) && first->constraints == other.constraints;
+    };
+    if (equality.owner) {
+        auto owner = unit.memberPath(object, "operator!=", true, nullptr, nullptr);
+        if (!owner) return true;
+        auto matching = [&](auto&& self, Ty type) -> bool {
+            const auto& record = unit.record(type);
+            auto name = type->name + "::operator!=";
+            if (auto it = unit.functionTemplates.find(name); it != unit.functionTemplates.end())
+                if (std::ranges::any_of(it->second, pattern)) return true;
+            for (auto fn : record.methods)
+                if (fn->name.text == name && corresponding(*fn)) return true;
+            if (auto it = record.usingMethods.find("operator!="); it != record.usingMethods.end())
+                for (auto entry : it->second)
+                    if (self(self, entry.type)) return true;
+            return false;
+        };
+        return !matching(matching, owner->type);
+    }
+
+    auto matches = [&](const ImportedFunctions* group) {
+        if (!group) return false;
+        for (auto fn : group->ordinary)
+            if (corresponding(*fn)) return true;
+        for (auto decl : group->templates)
+            if (pattern(*decl)) return true;
+        return false;
+    };
+    const auto& name = equality.origin ? equality.origin->name.text : equality.name.text;
+    auto split = name.rfind("::");
+    auto scope = split == std::string::npos ? std::string{} : name.substr(0, split);
+    auto key = scope.empty() ? "operator!=" : scope + "::operator!=";
+    if (!through) through = unit.history.point;
+    if (matches(unit.history.visible(key, through))) return false;
+    // A using-declaration imports only declarations visible at its own
+    // position. A later overload, or a using-directive, does not count.
+    auto ns = unit.namespaces.find(scope);
+    if (ns == unit.namespaces.end()) return true;
+    auto& imports = ns->second.importHistory;
+    auto it = imports.find("operator!=");
+    if (it == imports.end()) return true;
+    const auto& snapshots = it->second;
+    auto after = std::ranges::upper_bound(snapshots, through, {}, [](auto& v) { return v.first; });
+    if (after != snapshots.begin())
+        for (auto& [path, group] : std::prev(after)->second)
+            if (matches(group ? group : unit.history.visible(path, through))) return false;
+    return true;
+}
+
+std::vector<MemberChoice> operatorMembers(Unit& unit, Ty owner, const Token& name,
+                                          std::span<const ArgumentType> operands,
+                                          std::vector<Function*>& functions) {
+    if (!owner) return {};
+    auto skip = std::size_t(!explicitObjectGroup(unit, owner, name));
+    auto members = memberCandidates(unit, owner, name, operands.subspan(skip), nullptr, true);
+    for (auto& member : members)
+        if (member.fn->method() || explicitObject(*member.fn)) functions.push_back(member.fn);
+    return members;
+}
+} // namespace
+
+std::optional<ComparisonChoice>
+chooseComparison(Unit& unit, E expr, std::array<ArgumentType, 2> operands,
+                 const std::function<ComparisonGroup(const Token&, bool)>& lookup,
+                 const std::function<void()>& synchronize, bool substituting) {
+    struct Source {
+        Token name;
+        Base owner{};
+        std::vector<MemberChoice> members;
+    };
+    std::array<Source, 3> sources{};
+    std::vector<Candidate> viable;
+    auto collect = [&](std::string_view op, Rewrite rewrite) {
+        auto& source = sources[static_cast<unsigned>(rewrite)];
+        source.name = expr->token;
+        source.name.text = "operator" + std::string(op);
+        bool reversed = rewrite == Rewrite::reversed;
+        auto args = operands;
+        if (reversed) std::swap(args[0], args[1]);
+        auto group = lookup(source.name, reversed);
+        if (group.owner) source.owner = *group.owner;
+        auto& all = group.functions;
+        std::erase_if(all, [&](auto fn) { return !freeOperatorCandidate(unit, *fn, args[0], args[1]); });
+        source.members = operatorMembers(unit, source.owner.type, source.name, args, all);
+        if (synchronize) synchronize();
+        if (rewrite != Rewrite::none && op == "==")
+            std::erase_if(all,
+                          [&](auto fn) { return !rewriteTarget(unit, *fn, args[0].type, expr->adlPoint); });
+        for (auto& item : viableOverloads(unit, all, args, {}, source.owner.type)) {
+            if (reversed) std::swap(item.ranks[0], item.ranks[1]);
+            item.rewrite = rewrite;
+            viable.push_back(std::move(item));
+        }
+    };
+    const auto& op = expr->token.text;
+    std::string_view base = orderingOperator(op) ? "<=>" : "==";
+    collect(op, Rewrite::none);
+    if (op != base) collect(base, Rewrite::forward);
+    collect(base, Rewrite::reversed);
+    if (viable.empty()) return {};
+    auto& best = bestCandidate(unit, sources[0].name, viable, substituting);
+    auto& source = sources[static_cast<unsigned>(best.rewrite)];
+    auto fn = best.fn;
+    auto result = fn->type->sub;
+    if (base == "==" && best.rewrite != Rewrite::none && !result->undeduced() && result->tag != Tag::Bool)
+        rejectOperand(substituting, expr->token, "rewritten operator== must return bool");
+    MemberChoice choice{fn, {}};
+    if (fn->method() || explicitObject(*fn))
+        choice = *std::ranges::find(source.members, fn, &MemberChoice::fn);
+    return ComparisonChoice{source.name, choice, source.owner, best.rewrite};
+}
+
 MemberChoice chooseOperator(Unit& unit, Ty owner, const Token& name, std::span<Function* const> free,
                             std::span<const ArgumentType> operands, const std::function<void()>& synchronize,
                             bool substituting) {
-    std::vector<MemberChoice> members;
-    if (owner) {
-        auto skip = std::size_t(!explicitObjectGroup(unit, owner, name));
-        members = memberCandidates(unit, owner, name, operands.subspan(skip), nullptr, true);
-    }
-    if (synchronize) synchronize();
     std::vector<Function*> all(free.begin(), free.end());
-    for (auto& member : members)
-        if (member.fn->method() || explicitObject(*member.fn)) all.push_back(member.fn);
+    auto members = operatorMembers(unit, owner, name, operands, all);
+    if (synchronize) synchronize();
     auto winner =
         resolveOverload(unit, name, all, operands, {}, substituting, owner,
                         sequencedOperator(name.text) || comparisonOperator(name.text));

@@ -423,6 +423,43 @@ void constantValues() {
         int main() { return run(); }
     )cpp",
           45);
+    // Rewriting an equality comparison swaps the parameters, not the
+    // order of argument evaluation. The reference case keeps its alias.
+    check(R"cpp(
+        struct Score {
+            int after;
+            constexpr bool operator==(int x) const { return x+1 == after; }
+        };
+        struct Key { int n; };
+        struct Copy {
+            int after;
+            constexpr bool operator==(Key x) const { return x.n+1 == after; }
+        };
+        struct Ref {
+            int after;
+            constexpr bool operator==(const Key& x) const { return x.n == after; }
+        };
+        struct Converted {
+            int n;
+            constexpr Converted(int* x): n(++*x) {}
+        };
+        constexpr bool operator==(Score s, Converted c) { return c.n+1 == s.after; }
+        constexpr Score next(int& x) { return {++x}; }
+        constexpr Copy copy(Key& k) { return {++k.n}; }
+        constexpr Ref alias(Key& k) { return {++k.n}; }
+        constexpr int run() {
+            int x=5;
+            Key k{2};
+            int a = x == next(x);
+            int b = k == copy(k);
+            int c = k == alias(k);
+            int d = &x == next(x);
+            return 1000*a + 100*b + 10*c + d;
+        }
+        static_assert(run()==1111);
+        int main(){return run();}
+    )cpp",
+          1111);
     // Both evaluators take a by-value snapshot before the next argument.
     // A reference keeps the alias and observes the later mutation instead.
     check(R"cpp(

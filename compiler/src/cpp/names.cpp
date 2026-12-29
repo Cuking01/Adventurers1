@@ -809,6 +809,16 @@ Ty Parser::alias(bool local, Access typeAccess) {
         auto [it, inserted] = table.emplace(local ? alias.text : space + alias.text, target);
         if (!inserted && it->second != target) fail(alias, "type alias redefinition");
         if (!local && enclosingClass()) unit.typeMembers[it->first] = {enclosingClass(), typeAccess};
+        // Non-dependent aliases must be valid even if nobody uses them.
+        // Like static_assert, check after declarations are available. Do
+        // not turn a discarded or speculative substitution into a hard error.
+        if (!local && !enclosingFunction() && !unit.templateDepth && !discarded && !substituting &&
+            target->needsLookup()) {
+            auto check = unit.make(Stmt::expression, alias);
+            check->aliasType = target;
+            check->classContext = enclosingClass();
+            unit.assertions.push_back(check);
+        }
     };
     if (eat("using")) {
         if (eat("enum")) {

@@ -1,4 +1,4 @@
-#include "overload.hpp"
+#include "comparison.hpp"
 
 #include <algorithm>
 #include <map>
@@ -202,21 +202,22 @@ Shape concrete(Unit& unit, Ty type, unsigned depth = 0) {
 }
 
 bool accepts(const Pattern& general, const Pattern& candidate, std::size_t count, bool call,
-             const Shape* leftObject = nullptr, const Shape* rightObject = nullptr) {
+             const Shape* leftObject = nullptr, const Shape* rightObject = nullptr, bool reversed = false) {
     auto fixed = [](const Pattern& p) { return p.formals.size() - p.parameterPack; };
     const auto a = fixed(general) + bool(leftObject), b = fixed(candidate) + bool(rightObject);
     if (candidate.parameterPack && (a > b || (!general.parameterPack && a == b))) return false;
     Binding match;
     for (std::size_t i = 0; i < count; ++i) {
-        auto argument = [&](const Pattern& p, std::size_t n, const Shape* object) -> std::optional<Shape> {
-            if (object && i == 0) return *object;
-            auto index = std::min(i, n);
+        auto argument = [&](const Pattern& p, std::size_t n, const Shape* object,
+                            std::size_t position) -> std::optional<Shape> {
+            if (object && position == 0) return *object;
+            auto index = std::min(position, n);
             auto formal = index - bool(object);
             if (formal >= p.formals.size()) return {};
-            return Reader(p, i - index).formal(p.formals[formal], call);
+            return Reader(p, position - index).formal(p.formals[formal], call);
         };
-        auto pattern = argument(general, a, leftObject);
-        auto actual = argument(candidate, b, rightObject);
+        auto pattern = argument(general, a, leftObject, i);
+        auto actual = argument(candidate, b, rightObject, reversed ? count - 1 - i : i);
         if (!pattern || !actual) return false;
         if (call ? !match.functionArgument(std::move(*pattern), std::move(*actual))
                  : !match.accepts(*pattern, *actual))
@@ -274,11 +275,32 @@ int orderPatterns(const Pattern& a, const Pattern& b, std::size_t count, bool ca
     return int(ab) - int(ba);
 }
 
+static Shape operatorObject(Unit& unit, Ty owner, const Function& member) {
+    auto object = unit.types.qualified(owner, member.parameters.front().type->sub->readOnly);
+    return concrete(unit, unit.types.reference(object, member.refQualifier == RefQualifier::rvalue));
+}
+
+// When exactly one template was reversed, its implicit object (if any)
+// moves with its declared arguments. Compare both patterns in the same
+// operand order before deciding whether the direct spelling breaks a tie.
+int orderReversedPatterns(Unit& unit, Ty firstOwner, const Function& first, Ty secondOwner,
+                          const Function& second) {
+    std::optional<Shape> left, right;
+    if (first.method()) left = operatorObject(unit, firstOwner, first);
+    if (second.method()) right = operatorObject(unit, secondOwner, second);
+    auto x = left ? &*left : nullptr;
+    auto y = right ? &*right : nullptr;
+    auto& a = *first.origin;
+    auto& b = *second.origin;
+    bool ab = accepts(a, b, 2, true, x, y, true);
+    bool ba = accepts(b, a, 2, true, y, x, true);
+    if (ab && ba) return orderConstraints(a, b);
+    return int(ab) - int(ba);
+}
+
 int orderOperatorPatterns(Unit& unit, Ty owner, const Function& member, const Function& other,
                           std::size_t count) {
-    auto object = unit.types.qualified(owner, member.parameters.front().type->sub->readOnly);
-    auto type = unit.types.reference(object, member.refQualifier == RefQualifier::rvalue);
-    auto self = concrete(unit, type);
+    auto self = operatorObject(unit, owner, member);
     bool ab = accepts(*member.origin, *other.origin, count, true, &self);
     bool ba = accepts(*other.origin, *member.origin, count, true, nullptr, &self);
     if (ab && ba) return orderConstraints(*member.origin, *other.origin);

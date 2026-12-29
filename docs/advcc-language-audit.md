@@ -45,7 +45,7 @@
 | P2 | 部分支持 | C++20 结构化类模板实参及跨单元对象同一性。支持字符串推导。暂未处理指针、联合体和闭包 | modern/class_argument.cpp、modern/class_argument_nested.cpp、compiler/tests/archive.py |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
 | P3 | 部分支持 | 具名联合体允许用户管理非平凡成员的生命周期。暂未提供匿名联合体 | unions、constant_unions |
-| P3 | 部分支持 | 三路比较和直接、反向关系重写。暂未合并所有候选做统一排名 | modern/three_way.cpp、docs/advcc-comparisons.md |
+| P3 | 部分支持 | 三路比较、相等重写和反向候选统一排名。内建运算仍在无可行重载时尝试 | modern/three_way.cpp、modern/rewrite_rank.cpp、docs/advcc-comparisons.md |
 | P3 | 部分支持 | 显式对象成员、操作符与递归 Lambda。暂不混合同名的显式与隐式对象重载 | cpp23/explicit_*.cpp、docs/advcc-explicit-object.md |
 
 原计划中将用户给出的推导指引和列表初始化隐藏数组列为后续能力，现有实现均有覆盖。docs/cpp-script.md 已同步这两处。复杂指引和生命周期的具体限制仍以相应的专项文档为准。

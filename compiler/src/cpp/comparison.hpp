@@ -1,6 +1,8 @@
 #pragma once
 
-#include "ast.hpp"
+#include "overload.hpp"
+
+#include <array>
 
 namespace advcc::cpp {
 
@@ -13,24 +15,39 @@ inline bool comparisonOperator(std::string_view op) {
     return orderingOperator(op) || op == "==" || op == "!=";
 }
 
-// A directly viable overload has already won. A reversed spaceship is
-// compared as 0 op (rhs <=> lhs), which also preserves partial ordering.
-// The operands have already been evaluated in source order.
-template<class Value, class Lookup, class Negate, class CompareZero>
-std::optional<Value> rewrittenComparison(std::string_view op, Lookup lookup, Negate negate,
-                                         CompareZero compareZero) {
-    if (op == "==" || op == "!=") {
-        auto match = op == "!=" ? lookup("==", false) : std::optional<Value>{};
-        if (!match) match = lookup("==", true);
-        if (match && op == "!=") return negate(*match);
-        return match;
-    }
-    if (!orderingOperator(op)) return {};
-    if (op != "<=>") {
-        if (auto direct = lookup("<=>", false)) return compareZero(*direct, false);
-    }
-    if (auto reverse = lookup("<=>", true)) return compareZero(*reverse, true);
-    return {};
+// Resolve all viable overloads before invoking any of them. The receiver
+// and parameter ranks of a reversed candidate refer to the original source
+// operands. Only the winner's arguments will be converted and evaluated.
+enum class Rewrite { none, forward, reversed };
+
+struct ComparisonGroup {
+    std::optional<Base> owner;
+    std::vector<Function*> functions;
+};
+
+struct ComparisonChoice {
+    Token name;
+    MemberChoice target;
+    Base owner;
+    Rewrite rewrite;
+};
+
+int orderReversedPatterns(Unit& unit, Ty firstOwner, const Function& first, Ty secondOwner,
+                          const Function& second);
+
+std::optional<ComparisonChoice>
+chooseComparison(Unit& unit, E expr, std::array<ArgumentType, 2> operands,
+                 const std::function<ComparisonGroup(const Token&, bool)>& lookup,
+                 const std::function<void()>& synchronize = {}, bool substituting = false);
+
+template <class Value, class Negate, class CompareZero>
+Value comparisonResult(std::string_view op, Rewrite rewrite, Value result, Negate negate,
+                       CompareZero compareZero) {
+    if (rewrite == Rewrite::none || op == "==") return result;
+    if (op == "!=") return negate(result);
+    // A reversed spaceship compares as 0 op (rhs <=> lhs), which also
+    // preserves partial ordering.
+    return compareZero(result, rewrite == Rewrite::reversed);
 }
 
 inline bool scalarThreeWay(Types& types, Ty first, Ty second) {

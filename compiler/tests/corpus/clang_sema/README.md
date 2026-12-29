@@ -35,3 +35,11 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | ../modern/three_way_overload.cpp | cxx2a-three-way-comparison.cpp | C++20 free and member spaceship operators with an integer result and relational rewrites |
 | ../cpp23/explicit_operators.cpp | cxx2b-deducing-this-constexpr.cpp, test | Explicit object calls with subscripts, arithmetic, comparisons and parameter packs |
 | ../cpp23/explicit_lambda.cpp | cxx2b-deducing-this-constexpr.cpp, GH68070 | Constexpr capture access through an explicitly named closure, extended with recursion |
+
+
+The comparison fixture ../modern/rewrite_lookup.cpp adapts the P2468R2
+example, template_tests and using_decls groups from
+[Clang 18.1.8 over.match.oper/p3-2a.cpp](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/clang/test/CXX/over/over.match/over.match.funcs/over.match.oper/p3-2a.cpp)
+(blob d757d28860a40e8dd7d9df5a0e8af38286ee39af), under the same LLVM license.
+It replaces diagnostic annotations with dependent checks and exercises
+both early calls and post-declaration lookup at runtime.

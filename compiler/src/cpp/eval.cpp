@@ -472,27 +472,64 @@ Value Generator::evaluate(E e) {
             assign(lhs, rhs, at);
             return lhs;
         }
+        const bool comparison = comparisonOperator(s);
+        if (comparison) {
+            auto lhs = inspect(args[0]);
+            auto rhs = inspect(args[1]);
+            if (lhs.type->operatorOperand() || rhs.type->operatorOperand()) {
+                auto lookup = [&](const Token& name, bool reverse) {
+                    std::array values{lhs, rhs};
+                    if (reverse) std::swap(values[0], values[1]);
+                    ComparisonGroup group;
+                    if (values[0].type->tag == Tag::Record)
+                        group.owner = memberOwner(values[0].type, name.text, true);
+                    for (auto c : associated(name, values, e))
+                        group.functions.push_back(c.syntax);
+                    return group;
+                };
+                auto choice = chooseComparison(unit, e, {lhs.argumentType(), rhs.argumentType()}, lookup,
+                                               [&] { tx.synchronize(); });
+                if (choice) {
+                    auto [name, target, owner, rewrite] = *choice;
+                    auto [fn, part] = target;
+                    bool member = fn->owner != nullptr;
+                    auto call = memberTarget(name, member ? owner.type : nullptr, fn, part);
+                    bool reverse = rewrite == Rewrite::reversed;
+                    // Convert in script source order, even if the selected
+                    // operator takes the original LHS as its second argument.
+                    std::vector<Value> values(2);
+                    for (unsigned i = 0; i != 2; ++i) {
+                        const auto index = reverse ? 1 - i : i;
+                        values[index] = !index && fn->method()
+                                            ? eval(args[i])
+                                            : argument(args[i], fn->parameters[index].type);
+                    }
+                    if (fn->method()) {
+                        auto base = adjust(values.front(), owner, name);
+                        if (part.type != owner.type) base = adjust(base, part, name);
+                        values.front() = {t.pointer(base.type), base.id};
+                    }
+                    auto result = invokeSelected(call, name, std::move(values), {}, fn->method());
+                    if (rewrite != Rewrite::none && name.text == "operator==" &&
+                        (result.type->tag != Tag::Bool || result.place))
+                        fail(at, "rewritten operator== must return bool");
+                    auto negate = [&](Value value) { return asBool(value, at, true); };
+                    auto compare = [&](Value order, bool reversed) {
+                        Value zero{t.integer, constant(0, t.integer), false, false, nullptr, true};
+                        if (reversed) std::swap(zero, order);
+                        if (auto value = overloaded(at, s, order, {zero}, nullptr, nullptr, e)) return *value;
+                        return binary(at, arithmeticValue(order), arithmeticValue(zero));
+                    };
+                    return comparisonResult(s, rewrite, result, negate, compare);
+                }
+            }
+        }
         // References in operator overloads still need the original place.
-        // Keep the value read before the right operand for built-ins and
-        // by-value parameters, as required by script evaluation order.
         auto lhs = eval(args[0]);
         auto before = read(lhs, args[0]->token);
         auto rhs = eval(args[1]);
-        if (auto value = overloaded(at, s, lhs, {rhs}, &before, nullptr, e)) return *value;
-        if (lhs.type->operatorOperand() || rhs.type->operatorOperand()) {
-            auto lookup = [&](const char* op, bool reverse) {
-                return reverse ? overloaded(at, op, rhs, {lhs}, nullptr, nullptr, e)
-                               : overloaded(at, op, lhs, {rhs}, &before, nullptr, e);
-            };
-            auto negate = [&](Value value) { return asBool(value, at, true); };
-            auto compare = [&](Value order, bool reverse) {
-                Value zero{t.integer, constant(0, t.integer), false, false, nullptr, true};
-                if (reverse) std::swap(zero, order);
-                if (auto value = overloaded(at, s, order, {zero}, nullptr, nullptr, e)) return *value;
-                return binary(at, arithmeticValue(order), arithmeticValue(zero));
-            };
-            if (auto result = rewrittenComparison<Value>(s, lookup, negate, compare)) return *result;
-        }
+        if (!comparison)
+            if (auto value = overloaded(at, s, lhs, {rhs}, &before, nullptr, e)) return *value;
         if (promotesToInt(lhs)) before = convert(before, t.integer, at);
         return binary(at, before, arithmeticValue(rhs));
     }
