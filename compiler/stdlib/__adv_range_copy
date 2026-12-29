@@ -1,0 +1,156 @@
+#pragma once
+
+namespace std::ranges {
+template<class I, class O> using rotate_copy_result = in_out_result<I, O>;
+template<class I, class O> using remove_copy_result = in_out_result<I, O>;
+template<class I, class O> using remove_copy_if_result = in_out_result<I, O>;
+template<class I, class O> using replace_copy_result = in_out_result<I, O>;
+template<class I, class O> using replace_copy_if_result = in_out_result<I, O>;
+template<class I, class O> using unique_copy_result = in_out_result<I, O>;
+template<class I, class O, class U> using partition_copy_result = in_out_out_result<I, O, U>;
+
+struct __adv_rotate_copy {
+    template<class I, class S, class O, class = enable_if_t<__adv_pair<I, S>::value>>
+    constexpr rotate_copy_result<I, O> operator()(I first, I middle, S last, O out) const {
+        auto suffix = std::ranges::copy(middle, last, std::move(out));
+        auto prefix = std::ranges::copy(first, middle, std::move(suffix.out));
+        return {suffix.in, std::move(prefix.out)};
+    }
+    template<class R, class O, class = enable_if_t<__adv_range<R>::value>>
+    constexpr rotate_copy_result<borrowed_iterator_t<R>, O> operator()(R&& r, iterator_t<R> middle, O out) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(r), middle, std::ranges::end(r),
+                                                       std::move(out)));
+    }
+};
+inline constexpr __adv_rotate_copy rotate_copy{};
+
+// Keep the predicate copy local. A plain value can itself be noncopyable.
+template<class I, class O, class P>
+using __adv_copy_projection = void_t<__adv_store_t<O, iter_reference_t<I>>, __adv_project_t<I, P>>;
+
+template<bool Test>
+struct __adv_remove_copy {
+    template<class I, class S, class O, class F, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_copy_projection<I, O, P>>
+    constexpr remove_copy_result<I, O> operator()(I first, S last, O out, F&& criterion, P proj = P{}) const {
+        using Arg = conditional_t<Test, decay_t<F>, const remove_reference_t<F>&>;
+        Arg value_or_test = std::forward<F>(criterion);
+        for (; first != last; ++first) {
+            if (std::ranges::__adv_matches<Test>(value_or_test, proj, first)) continue;
+            *out = *first;
+            ++out;
+        }
+        return {first, std::move(out)};
+    }
+    template<class R, class O, class F, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_copy_projection<iterator_t<R>, O, P>>
+    constexpr remove_copy_result<borrowed_iterator_t<R>, O>
+    operator()(R&& r, O out, F&& criterion, P proj = P{}) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(r), std::ranges::end(r),
+                                                       std::move(out), std::forward<F>(criterion), std::move(proj)));
+    }
+};
+inline constexpr __adv_remove_copy<false> remove_copy{};
+inline constexpr __adv_remove_copy<true> remove_copy_if{};
+
+template<bool Test>
+struct __adv_replace_copy {
+    template<class I, class S, class O, class F, class V, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_copy_projection<I, O, P>,
+             class = __adv_store_t<O, const V&>>
+    constexpr replace_copy_result<I, O>
+    operator()(I first, S last, O out, F&& criterion, const V& value, P proj = P{}) const {
+        using Arg = conditional_t<Test, decay_t<F>, const remove_reference_t<F>&>;
+        Arg value_or_test = std::forward<F>(criterion);
+        for (; first != last; ++first) {
+            if (std::ranges::__adv_matches<Test>(value_or_test, proj, first)) *out = value;
+            else *out = *first;
+            ++out;
+        }
+        return {first, std::move(out)};
+    }
+    template<class R, class O, class F, class V, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_copy_projection<iterator_t<R>, O, P>,
+             class = __adv_store_t<O, const V&>>
+    constexpr replace_copy_result<borrowed_iterator_t<R>, O>
+    operator()(R&& r, O out, F&& criterion, const V& value, P proj = P{}) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(r), std::ranges::end(r), std::move(out),
+                                                       std::forward<F>(criterion), value, std::move(proj)));
+    }
+};
+inline constexpr __adv_replace_copy<false> replace_copy{};
+inline constexpr __adv_replace_copy<true> replace_copy_if{};
+
+struct __adv_partition_copy {
+    template<class I, class S, class O, class U, class F, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_choose_t<I, O, F, P>,
+             class = __adv_store_t<U, iter_reference_t<I>>>
+    constexpr partition_copy_result<I, O, U>
+    operator()(I first, S last, O yes, U no, F pred, P proj = P{}) const {
+        for (; first != last; ++first) {
+            if (std::invoke(pred, std::ranges::__adv_key(proj, *first))) {
+                *yes = *first;
+                ++yes;
+            } else {
+                *no = *first;
+                ++no;
+            }
+        }
+        return {first, std::move(yes), std::move(no)};
+    }
+    template<class R, class O, class U, class F, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_choose_t<iterator_t<R>, O, F, P>,
+             class = __adv_store_t<U, range_reference_t<R>>>
+    constexpr partition_copy_result<borrowed_iterator_t<R>, O, U>
+    operator()(R&& r, O yes, U no, F pred, P proj = P{}) const {
+        auto result = (*this)(std::ranges::begin(r), std::ranges::end(r), std::move(yes), std::move(no),
+                              std::move(pred), std::move(proj));
+        return {std::ranges::__adv_borrow_iter<R>(result.in), std::move(result.out1), std::move(result.out2)};
+    }
+};
+inline constexpr __adv_partition_copy partition_copy{};
+
+template<class I, class O, class F, class P>
+using __adv_unique_copy_args = void_t<__adv_store_t<O, iter_reference_t<I>>,
+    invoke_result_t<F&, __adv_project_t<I, P>, __adv_project_t<I, P>>>;
+struct __adv_unique_copy {
+    template<class I, class S, class O, class F = equal_to, class P = identity,
+             class = enable_if_t<__adv_pair<I, S>::value>, class = __adv_unique_copy_args<I, O, F, P>>
+    constexpr unique_copy_result<I, O> operator()(I first, S last, O out, F equal = F{}, P proj = P{}) const {
+        if (first == last) return {first, std::move(out)};
+        if constexpr (is_base_of_v<forward_iterator_tag, typename __adv_iter_category<I>::type>) {
+            I kept = first;
+            *out = *kept;
+            ++out;
+            while (++first != last) {
+                if (std::invoke(equal, std::ranges::__adv_key(proj, *kept), std::ranges::__adv_key(proj, *first)))
+                    continue;
+                kept = first;
+                *out = *kept;
+                ++out;
+            }
+        } else {
+            // Single-pass iterators cannot reread the prior position.
+            iter_value_t<I> value = *first;
+            *out = value;
+            ++out;
+            while (++first != last) {
+                if (std::invoke(equal, std::ranges::__adv_key(proj, value), std::ranges::__adv_key(proj, *first)))
+                    continue;
+                value = *first;
+                *out = value;
+                ++out;
+            }
+        }
+        return {first, std::move(out)};
+    }
+    template<class R, class O, class F = equal_to, class P = identity,
+             class = enable_if_t<__adv_range<R>::value>, class = __adv_unique_copy_args<iterator_t<R>, O, F, P>>
+    constexpr unique_copy_result<borrowed_iterator_t<R>, O>
+    operator()(R&& r, O out, F equal = F{}, P proj = P{}) const {
+        return std::ranges::__adv_borrow_out<R>((*this)(std::ranges::begin(r), std::ranges::end(r), std::move(out),
+                                                       std::move(equal), std::move(proj)));
+    }
+};
+inline constexpr __adv_unique_copy unique_copy{};
+}

@@ -1077,3 +1077,4 @@ constexpr void sort(It first, It last) {
 #include <__adv_range_compare>
 #include <__adv_range_extrema>
 #include <__adv_range_merge>
+#include <__adv_range_copy>

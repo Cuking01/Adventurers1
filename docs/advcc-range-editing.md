@@ -32,6 +32,8 @@ int main() {
 
 std::ranges 的 copy、move、copy_if 和一元 transform 返回 in 与 out。二元 transform 在较短输入耗尽时停止，返回 in1、in2 与 out。for_each 返回 in 和执行完成后的 fun。传入临时拥有型容器时，指向这个容器的位置替换成 std::ranges::dangling，输出迭代器保持可用。
 
+rotate_copy、remove_copy、remove_copy_if、replace_copy、replace_copy_if 和 unique_copy 保留输入序列，返回 in 和 out。unique_copy 遇到单遍输入时保留上一个选中值，避免回读失效位置。partition_copy 保序写入两个目标，out1 和 out2 分别是符合条件及其余元素的输出终点。
+
 remove、remove_if、unique 返回待移除尾段。它们会搬动元素，但不会缩短容器。可以把尾段的 begin 和 end 传给容器的 erase。rotate 返回从原首元素的新位置到终点的区间。reverse 返回终点。swap_ranges 在较短输入耗尽时停止。
 
 ## 比较与搜索
