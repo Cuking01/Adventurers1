@@ -14,6 +14,7 @@ SYNTAX = {
 }
 
 TYPES = {
+    'join_separator': ('function main(){return ["a"].join(null).length;}', 'cannot assign'),
     'binding_optional': ('function f({x}?:{x:number}){return x;}', 'cannot be optional'),
     'binding_excluded': ('function f({x,...rest}:{x:number;y:number}){return rest.x;}', 'no property'),
     'binding_shadow': ('function f({x}:{x:number},x:number){return x;}', 'duplicate binding'),

@@ -30,7 +30,14 @@ Ty Checker::library(Expression& e, std::string_view space) {
         {"string", "substring", Builtin::substring, &stringType, 1, 2},
         {"string", "charAt", Builtin::charAt, &stringType, 0, 1},
         {"string", "charCodeAt", Builtin::charCodeAt, &number, 0, 1},
+        {"string", "at", Builtin::stringAt, &stringType},
+        {"string", "codePointAt", Builtin::codePointAt, &number},
+        {"string", "trim", Builtin::trim, &stringType, 0, 0},
+        {"string", "trimStart", Builtin::trimStart, &stringType, 0, 0},
+        {"string", "trimEnd", Builtin::trimEnd, &stringType, 0, 0},
+        {"string", "repeat", Builtin::repeat, &stringType},
         {"string", "indexOf", Builtin::indexOf, &number, 1, 2, &stringType},
+        {"string", "lastIndexOf", Builtin::lastIndexOf, &number, 1, 2, &stringType},
         {"string", "includes", Builtin::includes, &boolean, 1, 2, &stringType},
         {"string", "startsWith", Builtin::startsWith, &boolean, 1, 2, &stringType},
         {"string", "endsWith", Builtin::endsWith, &boolean, 1, 2, &stringType},
@@ -47,6 +54,8 @@ Ty Checker::library(Expression& e, std::string_view space) {
             if (expected) assignable(actual, expected, e.args[i]->token);
         }
         e.builtin = method.op;
+        if (method.op == Builtin::codePointAt || method.op == Builtin::stringAt)
+            return program.optional(method.result, hasUndefined);
         return method.result;
     }
     fail(key, "unknown method '" + key.text + "'");
@@ -102,9 +111,38 @@ Ty Checker::indirect(Expression& e) {
     return type->element;
 }
 
+Ty Checker::iterable(E& input, Ty hint) {
+    auto type = expr(input, hint);
+    auto record = type->declaration;
+    if (!record || !record->module->library || !record->origin) return type;
+    auto& name = record->origin->name.text;
+    if (name != "Map" && name != "Set") return type;
+    // The collection library exposes a dense snapshot of the iteration
+    // order. Use the same convention in for-of, Array.from and spread.
+    auto member = input->token;
+    member.text = name == "Set" ? "values" : "entries";
+    auto receiver = std::make_shared<Expression>(Form::member, member, std::vector<E>{input});
+    auto call = std::make_shared<Expression>(Form::call, input->token, std::vector<E>{receiver});
+    call->spread = input->spread;
+    input = std::move(call);
+    return expr(input);
+}
+
 Ty Checker::arrayMethod(Expression& e, Ty array) {
     auto& at = e.args[0]->token;
     const auto& name = at.text;
+    if (name == "join") {
+        if (!e.typeArguments.empty() || e.args.size() > 2) fail(at, "join takes an optional separator");
+        auto element = definite(array->element);
+        if (!stringLike(element) && element->tag != Tag::missing)
+            fail(at, "join requires string or nullish elements");
+        if (e.args.size() == 2) {
+            auto sep = program.optional(&stringType, hasUndefined);
+            assignable(expr(e.args[1], sep), sep, at);
+        }
+        e.builtin = Builtin::arrayJoin;
+        return &stringType;
+    }
     if (name == "flat" || name == "concat") {
         if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
         auto element = array->element;
@@ -117,6 +155,10 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         for (std::size_t i = 1; i < e.args.size(); ++i) {
             auto& input = e.args[i];
             auto part = expr(input, input->form == Form::array ? program.arrayOf(element) : element);
+            auto concrete = definite(part);
+            if ((part->missing && arrayLike(concrete)) ||
+                (concrete->tag == Tag::sum && std::ranges::any_of(concrete->arms, arrayLike)))
+                fail(input->token, "narrow the value before concatenating an array");
             if (part->tag == Tag::tuple) {
                 for (auto& field : part->fields)
                     assignable(field.type, element, input->token);

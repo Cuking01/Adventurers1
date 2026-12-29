@@ -23,6 +23,13 @@ bool equalAt(unsigned* s, unsigned* pattern, unsigned offset) {
         if (s[offset + i] != pattern[i]) return false;
     return true;
 }
+
+// ECMAScript WhiteSpace and LineTerminator, independent of the host locale.
+bool blank(unsigned scalar) {
+    return (scalar >= 9 && scalar <= 13) || scalar == 32 || scalar == 0xa0 || scalar == 0x1680 ||
+           (scalar >= 0x2000 && scalar <= 0x200a) || scalar == 0x2028 || scalar == 0x2029 ||
+           scalar == 0x202f || scalar == 0x205f || scalar == 0x3000 || scalar == 0xfeff;
+}
 } // namespace
 
 unsigned* __ts_concat(unsigned* a, unsigned* b) {
@@ -88,6 +95,15 @@ unsigned* __ts_scalar(double code) {
 double __ts_search(unsigned* s, unsigned* pattern, double start, unsigned operation) {
     unsigned n = s[0], m = pattern[0];
     unsigned i = position(start, n, false);
+    if (operation == 3) { // lastIndexOf
+        if (m > n) return -1;
+        if (start != start || i > n - m) i = n - m;
+        for (;;) {
+            if (equalAt(s, pattern, i)) return static_cast<double>(i);
+            if (!i) return -1;
+            --i;
+        }
+    }
     if (operation == 2) { // endsWith
         if (m > i) return -1;
         i -= m;
@@ -97,4 +113,62 @@ double __ts_search(unsigned* s, unsigned* pattern, double start, unsigned operat
     for (; i <= last; ++i)
         if (equalAt(s, pattern, i)) return static_cast<double>(i);
     return -1;
+}
+
+unsigned* __ts_trim(unsigned* s, unsigned operation) {
+    unsigned first = 0, last = s[0];
+    if (operation != 2)
+        while (first < last && blank(s[first + 1]))
+            ++first;
+    if (operation != 1)
+        while (first < last && blank(s[last]))
+            --last;
+    return __ts_slice(s, static_cast<double>(first), static_cast<double>(last), 0);
+}
+
+unsigned* __ts_repeat(unsigned* s, double count) {
+    if (count != count) count = 0;
+    if (count <= -1 || count - count != 0) __adv_trap(22);
+    if (!s[0]) return s;
+    if (count < 1) return text(0);
+    if (count >= 4294967296.) __adv_trap(2);
+    unsigned n = static_cast<unsigned>(count);
+    if (n == 1) return s;
+    // Both factors fit into 32 bits. Check the length before adding
+    // the size cell or relying on a narrower allocator configuration.
+    if (n * s[0] >= 4294967295u) __adv_trap(2);
+    auto out = text(n * s[0]);
+    unsigned pos = 0;
+    for (unsigned copy = 0; copy < n; ++copy)
+        for (unsigned i = 1; i <= s[0]; ++i)
+            out[++pos] = s[i];
+    return out;
+}
+
+unsigned* __ts_join(unsigned* array, unsigned* separator) {
+    unsigned n = array[0];
+    if (!n) return text(0);
+    auto items = reinterpret_cast<unsigned*>(array[2]);
+    unsigned length = (n - 1) * separator[0];
+    if (length >= 4294967295u) __adv_trap(2);
+    for (unsigned i = 0; i < n; ++i) {
+        // Optional strings occupy one cell. Null and undefined both
+        // contribute an empty field, with separators still present.
+        if (!items[i] || items[i] == ~0u) continue;
+        auto item = reinterpret_cast<unsigned*>(items[i]);
+        length += item[0];
+        if (length >= 4294967295u) __adv_trap(2);
+    }
+    auto out = text(length);
+    unsigned pos = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (i)
+            for (unsigned j = 1; j <= separator[0]; ++j)
+                out[++pos] = separator[j];
+        if (!items[i] || items[i] == ~0u) continue;
+        auto item = reinterpret_cast<unsigned*>(items[i]);
+        for (unsigned j = 1; j <= item[0]; ++j)
+            out[++pos] = item[j];
+    }
+    return out;
 }

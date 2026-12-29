@@ -231,7 +231,7 @@ compiler/tests/ts/corpus/typescript/README.md 列出 Microsoft TypeScript v5.9.3
 
 compiler/examples/ts/spread.ts 验证数组字面量中的 ...、解构末尾的剩余数组、Array.from、concat、flat 和 flatMap。展开与 Array.from 可接收数组、只读视图、元组和字符串。字面量在下一项表达式求值前复制当前展开项，concat 在所有参数求值之后复制各项。两者都浅拷贝，元素引用保持对象身份。
 
-flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议、函数实参的通用展开和 Array.from 的映射函数。剩余数组通过复制后切片生成，长序列上还可减少一次复制。
+flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议、函数实参的通用展开和 Array.from 的映射函数。
 
 ## 2026-12-30　对象复制与字面量检查
 
@@ -256,3 +256,11 @@ compiler/tests/ts/sequence.ts 使用三个固定起点，每次决策生成 128 
 compiler/examples/ts/binding.ts 演示对象、数组解构与参数默认值。普通函数、构造函数、泛型函数和箭头回调可以直接解构参数。每个参数仍占用原来的传参位置，按从左到右的顺序绑定成员，再求后续参数的默认值。参数本身不能同时标记可选，允许给整个参数提供默认值。构造函数参数属性和接口方法签名仍使用普通参数名。
 
 对象剩余字段复制静态可见的公开数据，排除已经提取的键。复制规则与对象展开相同。覆盖了重命名、嵌套、名称冲突、先引用后绑定和提取后继续访问已排除成员的检查。
+
+## 2026-12-30　批量复制与字符串操作
+
+数组字面量中唯一的末尾展开、数组剩余绑定、Array.from 和 concat 先取得所需长度，再一次分配并按目标元素布局写入。其余展开仍在下一个表达式求值前完成复制，避免后续参数修改前面已经展开的数据。Map 与 Set 沿用快照式遍历。在同一后端及 -O2、1536 格栈上，compiler/examples/ts/spread.ts 决策费用从 11209 降至 9035，compiler/tests/ts/sequence.ts 首次决策从 317846 降至 311115。结果与修改前及 Node 相同。
+
+compiler/examples/ts/textops.ts 演示 String.at、codePointAt、lastIndexOf、trim、trimStart、trimEnd、repeat 和字符串数组 join。字符串仍按 Unicode 标量索引。at 支持负索引，codePointAt 接受绝对位置，二者越界返回 undefined。去空白按 ECMAScript 的空白与换行字符集合处理，不随主机区域改变。repeat 次数截断后为负数或无穷时触发 TRAP 22，结果超过运行时可分配范围时触发 TRAP 2。join 接受字符串或空值元素，空值只贡献分隔位置。数值和对象没有隐式字符串转换。
+
+更新工具链时应一并重建 libgc16.a 与 libgc32.a，两者都包含新增的字符串操作。

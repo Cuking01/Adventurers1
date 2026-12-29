@@ -171,6 +171,14 @@ class Emitter {
     Value arrayOperation(const Expression& e);
     void append(Value dest, Value item);
     void appendAll(Value dest, Value source);
+    struct Piece {
+        Value source;
+        bool expand;
+        Id skip{};
+    };
+    Id sequenceSize(Value source, Id skip);
+    void elements(Value source, Id skip, Id count, const std::function<void(Value, Id)>& body);
+    Value combine(Ty type, const std::vector<Piece>& pieces);
     Value expand(const Expression& e);
     void indices(Id count, const std::function<void(Id)>& body);
     Value arraySearch(Builtin op, Value array, Value needle, Id start, Id length);

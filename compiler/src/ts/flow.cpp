@@ -228,14 +228,7 @@ bool Checker::statement(const S& s) {
     case Stmt::declaration: {
         auto& var = s->var;
         Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
-        auto value = expr(var.value, t);
-        if (var.name.text == "$for#sequence" && value->declaration && value->declaration->module->library) {
-            auto member = var.name;
-            member.text = value->declaration->origin->name.text == "Set" ? "values" : "entries";
-            auto receiver = std::make_shared<Expression>(Form::member, member, std::vector<E>{var.value});
-            var.value = std::make_shared<Expression>(Form::call, var.name, std::vector<E>{receiver});
-            value = expr(var.value);
-        }
+        auto value = var.name.text == "$for#sequence" ? iterable(var.value, t) : expr(var.value, t);
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
         for (auto& item : s->list)

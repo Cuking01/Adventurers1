@@ -135,8 +135,16 @@ enum class Builtin {
     substring,
     charAt,
     charCodeAt,
+    stringAt,
+    codePointAt,
     fromCodePoint,
+    trim,
+    trimStart,
+    trimEnd,
+    repeat,
+    arrayJoin,
     indexOf,
+    lastIndexOf,
     includes,
     startsWith,
     endsWith
@@ -164,6 +172,7 @@ struct Expression {
     bool grouped{};
     bool defaulted{};
     bool spread{};
+    Id skip{}; // leading elements excluded by an array rest binding
     bool frozen{};
     const Field* field{};
     Builtin builtin{};

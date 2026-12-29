@@ -169,6 +169,40 @@ Value Emitter::builtin(const Expression& e) {
         break;
     }
     auto self = expr(e.args[0]->args[0]);
+    if (operation == Builtin::arrayJoin) {
+        Id sep = none;
+        if (e.args.size() == 2) {
+            auto input = expr(e.args[1]);
+            sep = input.id;
+            if (input.type->missing)
+                sep = compute(Op::SEL, Cell::pointer,
+                              {present(input), input.id, slot(true, layouts.string({','}))});
+        } else
+            sep = slot(true, layouts.string({','}));
+        return {&stringType, invoke(Service::join, {self.id, sep})};
+    }
+    if (operation == Builtin::trim || operation == Builtin::trimStart || operation == Builtin::trimEnd) {
+        auto mode = operation == Builtin::trim ? 0 : operation == Builtin::trimStart ? 1 : 2;
+        return {&stringType, invoke(Service::trim, {self.id, constant(mode)})};
+    }
+    if (operation == Builtin::repeat) return {&stringType, invoke(Service::repeat, {self.id, argument(1)})};
+    auto absent = [&] { return Value{&undefinedType, constant(0, Cell::pointer)}; };
+    if (operation == Builtin::codePointAt) {
+        auto code = invoke(Service::code, {self.id, argument(1)});
+        return choice(
+            compute(Op::FEQ, Cell::mask, {code, code}), e.type, [&] { return Value{&number, code}; }, absent);
+    }
+    if (operation == Builtin::stringAt) {
+        auto length = read(self.id, Cell::u64);
+        auto i = position(expr(e.args[1]), length, Position::exact);
+        return choice(
+            compute(Op::ULT, Cell::mask, {i, length}), e.type,
+            [&] {
+                auto at = compute(Op::U2F, Cell::f64, {i});
+                return Value{&stringType, invoke(Service::slice, {self.id, at, at, constant(2)})};
+            },
+            absent);
+    }
     if (operation == Builtin::charCodeAt)
         return {&number, invoke(Service::code, {self.id, e.args.size() > 1 ? argument(1) : real(0)})};
     if (operation == Builtin::slice || operation == Builtin::substring || operation == Builtin::charAt) {
@@ -180,12 +214,16 @@ Value Emitter::builtin(const Expression& e) {
                                                                                                 : 2)})};
     }
     auto pattern = expr(e.args[1]);
-    auto start = e.args.size() > 2 ? argument(2) : real(operation == Builtin::endsWith ? infinity : 0);
+    auto start =
+        e.args.size() > 2
+            ? argument(2)
+            : real(operation == Builtin::endsWith || operation == Builtin::lastIndexOf ? infinity : 0);
     auto result = invoke(Service::search, {self.id, pattern.id, start,
-                                           constant(operation == Builtin::startsWith ? 1
-                                                    : operation == Builtin::endsWith ? 2
-                                                                                     : 0)});
-    if (operation == Builtin::indexOf) return {&number, result};
+                                           constant(operation == Builtin::startsWith    ? 1
+                                                    : operation == Builtin::endsWith    ? 2
+                                                    : operation == Builtin::lastIndexOf ? 3
+                                                                                        : 0)});
+    if (operation == Builtin::indexOf || operation == Builtin::lastIndexOf) return {&number, result};
     return {&boolean, compute(Op::FLE, Cell::mask, {real(0), result})};
 }
 } // namespace advcc::ts

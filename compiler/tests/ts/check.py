@@ -372,6 +372,24 @@ def managed_cases(advcc):
 
 
 def text_math():
+    reject("function main(){return [1,2].join().length;}", "join requires string")
+    example = ROOT / 'examples/ts/textops.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example, '--repeat', '3', '--stack-words', '1536') == ['42'] * 3
+    expect(r'''
+        function main() {
+            const text='冰🌞';
+            if (text.at(-1)!=='🌞' || text.codePointAt(1)!==127774) return -1;
+            if ('\u0085a\u0085'.trim()!=='\u0085a\u0085') return -2;
+            if ('a'.repeat(-0.7)!=='' || 'b'.repeat(NaN)!=='') return -3;
+            if ('abc'.lastIndexOf('a',-1)!==0 || 'ab'.lastIndexOf('abc')!==-1) return -4;
+            const words:string[]=['x','y'];
+            if (words.join(undefined)!=='x,y' || words.join('')!=='xy') return -5;
+            const empty:string[]=[];
+            if (empty.join()!=='' || words.join(' ').trim()!=='x y') return -6;
+            return 42;
+        }
+    ''', '42', debug_stack=1536)
     example = ROOT / 'examples/ts/predicates.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3
@@ -438,7 +456,8 @@ def text_math():
     reject(r'function main() { return "\ud800".length; }', 'Unicode')
     reject(r'function main() { return "\xF".length; }', 'escape')
     reject('function main() { return Math.sqrt("2"); }', 'cannot assign')
-    for value in ('"x"[1]', 'String.fromCodePoint(0xD800)'):
+    for value in ('"x"[1]', 'String.fromCodePoint(0xD800)', '"x".repeat(-1)',
+                  '"".repeat(Infinity)', '"a".repeat(4294967296)'):
         (directory/'trap.ts').write_text('function main() { return ' + value + '.length; }')
         invoke('--run', 'trap.ts', error='trap')
 
@@ -928,6 +947,36 @@ def generics():
 
 
 def arrays():
+    expect("""
+        function main(){
+            const kv=new Map<number,string>();
+            kv.set(41,'x');
+            const keys=new Set<number>([1,1,2]);
+            const snapshot=Array.from(kv);
+            const values=[...keys];
+            gc.collect();
+            if(values.length!==2||snapshot[0][1]!=='x')return -1;
+            return snapshot[0][0]+values[0];
+        }
+    """,'42',debug_stack=1536)
+    expect("""
+        function main(){
+            const tuple:[number,string,string]=[40,'a','b'];
+            const [score,...names]=tuple;
+            const [,,...nothing]=[1];
+            return score+names[0].length+names[1].length+nothing.length;
+        }
+    """,'42')
+    expect("""
+        interface Stat {value:number}
+        function collect(xs:readonly Stat[]){
+            const ys=xs.concat([...xs], {value:1});
+            gc.collect();
+            ys[0].value++;
+            return ys[1].value+ys[2].value;
+        }
+        function main() { return collect([{key:"x",value:40}]); }
+    """,'42')
     example = ROOT / 'examples/ts/spread.ts'
     for level in LEVELS:
         assert invoke(level,'--run',example,'--stack-words','1536','--budget','500000')==['42']

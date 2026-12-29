@@ -18,7 +18,10 @@ enum class Service {
     slice,
     code,
     scalar,
-    search
+    search,
+    join,
+    trim,
+    repeat
 };
 
 // Runtime declarations are appended only after every user function has

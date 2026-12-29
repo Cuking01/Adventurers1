@@ -84,28 +84,83 @@ void Emitter::append(Value dest, Value item) {
     release(mark);
 }
 
+Id Emitter::sequenceSize(Value source, Id skip) {
+    if (source.type->tag == Tag::tuple) {
+        auto n = source.type->fields.size();
+        return constant(n > skip ? n - skip : 0);
+    }
+    auto n = read(source.id, Cell::u64);
+    if (!skip) return n;
+    auto count = compute(Op::SUB, Cell::u64, {n, constant(skip)});
+    return compute(Op::SMAX, Cell::u64, {count, constant(0)});
+}
+
+void Emitter::elements(Value source, Id skip, Id count, const std::function<void(Value, Id)>& body) {
+    if (source.type->tag == Tag::tuple) {
+        for (Id i = skip; i < source.type->fields.size(); ++i) {
+            auto& member = source.type->fields[i];
+            body(load(field(member.type, offset(source.id, member.offset))), constant(i - skip));
+        }
+    } else {
+        indices(count, [&](Id i) {
+            auto index = skip ? compute(Op::ADD, Cell::u64, {constant(skip), i}) : i;
+            if (stringLike(source.type)) {
+                auto at = compute(Op::U2F, Cell::f64, {index});
+                body({&stringType, invoke(Service::slice, {source.id, at, at, constant(2)})}, i);
+            } else
+                body(arrayRead(source, index), i);
+        });
+    }
+}
+
 void Emitter::appendAll(Value dest, Value source) {
     // A flatMap callback may have just returned this handle. Keep it
     // visible while appending the elements triggers buffer allocations.
     auto mark = roots;
     protect(source.id);
-    if (source.type->tag == Tag::tuple) {
-        for (auto& member : source.type->fields)
-            append(dest, load(field(member.type, offset(source.id, member.offset))));
-    } else {
-        auto count = read(source.id, Cell::u64);
-        indices(count, [&](Id i) {
-            if (stringLike(source.type)) {
-                auto at = compute(Op::U2F, Cell::f64, {i});
-                append(dest, {&stringType, invoke(Service::slice, {source.id, at, at, constant(2)})});
-            } else
-                append(dest, arrayRead(source, i));
-        });
-    }
+    elements(source, 0, sequenceSize(source, 0), [&](Value item, Id) { append(dest, item); });
     release(mark);
 }
 
+Value Emitter::combine(Ty type, const std::vector<Piece>& pieces) {
+    // All operands have now been evaluated and rooted. Neither measuring
+    // nor copying these storage layouts can call back into user code.
+    std::vector<Id> starts, counts;
+    auto total = constant(0);
+    for (auto& piece : pieces) {
+        auto size = piece.expand ? sequenceSize(piece.source, piece.skip) : constant(1);
+        starts.push_back(total);
+        counts.push_back(size);
+        total = compute(Op::ADD, Cell::u64, {total, size});
+    }
+    auto dest = allocateArray(type, total);
+    protect(dest.id);
+    auto data = read(offset(dest.id, 2), Cell::pointer);
+    auto element = type->element;
+    auto stride = constant(element->width());
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        auto& piece = pieces[i];
+        auto set = [&](Value item, Id relative) {
+            auto index = compute(Op::ADD, Cell::u64, {starts[i], relative});
+            auto address = compute(Op::IMAD, Cell::pointer, {index, stride, data});
+            store(field(element, address), item);
+        };
+        if (piece.expand)
+            elements(piece.source, piece.skip, counts[i], set);
+        else
+            set(piece.source, constant(0));
+    }
+    return dest;
+}
+
 Value Emitter::expand(const Expression& e) {
+    if (e.args.back()->spread &&
+        std::ranges::count_if(e.args, [](const E& arg) { return arg->spread; }) == 1) {
+        std::vector<Piece> pieces;
+        for (auto& arg : e.args)
+            pieces.push_back({expr(arg), arg->spread, e.skip});
+        return combine(e.type, pieces);
+    }
     auto dest = allocateArray(e.type, constant(0));
     protect(dest.id);
     // Literal spread consumes its input *before* the next argument. This
@@ -133,20 +188,16 @@ Value Emitter::arrayOperation(const Expression& e) {
         args.push_back(expr(e.args[i]));
     auto length = read(array.id, Cell::u64);
     auto zero = constant(0);
-    if (op == Builtin::arrayConcat || op == Builtin::arrayFlat) {
+    if (op == Builtin::arrayConcat) {
+        std::vector<Piece> pieces{{array, true}};
+        for (auto item : args)
+            pieces.push_back({item, arrayLike(item.type)});
+        return combine(e.type, pieces);
+    }
+    if (op == Builtin::arrayFlat) {
         auto dest = allocateArray(e.type, zero);
         protect(dest.id);
-        if (op == Builtin::arrayFlat) {
-            indices(length, [&](Id i) { appendAll(dest, arrayRead(array, i)); });
-        } else {
-            appendAll(dest, array);
-            for (auto item : args) {
-                if (arrayLike(item.type))
-                    appendAll(dest, item);
-                else
-                    append(dest, item);
-            }
-        }
+        indices(length, [&](Id i) { appendAll(dest, arrayRead(array, i)); });
         return dest;
     }
     auto one = constant(1);

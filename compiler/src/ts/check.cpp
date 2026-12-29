@@ -266,12 +266,13 @@ Ty Checker::infer(Expression& e, Ty hint) {
                 add(expr(arg, element), arg->token);
                 continue;
             }
-            auto source = expr(arg, element ? program.arrayOf(element) : nullptr);
+            auto source = iterable(arg, element ? program.arrayOf(element) : nullptr);
             if (source->tag == Tag::array)
                 add(source->element, arg->token);
             else if (source->tag == Tag::tuple) {
-                for (auto& field : source->fields)
-                    add(field.type, arg->token);
+                auto first = e.skip < source->fields.size() ? e.skip : 0;
+                for (std::size_t i = first; i < source->fields.size(); ++i)
+                    add(source->fields[i].type, arg->token);
             } else if (stringLike(source))
                 add(&stringType, arg->token);
             else

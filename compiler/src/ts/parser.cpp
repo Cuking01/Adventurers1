@@ -703,12 +703,10 @@ Token Parser::pattern(const S& owner, bool immutable) {
             if (accept("...")) {
                 target = bindingName();
                 if (!at("]")) fail(peek(), "rest binding must be last");
-                auto slice = target;
-                slice.text = "slice";
                 auto value = node(Form::name, id);
                 value->spread = true;
-                auto receiver = node(Form::member, slice, {node(Form::array, slice, {value})});
-                access = node(Form::call, slice, {receiver, node(Form::number, index)});
+                access = node(Form::array, target, {value});
+                access->skip = i;
             } else {
                 target = pattern(item, immutable);
                 access = node(Form::index, target, {node(Form::name, id), node(Form::number, index)});
