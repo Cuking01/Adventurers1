@@ -12,6 +12,8 @@
 | 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导。候选指引仅在解析形参需要时实例化结果的类定义 | compiler/tests/corpus/ctad/class_alias.cpp、compiler/tests/corpus/ctad/unused_candidate.cpp |
 | 模板模板形参 | 替换时实参数量与传入的类模板或别名模板不匹配，会移除相应候选。类体中的错误仍正常报告 | compiler/tests/corpus/template_template/arity_substitution.cpp |
 | 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |
+| 局部类 | 支持块作用域中的具名类、前置声明、构造、私有访问和函数模板内的局部类型。成员函数和默认成员初始化器可使用类定义处可见的静态局部变量，不能隐式捕获自动变量 | compiler/tests/corpus/objects/local_class.cpp、compiler/tests/corpus/objects/local_templates.cpp、compiler/tests/corpus/objects/local_bindings.cpp、compiler/tests/corpus/objects/local_register.cpp |
+| typedef 类型定义 | 支持具名类和直接给出首个类型别名的匿名类。跨翻译单元以首个直接别名识别匿名类型，局部类则保留单元内身份 | compiler/tests/corpus/objects/typedef_classes.cpp、compiler/tests/archive.py |
 | 枚举和存储说明符 | 枚举定义后可以声明对象和别名。匿名枚举紧跟的直接 typedef 名在跨单元链接时保持一致。支持 const static 等顺序 | compiler/tests/corpus/objects/enum_objects.cpp、compiler/tests/corpus/objects/enum_typedef.cpp、compiler/tests/corpus/globals/const_static.cpp、compiler/tests/archive.py |
 | 丢弃值的常量表达式 | 显式转为 void 的操作数仍会执行，保留副作用。条件表达式中只有实际执行的 __adv_trap 会阻止常量求值 | compiler/tests/corpus/constants/discarded.cpp |
 | 未读取值的常量表达式 | 运行时局部数组可以通过常量求值调用 std::size，固定大小的类对象也可以在不读数据的前提下提供大小 | compiler/tests/corpus/constants/local_array.cpp、compiler/tests/corpus/constants/local_parameter.cpp |
@@ -60,6 +62,7 @@ compiler/tests/trait_differential.py 另有两组按需运行的类型检查。�
 ## 尚有限制和取舍
 
 - 部分支持。完整模板两阶段查找、任意层次声明符、深层约束偏序和复杂嵌套推导指引仍有限制。构造失败时可优先显式给出模板实参。见 docs/advcc-templates.md、docs/advcc-sfinae.md 和 docs/advcc-constraints.md。
+- 局部类和闭包采用翻译单元内的类型身份。要跨单元传递对象或比较类型标识，建议将具名类定义在共享头文件中。匿名类的 typedef 首个声明符必须直接命名该类型，不能只声明指针或数组别名。
 - 枚举暂不支持前置声明。跨单元链接要检查同名枚举的项名和数值，可以将完整定义放在共享头文件中。若要支持只有底层类型的声明，还需要明确它与完整定义的接口校验方式。
 - 有意排除。暂不提供虚基类、通用 dynamic_cast、throw、try、catch、noexcept、C 风格变长参数、线程局部存储和宿主汇编。整数宽度、字符、对齐、指针和故障处理均按脚本 VM 的规则解释。
 - 不同于原生实现。GCC 13 配合 UBSan 会拒绝在 static_assert 中比较两个不同类型的 type_info 地址。本轮把同一类型的 constexpr 相等判断保留在三方用例中，不同类型的运行时比较同样三方执行，编译期不等判断单独放在 compiler/tests/archive.py。

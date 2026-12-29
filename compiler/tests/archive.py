@@ -157,6 +157,8 @@ def test(cc, ar):
     private = info + 'namespace { struct Hidden {}; }'
     pair(private + 'const std::type_info& get(); int decide(){return get()!=typeid(Hidden);}',
          private + 'const std::type_info& get(){return typeid(Hidden);}', '1 1')
+    pair(info + 'const std::type_info& get(); int decide(){struct Tag{};return get()!=typeid(Tag);}',
+         info + 'const std::type_info& get(){struct Tag{};return typeid(Tag);}', '1 1')
     pair(info + polymorphic + 'int decide(){B* p=nullptr; return typeid(*p)==typeid(D);}',
          '', error='(trap) code 13')
     Path('invalid.cpp').write_text(info + 'struct A; int f(){return typeid(A)==typeid(int);}')
@@ -183,6 +185,12 @@ def test(cc, ar):
          "int decide(){return score(select());}",
          command + " Game::Action select(){return Game::Cast;} int score(Game::Action a){return a;}",
          "42 42")
+    point = "namespace Game{typedef struct{int x,y;} Point,*Ptr;}"
+    pair("enum {Other};" + point + " int score(Game::Point); int decide(){return score({4,2});}",
+         point + " int score(Game::Point p){Game::Ptr q=&p;return q->x*10+p.y;}", "42 42")
+    # Block-local types with the same spelling may have different layouts.
+    pair("int bonus(); int decide(){struct Score{int base;};return Score{40}.base+bonus();}",
+         "int bonus(){struct Score{int base,extra;};return Score{0,2}.extra;}", "42 42")
     layout = "struct E{}; struct D:E{int n;}; "
     pair(layout + "int get(D*); int decide(){D d{}; d.n=42; return get(&d);}",
          layout + "int get(D* d){return d->n;}", "42 42")

@@ -475,8 +475,9 @@ Value Generator::captureThis(const Token& at) {
 }
 
 const Translation::LexicalBinding* Generator::lexicalBinding(const std::string& name) const {
-    if (!active || !active->owner) return nullptr;
-    auto closure = tx.closureBindings.find(active->owner);
+    auto owner = inDefaultMember ? self.type : active ? active->owner : nullptr;
+    if (!owner) return nullptr;
+    auto closure = tx.closureBindings.find(owner);
     if (closure == tx.closureBindings.end()) return nullptr;
     auto found = closure->second.find(name);
     return found == closure->second.end() ? nullptr : &found->second;

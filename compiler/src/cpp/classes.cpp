@@ -241,7 +241,27 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     auto attrs = attributes();
     if (kind == "union" && at("{")) fail(peek(), "anonymous unions are not supported");
     auto name = identifier();
-    auto type = types.get({Tag::Record, nullptr, false, 0, instance ? instance->name : space + name.text});
+    auto context = !enclosing && !instance ? enclosingFunction() : nullptr;
+    // Namespace-scope lambdas acquire a call operator only at lowering.
+    const bool local =
+        context || (!enclosing && !instance &&
+                    std::ranges::any_of(names, [](const auto& scope) { return scope.closureBoundary; }));
+    auto key = instance ? instance->name : space + name.text;
+    if (local) {
+        // Local classes share the ordinary record machinery. The lexical
+        // alias controls visibility, while the internal key distinguishes
+        // shadowing blocks, function specializations and translation units.
+        auto prior = names.back().aliases.find(name.text);
+        if (prior != names.back().aliases.end()) {
+            auto old = prior->second;
+            if (old->tag != Tag::Record || unit.declaration(old).lexicalFunction != context ||
+                unit.declaration(old).name.text != name.text)
+                fail(name, "conflicting local class name");
+            key = old->name;
+        } else
+            key = space + "$anonymous.local" + std::to_string(unit.uniqueName++) + "." + name.text;
+    }
+    auto type = types.get({Tag::Record, nullptr, false, 0, key});
     if (!instance && unit.classTemplates.contains(type->name))
         fail(name, "conflicting class template declaration");
     if (auto [it, added] = unit.aliases.emplace(type->name, type); !added && it->second != type)
@@ -252,6 +272,10 @@ void Parser::record(Ty enclosing, Access typeAccess) {
     if (!inserted && owner.union_ != (kind == "union")) fail(name, "conflicting union and class tags");
     owner.union_ = kind == "union";
     owner.enclosing = enclosing;
+    if (local) {
+        owner.lexicalFunction = context;
+        names.back().aliases[name.text] = type;
+    }
     if (enclosing && !instance) unit.typeMembers[type->name] = {enclosing, typeAccess};
     if (instance) {
         instance->type = type;
@@ -304,6 +328,7 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             continue;
         }
         if (at("template")) {
+            if (local) fail(peek(), "member template in local class");
             templateDeclaration(&owner, visibility);
             continue;
         }
@@ -326,9 +351,10 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             space = previous;
             continue;
         }
-        if (abbreviatedTemplate())
+        if (abbreviatedTemplate()) {
+            if (local) fail(peek(), "member template in local class");
             templateDeclaration(&owner, visibility, true);
-        else
+        } else
             member(owner, visibility, &delayed);
     }
     instance = outerInstance;
@@ -671,6 +697,9 @@ void Parser::member(Record& owner, Access visibility, std::vector<Variable*>* de
             fail(d.name, "mutable requires a non-static, non-const data member without reference type");
         if (spec.constant) d.type = types.qualified(d.type);
         if (spec.internal) {
+            if (owner.lexicalFunction ||
+                std::ranges::any_of(names, [](const auto& scope) { return scope.closureBoundary; }))
+                fail(d.name, "static data member in local class");
             d.name.text = instance ? instance->name : owner.type->name + "::" + d.name.text;
             Variable v{d.name, d.type, initializer(), flags};
             bool definition = spec.constant || spec.inlined || v.init;

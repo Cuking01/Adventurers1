@@ -156,6 +156,19 @@ void Generator::emit(S s) {
     const bool wasOpen = open();
     if (!wasOpen) block = f.addBlock(); // still type check unreachable statements
     if (s->entryRegion != none) jumpCleanup[s->entryRegion] = automatic.size();
+    if (active && s->classContext && (s->kind == Stmt::expression || s->kind == Stmt::declarations)) {
+        // A local class has no capture object. Only static locals visible
+        // at its definition supply usable runtime addresses.
+        auto& bindings = tx.closureBindings[s->classContext];
+        std::set<std::string> hidden;
+        for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope)
+            for (const auto& [name, value] : *scope) {
+                if (!hidden.insert(name).second || value.staticStorage == none) continue;
+                if (unit.memberPath(s->classContext, name, false, active, staticContext)) continue;
+                bindings.try_emplace(name, value.type, value.declared ? value.declared : value.type,
+                                     value.staticStorage);
+            }
+    }
     switch (s->kind) {
     case Stmt::block:
         scopes.emplace_back();

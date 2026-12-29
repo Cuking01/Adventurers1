@@ -561,6 +561,22 @@ void Parser::usingEnum(bool local) {
     expect(";");
 }
 
+namespace {
+// Look beyond an unnamed type definition for a direct typedef name. A
+// pointer or array declarator does not supply the type's linkage name.
+std::optional<Token> directTypedef(std::span<const Token> rest) {
+    std::size_t i = 1;
+    for (unsigned depth = 1; depth && i < rest.size(); ++i) {
+        if (rest[i].text == "{") ++depth;
+        if (rest[i].text == "}") --depth;
+    }
+    if (i + 1 < rest.size() && rest[i].kind == TokenKind::identifier &&
+        (rest[i + 1].text == ";" || rest[i + 1].text == ","))
+        return rest[i];
+    return {};
+}
+} // namespace
+
 Ty Parser::alias(bool local, Access typeAccess) {
     Token name;
     Ty type;
@@ -640,12 +656,27 @@ Ty Parser::alias(bool local, Access typeAccess) {
         define(name, type);
     } else {
         expect("typedef");
+        if ((at("class") || at("struct") || at("union")) && peek(1).text == "{") {
+            auto name = directTypedef(std::span(tokens).subspan(pos + 1));
+            if (!name) fail(peek(), "unnamed class requires a direct typedef name");
+            tokens.insert(tokens.begin() + pos + 1, *name);
+        }
+        const bool definesClass = recordStart();
+        if (definesClass) {
+            auto outer = std::exchange(instance, nullptr);
+            record(local ? nullptr : enclosingClass(), typeAccess);
+            instance = outer;
+            if (tokens[pos - 1].text != "}") fail(peek(), "expected a typedef declarator");
+        }
         auto base = enumStart() ? enumDefinition(local, typeAccess, true) : specifier();
         do {
             auto d = declarator(base);
             type = d.type;
             define(d.name, type);
         } while (eat(","));
+        // The statement denotes the class definition even when its last
+        // declarator aliases a pointer, e.g. typedef struct S {} S, *P.
+        if (local && definesClass) type = base;
     }
     expect(";");
     return type;
@@ -679,15 +710,8 @@ Ty Parser::enumDefinition(bool local, Access typeAccess, bool inTypedef) {
     // A direct typedef supplies the linkage name of an otherwise unnamed
     // enum. Establish it before interning the type or its enumerators so
     // different translation units agree regardless of declaration order.
-    if (anonymous && inTypedef && at("{")) {
-        std::size_t i = 1;
-        for (unsigned depth = 1; depth && peek(i).kind != TokenKind::end; ++i) {
-            if (peek(i).text == "{") ++depth;
-            if (peek(i).text == "}") --depth;
-        }
-        if (peek(i).kind == TokenKind::identifier && (peek(i + 1).text == ";" || peek(i + 1).text == ","))
-            name = peek(i);
-    }
+    if (anonymous && inTypedef && at("{"))
+        if (auto alias = directTypedef(std::span(tokens).subspan(pos))) name = *alias;
     // Values in a lexical block must retain distinct types after parsing,
     // including when the same function template is instantiated again.
     auto shortName = name.text;

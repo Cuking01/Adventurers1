@@ -639,12 +639,37 @@ S Parser::statement(bool blockItem) {
         return s;
     }
     if (at("static_assert")) return assertion();
+    if (recordStart()) {
+        auto name = pos + 1;
+        auto outer = std::exchange(instance, nullptr);
+        record();
+        instance = outer;
+        // Skip attributes between the class-key and its identifier.
+        for (TemplateNesting attributes; name < pos && (attributes.groups || tokens[name].text == "[");
+             ++name)
+            attributes.accept(tokens[name].text);
+        auto type = tokens[name + 1].text == ";" ? nullptr : findType(tokens[name].text);
+        // A trailing declarator follows a replayed type name. Otherwise
+        // record() already consumed the terminating semicolon.
+        auto result = tokens[pos - 1].text == "}" ? declarations(false) : unit.make(Stmt::expression, token);
+        result->classContext = type;
+        return result;
+    }
     if (enumStart() || at("using") || at("typedef")) {
         auto statement = unit.make(Stmt::expression, token);
         if (at("enum")) {
             if (enumeration(true)) return declarations(false);
-        } else
+        } else {
+            // A typedef can also introduce a local class. A mere alias
+            // of a forward declaration must not bind its static locals.
+            bool definesClass = false;
+            if (eat("typedef")) {
+                definesClass = recordStart() || ((at("class") || at("struct")) && peek(1).text == "{");
+                --pos;
+            }
             statement->aliasType = alias(true);
+            if (definesClass) statement->classContext = statement->aliasType;
+        }
         return statement;
     }
     if (eat("return")) {

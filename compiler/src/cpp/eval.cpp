@@ -349,6 +349,21 @@ Value Generator::evaluate(E e) {
     case Form::deleteArray:
         return release(e);
     case Form::name:
+        if (e->local) {
+            auto owner = inDefaultMember ? self.type : active ? active->owner : nullptr;
+            // A class method cannot implicitly capture a block variable.
+            // Preserve declaration-only uses and usable constants, and
+            // never fall through to a shadowed namespace declaration.
+            if (owner && !unit.declaration(owner).lambda && !localName(s)) {
+                auto type = e->local->type;
+                if (unevaluated && type && !type->undeduced() && !type->needsLookup()) {
+                    auto object = type->reference() ? type->sub : type;
+                    return {object, constant(0, t.pointer(object)), true, false, type};
+                }
+                if (e->local->integer) return {type, constant(*e->local->integer, type)};
+                fail(at, "local class cannot capture automatic variable '" + s + "'");
+            }
+        }
         if ((e->templateId() || unit.importingClass(s) ||
              (e->lookup && (e->lookup->ordinary.size() > 1 || e->lookup->ordinary.begin()->second))) &&
             functionName(e))
