@@ -1,8 +1,5 @@
 #pragma once
 #include <cstddef>
-#ifdef __ADVCC__
-#include <type_traits>
-#endif
 
 #ifndef NULL
 #define NULL nullptr
@@ -59,14 +56,6 @@ inline const void* memchr(const void* source, int value, size_t count) {
 inline void* memchr(void* source, int value, size_t count) {
     return const_cast<void*>(std::memchr(static_cast<const void*>(source), value, count));
 }
-
-#ifdef __ADVCC__
-// Select the writable overload before the object-to-void conversion.
-template<class T, enable_if_t<!is_const_v<T> && !is_void_v<T>, int> = 0>
-inline void* memchr(T* source, int value, size_t count) {
-    return std::memchr(static_cast<void*>(source), value, count);
-}
-#endif
 
 inline size_t strlen(const char* text) {
     size_t n = 0;
