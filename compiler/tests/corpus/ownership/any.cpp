@@ -6,6 +6,12 @@
 struct Counter { int n; };
 using Only = std::unique_ptr<int>;
 static_assert(!std::is_constructible_v<std::any, Only>);
+struct Item {
+    explicit Item(int, int) {}
+};
+using Tag = std::in_place_type_t<Item>;
+static_assert(std::is_constructible_v<std::any, Tag, int, int>);
+static_assert(!std::is_constructible_v<std::any, Tag, int>);
 int main() {
     std::any a;
     if (a.has_value() || a.type() != typeid(void) || std::any_cast<int>(&a)) return -1;

@@ -36,11 +36,13 @@ public:
              enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, T&&>, int> = 0>
     any(T&& value) { init<U>(std::forward<T>(value)); }
 
-    template<class T, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    template<class T, class... A, class U = decay_t<T>,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, A...>, int> = 0>
     explicit any(in_place_type_t<T>, A&&... args) {
         init<U>(std::forward<A>(args)...);
     }
-    template<class T, class V, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    template<class T, class V, class... A, class U = decay_t<T>,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, initializer_list<V>&, A...>, int> = 0>
     explicit any(in_place_type_t<T>, initializer_list<V> values, A&&... args) {
         init<U>(values, std::forward<A>(args)...);
     }
@@ -67,12 +69,14 @@ public:
         this->swap(tmp);
         return *this;
     }
-    template<class T, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    template<class T, class... A, class U = decay_t<T>,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, A...>, int> = 0>
     U& emplace(A&&... args) {
         reset();
         return init<U>(std::forward<A>(args)...);
     }
-    template<class T, class V, class U = decay_t<T>, enable_if_t<is_copy_constructible_v<U>, int> = 0, class... A>
+    template<class T, class V, class... A, class U = decay_t<T>,
+             enable_if_t<is_copy_constructible_v<U> && is_constructible_v<U, initializer_list<V>&, A...>, int> = 0>
     U& emplace(initializer_list<V> values, A&&... args) {
         reset();
         return init<U>(values, std::forward<A>(args)...);
