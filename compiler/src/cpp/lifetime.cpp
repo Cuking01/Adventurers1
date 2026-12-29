@@ -41,6 +41,28 @@ void Generator::subobject(Value base, Id address) {
         enclosingTemporary[address] = base;
 }
 
+// A conditional glvalue can designate a different complete temporary
+// in each arm. Track both owners on the joined address. The construction
+// guards ensure that only the evaluated arm will ever be destroyed.
+void Generator::conditionalLifetime(Value result, Value arm, Id first) {
+    if (unevaluated) return; // A type-only operand such as typeid may have no address.
+    if (auto parent = enclosingTemporary.find(arm.id); parent != enclosingTemporary.end())
+        arm = parent->second;
+    else if (f.nodes.at(arm.id).kind != ir::Kind::local)
+        return;
+    if (arm.id < first) return; // A pre-existing object keeps its original lifetime.
+    enclosingTemporary[result.id] = result;
+    ownedTemporaries[result.id].push_back(arm);
+}
+
+// Taking an address ends the direct member/cast chain that can extend
+// lifetime. Give the pointer its own SSA identity even if the optimizer
+// will later coalesce the move with the original address.
+Id Generator::exposedAddress(Id address) {
+    if (!enclosingTemporary.contains(address) && !ownedTemporaries.contains(address)) return address;
+    return op(Op::MOV, ir::Type::pointer, {address});
+}
+
 Id Generator::initializeReference(E initializer, Ty ref, const Token& at, Id owner, bool permanent) {
     if (!initializer) fail(at, "reference requires an initializer");
     const auto first = f.nodes.size();
@@ -71,13 +93,17 @@ void Generator::persist(Value storage, const Token& at) {
     // address. No shutdown destructors are run for static objects.
     auto& node = f.nodes.at(storage.id);
     if (node.kind == ir::Kind::global) return;
-    if (node.kind != ir::Kind::local) fail(at, "static reference needs addressable storage");
-    auto& globals = module().globals;
-    auto n = unit.cells(storage.type, at.location);
-    if (globals.size() + n > 1'000'000) fail(at, "excessive static storage");
-    node = {ir::Kind::global, ir::Type::pointer, globals.size() + 1};
-    globals.resize(globals.size() + n);
-    std::erase_if(temporaries, [&](auto& item) { return item.object.id == storage.id; });
+    if (node.kind == ir::Kind::local) {
+        auto& globals = module().globals;
+        auto n = unit.cells(storage.type, at.location);
+        if (globals.size() + n > 1'000'000) fail(at, "excessive static storage");
+        node = {ir::Kind::global, ir::Type::pointer, globals.size() + 1};
+        globals.resize(globals.size() + n);
+        std::erase_if(temporaries, [&](auto& item) { return item.object.id == storage.id; });
+    } else if (node.kind != ir::Kind::parameter || !ownedTemporaries.contains(storage.id))
+        fail(at, "static reference needs addressable storage");
+    // A block parameter is already the selected address. Only the local
+    // storage reached through the two arms needs relocation.
     if (auto it = ownedTemporaries.find(storage.id); it != ownedTemporaries.end()) {
         auto children = std::move(it->second);
         ownedTemporaries.erase(it);

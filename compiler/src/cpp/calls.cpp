@@ -633,7 +633,7 @@ Value Generator::call(E e, Value destination) {
         auto value = eval(e->args[1]);
         if (value.bitField()) fail(name, "cannot take address of a bit-field");
         if (!value.lvalue()) fail(name, "address of a temporary");
-        return {t.pointer(value.type), value.id};
+        return {t.pointer(value.type), exposedAddress(value.id)};
     }
     if (named && name.text == "__adv_move") {
         if (e->args.size() != 2) fail(name, "expected a single move operand");

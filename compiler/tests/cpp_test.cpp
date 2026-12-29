@@ -101,6 +101,31 @@ void sequencing() {
 }
 
 void conditions() {
+    // GCC 13 and Clang 18 disagree on these cast chains. A direct cast
+    // followed by member access preserves lifetime. Pointer indirection
+    // breaks the chain even when the address itself remains unchanged.
+    check(R"cpp(
+        int live;
+        struct Token {
+            int n = 6;
+            Token() { ++live; }
+            ~Token() { --live; }
+        };
+        int select(bool yes) {
+            const auto& x = (yes ? static_cast<Token&&>(Token{})
+                                 : static_cast<Token&&>(Token{})).n;
+            if (live != 1) return -1;
+            const auto& y = *&static_cast<const int&>(Token{}.n);
+            if (live != 1) return -2;
+            return x;
+        }
+        int main() {
+            int a = select(false);
+            int b = select(true);
+            return live ? -3 : a + b;
+        }
+    )cpp",
+          12);
     // The for update belongs inside the implicit while body. GCC 13 drops
     // the condition object too soon, so test this ordering here separately.
     check(R"cpp(

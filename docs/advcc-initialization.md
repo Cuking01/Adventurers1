@@ -73,6 +73,12 @@ constexpr Action first = Choice{2};
 
 正例见 compiler/tests/corpus/lifetime/reference_members.cpp 和 compiler/tests/corpus/lifetime/reference_static.cpp。compiler/tests/corpus/modern/reference_parentheses.cpp 用析构计数验证不同的结束时机，避免读取已经悬空的引用。
 
+## 条件表达式和引用转换
+
+若 `?:` 直接选出临时对象的字段或基类，绑定引用可以延长所选对象的寿命。嵌套选择、静态引用和聚合对象的引用成员也遵循这一规则。未选中的分支不构造对象。静态引用通过 `static_cast<const int&>` 等表达式绑定临时值时，离开初始化函数后仍能读到原值。
+
+通过函数调用或指针间接访问得到的引用不享有这种延长。GCC 13 与 Clang 18 对部分连续强转、取址后立即解引用的组合结果不同。脚本按 Clang 18 的行为处理，专用回归在 compiler/tests/cpp_test.cpp。三方对照见 compiler/tests/corpus/lifetime/conditional_references.cpp、compiler/tests/corpus/lifetime/cast_static.cpp 和 compiler/tests/corpus/constant_references/reference_selection.cpp。
+
 ## 用花括号绑定数组引用
 
 若花括号中只有一个同类型数组，函数参数、构造函数成员初始化、聚合字段和局部引用都直接绑定到原对象。能否加入 const、绑定右值仍取决于引用类型。已知上界的数组引用还可用元素列表创建临时数组。构造函数内直接绑定到临时数组不能让它在构造结束后继续存活。

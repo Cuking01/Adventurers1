@@ -167,13 +167,15 @@ Value Generator::retype(Value value, Ty to, const Token& at) {
     const bool cv = at.text == "const_cast";
     if (to->reference()) {
         if (value.bitField()) fail(at, "cannot form reference cast to a bit-field");
-        if (!value.place || (to->tag == Tag::Reference && !value.lvalue()))
+        const bool materialize = cv && to->tag == Tag::RReference && value.type->object();
+        if ((!value.place && !materialize) || (to->tag == Tag::Reference && !value.lvalue()))
             fail(at, "reference cast requires a glvalue of the proper category");
         if (cv)
             checkConstCast(t, at, value.type, to);
         else if (!qualification(t, value.type, to->sub).safe ||
                  (value.type->tag == Tag::Function) != (to->sub->tag == Tag::Function))
             fail(at, "invalid reinterpret_cast of reference");
+        subobject(value, value.id);
         return {to->sub, value.id, true, to->yieldsXvalue()};
     }
     to = t.plain(to);
@@ -324,6 +326,9 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     if (target->object()) return converted.id;
     Id slot = temporary(target, at);
     store(slot, converted.id);
+    // A cast to const T& can turn this materialized value into a glvalue
+    // before a static reference or a reference member binds to it.
+    enclosingTemporary[slot] = {target, slot};
     return slot;
 }
 
@@ -620,8 +625,9 @@ void Generator::local(const Variable& var) {
         type = deduce(type, var.init, value, var.name);
         if (var.flags.placeholder) typeContext().checkPlaceholder(var.flags, var.type, type);
         if (type->reference()) {
-            define(var.name, {type->sub, bind(value, type, var.name), true, false, type});
-            extend(value, var.name);
+            Value bound{type->sub, bind(value, type, var.name), true, false, type};
+            define(var.name, bound);
+            extend(bound, var.name);
             return;
         }
         if (type->tag == Tag::Record && !value.place) {
@@ -641,8 +647,9 @@ void Generator::local(const Variable& var) {
     if (type->reference()) {
         if (!var.init) fail(var.name, "reference requires an initializer");
         auto value = argument(var.init, type);
-        define(var.name, {type->sub, bind(value, type, var.name), true, false, type});
-        extend(value, var.name);
+        Value bound{type->sub, bind(value, type, var.name), true, false, type};
+        define(var.name, bound);
+        extend(bound, var.name);
         return;
     }
     auto slot = temporary(type, var.name);

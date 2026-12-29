@@ -123,6 +123,7 @@ Value Generator::conditional(E e, Value destination) {
     auto condition = asBool(eval(e->args[0]), at);
     auto left = f.addBlock(), right = f.addBlock(), join = f.addBlock();
     ++conditionalDepth;
+    const auto first = Id(f.nodes.size());
     // A conditional with a record prvalue constructs a single result. Each
     // control-flow arm initializes the same storage, including when the type
     // has neither a copy nor a move constructor.
@@ -139,14 +140,19 @@ Value Generator::conditional(E e, Value destination) {
                     block = start;
                     auto value = convert(eval(expr), type, at);
                     f.jump(block, join, {value.id});
+                    return value;
                 };
-                arm(left, e->args[1]);
-                arm(right, e->args[2]);
+                auto a = arm(left, e->args[1]);
+                auto b = arm(right, e->args[2]);
                 block = join;
                 --conditionalDepth;
-                if (type->reference())
-                    return {type->sub, f.parameter(block, ir::Type::pointer), true,
-                            type->tag == Tag::RReference};
+                if (type->reference()) {
+                    Value result{type->sub, f.parameter(block, ir::Type::pointer), true,
+                                 type->tag == Tag::RReference};
+                    conditionalLifetime(result, a, first);
+                    conditionalLifetime(result, b, first);
+                    return result;
+                }
                 return {type, f.parameter(block, wordType(type))};
             }
         }
@@ -222,6 +228,10 @@ Value Generator::conditional(E e, Value destination) {
         edge(left, a);
         edge(right, b);
     } else {
+        if (place) {
+            conditionalLifetime(result, a, first);
+            conditionalLifetime(result, b, first);
+        }
         f.jump(left, join, {a.id});
         f.jump(right, join, {b.id});
     }
@@ -247,7 +257,7 @@ Value Generator::unary(E e, Value v) {
     if (at.text == "&") {
         if (v.bitField()) fail(at, "cannot take address of a bit-field");
         if (!v.lvalue()) fail(at, "address of a temporary");
-        return {t.pointer(v.type), v.id};
+        return {t.pointer(v.type), exposedAddress(v.id)};
     }
     if (at.text == "++" || at.text == "--") return increment(v, at, e->form == Form::postfix);
     if (at.text == "!") return asBool(v, at, true);

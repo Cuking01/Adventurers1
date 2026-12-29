@@ -381,6 +381,8 @@ constexpr Invalid cases[] = {
     {"int main(){auto p=const_cast<int*>(nullptr);}", "const_cast requires"},
     {"int main(){int n=3;auto p=const_cast<double*>(&n);}", "const_cast requires"},
     {"int main(){auto& p=const_cast<int&>(3);}", "requires a glvalue"},
+    {"int main(){auto&& p=const_cast<const int&&>(3);}", "requires a glvalue"},
+    {"struct T{};int main(){auto&& p=reinterpret_cast<T&&>(T{});}", "requires a glvalue"},
     {"using F=int(*)();F bad(F p){return const_cast<F>(p);}int main(){}", "const_cast requires"},
     {"const int** bad(int** p){return p;}int main(){}", "incompatible const qualification"},
     {"void* bad(int(*f)()){return f;}int main(){}", "cannot convert"},

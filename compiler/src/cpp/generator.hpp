@@ -169,6 +169,8 @@ class Generator {
     std::vector<Cleanup> automatic, temporaries;
     std::map<Id, Value> enclosingTemporary;
     void subobject(Value base, Id address);
+    void conditionalLifetime(Value result, Value arm, Id first);
+    Id exposedAddress(Id address);
     Id initializeReference(E initializer, Ty ref, const Token& at, Id owner, bool permanent = false);
     Id staticReference(E initializer, Ty ref, const Token& at) {
         return initializeReference(initializer, ref, at, none, true);
