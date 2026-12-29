@@ -195,7 +195,9 @@ void loopEntrySlots() {
 // backedge, except when a second argument still needs the old value.
 void accumulatorEdges() {
     using enum Type;
-    for (bool keep : {false, true}) {
+    for (unsigned variant = 0; variant < 4; ++variant) {
+        const bool keep = variant & 1;
+        const bool cast = variant & 2;
         Module m;
         auto& f = m.functions.emplace_back("accumulator", u64);
         const Id head = f.addBlock(), body = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
@@ -206,8 +208,17 @@ void accumulatorEdges() {
         f.branch(head, i, {body}, {done});
         const Id down = f.compute(body, Op::SUB, u64, {i, one});
         f.branch(body, f.compute(body, Op::AND, u64, {i, one}), {yes}, {no});
-        f.jump(yes, head, {f.compute(yes, Op::IMAD, u64, {x, i, one}), keep ? x : y, down});
-        f.jump(no, head, {f.compute(no, Op::XOR, u64, {x, i}), keep ? x : y, down});
+        auto forward = [&](Id block, Id result) {
+            if (cast) {
+                // Packed child links become pointers and back. Only the
+                // representation changes, including for all-ones bit patterns.
+                result = f.compute(block, Op::MOV, pointer, {result});
+                result = f.compute(block, Op::MOV, u64, {result});
+            }
+            f.jump(block, head, {result, keep ? x : y, down});
+        };
+        forward(yes, f.compute(yes, Op::IMAD, u64, {x, i, one}));
+        forward(no, f.compute(no, Op::XOR, u64, {x, i}));
         f.ret(done, f.compute(done, Op::ADD, u64, {x, y}));
 
         for (bool optimize : {false, true}) {

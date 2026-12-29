@@ -96,17 +96,11 @@ struct Frame {
   private:
     using Position = std::size_t;
 
-    // Last producer followed only by single-use bitcasts can write
-    // straight into the reserved return cell. Doing this here keeps
-    // type information and the earlier cost model unchanged.
-    Position returnSuffix(const Function& fn, const Block& block) const {
-        Position i = block.code.size();
-        if (uses.empty() || !i || block.end.kind != End::ret ||
-            block.end.value != block.code.back())
-            return i;
-        const auto kind = fn.nodes[block.code.back()].kind;
-        if (kind == Kind::constant || kind == Kind::function || kind == Kind::global) return i;
-        --i;
+    // A producer followed only by single-use bitcasts can write straight
+    // into the final destination. Keep casts until lowering to preserve
+    // type information and the earlier cost model.
+    Position producer(const Function& fn, const Block& block) const {
+        Position i = block.code.size() - 1;
         while (i) {
             const auto& n = fn.nodes[block.code[i]];
             const auto prev = block.code[i - 1];
@@ -116,6 +110,15 @@ struct Frame {
             --i;
         }
         return i;
+    }
+
+    Position returnSuffix(const Function& fn, const Block& block) const {
+        const Position end = block.code.size();
+        if (uses.empty() || !end || block.end.kind != End::ret || block.end.value != block.code.back())
+            return end;
+        const auto kind = fn.nodes[block.code.back()].kind;
+        if (kind == Kind::constant || kind == Kind::function || kind == Kind::global) return end;
+        return producer(fn, block);
     }
 
     bool occupies(Id id, Index slot) const {
@@ -131,8 +134,11 @@ struct Frame {
         if (arg == edge.arguments.end()) return none;
         const Id param = fn.blocks[edge.block].parameters[arg - edge.arguments.begin()];
         const Index slot = Index(value[param].value);
+        // The final bitcast may already use the desired slot, while its
+        // producer still occupies a different one. Only sibling reads
+        // need the old contents after that producer executes.
         for (Id other : edge.arguments)
-            if (occupies(other, slot)) return none;
+            if (other != id && occupies(other, slot)) return none;
         return slot;
     }
 
@@ -214,8 +220,16 @@ struct Frame {
         for (Id b : cfg.order) {
             const auto& from = fn.blocks[b];
             if (from.end.kind != End::jump || from.code.empty() || from.end.yes.arguments.empty()) continue;
-            const Id id = from.code.back();
-            if (const Index slot = edgeSlot(fn, from.end.yes, id); slot != none) value[id] = vm::local(slot);
+            const Index slot = edgeSlot(fn, from.end.yes, from.code.back());
+            if (slot == none) continue;
+            // All other edge arguments still read their original slots.
+            // Stop at a rematerialized frame address or a folded literal.
+            const auto first = producer(fn, from);
+            for (Position i = from.code.size(); i > first; --i) {
+                const auto id = from.code[i - 1];
+                if (local(id) != none || value[id].mode != vm::Mode::local) break;
+                value[id] = vm::local(slot);
+            }
         }
     }
 
