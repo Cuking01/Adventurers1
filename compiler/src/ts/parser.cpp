@@ -183,6 +183,7 @@ class Parser {
     E postfix();
     E postfixTail(E left);
     Variable variable(const S& owner, bool iterator = false);
+    Token pattern(const S& owner, bool immutable);
     S forOf(S loop);
     S block();
     S statement();
@@ -224,15 +225,17 @@ class Parser {
                 if (exported && !at("const") && !at("let")) fail(peek(), "expected exported declaration");
                 auto stmt = statement();
                 if (exported) {
-                    auto publish = [&](Variable& value) {
+                    auto publish = [&](auto&& self, const S& item) -> void {
+                        auto& value = item->var;
+                        if (value.name.text.contains('#')) {
+                            for (auto& child : item->list)
+                                self(self, child);
+                            return;
+                        }
                         if (!module.exportedValues.emplace(value.name.text, &value).second)
                             fail(value.name, "duplicate exported value");
                     };
-                    if (stmt->var.name.text.starts_with("$destructure#")) {
-                        for (auto& child : stmt->list)
-                            publish(child->var);
-                    } else
-                        publish(stmt->var);
+                    publish(publish, stmt);
                 }
                 module.statements.push_back(std::move(stmt));
             }
@@ -602,28 +605,56 @@ E Parser::expression(unsigned minimum) {
     }
 }
 
+// Lower a binding pattern to ordinary declarations. A default value needs a
+// separate hidden binding so a getter or indexed read is never repeated.
+Token Parser::pattern(const S& owner, bool immutable) {
+    if (!at("[") && !at("{")) return bindingName();
+    Guard guard(*this);
+    bool object = at("{");
+    auto id = take();
+    id.text = "$destructure#" + std::to_string(pos);
+    auto end = object ? "}" : "]";
+    for (unsigned i = 0; !at(end); ++i) {
+        if (!object && accept(",")) continue;
+        auto item = std::make_shared<Statement>(Stmt::declaration, peek());
+        E access;
+        Token target;
+        if (object) {
+            auto key =
+                peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":" ? name() : bindingName();
+            target = accept(":") ? pattern(item, immutable) : key;
+            access = node(Form::member, key, {node(Form::name, id)});
+        } else {
+            auto index = peek();
+            index.kind = TokenKind::number;
+            index.text = std::to_string(i);
+            target = pattern(item, immutable);
+            access = node(Form::index, target, {node(Form::name, id), node(Form::number, index)});
+        }
+        if (accept("=")) {
+            auto temporary = target;
+            temporary.text = "$default#" + std::to_string(pos);
+            auto saved = std::make_shared<Statement>(Stmt::declaration, target);
+            saved->var = {temporary, {}, access, true};
+            owner->list.push_back(std::move(saved));
+            auto absent = target, equal = target, branch = target;
+            absent.text = "undefined";
+            equal.text = "===";
+            branch.text = "?";
+            auto test = node(Form::binary, equal, {node(Form::name, temporary), node(Form::missing, absent)});
+            access = node(Form::conditional, branch, {test, expression(), node(Form::name, temporary)});
+        }
+        item->var = {target, {}, access, immutable};
+        owner->list.push_back(std::move(item));
+        if (!accept(",")) break;
+    }
+    require(end);
+    return id;
+}
+
 Variable Parser::variable(const S& owner, bool iterator) {
     bool immutable = take().text == "const";
-    Token id;
-    if (at("[")) {
-        id = take();
-        id.text = "$destructure#" + std::to_string(pos);
-        for (unsigned i = 0; !at("]"); ++i) {
-            if (!at(",")) {
-                auto key = bindingName();
-                auto item = std::make_shared<Statement>(Stmt::declaration, key);
-                auto numeral = key;
-                numeral.kind = TokenKind::number;
-                numeral.text = std::to_string(i);
-                auto access = node(Form::index, key, {node(Form::name, id), node(Form::number, numeral)});
-                item->var = {key, {}, access, immutable};
-                owner->list.push_back(std::move(item));
-            }
-            if (!accept(",")) break;
-        }
-        require("]");
-    } else
-        id = bindingName();
+    Token id = pattern(owner, immutable);
     Variable var{id, annotation(), nullptr, immutable};
     if (accept("=")) var.value = expression();
     if (!var.value && !(iterator && at("of"))) fail(var.name, "binding requires an initializer");

@@ -196,3 +196,7 @@ compiler/examples/ts/ordering.ts 以不同字段布局的对象演示按优先�
 模块支持 export const、export let、具名导入及重命名、只执行初始化的 import "./module"。依赖只初始化一次。读取导入值直接访问定义模块的绑定，保留更新结果和对象身份。导入者不能给绑定重新赋值，仍可按类型修改对象成员。compiler/examples/ts/live.ts 经两条路径导入同一状态，三次输出 42、43、44。暂不支持循环导入、默认导出和任意再导出。
 
 compiler/tests/ts/cases.py 统一记录每个正例的路径、参数值、逐次期望结果、预算、三个优化级别的栈大小以及总内存。栈大小 0 表示沿用默认值。compiler/tests/ts/differential.py 先单独核对 Node 输出与记录，然后将每一份 VM 结果直接与 Node 结果比较。该清单也供其他目标平台运行器使用。
+
+## 2026-12-30　对象与嵌套解构
+
+支持 let、const、导出声明和 for...of 中的对象与数组解构、成员重命名、嵌套模式和默认表达式。对象与 getter 均只求值一次。只有值为 undefined 时才求默认表达式，null、零和空字符串保留原值。未提供剩余元素、计算属性名或对既有变量的解构赋值。compiler/examples/ts/patterns.ts 每次输出 42。

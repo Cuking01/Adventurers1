@@ -102,6 +102,38 @@ def modules():
     reject("import './cycle'; function main(){return 0;}", 'cyclic')
 
 
+def patterns():
+    example = ROOT / 'examples/ts/patterns.ts'
+    for level in LEVELS:
+        assert invoke(level, '--run', example) == ['42']
+    expect("""
+        let reads=0;
+        let fallbacks=0;
+        class Source {
+            get n():number|undefined {++reads;return 40;}
+            get next():number|undefined {++reads;return undefined;}
+        }
+        function main(){
+            const {n= ++fallbacks,next= ++fallbacks}=new Source();
+            return n + next + reads - fallbacks;
+        }
+    """, "42")
+    expect("""
+        interface Source { n?:number|null; score?:number }
+        function read(value:Source) {
+            const {n=10, score:base=2}=value;
+            return n===null ? base : n+base;
+        }
+        function main(){
+            let [x,y]=[10,20];
+            x+=y;
+            return read({n:null}) + read({score:0}) + x;
+        }
+    """, "42")
+    reject("function main(){const {x:n, y:n}={x:0,y:1};return n;}", "duplicate binding")
+    reject("function main(){const {x}={y:2};return x;}", "no property")
+
+
 def scalar_cases():
     example = ROOT / 'examples/ts/lineup.ts'
     invoke("-c", example, "-o", "example.o")
@@ -911,6 +943,7 @@ if __name__ == '__main__':
         scalar_cases()
         syntax_boundaries()
         modules()
+        patterns()
         classes()
         callbacks()
         arrays()
