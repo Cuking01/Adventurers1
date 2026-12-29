@@ -127,7 +127,18 @@ python3 tools/test-advcc-targets.py --android-only --android-dir build/android/a
 
 批量模式在 JSON 的 levels 中按 O0、O1、O2 顺序增加四项指标。instructions 是整份映像的静态指令数，max_slots 是所有函数里最大的单个栈帧格数，不等同于运行时最大栈顶。init_cost 和 decision_cost 分别是一次初始化和一次调用实际扣除的 VM 预算。去掉 --device-batch 可用独立 CLI 进程重测。该路径覆盖命令行解析和逐次启动，适合交叉检查批量执行器。
 
---device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。包括 compiler/tests/ts/corpus/test262 下的适配用例。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
+--device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。外部用例按 compiler/tests/ts/corpus 下的原始目录传输，包括 Test262 和 TypeScript 编译器的改编组。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
+
+### 比较两次执行的费用
+
+~~~bash
+python3 compiler/bench/corpus_costs.py build/arm-costs.json
+python3 compiler/bench/corpus_costs.py build/arm-costs.json --baseline build/arm-before.json --fail-on-regression
+~~~
+
+两次都需使用 --device-batch 和 --device-output。每次汇总三档静态指令、各程序最大单函数帧的合计、初始化和决策费用。单函数帧并不等于整条调用链的栈峰值。这些数值描述虚拟机的工作量，解释器的吞吐要另外计时。
+
+默认要求两次样例集合、源码、栈配置、分配库选项、头文件及其余辅助输入一致。摘要取自实际传输的 tar 包，忽略条目顺序和时间戳。--common 只比较源码与配置相同的交集。对比含库升级的整套工具链时可明确指定 --allow-support-changes，此时不能把全部差异归因于优化器。程序结果不同始终会中止比较。--top 控制每个指标列出的回退数，--fail-on-regression 对任意单个样例的开销上升返回非零状态。
 
 ## 本地 GCC 上游用例
 

@@ -289,6 +289,33 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
     return binary, [bundle, script], cases
 
 
+def describe_inputs(bundle: Path, checked: dict, batch: bool) -> str:
+    """Digest the actual payload, ignoring archive paths' metadata and order."""
+    support = {}
+    with tarfile.open(bundle) as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            with archive.extractfile(member) as stream:
+                data = stream.read()
+            if member.name == "cases.txt":
+                for line in data.decode("utf-8").splitlines():
+                    stack, library, path = line.split(maxsplit=2)
+                    case = checked[path.removeprefix("corpus/")]
+                    case["stack_words"], case["new"] = int(stack), bool(int(library))
+                continue
+            digest = hashlib.sha256(data).hexdigest()
+            name = member.name.removeprefix("corpus/")
+            if member.name.startswith("corpus/") and name in checked:
+                checked[name]["source"] = digest
+            else:
+                support[member.name] = digest
+    for name, case in checked.items():
+        if "source" not in case or (batch and "stack_words" not in case):
+            raise RuntimeError(f"incomplete device bundle for {name}")
+    return hashlib.sha256(json.dumps(support, sort_keys=True).encode()).hexdigest()
+
+
 def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: Path | None) -> None:
     assertion_suites = corpus_module().ASSERTION_SUITES
     if len(results) != len(cases) * 3:
@@ -306,17 +333,14 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
         checked[case.name] = {"value": int(values[0])}
         if batch:
             fields = ["instructions", "max_slots", "init_cost", "decision_cost"]
+            if not all(re.fullmatch("[0-9]+", field) for row in rows for field in row[1:]):
+                raise RuntimeError(f"{case.name}: invalid cost data: {rows!r}")
             checked[case.name]["levels"] = [dict(zip(fields, map(int, row[1:]))) for row in rows]
     if output:
         # Hash the exact bytes sent to the tablet. A fixture may have been
         # edited locally during a long run. Publish only completed batches.
-        with tarfile.open(bundle) as archive:
-            for member in archive:
-                name = member.name.removeprefix("corpus/")
-                if member.isfile() and name in checked:
-                    with archive.extractfile(member) as source:
-                        checked[name]["source"] = hashlib.sha256(source.read()).hexdigest()
-        data = {"schema": 1, "cases": checked}
+        support = describe_inputs(bundle, checked, batch)
+        data = {"schema": 1, "support": support, "cases": checked}
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=output.parent) as directory:
             path = Path(directory) / "results.json"
@@ -337,13 +361,12 @@ def device_typescript(build: Path, tmp: Path) -> None:
     """Check saved TS objects with both collector implementations on ARM64."""
     directory = ROOT / "compiler/examples/ts"
     tests = ROOT / "compiler/tests/ts"
-    upstream = tests / "corpus/test262"
+    upstream = tests / "corpus"
     # Share the Node oracle, arguments, budgets and per-level stack limits.
     cases = runpy.run_path(str(tests / "cases.py"))["CASES"]
-    suites = sum(c.path.parent == upstream for c in cases)
-    if not suites:
+    external = sum(upstream in c.path.parents for c in cases)
+    if not any(c.path.parent == upstream / "test262" for c in cases):
         raise RuntimeError("missing Test262 suites")
-    remote = {tests: Path(), directory: Path(directory.name), upstream: Path(upstream.name)}
     lib = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
     script = tmp / "typescript.sh"
     labels = []
@@ -357,10 +380,13 @@ def device_typescript(build: Path, tmp: Path) -> None:
             print(f"if {command} >log 2>&1; then exit 1; fi", file=out)
             print(f"grep -Fq {shlex.quote(reason)} log || {{ cat log >&2; exit 1; }}", file=out)
 
-        for case in cases:
-            src = (remote[case.path.parent] / case.path.name).as_posix()
+        for index, case in enumerate(cases):
+            # Push each tree intact so relative imports and colliding
+            # names in independent upstream suites work as on the host.
+            base = tests if tests in case.path.parents else directory.parent
+            src = case.path.relative_to(base).as_posix()
             name = src.removesuffix(".ts")
-            obj = shlex.quote(name.replace("/", "-") + ".o")
+            obj = "ts-combat.o" if name == "ts/combat" else f"case-{index}.o"
             flags = [item for arg in case.args for item in ("--arg", arg)]
             if case.words is not None:
                 flags.extend(("--words", str(case.words)))
@@ -403,7 +429,7 @@ def device_typescript(build: Path, tmp: Path) -> None:
             raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
     if lines:
         raise RuntimeError(f"unexpected advtsc output: {lines!r}")
-    print(f"android: {len(cases)} TS cases including {suites} Test262 suites "
+    print(f"android: {len(cases)} TS cases including {external} upstream suites "
           "at -O0/-O1/-O2 with gc16 and gc32, "
           "GC stress, budget and layout limits passed")
 
