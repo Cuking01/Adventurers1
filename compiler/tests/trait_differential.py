@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 from pathlib import Path
 import subprocess
 import tempfile
@@ -154,6 +155,88 @@ def expressions() -> list[str]:
     cases.extend(f"{name}<{a}, {b}>::value"
                  for name in OPERATORS for a in ADDRESS_TYPES for b in ADDRESS_TYPES)
     return cases
+
+
+def binding_queries() -> tuple[str, list[str]]:
+    """Distinguish direct binding from binding a temporary after decay."""
+    declarations = """\
+#include <type_traits>
+struct Base { int id; };
+struct Derived : Base {};
+using Array = int[3];
+using Function = int(int);
+using Member = int Base::*;
+using DerivedMember = int Derived::*;
+"""
+    # A function lvalue can bind even to a function rvalue reference.
+    # Arrays can bind directly, decay to pointers or initialize temporary
+    # pointers. Nested qualification must respect every intermediate const.
+    types = (
+        "bool", "int*", "int*&", "int* const&", "int*&&",
+        "const int*", "const int*&", "const int* const&", "const int*&&",
+        "int**", "const int**", "const int* const*", "void*", "const void*",
+        "Array", "Array&", "const Array&", "Array&&", "Function", "Function&",
+        "Function&&", "Function*", "Function* const&", "Member", "DerivedMember",
+    )
+    # GCC 13 and Clang 18 disagree on a nested qualification change
+    # from a pointer xvalue and on array construction through a reference.
+    cases = []
+    for source in types:
+        for target in types:
+            cases.append(f"std::is_assignable_v<{target}, {source}>")
+            if source in ("int*", "int*&&") and target == "const int*&&":
+                continue
+            cases.append(f"std::is_convertible_v<{source}, {target}>")
+            if source == "bool" and target in ("const Array&", "Array&&"):
+                continue
+            cases.append(f"std::is_constructible_v<{target}, {source}>")
+    return declarations, cases
+
+
+def binding_order() -> tuple[str, list[str]]:
+    """Probe each pair of candidate overloads, including ambiguity."""
+    groups = (
+        (("int*&", "int*", "int* const&", "int(&)[3]", "const int*&", "const int*",
+          "int*&&", "const int* const&"),
+         ("int*", "int*&", "int* const&", "int*&&", "const int*", "const int* const&",
+          "const int*&&", "void*", "const void*", "bool")),
+        (("int**&", "int**", "int* const*&", "int* const*", "const int**&", "const int**",
+          "int*(&)[3]", "const int* const*"),
+         ("int**", "int**&", "int** const&", "int* const*", "const int* const*",
+          "const int* const* const&", "void*", "const void*", "bool")),
+        (("D*&", "D*", "const D*&", "const D*", "B*&", "B*", "const B*&", "const B*"),
+         ("B*", "const B*", "B* const&", "const B* const&", "B*&&", "const B*&&",
+          "void*", "const void*", "bool")),
+    )
+    declarations = ["#include <type_traits>", "struct B{}; struct D : B {};"]
+    cases = []
+    for sources, targets in groups:
+        for first, second in itertools.combinations(targets, 2):
+            i = len(declarations)
+            call = f"f{i}(std::declval<T>())"
+            declarations.append(f"""
+int f{i}({first});
+double f{i}({second});
+template<class T> constexpr int query{i}() {{
+    if constexpr (requires {{ {call}; }})
+        return std::is_same_v<decltype({call}), int> ? 1 : 2;
+    else return 0;
+}}
+""")
+            for source in sources:
+                # Exclude the combinations on which GCC 13 and Clang 18
+                # disagree. A 0 result means neither candidate wins.
+                pair = {first, second}
+                if (source in ("int*", "int*&&") and "const int*&&" in pair and
+                        pair.isdisjoint({"int*", "int* const&", "int*&&"})):
+                    continue
+                if source == "B*" and "const B*&&" in pair and pair.isdisjoint({"B*", "B* const&", "B*&&"}):
+                    continue
+                if source in ("int**&", "int**") and pair == {"int* const*", "const int* const* const&"}:
+                    continue
+                for winner in (1, 2):
+                    cases.append(f"(query{i}<{source}>() == {winner})")
+    return "\n".join(declarations), cases
 
 
 def requirements() -> tuple[str, list[str]]:
@@ -349,7 +432,14 @@ def main() -> None:
     parser.add_argument("--advcc", required=True)
     parser.add_argument("--cxx", action="append")
     parser.add_argument("--check-headers", action="store_true")
+    parser.add_argument("--bindings-only", action="store_true",
+                        help="run only the optional pointer, reference and array binding matrix")
     args = parser.parse_args()
+    if args.bindings_only:
+        count = verify(args, *binding_queries())
+        orders = verify(args, *binding_order())
+        print(f"{count} binding queries and {orders // 2} overloads passed")
+        return
     traits = verify(args, DECLARATIONS, expressions())
     probes = verify(args, *requirements())
     orders = verify(args, *ordering())

@@ -883,7 +883,7 @@ void Parser::templateHead(Pattern& decl) {
                     break;
                 }
             }
-            type = dependent ? types.deduced : specifier();
+            type = dependent ? types.deduced : specifier(true);
             if (memberPointerStart()) {
                 auto owner = specifier();
                 if (owner->tag != Tag::Record || type == types.unit)

@@ -525,11 +525,25 @@ class Evaluator {
         }
     }
 
-    Literal asTemplateArgument(E expr, Ty context) {
+    Literal asTemplateArgument(E expr, Ty context, Ty expected) {
         Frame frame;
         frame.staticContext = context;
         auto value = argument(expr, frame, true);
         const auto& at = expr->token;
+        if (expected && expected->deducedClass()) {
+            // A placeholder such as template<Text Key> deduces Text<N>
+            // from the undecayed argument, including a string's bound.
+            Expr shape{Form::construct, {TokenKind::symbol, "(", at.location}, {expr}, expected};
+            expected = Parser::deduceClass(unit, &shape, {argumentType(value)});
+        }
+        if (expected && expected->tag == Tag::Record && t.plain(value.type()) != t.plain(expected)) {
+            if (!unit.base(value.type(), expected) &&
+                !recordConversion(unit, argumentType(value), expected, false))
+                fail(at, "mismatched structural template argument");
+            // Copy-initialize the parameter object. An explicit constructor
+            // is not a candidate, and the source is evaluated only once.
+            value = converted(value, frame, at, true, expected);
+        }
         if (value.type()->tag != Tag::Record) {
             auto result = scalar(converted(value, frame, at, true, nullptr), at, true);
             if (result.type->dataPointer() && result.bits)
@@ -537,6 +551,16 @@ class Evaluator {
             return result;
         }
         auto type = t.plain(value.type());
+        // Substituting an existing template parameter object into another
+        // template-id preserves its identity. In particular, deducing f(K<P>)
+        // must not call a user copy constructor to form K<P> again. Other
+        // constant lvalues still undergo the normal copy-initialization.
+        if (expr->form == Form::name) {
+            auto known = unit.templateObjects.find(at.text);
+            if (known != unit.templateObjects.end() &&
+                t.plain(unit.globals.at(known->second).type) == type)
+                return {type, known->second};
+        }
         checkStructuralType(unit, type, at);
         auto image = freezeObject(byValue(type, value, at, frame), at);
         if (!image.pointers.empty() || !image.members.empty())
@@ -2005,17 +2029,15 @@ void Evaluator::initializeReference(Place dest, E init, Frame& frame, const Toke
                 converted(argument(init, frame, true, ref->functionReference() ? t.pointer(type) : nullptr),
                           frame, at, true, ref);
     }
-    bool direct = value.place.type && t.plain(value.type()) == t.plain(type) && !value.place.bits;
-    if (value.place.bits && ref->tag == Tag::RReference && value.lvalue() &&
-        t.plain(value.type()) == t.plain(type))
+    bool direct = value.place.type && sameReferenceSlot(t, value.type(), type) && !value.place.bits;
+    if (ref->tag == Tag::RReference && value.lvalue() && !ref->functionReference() &&
+        referenceRelated(unit, value.type(), type))
         fail(at, "cannot bind rvalue reference to lvalue");
     if (ref->tag == Tag::Reference && !readOnly(type) &&
         (!direct || !value.lvalue() || readOnly(value.type())))
         fail(at, "constexpr reference element requires a matching lvalue");
     if (direct) {
         if (!readOnly(type) && readOnly(value.type())) fail(at, "reference discards const");
-        if (ref->tag == Tag::RReference && value.lvalue() && !ref->functionReference())
-            fail(at, "cannot bind rvalue reference to lvalue");
     } else {
         if (type->object()) fail(at, "invalid constexpr reference element");
         auto x = scalar(value, at, true);
@@ -2562,7 +2584,7 @@ Argument Evaluator::materializeArgument(E e, Frame& frame, bool execute, Ty call
             }
             value = capture(slot, e->token, execute);
         }
-        if (!value.place.type || t.plain(value.type()) != t.plain(target) ||
+        if (!value.place.type || !sameReferenceSlot(t, value.type(), target) ||
             (readOnly(value.type()) && !readOnly(target) && e->token.text != "(") ||
             (!rvalue && !value.lvalue() && !readOnly(target)))
             fail(e->token, "unsupported constexpr reference cast");
@@ -2678,19 +2700,17 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     }
     if (param.flags.placeholder)
         typeContext(frame).checkPlaceholder(param.flags, param.type, ref ? t.reference(type, rvalue) : type);
-    if (ref && arg.place.bits) {
-        if (!rvalue && !readOnly(type)) fail(param.name, "cannot bind non-const reference to a bit-field");
-        if (rvalue && arg.lvalue() && t.plain(arg.type()) == t.plain(type))
-            fail(param.name, "cannot bind rvalue reference to lvalue");
-    }
-    if (ref && arg.place.type && !arg.place.bits && t.plain(arg.place.type) == t.plain(type)) {
+    if (ref && arg.place.bits && !rvalue && !readOnly(type))
+        fail(param.name, "cannot bind non-const reference to a bit-field");
+    if (ref && rvalue && arg.lvalue() && type->tag != Tag::Function &&
+        referenceRelated(unit, arg.type(), type))
+        fail(param.name, "cannot bind rvalue reference to lvalue");
+    if (ref && arg.place.type && !arg.place.bits && sameReferenceSlot(t, arg.place.type, type)) {
         // A reference returned by an operator does not extend the lifetime
         // of a temporary receiver. A call parameter only lasts for this call.
         if (&frame == &caller && arg.place.temporaryReference && arg.place.lifetime >= frame.firstLocal)
             fail(param.name, "dangling constexpr reference to a temporary");
         if (readOnly(arg.place.type) && !readOnly(type)) fail(param.name, "reference discards const");
-        if (rvalue && arg.lvalue() && type->tag != Tag::Function)
-            fail(param.name, "cannot bind rvalue reference to lvalue");
         if (!rvalue && !readOnly(type) && !arg.lvalue())
             fail(param.name, "non-const reference requires an lvalue");
         arg.place.type = type;
@@ -3517,6 +3537,13 @@ Argument Evaluator::call(E e, Frame& frame, bool execute) {
         auto& fn = namedConversion(unit, argumentType(source), callee->type, name, substituting);
         return invokeConversion(source, fn, frame, name, execute);
     }
+    if (callee->form == Form::name && name.text == "__adv_trap") {
+        if (e->args.size() != 2) mismatch(name, "expected one integer trap code");
+        auto code = argument(e->args[1], frame, false);
+        if (!code.type()->integral()) mismatch(name, "trap code must be an integer");
+        if (execute) fail(name, "trap invoked in a constant expression");
+        return {{t.unit, 0}};
+    }
     if (callee->form == Form::name && name.text == "__adv_bit_cast") {
         auto [to, value] =
             bitCastOperand(t, e, [&](E arg) { return scalar(argument(arg, frame, execute), name, execute); });
@@ -3841,7 +3868,8 @@ Argument Evaluator::returnedReference(const Frame& frame, Ty result, const Token
     if (type->tag == Tag::Auto) type = t.qualified(value.type(), readOnly(type) || readOnly(value.type()));
     if (type->tag == Tag::Function) rvalue = false;
     bool compatible = rvalue ? value.xvalue() : value.lvalue() || (value.xvalue() && readOnly(type));
-    if (!compatible || t.plain(source.type) != t.plain(type) || (readOnly(source.type) && !readOnly(type)))
+    if (!compatible || !sameReferenceSlot(t, source.type, type) ||
+        (readOnly(source.type) && !readOnly(type)))
         fail(name, "invalid constexpr reference return");
     source.type = type;
     source.category = rvalue ? Category::xvalue : Category::lvalue;
@@ -3940,8 +3968,10 @@ Literal Evaluator::expr(E e, Frame& frame, bool execute) {
         break;
     case Form::construct:
     case Form::convert:
-        if (!execute && e->type->tag == Tag::Void && e->args.size() <= 1) {
-            if (!e->args.empty()) argument(e->args.front(), frame, false);
+        if (e->type->tag == Tag::Void && e->args.size() <= 1) {
+            // A discarded-value expression still performs side effects
+            // but need not read a scalar or invoke a conversion operator.
+            if (!e->args.empty()) argument(e->args.front(), frame, execute);
             return {e->type, 0};
         }
         if (!execute && e->type->tag == Tag::Record) return {e->type, 0};
@@ -4290,7 +4320,7 @@ Literal templateOperand(Unit& unit, E expr, Ty context, Ty expected, bool substi
     Evaluator evaluator(unit, substituting);
     if (expected && expected->tag != Tag::Auto && expected->tag != Tag::Record)
         return evaluator.run(expr, context);
-    return evaluator.asTemplateArgument(expr, context);
+    return evaluator.asTemplateArgument(expr, context, expected);
 }
 
 Literal Parser::templateValue(E expression) const {

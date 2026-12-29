@@ -304,17 +304,16 @@ Id Generator::bind(Value value, Ty ref, const Token& at) {
     }
     if (value.type->tag == Tag::Record && !target->object()) value = scalarConversion(value, ref, at);
     if (auto b = unit.base(value.type, target)) value = adjust(value, *b, at);
+    if (ref->tag == Tag::RReference && value.lvalue() && referenceRelated(unit, value.type, target))
+        fail(at, "cannot bind rvalue reference to lvalue");
     if (value.bitField()) {
         if (!readOnly(target) && ref->tag == Tag::Reference)
             fail(at, "cannot bind non-const reference to a bit-field");
-        if (ref->tag == Tag::RReference && value.lvalue() && t.plain(value.type) == t.plain(target))
-            fail(at, "cannot bind rvalue reference to lvalue");
         // A const reference binds a snapshot, never the shared cell.
         value = read(value, at);
     }
-    if (value.place && t.plain(value.type) == t.plain(target)) {
+    if (value.place && sameReferenceSlot(t, value.type, target)) {
         if (readOnly(value.type) && !readOnly(target)) fail(at, "reference discards const");
-        if (ref->tag == Tag::RReference && value.lvalue()) fail(at, "cannot bind rvalue reference to lvalue");
         if (ref->tag == Tag::Reference && value.expiring && !readOnly(target))
             fail(at, "cannot bind non-const lvalue reference to xvalue");
         return value.id;

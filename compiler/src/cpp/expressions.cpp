@@ -454,10 +454,16 @@ E Parser::nameExpression(Token name, bool global, bool templateKeyword) {
            unit.adlNames.contains(value->token.text)) &&
           memberArguments()))) {
         value->explicitTemplate = true;
-        value->arguments = templateArguments();
+        // For a unique declaration the target of an explicit non-type
+        // argument is already known. An overload set still needs the
+        // argument's own type before trying any candidate.
+        auto found = unit.functionTemplates.find(value->token.text);
+        const auto* expected = found != unit.functionTemplates.end() && found->second.size() == 1
+                                   ? &found->second.front() : nullptr;
+        value->arguments = templateArguments(expected);
     } else if (at("<") && unit.variableTemplates.contains(value->token.text)) {
         auto& pattern = unit.variableTemplates.at(value->token.text);
-        auto args = templateArguments();
+        auto args = templateArguments(&pattern);
         if (discarded) return value;
         value->pendingTemplate = &pattern;
         value->arguments = std::move(args);

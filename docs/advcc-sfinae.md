@@ -45,6 +45,14 @@ int main() { return points(Skill{}) + points(3); }
 
 `std::is_convertible_v<From, To>` 用这些规则探测按值或引用传参。目的类型是数组或普通函数时返回 false，两个类型都是 void 时返回 true。结果限于当前方言支持的转换，例如不能借此检测尚未支持的任意用户定义类到类转换链。用例见 compiler/tests/corpus/type_traits/convertible.cpp、compiler/tests/corpus/type_traits/closure_pointers.cpp 和 compiler/tests/corpus/sfinae/implicit_arguments.cpp。
 
+`int* p` 绑定到 `const int* const&` 后，引用仍指向原来的指针对象。改变 p 会影响随后通过引用读取的指针。嵌套指针和成员指针也保留这种同一性。绑定到 `const int*&` 则允许借引用写入本不该写回 p 的值，因此不合法。指针左值也不能绑定到 `const int*&&`。运行时和常量求值回归见 compiler/tests/corpus/overloads/reference_qualification.cpp、compiler/tests/corpus/overloads/reference_nested.cpp 和 compiler/tests/corpus/type_traits/qualified_bindings.cpp。
+
+单独的引用绑定矩阵覆盖 25 种指针、数组、函数、成员指针及相应的引用类型。每对类型按两个方向检查赋值、构造和隐式转换。GCC 13 和 Clang 18 对 4 组指针右值的深层限定变化和 2 组通过引用构造数组的结果不同，剩余 1869 组可逐项比较。另对 936 组重载比较唯一胜出的候选或无法调用的结果。除去两编译器在右值引用和多层限定变换上的 19 处分歧，保留 917 组。执行结果见 compiler/tests/corpus/overloads/pointer_qualification.cpp。
+
+```sh
+python3 compiler/tests/trait_differential.py --bindings-only --advcc build/advcc/advcc --cxx g++ --cxx clang++-18 --check-headers
+```
+
 ## 使用边界
 
 - `std::declval<T>()` 可通过 `<utility>` 引入，脚本库也在 `<type_traits>` 中提供。它的声明类型为 `std::add_rvalue_reference_t<T>`，保留引用折叠和 `void` 特例。它可用于 `decltype` 等不求值操作数，不构造对象，也不执行被探测的方法。实际调用会触发编译错误。

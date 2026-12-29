@@ -40,8 +40,9 @@ void appendPattern(std::vector<Token>& pattern, Token token, bool grouped) {
 
 // Normalize explicit and deduced non-type arguments before looking up
 // existing instances. A dependent value type refers to an earlier slot.
-TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param,
+TemplateArgument normalizedArgument(Unit& unit, const TemplateParameter& param,
                                     std::span<const TemplateArgument> previous, TemplateArgument arg) {
+    auto& types = unit.types;
     auto type = param.valueType;
     if (!param.accepts(arg))
         fail(param.name,
@@ -55,6 +56,8 @@ TemplateArgument normalizedArgument(Types& types, const TemplateParameter& param
                  "dependent template parameter requires integral type, function pointer, member pointer "
                  "or structural class");
     }
+    if (type->deducedClass() && (arg.type->tag != Tag::Record || unit.record(arg.type).primary != type->name))
+        fail(param.name, "mismatched structural template argument");
     if (type->tag == Tag::Auto) return arg;
     if (type->tag == Tag::Record || arg.type->tag == Tag::Record) {
         if (types.plain(type) != arg.type) fail(param.name, "mismatched structural template argument");
@@ -101,7 +104,9 @@ void Parser::closeAngle() {
 TemplateArgument Parser::templateArgument(bool expectsTemplate, Ty expectedType) {
     if (auto decl = templateReference(expectsTemplate)) return {nullptr, {}, decl};
     E operand = nullptr;
-    if (startsType()) {
+    // A known value parameter can be initialized with a functional
+    // cast such as Key(4, 2). Preserve function type-ids for type slots.
+    if (startsType(0, expectedType ? TypeUse::typeId : TypeUse::ordinary)) {
         auto type = typeId();
         if (!at("{") || type->tag != Tag::Record) return {type};
         auto open = take();
@@ -128,7 +133,10 @@ std::vector<TemplateArgument> Parser::templateArguments(const Pattern* expected)
         auto append = [&](Parser& item) {
             auto param = expected && (args.size() < expected->fixed() || expected->variadic())
                              ? &expected->parameter(args.size()) : nullptr;
-            args.push_back(item.templateArgument(param && param->head, param ? param->valueType : nullptr));
+            auto target = param ? param->valueType : nullptr;
+            if (param && param->typeParameter && *param->typeParameter < args.size())
+                target = args[*param->typeParameter].type;
+            args.push_back(item.templateArgument(param && param->head, target));
         };
         do {
             if (!expand(PackUse::templateArgument, append)) append(*this);
@@ -902,7 +910,7 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
         if (i < arguments.size() && arguments[i].bound()) {
             arg = arguments[i];
         } else {
-            if (param.fallback.empty()) fail(param.name, "missing template argument");
+            if (param.fallback.empty()) rejectOperand(substituting, param.name, "missing template argument");
             Parser defaults(unit, param.fallback);
             defaults.substituting = substituting;
             defaults.bindParameters(decl, item);
@@ -914,9 +922,9 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
                 auto resolved = param;
                 resolved.valueType = item.afterPack.at(*param.typeParameter - source.parameters.size()).type;
                 resolved.typeParameter.reset();
-                result.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
+                result.push_back(normalizedArgument(unit, resolved, item.arguments, arg));
             } else
-                result.push_back(normalizedArgument(unit.types, param, item.arguments, arg));
+                result.push_back(normalizedArgument(unit, param, item.arguments, arg));
         } else {
             Parser type(unit, param.dependentType);
             type.substituting = substituting;
@@ -929,7 +937,7 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
                 resolved.valueType->tag != Tag::Record)
                 fail(param.name, "dependent template parameter requires integral type, function pointer, "
                                  "member pointer or structural class");
-            result.push_back(normalizedArgument(unit.types, resolved, item.arguments, arg));
+            result.push_back(normalizedArgument(unit, resolved, item.arguments, arg));
         }
     }
     return item;
@@ -959,7 +967,8 @@ void Unit::requireSignature(const Function& fn) {
 
 Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                               bool substituting, bool deferRecord) {
-    if (!decl.variadic() && arguments.size() > decl.fixed()) fail(decl.name, "too many template arguments");
+    if (!decl.variadic() && arguments.size() > decl.fixed())
+        rejectOperand(substituting, decl.name, "too many template arguments");
     if (decl.variadic() && arguments.size() > decl.fixed() + maxPackSize)
         fail(decl.name, "parameter pack size limit exceeded");
     TemplateDepth guard(unit, decl.name);
@@ -1165,8 +1174,10 @@ Ty Parser::specializeClass(const Token& name) {
     bool deferRecord = (!at("::") || peek(1).text == "*") && !at("{") && !at("(");
     // The declarator might still add a pointer or reference. Only a
     // qualified member lookup or a temporary needs the definition here.
-    auto& result = instantiate(unit, decl, std::move(args),
-                               substituting && (decl.alias || !decl.leadingConstraint.empty()), deferRecord);
+    // Wrong arity of a dependent template-template argument is a
+    // substitution failure. instantiate() separately keeps class bodies
+    // outside the immediate context once argument binding has succeeded.
+    auto& result = instantiate(unit, decl, std::move(args), substituting, deferRecord);
     if (!result.type) fail(name, "recursive incomplete specialization");
     if (!deferRecord) {
         if (substituting && result.type->tag == Tag::Record && unit.record(result.type).pending)

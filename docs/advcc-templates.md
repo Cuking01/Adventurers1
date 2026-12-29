@@ -70,13 +70,15 @@ template<Pos P> struct Cell {
 static_assert(Cell<Pos{4, 2}>::score() == 42);
 ```
 
-支持显式类类型、auto、依赖先前类型的形参及参数包。实参可以是已有的编译期对象，也可以是明确写出类型的花括号表达式。要求类型精确匹配，尚未实现从字符串字面量等其他类型隐式转换为模板形参对象，也不对这里的形参类型做类模板实参推导。
+支持显式类类型、auto、依赖先前类型的形参及参数包。实参可以是已有的编译期对象，也可以是明确写出类型的花括号表达式。能在解析时确定模板形参类型时，允许用非 explicit 的常量构造函数做隐式转换。形如 `template<Text Key>` 的声明可以从字符串字面量推导 `Text<N>`，保留结尾的空字符。对重载集和需要等待接收对象的成员模板，建议直接写出 `Text{...}`，这时解析器还没有唯一的目标类型。
 
 可使用具有公开基类和公开非 mutable 字段的字面量类。字段允许数值、枚举、位域、嵌套的这类对象及其定长数组。闭包、联合体、多态类型、带显式析构函数的类以及含指针或引用的对象暂不接受。这个子集让对象的值可直接从常量求值结果恢复，不依赖重定位地址或活跃成员。
 
 形参代表静态存储期的 const 对象。相同类型和值共享对象，即使来自不同模板、不同表达式或不同翻译单元。常量计算无需分配 VM 存储。运行时使用时按需生成全局对象，外部符号包含类型及全部规范化单元值。合并不依赖指针、哈希或翻译单元内的声明顺序。含内部链接类型的对象保留在各自的翻译单元。
 
-实现和验证见 compiler/src/cpp/template_object.hpp、compiler/src/cpp/constexpr.cpp、compiler/src/cpp/object_file.cpp、compiler/tests/corpus/modern/class_argument.cpp、compiler/tests/corpus/modern/class_argument_nested.cpp、compiler/tests/corpus/modern/class_argument_text.cpp 和 compiler/tests/archive.py。
+类模板形参对象直接转传为同类型的另一个模板实参时会复用同一对象。普通的 constexpr 变量转为模板实参时仍需走拷贝初始化。若用户定义的拷贝构造函数会改变值，这两种操作可以得到不同结果。这里遵循 Clang 18 的语义，GCC 13 在匹配函数模板签名时可能多执行一次拷贝。单独回归见 compiler/tests/cpp_test.cpp。
+
+实现和验证见 compiler/src/cpp/template_object.hpp、compiler/src/cpp/constexpr.cpp、compiler/src/cpp/object_file.cpp、compiler/tests/corpus/modern/class_argument.cpp、compiler/tests/corpus/modern/class_argument_nested.cpp、compiler/tests/corpus/modern/class_argument_text.cpp、compiler/tests/corpus/modern/class_text_key.cpp、compiler/tests/corpus/modern/class_key_conversion.cpp 和 compiler/tests/archive.py。
 
 ## 类模板实参推导
 
@@ -95,7 +97,7 @@ int main() {
 
 上例返回 28。支持变量声明、临时对象、同类型复制、普通构造函数、简单公开聚合和显式编写的推导指引。指引可以写成 `template<class T> Box(T) -> Box<T>;` 或 `Box(double) -> Box<int>;`，返回类型必须指向同一个主模板。脚本头为 array、pair、span、optional 和 unexpected 提供了常用指引。
 
-推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
+推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。仅为候选结果建立类声明。查询嵌套成员或使用最终结果时才需要类定义，避免落选指引过早触发无关特化中的静态断言，见 compiler/tests/corpus/ctad/unused_candidate.cpp。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
 
 外围类的模板实参已经给定时，也能推导内层类的模板实参。例如 `Team<int>::Slot entry(5, 3.5);` 可以从 `Slot(int, U)` 得到 `U = double`。内层类的可见性与显式写出模板实参时相同。外围类型依赖模板形参时，声明可以写作 `typename Team<T>::Slot entry(score);`。
 

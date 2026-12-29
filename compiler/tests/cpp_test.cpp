@@ -209,6 +209,24 @@ void scalarConstantUses() {
 
 void constantValues() {
     scalarConstantUses();
+    // Clang 18 preserves parameter-object identity here. GCC 13 applies
+    // the copy constructor to S during deduction and rejects the call.
+    check(R"cpp(
+        struct Seed {
+            int number;
+            constexpr Seed(int n) : number(n) {}
+            constexpr Seed(const Seed& other) : number(other.number + 1) {}
+        };
+        template<Seed S> struct Key {};
+        template<Seed S> constexpr int eval(Key<S>) {
+            constexpr auto next = S;
+            return next.number;
+        }
+        constexpr Seed global{1};
+        static_assert(eval(Key<global>{}) == 3);
+        int main() { return eval(Key<Seed{41}>{}); }
+    )cpp",
+          42);
     reject(R"cpp(
         struct Piece {
             int n;

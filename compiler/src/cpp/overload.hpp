@@ -14,7 +14,16 @@ inline constexpr char conversionTemplate[] = "operator $conversion";
 // including an array. The usual binding checks still enforce cv and
 // value category. Do not decay an array before trying this rule.
 inline bool referenceRelated(Unit& unit, Ty source, Ty target) {
-    return source && (unit.types.plain(source) == unit.types.plain(target) || unit.base(source, target));
+    return source && (qualification(unit.types, source, target).similar || unit.base(source, target));
+}
+
+// After any base adjustment, a safe nested qualification conversion can
+// preserve the original slot too: const int* const& can alias an int*.
+// Leave top-level const and value category checks to the individual binders.
+inline bool sameReferenceSlot(Types& types, Ty source, Ty target) {
+    if (types.plain(source) == types.plain(target)) return true;
+    auto cv = qualification(types, source, target);
+    return cv.similar && cv.safe;
 }
 
 // A type probe is shared by the constant evaluator and the IR generator.

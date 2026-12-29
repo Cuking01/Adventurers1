@@ -1414,6 +1414,12 @@ constexpr Invalid cases[] = {
     {"int main(){int y=3;auto f=[]<class T>(T a){return a+y;};return f(2);}", "was not captured"},
     {"int main(){int y=3;auto f=[y]<class T>(T y){return y;};return f(2);}", "parameter conflicts"},
     {"int main(){int y=3;auto f=[y...](){return y;};return f();}", "expected a parameter pack"},
+    {"int main(){int n;int* p=&n;const int*&& view=p;}", "cannot bind rvalue reference to lvalue"},
+    {"int main(){int n;int* p=&n;const int*& view=p;}", "expected modifiable lvalue"},
+    {"constexpr int f(){int n=1;int* p=&n;const int*&& q=p;return *q;}static_assert(f()==1);",
+     "cannot bind rvalue reference to lvalue"},
+    {"struct Key{int n;constexpr explicit Key(int x):n(x){}};template<Key K>struct Pick{};Pick<3> bad;",
+     "mismatched structural template argument"},
     {"template<class... A, class U=int> struct Incorrect{};", "template parameter pack must be last"},
     {"template<class... A, A N=0> int f(){return 0;}int main(){return f();}", "unexpanded pack"},
     {"template<class... A, class R> int f(A...){return 1;}int main(){}", "after a pack requires a default"},
@@ -1525,6 +1531,8 @@ constexpr Invalid cases[] = {
     {"int main(){__adv_addressof();}", "address operand"},
     {"static_assert(__adv_addressof(3)); int main(){}", "address of a temporary"},
     {"int main(){__adv_trap(1.5);}", "trap code"},
+    {"constexpr int f(int n){n?static_cast<void>(0):__adv_trap(41);return 1;}static_assert(f(0)==1);",
+     "trap invoked in a constant expression"},
     {"int main(){__adv_trap();}", "trap code"},
 
     // Unresolved placeholders and non-object construction used to reach wordType or the VM.

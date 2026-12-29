@@ -36,7 +36,9 @@ std::optional<Rank> standardRank(Unit& unit, ArgumentType arg, Ty parameter) {
         to = parameter->sub;
         const bool direct = referenceRelated(unit, from, to);
         if (result.rvalueBinding && arg.lvalue && direct && from->tag != Tag::Function) return {};
-        if (!result.rvalueBinding && !readOnly(to) && (!arg.lvalue || !direct)) return {};
+        if (!result.rvalueBinding && !readOnly(to) &&
+            (!arg.lvalue || !direct || !qualification(t, from, to).safe))
+            return {};
         if (direct && readOnly(from) && !readOnly(to)) return {};
         result.addsConst = readOnly(to) && !readOnly(from);
     }
@@ -189,6 +191,18 @@ int compare(Unit& unit, const Rank& a, const Rank& b) {
     // array to T* and then qualifying the pointee takes an extra conversion.
     if (a.grade == Grade::exact && a.qualificationConversion != b.qualificationConversion)
         return a.qualificationConversion ? 1 : -1;
+    // The const on a reference's pointer slot is separate from the
+    // qualification of its pointee. Prefer the smaller change across all
+    // pointer levels, also after a derived-to-base or void* conversion.
+    if ((a.target->pointer() && b.target->pointer()) ||
+        (a.target->memberPointer() && b.target->memberPointer() && a.target->name == b.target->name)) {
+        auto first = a.target->sub, second = b.target->sub;
+        if (first != second) {
+            auto forward = qualification(unit.types, first, second);
+            if (forward.similar && forward.safe != qualification(unit.types, second, first).safe)
+                return forward.safe ? -1 : 1;
+        }
+    }
     if (a.reference && b.reference && a.rvalueBinding != b.rvalueBinding) {
         // Function expressions are always lvalues, even through F&&.
         if (a.target->tag == Tag::Function && b.target->tag == Tag::Function) return a.rvalueBinding ? 1 : -1;
