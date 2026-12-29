@@ -65,6 +65,8 @@ constexpr Action first = Choice{2};
 
 在 140 组交换分支、改变转换函数返回类型和构造函数的对照程序中，GCC 13、Clang 18 和 advcc 的结果相同。另一个差异是返回 int* 的转换函数与 nullptr。advcc 和 Clang 18、21 接受这种组合，GCC 13 拒绝。需要在这些编译器间通用时，可在空分支使用 static_cast<int*>(nullptr)。
 
+类纯右值保留顶层 const，因而可以在按右值引用重载时选中 `const T&&`。当转换函数返回指针引用且另一分支仅增加兼容的 const 限定时，结果仍可引用原指针槽，之后对指针的修改依然可见。回归见 compiler/tests/corpus/conversions/conditional_qualified.cpp 和 compiler/tests/corpus/conversions/conditional_pointer.cpp。额外核对了 540 组类和标量、396 组指针的条件表达式类型，GCC 13 与 Clang 18 一致的 890 组均匹配。其余组合在基类引用、空指针或转换结果的值类别上存在宿主差异。
+
 ## 聚合对象的引用成员
 
 用花括号直接把临时对象绑定到聚合对象的引用成员时，临时对象可以一直存活到聚合对象销毁。引用到临时对象的普通字段或基类时，保留完整对象。嵌套聚合对象和聚合数组也遵循这一规则，按构造的相反顺序清理临时对象。静态对象需要的临时存储放入模块的全局区，构造函数取得的 this 指向最终位置。

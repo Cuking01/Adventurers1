@@ -753,12 +753,14 @@ Ty classConditional(Unit& unit, const Token& at, ArgumentType a, bool ax, Argume
                 if (auto fn = step->conversion) {
                     auto result = fn->type->sub;
                     if (result->tag == ref->tag &&
-                        (t.plain(result->sub) == t.plain(target.type) || unit.base(result->sub, target.type)))
+                        (sameReferenceSlot(t, result->sub, target.type) || unit.base(result->sub, target.type)))
                         return ref;
                 }
             }
         }
-        auto type = decay(target.type);
+        // Lvalue-to-rvalue conversion discards scalar qualifiers. A class
+        // prvalue keeps them, including when the other arm uses operator T().
+        auto type = target.type->tag == Tag::Record ? target.type : decay(target.type);
         return canPass(unit, source, type) ? type : nullptr;
     };
     auto left = towards(b, a, ax), right = towards(a, b, bx);
