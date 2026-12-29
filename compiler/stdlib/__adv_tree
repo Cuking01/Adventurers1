@@ -279,6 +279,12 @@ struct __adv_rb_iter {
 
 struct __adv_no_mapped {};
 
+template<class Value, class Compare>
+struct __adv_map_order {
+    Compare comp;
+    bool operator()(const Value& a, const Value& b) const { return comp(a.first, b.first); }
+};
+
 struct __adv_rb_position {
     __adv_rb_link* parent;
     __adv_rb_link* equal;
@@ -288,12 +294,14 @@ struct __adv_rb_position {
 template<class Key, class T, class Compare>
 class __adv_tree {
     static constexpr bool IsSet = is_same_v<T, __adv_no_mapped>;
+    static constexpr bool Heterogeneous = __adv_transparent<Compare>::value;
 
 public:
     using key_type = Key;
     using mapped_type = T;
     using value_type = conditional_t<IsSet, Key, pair<const Key, T>>;
     using key_compare = Compare;
+    using value_compare = conditional_t<IsSet, Compare, __adv_map_order<value_type, Compare>>;
     using size_type = size_t;
     using difference_type = ptrdiff_t;
     using reference = conditional_t<IsSet, const value_type&, value_type&>;
@@ -330,7 +338,7 @@ private:
         }
         return {parent, nullptr, right};
     }
-    Link* search(const Key& k) const {
+    template<class K> Link* search(const K& k) const {
         Link* node = tree_.root();
         while (node) {
             const Key& item = key_of(node);
@@ -340,17 +348,28 @@ private:
         }
         return tree_.end_node();
     }
-    Link* bound(const Key& k, bool upper) const {
+    template<bool Upper, class K> Link* bound(const K& k) const {
         Link* result = tree_.end_node();
         Link* node = tree_.root();
         while (node) {
             const Key& item = key_of(node);
-            if (upper ? comp_(k, item) : !comp_(item, k)) {
+            bool before;
+            if constexpr (Upper) before = comp_(k, item);
+            else before = !comp_(item, k);
+            if (before) {
                 result = node;
                 node = node->left();
             } else node = node->right();
         }
         return result;
+    }
+
+    template<class I, class K>
+    pair<I, I> matching(const K& k) const {
+        Link* pos = bound<false>(k);
+        I first(pos), last(pos);
+        if (pos != tree_.end_node() && !comp_(k, key_of(pos))) ++last;
+        return {first, last};
     }
 
     template<class... Args>
@@ -415,6 +434,10 @@ public:
     size_type size() const { return tree_.count; }
     size_type max_size() const { return (1u << 21) / sizeof(Node); }
     Compare key_comp() const { return comp_; }
+    value_compare value_comp() const {
+        if constexpr (IsSet) return comp_;
+        else return value_compare{comp_};
+    }
     iterator begin() { return iterator(tree_.head.left()); }
     const_iterator begin() const { return const_iterator(tree_.head.left()); }
     iterator end() { return iterator(tree_.end_node()); }
@@ -431,16 +454,45 @@ public:
     iterator find(const Key& k) { return iterator(search(k)); }
     const_iterator find(const Key& k) const { return const_iterator(search(k)); }
     bool contains(const Key& k) const { return search(k) != tree_.end_node(); }
-    size_type count(const Key& k) const { return contains(k) ? 1 : 0; }
-    iterator lower_bound(const Key& k) { return iterator(bound(k, false)); }
-    const_iterator lower_bound(const Key& k) const { return const_iterator(bound(k, false)); }
-    iterator upper_bound(const Key& k) { return iterator(bound(k, true)); }
-    const_iterator upper_bound(const Key& k) const { return const_iterator(bound(k, true)); }
-    pair<iterator, iterator> equal_range(const Key& k) {
-        return {this->lower_bound(k), this->upper_bound(k)};
-    }
+    size_type count(const Key& k) const { return this->contains(k) ? 1 : 0; }
+    iterator lower_bound(const Key& k) { return iterator(bound<false>(k)); }
+    const_iterator lower_bound(const Key& k) const { return const_iterator(bound<false>(k)); }
+    iterator upper_bound(const Key& k) { return iterator(bound<true>(k)); }
+    const_iterator upper_bound(const Key& k) const { return const_iterator(bound<true>(k)); }
+    pair<iterator, iterator> equal_range(const Key& k) { return matching<iterator>(k); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const {
-        return {this->lower_bound(k), this->upper_bound(k)};
+        return matching<const_iterator>(k);
+    }
+
+    template<class K>
+    iterator find(const K& k) requires (Heterogeneous) { return iterator(search(k)); }
+    template<class K>
+    const_iterator find(const K& k) const requires (Heterogeneous) {
+        return const_iterator(search(k));
+    }
+    template<class K>
+    bool contains(const K& k) const requires (Heterogeneous) { return search(k) != tree_.end_node(); }
+    template<class K>
+    size_type count(const K& k) const requires (Heterogeneous) { return this->contains(k) ? 1 : 0; }
+    template<class K>
+    iterator lower_bound(const K& k) requires (Heterogeneous) { return iterator(bound<false>(k)); }
+    template<class K>
+    const_iterator lower_bound(const K& k) const requires (Heterogeneous) {
+        return const_iterator(bound<false>(k));
+    }
+    template<class K>
+    iterator upper_bound(const K& k) requires (Heterogeneous) { return iterator(bound<true>(k)); }
+    template<class K>
+    const_iterator upper_bound(const K& k) const requires (Heterogeneous) {
+        return const_iterator(bound<true>(k));
+    }
+    template<class K>
+    pair<iterator, iterator> equal_range(const K& k) requires (Heterogeneous) {
+        return matching<iterator>(k);
+    }
+    template<class K>
+    pair<const_iterator, const_iterator> equal_range(const K& k) const requires (Heterogeneous) {
+        return matching<const_iterator>(k);
     }
 
     iterator insert(const_iterator, const value_type& value) { return this->insert(value).first; }
@@ -482,6 +534,22 @@ public:
             return {iterator(pos.equal), false};
         }
         return insert_at(pos, std::forward<K>(k), std::forward<V>(v));
+    }
+    template<class... Args>
+    iterator emplace_hint(const_iterator, Args&&... args) {
+        return this->emplace(std::forward<Args>(args)...).first;
+    }
+    template<class... Args>
+    iterator try_emplace(const_iterator, const Key& k, Args&&... args) requires (!IsSet) {
+        return this->try_emplace(k, std::forward<Args>(args)...).first;
+    }
+    template<class... Args>
+    iterator try_emplace(const_iterator, Key&& k, Args&&... args) requires (!IsSet) {
+        return this->try_emplace(std::move(k), std::forward<Args>(args)...).first;
+    }
+    template<class K, class V>
+    iterator insert_or_assign(const_iterator, K&& k, V&& v) requires (!IsSet) {
+        return this->insert_or_assign(std::forward<K>(k), std::forward<V>(v)).first;
     }
     T& operator[](const Key& k) requires (!IsSet) {
         return try_emplace(k).first->second;

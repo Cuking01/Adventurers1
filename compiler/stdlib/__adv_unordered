@@ -150,6 +150,7 @@ struct __adv_hash_set_marker {};
 template<class Key, class T, class Hash, class Equal>
 class __adv_unordered {
     static constexpr bool IsSet = is_same_v<T, __adv_hash_set_marker>;
+    static constexpr bool Heterogeneous = __adv_transparent<Hash>::value && __adv_transparent<Equal>::value;
 
 public:
     using key_type = Key;
@@ -179,12 +180,12 @@ private:
         if constexpr (IsSet) return v;
         else return v.first;
     }
-    size_t code(const Key& k) const { return std::__adv_hash_mix(hash_(k)); }
+    template<class K> size_t code(const K& k) const { return std::__adv_hash_mix(hash_(k)); }
     Link* first_in(size_type b) const {
         if (!table_.count || !table_.buckets[b]) return nullptr;
         return table_.buckets[b]->next;
     }
-    Link* previous(const Key& k, size_t h) const {
+    template<class K> Link* previous(const K& k, size_t h) const {
         if (!table_.count) return nullptr;
         size_t mask = table_.mask();
         size_t b = h & mask;
@@ -197,10 +198,16 @@ private:
         }
         return nullptr;
     }
-    Link* lookup(const Key& k) const {
+    template<class K> Link* lookup(const K& k) const {
         Link* p = previous(k, code(k));
         return p ? p->next : nullptr;
     }
+    template<class I, class K>
+    pair<I, I> matching(const K& k) const {
+        Link* pos = lookup(k);
+        return {I(pos), I(pos ? pos->next : nullptr)};
+    }
+
     template<class... Args>
     pair<iterator, bool> insert_new(size_type h, Args&&... args) {
         Node* p = new Node(std::forward<Args>(args)...);
@@ -317,18 +324,29 @@ public:
     iterator find(const Key& k) { return iterator(lookup(k)); }
     const_iterator find(const Key& k) const { return const_iterator(lookup(k)); }
     bool contains(const Key& k) const { return lookup(k) != nullptr; }
-    size_type count(const Key& k) const { return contains(k) ? 1 : 0; }
-    pair<iterator, iterator> equal_range(const Key& k) {
-        auto first = this->find(k);
-        auto last = first;
-        if (last != this->end()) ++last;
-        return {first, last};
-    }
+    size_type count(const Key& k) const { return this->contains(k) ? 1 : 0; }
+    pair<iterator, iterator> equal_range(const Key& k) { return matching<iterator>(k); }
     pair<const_iterator, const_iterator> equal_range(const Key& k) const {
-        auto first = this->find(k);
-        auto last = first;
-        if (last != this->end()) ++last;
-        return {first, last};
+        return matching<const_iterator>(k);
+    }
+
+    template<class K>
+    iterator find(const K& k) requires (Heterogeneous) { return iterator(lookup(k)); }
+    template<class K>
+    const_iterator find(const K& k) const requires (Heterogeneous) {
+        return const_iterator(lookup(k));
+    }
+    template<class K>
+    bool contains(const K& k) const requires (Heterogeneous) { return lookup(k) != nullptr; }
+    template<class K>
+    size_type count(const K& k) const requires (Heterogeneous) { return this->contains(k) ? 1 : 0; }
+    template<class K>
+    pair<iterator, iterator> equal_range(const K& k) requires (Heterogeneous) {
+        return matching<iterator>(k);
+    }
+    template<class K>
+    pair<const_iterator, const_iterator> equal_range(const K& k) const requires (Heterogeneous) {
+        return matching<const_iterator>(k);
     }
 
     iterator insert(const_iterator, const value_type& value) { return this->insert(value).first; }
@@ -378,6 +396,22 @@ public:
             return {iterator(prev->next), false};
         }
         return insert_new(h, std::forward<K>(k), std::forward<V>(v));
+    }
+    template<class... Args>
+    iterator emplace_hint(const_iterator, Args&&... args) {
+        return this->emplace(std::forward<Args>(args)...).first;
+    }
+    template<class... Args>
+    iterator try_emplace(const_iterator, const Key& k, Args&&... args) requires (!IsSet) {
+        return this->try_emplace(k, std::forward<Args>(args)...).first;
+    }
+    template<class... Args>
+    iterator try_emplace(const_iterator, Key&& k, Args&&... args) requires (!IsSet) {
+        return this->try_emplace(std::move(k), std::forward<Args>(args)...).first;
+    }
+    template<class K, class V>
+    iterator insert_or_assign(const_iterator, K&& k, V&& v) requires (!IsSet) {
+        return this->insert_or_assign(std::forward<K>(k), std::forward<V>(v)).first;
     }
     T& operator[](const Key& k) requires (!IsSet) { return try_insert(k).first->second; }
     T& operator[](Key&& k) requires (!IsSet) { return try_insert(std::move(k)).first->second; }

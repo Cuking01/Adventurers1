@@ -4,6 +4,10 @@
 #include <tuple>
 
 namespace std {
+template<class F, class = void> struct __adv_transparent : false_type {};
+template<class F>
+struct __adv_transparent<F, void_t<typename F::is_transparent>> : true_type {};
+
 struct identity {
     using is_transparent = void;
     template<class T>
