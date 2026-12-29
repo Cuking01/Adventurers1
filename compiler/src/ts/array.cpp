@@ -75,6 +75,53 @@ Value Emitter::arraySearch(Builtin op, Value array, Value needle, Id start, Id l
     return {&number, compute(Op::I2F, Cell::f64, {found})};
 }
 
+void Emitter::append(Value dest, Value item) {
+    auto mark = roots;
+    if (item.type->managed()) protect(item.id);
+    auto element = dest.type->element;
+    auto p = invoke(Service::append, {dest.id, constant(element->width()), descriptor(element, true)});
+    store(field(element, p), item);
+    release(mark);
+}
+
+void Emitter::appendAll(Value dest, Value source) {
+    // A flatMap callback may have just returned this handle. Keep it
+    // visible while appending the elements triggers buffer allocations.
+    auto mark = roots;
+    protect(source.id);
+    if (source.type->tag == Tag::tuple) {
+        for (auto& member : source.type->fields)
+            append(dest, load(field(member.type, offset(source.id, member.offset))));
+    } else {
+        auto count = read(source.id, Cell::u64);
+        indices(count, [&](Id i) {
+            if (stringLike(source.type)) {
+                auto at = compute(Op::U2F, Cell::f64, {i});
+                append(dest, {&stringType, invoke(Service::slice, {source.id, at, at, constant(2)})});
+            } else
+                append(dest, arrayRead(source, i));
+        });
+    }
+    release(mark);
+}
+
+Value Emitter::expand(const Expression& e) {
+    auto dest = allocateArray(e.type, constant(0));
+    protect(dest.id);
+    // Literal spread consumes its input *before* the next argument. This
+    // differs from concat, whose arguments all precede the first copy.
+    for (auto& arg : e.args) {
+        auto mark = roots;
+        auto item = expr(arg);
+        if (arg->spread)
+            appendAll(dest, item);
+        else
+            append(dest, item);
+        release(mark);
+    }
+    return dest;
+}
+
 Value Emitter::arrayOperation(const Expression& e) {
     auto op = e.builtin;
     auto array = expr(e.args[0]->args[0]);
@@ -86,6 +133,22 @@ Value Emitter::arrayOperation(const Expression& e) {
         args.push_back(expr(e.args[i]));
     auto length = read(array.id, Cell::u64);
     auto zero = constant(0);
+    if (op == Builtin::arrayConcat || op == Builtin::arrayFlat) {
+        auto dest = allocateArray(e.type, zero);
+        protect(dest.id);
+        if (op == Builtin::arrayFlat) {
+            indices(length, [&](Id i) { appendAll(dest, arrayRead(array, i)); });
+        } else {
+            appendAll(dest, array);
+            for (auto item : args) {
+                if (arrayLike(item.type))
+                    appendAll(dest, item);
+                else
+                    append(dest, item);
+            }
+        }
+        return dest;
+    }
     auto one = constant(1);
     auto start = [&](std::size_t i, Id fallback, Position mode = Position::start) {
         return i >= args.size() ? fallback : position(args[i], length, mode);

@@ -105,6 +105,29 @@ Ty Checker::indirect(Expression& e) {
 Ty Checker::arrayMethod(Expression& e, Ty array) {
     auto& at = e.args[0]->token;
     const auto& name = at.text;
+    if (name == "flat" || name == "concat") {
+        if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
+        auto element = array->element;
+        if (name == "flat") {
+            if (e.args.size() != 1) fail(at, "flat supports a single level only");
+            if (element->tag != Tag::array) fail(at, "flat requires nested arrays");
+            e.builtin = Builtin::arrayFlat;
+            return program.arrayOf(element->element);
+        }
+        for (std::size_t i = 1; i < e.args.size(); ++i) {
+            auto& input = e.args[i];
+            auto part = expr(input, input->form == Form::array ? program.arrayOf(element) : element);
+            if (part->tag == Tag::tuple) {
+                for (auto& field : part->fields)
+                    assignable(field.type, element, input->token);
+            } else {
+                if (part->tag == Tag::array) part = part->element;
+                assignable(part, element, input->token);
+            }
+        }
+        e.builtin = Builtin::arrayConcat;
+        return program.arrayOf(element);
+    }
     if (name == "sort" || name == "toSorted") {
         if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
         if (name == "sort" && array->readOnly) fail(at, "cannot sort a readonly array");
@@ -169,6 +192,8 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
     }
     if (name == "map")
         e.builtin = Builtin::map;
+    else if (name == "flatMap")
+        e.builtin = Builtin::flatMap;
     else if (name == "filter")
         e.builtin = Builtin::filter;
     else if (name == "some")
@@ -233,6 +258,10 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         if (requested) assignable(type->element, requested, at);
         return program.arrayOf(requested ? requested : type->element);
     }
+    if (e.builtin == Builtin::flatMap) {
+        if (type->element->tag != Tag::array) fail(at, "flatMap callback must return an array");
+        return program.arrayOf(type->element->element);
+    }
     if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
     if (e.builtin == Builtin::findIndex || e.builtin == Builtin::findLastIndex) return &number;
     if (e.builtin == Builtin::find || e.builtin == Builtin::findLast)
@@ -256,6 +285,14 @@ Ty Checker::invoke(Expression& e) {
         const auto& receiver = callee->args.front();
         if (receiver->form == Form::name && !lookup(receiver->token)) {
             auto& name = receiver->token.text;
+            if (name == "Array" && callee->token.text == "from") {
+                if (e.args.size() != 2) fail(callee->token, "Array.from takes one sequence");
+                auto input = e.args[1];
+                input->spread = true;
+                e.args = {input};
+                e.form = Form::array;
+                return infer(e, nullptr);
+            }
             if (name == "Math" || name == "String" || name == "Number" || name == "Array" || name == "Object")
                 return library(e, name);
         }

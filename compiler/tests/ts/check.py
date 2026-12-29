@@ -826,6 +826,36 @@ def generics():
 
 
 def arrays():
+    example = ROOT / 'examples/ts/spread.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--stack-words','1536','--budget','500000')==['42']
+    expect("""
+        interface Point { n:number }
+        function spread(values:readonly Point[]) {
+            const copied=[...values, ...Array.from(values)];
+            gc.collect();
+            copied[0].n++;
+            return copied[1].n+values[0].n;
+        }
+        function main() {
+            return spread([{x:2,n:20}]);
+        }
+    """,'42')
+    expect("""
+        function main() {
+            const [first, ...tail]="ab";
+            const items = [20,21].flatMap(x=>{
+                gc.collect();
+                return [{n:x}];
+            });
+            if(first!=='a'||tail[0]!=='b') return -1;
+            gc.collect();
+            return items[0].n+items[1].n+tail.length;
+        }
+    """,'42')
+    reject("function main(){return [...42].length;}", "spread requires")
+    reject("function main(){const [...tail,other]=[1,2];}", "rest binding")
+    reject("function main(){return [1,2].concat(['x']);}", "cannot assign")
     example = ROOT / 'examples/ts/arrays.ts'
     for level in LEVELS:
         stack = ("--stack-words", "1536") if level == "-O0" else ()

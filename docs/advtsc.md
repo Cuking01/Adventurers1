@@ -226,3 +226,9 @@ compiler/examples/ts/predicates.ts 同时验证连续提前返回的分支。合
 ## 2026-12-30　TypeScript 编译器语料
 
 compiler/tests/ts/corpus/typescript/README.md 列出 Microsoft TypeScript v5.9.3 中 15 个不同的上游文件、Git blob、许可及改动范围。三个可执行程序覆盖成员与函数收窄、判别联合、循环、switch、解构、默认参数和泛型继承。三个独立反例检查泛型参数冲突、不兼容的派生属性和错误的空值判断。包括之前的 Test262 和自有示例，当前对照总计 28 个可执行程序和 36 个拒绝案例。
+
+## 2026-12-30　数组展开与单层平铺
+
+compiler/examples/ts/spread.ts 验证数组字面量中的 ...、解构末尾的剩余数组、Array.from、concat、flat 和 flatMap。展开与 Array.from 可接收数组、只读视图、元组和字符串。字面量在下一项表达式求值前复制当前展开项，concat 在所有参数求值之后复制各项。两者都浅拷贝，元素引用保持对象身份。
+
+flat 只处理一层嵌套数组，flatMap 要求回调返回数组。暂未提供自定义深度、任意迭代器协议、函数实参的通用展开和 Array.from 的映射函数。剩余数组通过复制后切片生成，长序列上还可减少一次复制。

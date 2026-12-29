@@ -92,6 +92,8 @@ enum class Builtin {
     arrayReverse,
     arrayFill,
     arrayCopyWithin,
+    arrayConcat,
+    arrayFlat,
     discriminant,
     commonField,
     tupleLength,
@@ -100,6 +102,7 @@ enum class Builtin {
     findLastIndex,
     indirect,
     map,
+    flatMap,
     filter,
     reduce,
     reduceRight,
@@ -151,6 +154,7 @@ struct Expression {
     bool predicate{};
     bool grouped{};
     bool defaulted{};
+    bool spread{};
     const Field* field{};
     Builtin builtin{};
     Word bits{};

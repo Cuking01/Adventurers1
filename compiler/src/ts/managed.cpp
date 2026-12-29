@@ -238,6 +238,7 @@ Value Emitter::arrayRead(Value array, Id index) {
 Value Emitter::makeArray(const Expression& e) {
     if (e.form == Form::construct)
         return allocateArray(e.type, e.args.empty() ? constant(0) : index(expr(e.args.front())));
+    if (std::ranges::any_of(e.args, [](const E& arg) { return arg->spread; })) return expand(e);
     auto result = allocateArray(e.type, constant(e.args.size()));
     if (e.args.empty()) return result;
     protect(result.id);
@@ -295,6 +296,8 @@ Value Emitter::call(const Expression& e) {
     case Builtin::arrayReverse:
     case Builtin::arrayFill:
     case Builtin::arrayCopyWithin:
+    case Builtin::arrayConcat:
+    case Builtin::arrayFlat:
         return arrayOperation(e);
     case Builtin::pop:
         return pop(e);

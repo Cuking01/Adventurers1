@@ -26,11 +26,12 @@ Value Emitter::arrayMethod(const Expression& e) {
         if (!back) start = constant(1);
     }
     bool map = operation == Builtin::map, filter = operation == Builtin::filter;
+    bool flatten = operation == Builtin::flatMap;
     bool some = operation == Builtin::some, every = operation == Builtin::every;
     bool findIndex = operation == Builtin::findIndex || operation == Builtin::findLastIndex;
     bool find = operation == Builtin::find || operation == Builtin::findLast;
     Binding state{e.type, false, false};
-    if (map || filter)
+    if (map || filter || flatten)
         initial = allocateArray(e.type, map ? length : constant(0));
     else if (some || every)
         initial = {&boolean, constant(every ? ~Word(0) : 0, Cell::mask)};
@@ -60,6 +61,8 @@ Value Emitter::arrayMethod(const Expression& e) {
     auto value = apply(callee, std::move(inputs));
     if (map) {
         store({e.type->element, none, none, initial.id, i}, value);
+    } else if (flatten) {
+        appendAll(initial, value);
     } else if (reduce) {
         store(binding(state), value);
     } else if (filter) {

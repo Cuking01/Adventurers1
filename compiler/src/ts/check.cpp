@@ -235,6 +235,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (hint && hint->tag == Tag::tuple) {
             if (args.size() != hint->fields.size()) fail(e.token, "wrong tuple length");
             for (std::size_t i = 0; i < args.size(); ++i) {
+                if (args[i]->spread) fail(args[i]->token, "cannot spread into a fixed tuple");
                 auto field = hint->fields[i].type;
                 assignable(expr(args[i], field), field, args[i]->token);
             }
@@ -243,13 +244,28 @@ Ty Checker::infer(Expression& e, Ty hint) {
         }
         Ty element = hint && hint->tag == Tag::array ? hint->element : nullptr;
         bool infer = !element;
-        for (auto& arg : args) {
-            auto item = expr(arg, element);
+        auto add = [&](Ty item, const Token& at) {
             if (!element)
                 element = item;
             else if (infer && !compatible(item, element))
-                element = compatible(element, item) ? item : program.combine(element, item, arg->token);
-            assignable(item, element, arg->token);
+                element = compatible(element, item) ? item : program.combine(element, item, at);
+            assignable(item, element, at);
+        };
+        for (auto& arg : args) {
+            if (!arg->spread) {
+                add(expr(arg, element), arg->token);
+                continue;
+            }
+            auto source = expr(arg, element ? program.arrayOf(element) : nullptr);
+            if (source->tag == Tag::array)
+                add(source->element, arg->token);
+            else if (source->tag == Tag::tuple) {
+                for (auto& field : source->fields)
+                    add(field.type, arg->token);
+            } else if (stringLike(source))
+                add(&stringType, arg->token);
+            else
+                fail(arg->token, "spread requires an array, tuple or string");
         }
         if (!element || element == &unit) fail(e.token, "array requires an element type");
         return program.arrayOf(element);

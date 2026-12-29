@@ -24,6 +24,7 @@ inline Id immediateCallback(Builtin op) {
         return 0;
     case Builtin::filter:
     case Builtin::map:
+    case Builtin::flatMap:
     case Builtin::reduce:
     case Builtin::reduceRight:
     case Builtin::findLast:
@@ -165,6 +166,9 @@ class Emitter {
     Value builtin(const Expression& e);
     Value arrayMethod(const Expression& e);
     Value arrayOperation(const Expression& e);
+    void append(Value dest, Value item);
+    void appendAll(Value dest, Value source);
+    Value expand(const Expression& e);
     void indices(Id count, const std::function<void(Id)>& body);
     Value arraySearch(Builtin op, Value array, Value needle, Id start, Id length);
     enum class Position { start, exact, through, count };
