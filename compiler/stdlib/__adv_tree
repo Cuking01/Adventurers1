@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <__adv_reverse_iterator>
 #include <functional>
 #include <initializer_list>
@@ -391,6 +392,10 @@ private:
 public:
     __adv_tree() : comp_() {}
     explicit __adv_tree(const Compare& compare) : comp_(compare) {}
+    template<class R>
+    __adv_tree(from_range_t, R&& values, const Compare& compare = Compare()) : comp_(compare) {
+        insert_range(std::forward<R>(values));
+    }
     __adv_tree(initializer_list<value_type> items, const Compare& compare = Compare()) : comp_(compare) {
         this->insert(items.begin(), items.end());
     }
@@ -524,6 +529,10 @@ public:
     template<class It>
     void insert(It first, It last) {
         for (; first != last; ++first) this->insert(*first);
+    }
+    template<class R>
+    void insert_range(R&& values) {
+        for (auto&& value : values) this->insert(std::forward<decltype(value)>(value));
     }
     void insert(initializer_list<value_type> items) { this->insert(items.begin(), items.end()); }
 

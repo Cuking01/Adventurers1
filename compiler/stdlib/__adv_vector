@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <__adv_sequence>
 
 namespace std {
@@ -125,6 +126,8 @@ public:
     __adv_vector() = default;
     explicit __adv_vector(size_t n) { resize(n); }
     __adv_vector(size_t n, const T& value) { resize(n, value); }
+    template<class R>
+    __adv_vector(from_range_t, R&& values) { append_range(std::forward<R>(values)); }
     __adv_vector(initializer_list<T> values) { assign(values); }
     template<class I, class = enable_if_t<!is_integral_v<I>>>
     __adv_vector(I first, I last) { assign(first, last); }
@@ -232,6 +235,20 @@ public:
         }
         for (; first != last; ++first) emplace_back(*first);
     }
+    template<class R>
+    void append_range(R&& values) {
+        if constexpr (std::ranges::__adv_sized<R>::value) {
+            size_t n = std::ranges::__adv_range_size(values);
+            if (n > max_size() - size_) std::__adv_sequence_fail(2);
+            if (size_ + n > capacity()) reserve(growth(size_ + n));
+        }
+        for (auto&& value : values) emplace_back(std::forward<decltype(value)>(value));
+    }
+    template<class R>
+    void assign_range(R&& values) {
+        clear();
+        append_range(std::forward<R>(values));
+    }
     void assign(initializer_list<T> values) { assign(values.begin(), values.end()); }
     void assign(size_t n, const T& value) {
         if (!n) { clear(); return; }
@@ -304,6 +321,13 @@ public:
             }
         }
         for (; first != last; ++first) emplace_back(*first);
+        return finish_insert(index, old);
+    }
+    template<class R>
+    T* insert_range(const T* pos, R&& values) {
+        size_t index = position(pos);
+        size_t old = size_;
+        append_range(std::forward<R>(values));
         return finish_insert(index, old);
     }
     T* insert(const T* pos, initializer_list<T> values) {

@@ -1,0 +1,107 @@
+#pragma once
+
+namespace std::ranges {
+template<class C, class R, class = void>
+struct __adv_nested_collect : false_type {};
+template<class C, class R>
+struct __adv_nested_collect<C, R, void_t<typename C::value_type, range_reference_t<R>>>
+    : bool_constant<__adv_range<C>::value && __adv_range<range_reference_t<R>>::value &&
+                    !is_convertible_v<range_reference_t<R>, typename C::value_type>> {};
+
+template<class C, class = void>
+struct __adv_collect_reserve : false_type {};
+template<class C>
+struct __adv_collect_reserve<C, void_t<decltype(std::declval<C&>().reserve(size_t{}))>> : true_type {};
+template<class C, class V, class = void>
+struct __adv_collect_back : false_type {};
+template<class C, class V>
+struct __adv_collect_back<C, V, void_t<decltype(std::declval<C&>().emplace_back(std::declval<V>()))>> : true_type {};
+template<class C, class V, class = void>
+struct __adv_collect_hint : false_type {};
+template<class C, class V>
+struct __adv_collect_hint<C, V,
+    void_t<decltype(std::declval<C&>().emplace_hint(std::declval<C&>().end(), std::declval<V>()))>> : true_type {};
+template<class C, class V, class = void>
+struct __adv_collect_push : false_type {};
+template<class C, class V>
+struct __adv_collect_push<C, V, void_t<decltype(std::declval<C&>().push_back(std::declval<V>()))>> : true_type {};
+
+template<class C, class R, class = enable_if_t<__adv_range<R>::value && !enable_view<C>>, class... Args>
+constexpr C to(R&& source, Args&&... args) {
+    static_assert(is_class_v<C> && is_same_v<C, remove_cv_t<C>>, "ranges::to needs a container type");
+    if constexpr (__adv_nested_collect<C, R>::value) {
+        using Inner = typename C::value_type;
+        auto convert = [](auto&& values) {
+            return std::ranges::to<Inner>(std::forward<decltype(values)>(values));
+        };
+        return std::ranges::to<C>(std::views::transform(source, convert), std::forward<Args>(args)...);
+    } else if constexpr (is_constructible_v<C, R&&, Args&&...>) {
+        return C(std::forward<R>(source), std::forward<Args>(args)...);
+    } else if constexpr (is_constructible_v<C, from_range_t, R&&, Args&&...>) {
+        return C(from_range, std::forward<R>(source), std::forward<Args>(args)...);
+    } else if constexpr (is_same_v<iterator_t<R>, sentinel_t<R>> &&
+                         is_constructible_v<C, iterator_t<R>, iterator_t<R>, Args&&...>) {
+        return C(std::ranges::begin(source), std::ranges::end(source), std::forward<Args>(args)...);
+    } else {
+        C result(std::forward<Args>(args)...);
+        if constexpr (__adv_sized<R>::value && __adv_collect_reserve<C>::value)
+            result.reserve(std::ranges::size(source));
+        for (auto&& value : source) {
+            if constexpr (__adv_collect_back<C, decltype(value)>::value)
+                result.emplace_back(std::forward<decltype(value)>(value));
+            else if constexpr (__adv_collect_push<C, decltype(value)>::value)
+                result.push_back(std::forward<decltype(value)>(value));
+            else if constexpr (__adv_collect_hint<C, decltype(value)>::value)
+                result.emplace_hint(result.end(), std::forward<decltype(value)>(value));
+            else result.insert(result.end(), std::forward<decltype(value)>(value));
+        }
+        return result;
+    }
+}
+
+namespace views {
+template<class C, class... Args>
+struct __adv_to : __adv_pipe {
+    tuple<Args...> args;
+
+    constexpr explicit __adv_to(Args... bound) : args(std::move(bound)...) {}
+    template<class R, class T, size_t... I>
+    static constexpr C collect(R&& source, [[maybe_unused]] T&& bound, index_sequence<I...>) {
+        return std::ranges::to<C>(std::forward<R>(source), std::get<I>(std::forward<T>(bound))...);
+    }
+    template<class R>
+    constexpr C operator()(R&& source) const& {
+        return collect(std::forward<R>(source), args, index_sequence_for<Args...>{});
+    }
+    template<class R>
+    constexpr C operator()(R&& source) && {
+        return collect(std::forward<R>(source), std::move(args), index_sequence_for<Args...>{});
+    }
+};
+}
+
+template<class C, class = enable_if_t<!enable_view<C>>>
+constexpr views::__adv_to<C> to() { return views::__adv_to<C>(); }
+
+template<class C, class A, class... Args, enable_if_t<!__adv_range<A>::value && !enable_view<C>, int> = 0>
+constexpr auto to(A&& first, Args&&... rest) {
+    return views::__adv_to<C, decay_t<A>, decay_t<Args>...>(std::forward<A>(first), std::forward<Args>(rest)...);
+}
+
+template<template<class...> class Container, class R, class = enable_if_t<__adv_range<R>::value>>
+constexpr auto to(R&& source) {
+    using C = typename __adv_collect_type<Container, range_value_t<R>>::type;
+    return std::ranges::to<C>(std::forward<R>(source));
+}
+namespace views {
+template<template<class...> class Container>
+struct __adv_infer_to : __adv_pipe {
+    template<class R> constexpr auto operator()(R&& source) const {
+        return std::ranges::to<Container>(std::forward<R>(source));
+    }
+};
+}
+
+template<template<class...> class Container>
+constexpr views::__adv_infer_to<Container> to() { return {}; }
+}

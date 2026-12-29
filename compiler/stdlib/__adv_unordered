@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <functional>
 #include <initializer_list>
 
@@ -239,6 +240,15 @@ public:
         table_.rehash(n, items.size());
         this->insert(items.begin(), items.end());
     }
+    template<class R>
+    __adv_unordered(from_range_t, R&& values, size_type n = 0,
+                    const Hash& hash = Hash(), const Equal& equal = Equal())
+        : hash_(hash), equal_(equal) {
+        if constexpr (std::ranges::__adv_sized<R>::value)
+            table_.rehash(n, std::ranges::__adv_range_size(values));
+        else if (n) rehash(n);
+        insert_range(std::forward<R>(values));
+    }
     template<class It>
     __adv_unordered(It first, It last, size_type n = 0,
                     const Hash& hash = Hash(), const Equal& equal = Equal())
@@ -386,6 +396,10 @@ public:
     }
     template<class It> void insert(It first, It last) {
         for (; first != last; ++first) this->insert(*first);
+    }
+    template<class R>
+    void insert_range(R&& values) {
+        for (auto&& value : values) this->insert(std::forward<decltype(value)>(value));
     }
     void insert(initializer_list<value_type> items) { this->insert(items.begin(), items.end()); }
     template<class... Args> pair<iterator, bool> emplace(Args&&... args) {

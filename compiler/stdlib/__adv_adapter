@@ -2,6 +2,20 @@
 #include <deque>
 
 namespace std {
+template<class C, class R, class = void>
+struct __adv_can_append_range : false_type {};
+template<class C, class R>
+struct __adv_can_append_range<C, R, void_t<decltype(std::declval<C&>().append_range(std::declval<R>()))>>
+    : true_type {};
+
+template<class C, class R>
+void __adv_adapter_append(C& target, R&& values) {
+    if constexpr (__adv_can_append_range<C, R&&>::value)
+        target.append_range(std::forward<R>(values));
+    else
+        for (auto&& value : values) target.push_back(std::forward<decltype(value)>(value));
+}
+
 template<class T, class Container, bool Lifo>
 class __adv_adapter {
     static_assert(is_same_v<T, typename Container::value_type>);
@@ -15,6 +29,8 @@ public:
     using const_reference = typename Container::const_reference;
 
     __adv_adapter() = default;
+    template<class R>
+    __adv_adapter(from_range_t, R&& values) { std::__adv_adapter_append(c, std::forward<R>(values)); }
     explicit __adv_adapter(const Container& values) : c(values) {}
     explicit __adv_adapter(Container&& values) : c(std::move(values)) {}
     template<class It>
@@ -22,6 +38,8 @@ public:
 
     bool empty() const { return c.empty(); }
     size_type size() const { return c.size(); }
+    template<class R>
+    void push_range(R&& values) { std::__adv_adapter_append(c, std::forward<R>(values)); }
     void push(const T& x) { c.push_back(x); }
     void push(T&& x) { c.push_back(std::move(x)); }
     template<class... Args> decltype(auto) emplace(Args&&... args) {

@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <__adv_sequence>
 #include <iterator>
 
@@ -131,6 +132,8 @@ public:
     deque(size_type n, const T& value) { resize(n, value); }
     template<class I, class = enable_if_t<!is_integral_v<I>>>
     deque(I first, I last) { for (; first != last; ++first) emplace_back(*first); }
+    template<class R>
+    deque(from_range_t, R&& values) { append_range(std::forward<R>(values)); }
     deque(initializer_list<T> values) { for (const auto& x : values) emplace_back(x); }
     deque(const deque& other) { for (const auto& x : other) emplace_back(x); }
     deque(deque&& other) { this->swap(other); }
@@ -156,6 +159,23 @@ public:
         deque tmp(values);
         this->swap(tmp);
         return *this;
+    }
+
+    template<class R>
+    void assign_range(R&& values) {
+        clear();
+        append_range(std::forward<R>(values));
+    }
+    template<class R>
+    void append_range(R&& values) {
+        for (auto&& value : values) emplace_back(std::forward<decltype(value)>(value));
+    }
+    template<class R>
+    void prepend_range(R&& values) {
+        size_type old = size_;
+        // Preserve all existing element addresses across end insertions.
+        for (auto&& value : values) emplace_front(std::forward<decltype(value)>(value));
+        reverse_part(0, size_ - old);
     }
 
     void swap(deque& other) {
@@ -296,6 +316,17 @@ public:
         for (; first != last; ++first) emplace_back(*first);
         return finish_insert(i, old);
     }
+    template<class R>
+    iterator insert_range(const_iterator where, R&& values) {
+        size_type i = where.pos - first_;
+        if (!i && size_) {
+            prepend_range(std::forward<R>(values));
+            return this->begin();
+        }
+        size_type old = size_;
+        append_range(std::forward<R>(values));
+        return finish_insert(i, old);
+    }
     iterator insert(const_iterator where, initializer_list<T> values) {
         return this->insert(where, values.begin(), values.end());
     }
@@ -315,6 +346,10 @@ public:
         return this->begin() + static_cast<difference_type>(i);
     }
 };
+template<class R>
+using __adv_container_element = iter_value_t<decltype(std::begin(std::declval<R&>()))>;
+template<class R>
+deque(from_range_t, R&&) -> deque<__adv_container_element<R>>;
 template<class I>
 deque(I, I) -> deque<iter_value_t<I>>;
 template<class T>

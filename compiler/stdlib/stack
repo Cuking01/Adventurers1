@@ -12,6 +12,8 @@ public:
 };
 template<class C>
 stack(C) -> stack<typename C::value_type, C>;
+template<class R>
+stack(from_range_t, R&&) -> stack<__adv_container_element<R>>;
 template<class I>
 stack(I, I) -> stack<iter_value_t<I>>;
 template<class T, class C>

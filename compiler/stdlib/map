@@ -3,4 +3,10 @@
 namespace std {
 template<class Key, class T, class Compare = less<Key>>
 using map = __adv_tree<Key, T, Compare>;
+namespace ranges {
+template<class T>
+struct __adv_collect_type<map, T> {
+    using type = map<remove_const_t<typename T::first_type>, typename T::second_type>;
+};
+}
 }

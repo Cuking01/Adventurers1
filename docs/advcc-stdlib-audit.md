@@ -10,7 +10,7 @@
 | 字符串 | 自身区间重叠、插入返回位置、反向迭代器、嵌入零、带起止位置的替换、erase_if | 按 Unicode 标量存储。首版仅支持 char，未实现短字符串缓冲、字符特征模板和浮点格式化。 |
 | set、map | 唯一键、透明查询、条件插入、双向迭代、跨比较器转移节点、拒绝重复键、连续删除后的红黑树性质 | 不提供多重键和节点句柄。直接用 merge 转移时已有键保留在来源中。 |
 | unordered_map、unordered_set | 冲突桶、重建目录、稳定元素地址、跨散列函数转移和自定义相等比较 | 只提供唯一键。迭代顺序依赖散列和目录，不应与其他实现逐项对照。 |
-| deque、stack、queue、priority_queue | 双端环绕、范围插入删除、容器拷贝、按比较器和输入迭代器推导类型 | 没有 from_range 构造和 push_range。vector、map、set 等别名模板仍需显式写出元素或键类型。 |
+| deque、stack、queue、priority_queue | 双端环绕、范围插入删除、容器拷贝、from_range 构造、push_range、按比较器和输入迭代器推导类型 | vector、map、set 等别名模板直接构造时仍需显式写出元素或键类型。 |
 | function、function_ref、move_only_function | 借用和持有、成员调用、原位对象、大对象堆分配、目标类型查询、跨模块返回 | function 支持 target 和 target_type。签名需显式给出，未覆盖带 cv 和引用限定的调用运算符签名。 |
 | any 与类型标识 | 空值、指针和引用查询、移动出对象、跨翻译单元类型相等、错误转换故障 | 暂不支持 dynamic_cast。类型标识不包含可显示的类型名，也不适合作为跨映像持久编号。 |
 | 数值处理 | 公共类型的整数公约数和公倍数、整数极值中点、数组指针取整、浮点最大值与非正规数 | gcd、lcm 的输入幅值和结果要能用返回类型表示。 |
@@ -30,10 +30,11 @@
 - 函数目标查询、any_cast 的测试覆盖对象和函数指针、空值、错误类型、引用别名以及是否复制。查询类型复用现有管理函数，未扩大 function 实例。
 - 容器推导测试让 stack、queue 从别名改为实际类，继续复用同一个适配器实现。priority_queue 保留比较器和容器类型，deque 的迭代器对可以推导元素类型。
 - ranges::partial_sort_copy 的输入、输出可以是两种记录。新增分别投影两类记录、输出为空和临时区间的验证。fold_left_first 的额外开销和修正见 docs/advcc-stdlib-costs.md。
+- 范围构造、追加与收集验证了已有容量、空输入、移动迭代器和批量操作前已有元素的地址稳定性。支持范围和模板实参推导边界见 docs/advcc-range-containers.md。
 
 ## 复测
 
-compiler/tests/differential.py 支持逐组比对本机标准库、本机编译器加载脚本头、advcc 的 -O0、-O1 和 -O2。可按需重复传入 --suite，库相关的组包括 ownership、string、tree、hash、adapters、erasure、algorithms、range_algorithms、range_reductions、numeric_library 和 llvm。下面命令要求本机有相应编译器，advcc 及其配套库已构建并可在 PATH 中找到。
+compiler/tests/differential.py 支持逐组比对本机标准库、本机编译器加载脚本头、advcc 的 -O0、-O1 和 -O2。可按需重复传入 --suite，库相关的组包括 ownership、string、tree、hash、adapters、erasure、algorithms、range_algorithms、range_reductions、range_containers、numeric_library 和 llvm。下面命令要求本机有相应编译器，advcc 及其配套库已构建并可在 PATH 中找到。
 
 ```sh
 python3 compiler/tests/differential.py --advcc advcc --cxx g++ --cxx clang++ \

@@ -1,0 +1,25 @@
+#pragma once
+#include <utility>
+#define __ADV_CONTAINER_RANGES 1
+
+namespace std {
+struct from_range_t { explicit constexpr from_range_t() = default; };
+inline constexpr from_range_t from_range{};
+
+namespace ranges {
+// A single input element determines sequence and set types. Map aliases
+// specialize this choice in their own headers to split a pair into K and V.
+template<template<class...> class Container, class T>
+struct __adv_collect_type { using type = Container<T>; };
+
+template<class T, class = void> struct __adv_sized : is_bounded_array<remove_reference_t<T>> {};
+template<class T>
+struct __adv_sized<T, void_t<decltype(std::declval<T&>().size())>> : true_type {};
+
+template<class R>
+constexpr auto __adv_range_size([[maybe_unused]] R& range) {
+    if constexpr (is_array_v<R>) return extent_v<R>;
+    else return range.size();
+}
+}
+}

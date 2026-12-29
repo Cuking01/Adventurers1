@@ -5,9 +5,6 @@ namespace std::ranges {
 // Such views are still views, but their iterators must not escape.
 template<class T> struct __adv_is_view : __adv_view<T> {};
 template<class T> inline constexpr bool enable_view = __adv_is_view<T>::value;
-template<class T, class = void> struct __adv_sized : is_bounded_array<remove_reference_t<T>> {};
-template<class T>
-struct __adv_sized<T, void_t<decltype(std::declval<T&>().size())>> : true_type {};
 
 template<class R>
 class ref_view {

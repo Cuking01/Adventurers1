@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <__adv_view_traits>
 #include <functional>
 #include <iterator>
@@ -98,8 +99,7 @@ inline constexpr __adv_const_access<__adv_data> cdata{};
 struct __adv_size {
     template<class R>
     constexpr auto operator()([[maybe_unused]] R&& range) const {
-        if constexpr (is_array_v<remove_reference_t<R>>) return extent_v<remove_reference_t<R>>;
-        else return range.size();
+        return std::ranges::__adv_range_size(range);
     }
 };
 
@@ -301,3 +301,4 @@ using borrowed_subrange_t = conditional_t<__adv_borrowed<R>, subrange<iterator_t
 #include <__adv_views>
 #include <__adv_view_slice>
 #include <__adv_range_concepts>
+#include <__adv_range_to>

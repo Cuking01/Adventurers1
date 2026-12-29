@@ -3,4 +3,10 @@
 namespace std {
 template<class K, class T, class Hash = hash<K>, class Equal = equal_to<K>>
 using unordered_map = __adv_unordered<K, T, Hash, Equal>;
+namespace ranges {
+template<class T>
+struct __adv_collect_type<unordered_map, T> {
+    using type = unordered_map<remove_const_t<typename T::first_type>, typename T::second_type>;
+};
+}
 }

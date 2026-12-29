@@ -1,4 +1,5 @@
 #pragma once
+#include <__adv_from_range>
 #include <charconv>
 #include <initializer_list>
 #include <string_view>
@@ -11,6 +12,12 @@ template<> struct __adv_text_conversion<string> : true_type {};
 template<> struct __adv_text_conversion<const string> : true_type {};
 template<> struct __adv_text_conversion<string&> : true_type {};
 template<> struct __adv_text_conversion<const string&> : true_type {};
+
+template<class R, class = void>
+struct __adv_char_span : false_type {};
+template<class R>
+struct __adv_char_span<R, void_t<decltype(std::declval<R&>().data()), decltype(std::declval<R&>().size())>>
+    : is_convertible<decltype(std::declval<R&>().data()), const char*> {};
 
 inline void __adv_string_fail(int code) {
 #ifdef __ADVCC__
@@ -148,8 +155,31 @@ private:
         }
     }
 
+    template<class R>
+    basic_string& edit_from_range(size_type pos, size_type removed, R&& values) {
+        using Source = remove_reference_t<R>;
+        if constexpr (is_bounded_array_v<Source> && is_convertible_v<R&, const char*>) {
+            return edit(pos, removed, values, extent_v<Source>, 0);
+        } else if constexpr (__adv_char_span<R>::value) {
+            return edit(pos, removed, values.data(), values.size(), 0);
+        } else {
+            // An unsized source can be a lazy view into the destination.
+            basic_string saved;
+            if constexpr (std::ranges::__adv_sized<R>::value)
+                saved.reserve(std::ranges::__adv_range_size(values));
+            for (auto&& value : values) saved.push_back(static_cast<char>(value));
+            if (!capacity_) {
+                this->swap(saved);
+                return *this;
+            }
+            return edit(pos, removed, saved.data(), saved.size(), 0);
+        }
+    }
+
 public:
     basic_string() = default;
+    template<class R>
+    basic_string(from_range_t, R&& values) { assign_range(std::forward<R>(values)); }
     basic_string(const char* str) { assign(string_view(str)); }
     basic_string(const char* str, size_type n) { assign(string_view(str, n)); }
     basic_string(size_type n, char c) { assign(n, c); }
@@ -188,6 +218,10 @@ public:
     }
     template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
     basic_string& assign(It first, It last) { return edit_range(0, length_, first, last); }
+    template<class R>
+    basic_string& assign_range(R&& values) {
+        return edit_from_range(0, length_, std::forward<R>(values));
+    }
     basic_string& assign(initializer_list<char> chars) { return assign(chars.begin(), chars.size()); }
 
     operator string_view() const { return view(); }
@@ -264,6 +298,10 @@ public:
     }
     template<class It, enable_if_t<!is_integral_v<It>, int> = 0>
     basic_string& append(It first, It last) { return edit_range(length_, 0, first, last); }
+    template<class R>
+    basic_string& append_range(R&& values) {
+        return edit_from_range(length_, 0, std::forward<R>(values));
+    }
     basic_string& append(initializer_list<char> chars) { return append(chars.begin(), chars.size()); }
     basic_string& operator+=(string_view s) { return append(s); }
     basic_string& operator+=(char c) { push_back(c); return *this; }
@@ -293,6 +331,12 @@ public:
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
     iterator insert(It where, initializer_list<char> chars) {
         return insert(where, chars.begin(), chars.end());
+    }
+    template<class R>
+    iterator insert_range(const_iterator where, R&& values) {
+        size_type pos = where - data_;
+        edit_from_range(pos, 0, std::forward<R>(values));
+        return data_ + pos;
     }
     basic_string& erase(size_type pos = 0, size_type n = npos) { return edit(pos, n, nullptr, 0, 0); }
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
@@ -335,6 +379,10 @@ public:
     template<class It, enable_if_t<is_pointer_v<It>, int> = 0>
     basic_string& replace(It first, const_iterator last, initializer_list<char> chars) {
         return edit(first - data_, last - first, chars.begin(), chars.size(), 0);
+    }
+    template<class R>
+    basic_string& replace_with_range(const_iterator first, const_iterator last, R&& values) {
+        return edit_from_range(first - data_, last - first, std::forward<R>(values));
     }
     basic_string substr(size_type pos = 0, size_type n = npos) const {
         check(pos);
