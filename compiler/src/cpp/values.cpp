@@ -353,12 +353,24 @@ std::optional<Value> Generator::lookupGlobal(const Token& token) {
     }
     // A trailing return type can mention an earlier global while function
     // signatures are still being registered. Resolve only that declaration.
-    if (!tx.globals.contains(name) && tx.allocated < unit.globals.size()) {
+    if (!tx.globals.contains(name) && !tx.globalBindings.contains(name) &&
+        tx.allocated < unit.globals.size()) {
         for (auto& var : unit.globals) {
-            if (var.name.text != name) continue;
+            if (var.name.text != name &&
+                std::ranges::find(var.bindings, name, &Token::text) == var.bindings.end())
+                continue;
             tx.allocate(var);
             break;
         }
+    }
+    if (auto it = tx.globalBindings.find(name); it != tx.globalBindings.end()) {
+        const auto& binding = it->second;
+        if (binding.saved != none) {
+            auto element = binding.path.get.element;
+            auto type = element->reference() ? element->sub : element;
+            return Value{type, load(address(binding.saved, true), t.pointer(type)), true, false, element};
+        }
+        return projectBinding(binding.path, *lookupGlobal(binding.owner->name));
     }
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         auto& g = it->second;
@@ -504,6 +516,10 @@ Ty Generator::storageType(const Variable& var, Ty pattern) {
     Ty type = resolveType(pattern, var.name);
     if (!type->undeduced()) return type;
     if (!var.init) fail(var.name, "auto requires an initializer");
+    if (!var.bindings.empty() && type->tag == Tag::Auto) {
+        auto source = inspect(var.init).type;
+        if (source->tag == Tag::Array) return type->readOnly ? t.qualified(source) : source;
+    }
     auto result =
         type->tag == Tag::Auto && var.init->form == Form::list && (var.init->copyList || type->name.empty())
             ? t.qualified(deduceList(var.init), type->readOnly)
@@ -677,7 +693,8 @@ void Translation::allocate(Variable& v) {
                                }));
     auto [it, added] = globals.emplace(v.name.text, Global{v.type, none, &v});
     auto& data = it->second;
-    if (functions.contains(v.name.text) || (!added && !v.flags.external && !data.syntax->flags.external))
+    if (globalBindings.contains(v.name.text) || functions.contains(v.name.text) ||
+        (!added && !v.flags.external && !data.syntax->flags.external))
         fail(v.name, "redefinition of '" + v.name.text + "'");
     if (!added) {
         // An extern declaration in a shared header may name a definition
@@ -697,6 +714,25 @@ void Translation::allocate(Variable& v) {
     data.declaredExtern |= declaredExtern;
     data.requiresStaticInit |= v.flags.staticInit;
     if (!v.flags.external && !v.flags.constant) storage(data);
+    if (!v.bindings.empty()) {
+        auto object = *probe.lookupGlobal(v.name);
+        auto paths = probe.bindingPaths(v, object.type, v.type->tag == Tag::Reference);
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            auto& name = v.bindings[i];
+            auto& path = paths[i];
+            auto [entry, unique] = globalBindings.emplace(name.text, GlobalBinding{&v, path});
+            if (!unique || globals.contains(name.text) || functions.contains(name.text))
+                fail(name, "redefinition of '" + name.text + "'");
+            if (path.get.function) {
+                auto& cells = result.module.globals;
+                if (cells.size() >= 1'000'000) fail(name, "excessive static storage");
+                cells.push_back(0);
+                entry->second.saved = Index(cells.size());
+                globalRanges.emplace_back(entry->second.saved, 1);
+            } else
+                probe.projectBinding(path, object); // Check access even when never referenced.
+        }
+    }
     pending.erase(&v);
 }
 

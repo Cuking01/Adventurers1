@@ -407,7 +407,8 @@ class Evaluator {
     std::vector<Argument> arguments(std::span<const E> expressions, Frame& frame, bool execute,
                                     const Function*& selected, Select select, std::size_t prefix = 0);
     void bind(Frame& frame, const Variable& param, Argument arg, const Frame& caller);
-    void decompose(Frame& frame, const Variable& var, Argument source, bool execute = true);
+    void decompose(Frame& frame, const Variable& var, Argument source, bool execute = true,
+                   std::string_view projected = {});
     Argument iteratorValue(Place source, const RangeAccess& access, Frame& frame, const Token& name,
                            bool first, bool execute);
     Argument probeRange(S stmt, Frame& frame);
@@ -1275,6 +1276,15 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
 
 Ty Evaluator::globalType(const Variable& var) {
     auto type = arrayBound(unit, var);
+    if (!var.bindings.empty() && type->undeduced()) {
+        Frame outer;
+        auto source = argument(var.init, outer, false);
+        if (!source.place.type || !source.type()->object())
+            fail(var.name, "expected an array or record for structured binding");
+        if (type->tag == Tag::Auto && source.type()->tag == Tag::Array)
+            return type->readOnly ? t.qualified(source.type()) : source.type();
+        return deduceAutoType(t, type, source.type(), source.lvalue(), var.name);
+    }
     // A global lambda can be named by a static assertion before the
     // translation pass deduces auto. Only its type is needed to call a
     // captureless function or select a function pointer conversion.
@@ -1322,6 +1332,21 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
         return result;
     }
     for (const auto& var : unit.globals) {
+        if (!var.bindings.empty() &&
+            std::ranges::find(var.bindings, name, &Token::text) != var.bindings.end()) {
+            // Use the hidden object's identity for address constants. Never
+            // run a user getter again or read unrelated reference fields.
+            Frame outer;
+            auto type = globalType(var);
+            Argument source;
+            if (type->reference()) {
+                source = argument(var.init, outer, execute);
+            } else {
+                source.place = namedStorage(var);
+            }
+            decompose(outer, var, source, execute, name);
+            return outer.lookup(name);
+        }
         if (var.name.text != name) continue;
         if (!execute) {
             auto type = globalType(var);
@@ -2782,7 +2807,8 @@ void Evaluator::bind(Frame& frame, const Variable& param, Argument arg, const Fr
     if (!param.name.text.empty()) frame.locals.push_back({param.name.text, slot});
 }
 
-void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bool execute) {
+void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bool execute,
+                          std::string_view projected) {
     const auto& at = var.name;
     if (!source.place.type || !source.type()->object())
         fail(at, "expected an array or record for structured binding");
@@ -2803,10 +2829,11 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bo
         type = t.qualified(type);
     else if (!ref && type->tag == Tag::Record)
         type = t.plain(type);
-    auto object = !execute || ref ? source.place : byValue(type, source, at, frame);
+    auto object = !execute || ref || !projected.empty() ? source.place : byValue(type, source, at, frame);
     object.type = type;
     object.category = Category::lvalue;
-    if (execute && (!ref || object.lifetime >= frame.firstLocal)) own(frame, object);
+    if (execute && projected.empty() && (!ref || object.lifetime >= frame.firstLocal)) own(frame, object);
+    auto selected = [&](const Token& token) { return projected.empty() || projected == token.text; };
     std::set<std::string_view> names;
     auto expose = [&](const Token& name, Place member) {
         if (!member.type) fail(name, "missing constexpr binding element");
@@ -2834,7 +2861,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bo
         // Follow the script header's head and tail once, just as the VM
         // generator does. No get<I>() template instantiations are required.
         for (auto& name : var.bindings) {
-            auto head = field(object, "head", frame, name, execute);
+            auto head = field(object, "head", frame, name, execute && selected(name));
             auto tail = field(object, "tail", frame, name, execute);
             if (!head.type || !tail.type || tail.type->tag != Tag::Record ||
                 unit.record(tail.type).primary != "std::tuple")
@@ -2851,7 +2878,7 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bo
         for (std::size_t i = 0; i < accessors.size(); ++i) {
             auto& name = var.bindings[i];
             auto [element, fn, delta, member] = accessors[i];
-            if (!execute) {
+            if (!execute || !projected.empty()) {
                 Place slot{element->reference() ? element->sub : element};
                 slot.declared = element;
                 expose(name, slot);
@@ -2881,7 +2908,8 @@ void Evaluator::decompose(Frame& frame, const Variable& var, Argument source, bo
     auto& fields = unit.record(object.type).fields;
     if (fields.size() != var.bindings.size()) fail(at, "member binding count mismatch");
     for (std::size_t i = 0; i < fields.size(); ++i)
-        expose(var.bindings[i], field(object, fields[i].var.name.text, frame, at, execute));
+        if (selected(var.bindings[i]))
+            expose(var.bindings[i], field(object, fields[i].var.name.text, frame, at, execute));
 }
 
 Literal Evaluator::binary(const Token& at, Literal a, Literal b, bool execute) {

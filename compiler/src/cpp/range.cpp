@@ -28,76 +28,64 @@ void Generator::decompose(const Variable& var) {
     } else
         extend(source, var.name);
 
-    // std::array has a single storage member and uses tuple-like binding.
-    if (type->tag == Tag::Record && unit.record(type).primary == "std::array") {
-        auto member = var.name;
-        member.text = "storage";
-        auto storage = field(object, member);
-        if (!storage || storage->type->tag != Tag::Array) fail(member, "invalid std::array storage");
-        object = *storage;
-        type = object.type;
+    bool lvalue = ref && (var.type->tag == Tag::Reference || source.lvalue());
+    auto paths = bindingPaths(var, type, lvalue);
+    object.expiring = !lvalue;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const auto& name = var.bindings[i];
+        auto& path = paths[i];
+        define(name,
+               path.get.function ? getBinding(path.get, object, name, false) : projectBinding(path, object));
     }
+}
+
+// Resolve storage separately from access. A namespace-scope alias cannot
+// keep an SSA address from the initializer and is projected again in each
+// function. get<I>() is different: preserve the result of the original call.
+std::vector<BindingPath> Generator::bindingPaths(const Variable& var, Ty type, bool lvalue) {
+    if (!type->object()) fail(var.name, "expected an array or record for structured binding");
+    std::vector<BindingPath> paths;
+    paths.reserve(var.bindings.size());
+    Index delta = 0;
+    auto descend = [&](const char* name, Tag kind) {
+        auto field = unit.record(type).localField(name);
+        if (!field || field->field->var.type->tag != kind) fail(var.name, "invalid tuple storage");
+        delta += field->offset;
+        auto sub = field->field->var.type;
+        type = type->readOnly ? t.qualified(sub) : sub;
+    };
+
+    if (type->tag == Tag::Record && unit.record(type).primary == "std::array") descend("storage", Tag::Array);
     if (type->tag == Tag::Array) {
         if (type->count != var.bindings.size()) fail(var.name, "array binding count mismatch");
         auto stride = unit.cells(type->sub, var.name.location);
         for (Index i = 0; i < type->count; ++i)
-            define(var.bindings[i], {type->sub, offset(object.id, i * stride), true});
-        return;
+            paths.push_back({type->sub, delta + i * stride});
+        return paths;
     }
     if (unit.record(type).union_) fail(var.name, "cannot decompose a union");
-    auto bindMember = [&](const Token& name, Value member) {
-        // A binding is a named lvalue. Its unparenthesized decltype keeps
-        // the element type, including an actual reference element.
-        member.expiring = false;
-        if (!member.declared || !member.declared->reference()) member.declared = member.type;
-        define(name, member);
-    };
     if (unit.record(type).primary == "std::tuple") {
         // The script header stores a head and a tail. Walk that chain
         // once, also at O0, rather than compiling N recursive get<I> calls.
         if (unit.record(type).arguments.size() != var.bindings.size())
             fail(var.name, "tuple binding count mismatch");
-        for (auto& name : var.bindings) {
-            auto member = name;
-            member.text = "head";
-            auto head = field(object, member);
-            member.text = "tail";
-            auto tail = field(object, member);
-            if (!head || !tail || tail->type->tag != Tag::Record ||
-                unit.record(tail->type).primary != "std::tuple")
-                fail(name, "invalid std::tuple storage");
-            bindMember(name, *head);
-            object = *tail;
+        for (const auto& name : var.bindings) {
+            auto head = unit.record(type).localField("head");
+            if (!head) fail(name, "invalid std::tuple storage");
+            paths.push_back({type, delta, head->field});
+            descend("tail", Tag::Record);
+            if (unit.record(type).primary != "std::tuple") fail(name, "invalid std::tuple storage");
         }
-        return;
+        return paths;
     }
 
-    // A named hidden reference is an lvalue only when its declared type
-    // collapses to T&. Otherwise select get<I>() on an xvalue.
-    bool lvalue = ref && (var.type->tag == Tag::Reference || source.lvalue());
     auto accessors =
         tupleAccessors(unit, type, lvalue, var, active, inDefaultMember ? self.type : staticContext);
     tx.synchronize();
     if (!accessors.empty()) {
-        object.expiring = !lvalue;
-        for (std::size_t i = 0; i < accessors.size(); ++i) {
-            auto& name = var.bindings[i];
-            auto [element, fn, delta, member] = accessors[i];
-            auto get = name;
-            get.text = fn->name.text;
-            auto target = requireSelected(get, tx.functions.at(get.text).front(), nullptr, Access::public_);
-            std::vector<Value> args;
-            if (!member)
-                args.push_back(object);
-            else if (fn->method())
-                args.push_back({t.pointer(t.qualified(fn->owner, readOnly(type))), offset(object.id, delta)});
-            auto value = invokeSelected(target, get, std::move(args), {}, false);
-            auto result = convert(value, t.reference(element, !value.lvalue()), name);
-            extend(result, name);
-            result.declared = element;
-            bindMember(name, result);
-        }
-        return;
+        for (const auto& get : accessors)
+            paths.push_back({type, 0, nullptr, get});
+        return paths;
     }
 
     // Empty bases do not contribute bindings. All data members must be
@@ -118,10 +106,62 @@ void Generator::decompose(const Variable& var) {
     }
     if (!owner || unit.record(owner).fields.size() != var.bindings.size())
         fail(var.name, "member binding count mismatch");
-    if (owner != type) object = adjust(object, *unit.base(type, owner), var.name);
-    for (std::size_t i = 0; i < var.bindings.size(); ++i) {
-        const auto& member = unit.record(owner).fields[i].var.name;
-        bindMember(var.bindings[i], *field(object, member));
+    if (owner != type) {
+        const auto base = *unit.base(type, owner);
+        if (base.offset == none) fail(var.name, "ambiguous base class");
+        if (!unit.accessibleBase(type, base, active, inDefaultMember ? self.type : staticContext))
+            fail(var.name, "inaccessible base class");
+        delta = base.offset;
+        if (type->readOnly) owner = t.qualified(owner);
+    }
+    for (auto& member : unit.record(owner).fields)
+        paths.push_back({owner, delta, &member});
+    return paths;
+}
+
+Value Generator::projectBinding(const BindingPath& path, Value object) {
+    Value result{path.parent, offset(object.id, path.offset), true};
+    if (path.member) result = *field(result, path.member->var.name);
+    // A named binding is always an lvalue. Unparenthesized decltype
+    // preserves the declared type of a reference element.
+    result.expiring = false;
+    if (!result.declared || !result.declared->reference()) result.declared = result.type;
+    return result;
+}
+
+Value Generator::getBinding(const BindingAccessor& accessor, Value object, const Token& name,
+                            bool permanent) {
+    auto [element, fn, delta, member] = accessor;
+    auto get = name;
+    get.text = fn->name.text;
+    auto target = requireSelected(get, tx.functions.at(get.text).front(), nullptr, Access::public_);
+    std::vector<Value> args;
+    if (!member)
+        args.push_back(object);
+    else if (fn->method())
+        args.push_back({t.pointer(t.qualified(fn->owner, readOnly(object.type))), offset(object.id, delta)});
+    const auto first = f.nodes.size();
+    auto value = invokeSelected(target, get, std::move(args), {}, false);
+    auto ref = t.reference(element, !value.lvalue());
+    auto result = convert(value, ref, name);
+    if (permanent)
+        keepReference(result.id, value, ref, name, none, true, first);
+    else
+        extend(result, name);
+    result.expiring = false;
+    result.declared = element;
+    return result;
+}
+
+void Generator::initializeBindings(const Variable& var) {
+    if (tx.globalBindings.at(var.bindings.front().text).saved == none) return;
+    auto object = *lookupGlobal(var.name);
+    object.expiring = var.type->tag != Tag::Reference;
+    for (const auto& name : var.bindings) {
+        const auto& binding = tx.globalBindings.at(name.text);
+        auto value = getBinding(binding.path.get, object, name, true);
+        store(address(binding.saved, true), value.id);
+        endExpression();
     }
 }
 

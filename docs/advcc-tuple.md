@@ -133,3 +133,25 @@ int main() {
 按声明顺序逐个求值 get，每个名字本身是左值。decltype(name) 保留 tuple_element 指定的类型，包括引用元素，decltype((name)) 则取表达式类型。get 返回的纯右值可以延长到绑定所在作用域结束。运行时与常量求值共用 compiler/src/cpp/bindings.cpp。该协议用于结构化绑定，标准库的 apply 和 tuple_cat 仍要求各自支持的输入类型。
 
 可运行用例在 compiler/tests/corpus/constant_bindings/custom_*.cpp 和 compiler/tests/corpus/tuple/custom_*.cpp。
+
+## 命名空间中的结构化绑定
+
+可以将跨决策状态拆出多个名字。下面两个名字指向同一个全局数组内的不同位置。
+
+~~~cpp
+int status[2] = {9, 3};
+auto& [hp, energy] = status;
+
+int decide() {
+    hp -= energy;
+    return status[0];
+}
+~~~
+
+在同一实例连续调用两次得到 6 和 3。换成按值绑定会先复制整个数组，随后对 hp 的写入只改变副本。命名空间、匿名命名空间和嵌套名字查找按普通全局对象处理。对象文件使用命名空间和有序的绑定名字标识隐藏对象，同一组外部定义重复出现会在链接时报告错误。别的翻译单元可以通过原对象或访问函数共享它，不能将每个名字当成独立的 extern 变量导入。
+
+普通成员、位域、内建数组和脚本库的 array、pair、tuple 直接投影到隐藏对象。自定义 get 在声明初始化时按顺序各调用一次，保存每个调用返回的引用，必要时把临时对象的存储延长到实例结束。后续读取和类型查询都不会重新执行 get。绑定到引用成员保留引用声明类型，mutable 和 const 的访问规则延续到对应成员。
+
+编译期可以查询元素类型和大小。取得按值绑定的静态子对象地址也允许作为常量指针初始化，行为与 Clang 18 相同。GCC 13 拒绝后一种写法，因此单独放在 compiler/tests/archive.py。不能在常量表达式中读取运行期状态或调用自定义 get 去重建全局引用。声明本身仍不支持 constexpr、inline、extern 或函数内的 static 结构化绑定。
+
+运行与费用检查见 compiler/tests/corpus/global_bindings、compiler/tests/codegen.py。原样上游的 cpp1z/decomp13.C、cpp1z/decomp26.C 和 cpp1z/decomp58.C 通过 compiler/tests/gcc_compile.py 复查声明和诊断。advcc 采用自己的符号编码，不检查 GCC 的汇编标签。

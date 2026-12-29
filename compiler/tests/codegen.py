@@ -20,6 +20,7 @@ class Probe(NamedTuple):
     must: str
     limit: int
     runs: tuple
+    global_limit: int | None = None
 
     def commands(self):
         yield ["-S"]
@@ -35,6 +36,10 @@ class Probe(NamedTuple):
         if missing or len(ops) > self.limit or "RET" not in ops:
             raise RuntimeError(f"{self.program}\nmissing {dict(missing)}, limit {self.limit}\n{asm}")
         for (args, expected, budget), (value, stats) in zip(self.runs, responses[1:]):
+            if self.global_limit is not None:
+                cells = re.search(r"globals (\d+)", stats)
+                if not cells or int(cells[1]) > self.global_limit:
+                    raise RuntimeError(f"{self.program}\nexpected at most {self.global_limit} globals\n{stats}")
             cost = re.search(r"decision cost (\d+)/", stats)
             if value.strip() != str(expected) or not cost or int(cost[1]) > budget:
                 raise RuntimeError(f"{self.program}\n{args}: expected {expected} within {budget} steps\n"
@@ -44,8 +49,8 @@ class Probe(NamedTuple):
 def probes() -> list[Probe]:
     cases = []
 
-    def probe(program, must, limit, runs=()):
-        cases.append(Probe(program, must, limit, tuple(runs)))
+    def probe(program, must, limit, runs=(), *, global_limit=None):
+        cases.append(Probe(program, must, limit, tuple(runs), global_limit))
 
     def integer(expression, required, limit, runs=(), signed=False):
         t = "int" if signed else "unsigned"
@@ -61,6 +66,12 @@ def probes() -> list[Probe]:
     integer("c - (a < b ? 4 : 0)", "SLT IMAD", 3, [((1, 2, 3), -1, 3)], signed=True)
     integer("a * b - 3", "IMAD", 2, [((4, 5, 0), 17, 2)], signed=True)
     integer("a + b - 3", "IADD3", 2, [((4, 5, 0), 6, 2)], signed=True)
+    # Three names alias the same backing array. A single reference cell
+    # suffices and a by-value declaration needs just the three copied words.
+    probe("int row[3]={1,2,3};auto& [x,y,z]=row;int decide(){return x+ ++y+z;}",
+          "", 7, [((), 7, 7)], global_limit=4)
+    probe("int row[3]={1,2,3};auto [x,y,z]=row;int decide(){return x+ ++y+z+row[0];}",
+          "", 9, [((), 8, 5)], global_limit=6)
     # Two comparisons can describe an interval. Keep the wrap across
     # signed zero and distinguish the complement from a second &&.
     probe("int decide(int x) {return x >= -42 && x < 57;}", "SUB ULE NEG", 4,

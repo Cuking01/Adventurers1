@@ -125,6 +125,25 @@ def test(cc, ar):
             if expected is not None:
                 assert output.splitlines() == expected.split(), (first, second, output)
 
+    # The binding refers to an array defined by a different object. The
+    # backing object for a copy has its own identity and relocation.
+    pair('int pad = 1; int row[3]={3,5,7}; int* pick(); int own();'
+         'int decide(){int& n=*pick();++n;return n*100+row[1]*10+own();}',
+         'extern int row[3]; auto& [a,b,c]=row; auto [x,y,z]=row;'
+         'int* saved=&b; int* pick(){return saved;} int own(){return y;}', '665 775')
+    pair('struct P{int n;}; auto [x]=P{1}; int decide(){return x;}',
+         'struct P{int n;}; auto [x]=P{2};', error='multiple definitions')
+    pair('namespace { int row[2]={2,3}; auto& [x,y]=row; } '
+         'int next();int decide(){return ++x*10+next();}',
+         'namespace { int row[2]={4,5}; auto& [x,y]=row; } int next(){return ++x;}', '35 46')
+
+    # As in Clang 18, the address of a subobject of the hidden copy can
+    # be constant even though reading its value cannot. GCC 13 rejects it.
+    pair('int* start(); int* end(); int pad=8; int decide(){return ++*end()*10+*start()+pad;}',
+         'int row[3]={1,2,3}; auto [x,y,z]=row;'
+         'constexpr auto p=&x; constexpr auto q=&z; static_assert(q-p==2);'
+         'int* start(){return p;} int* end(){return q;}', '49 59')
+
     # The same structural argument appears in different global slots.
     # Independent templates refer to the same parameter object. A sibling
     # with a different field value must select a distinct overload.

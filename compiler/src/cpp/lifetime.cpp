@@ -67,7 +67,11 @@ Id Generator::initializeReference(E initializer, Ty ref, const Token& at, Id own
     if (!initializer) fail(at, "reference requires an initializer");
     const auto first = f.nodes.size();
     auto value = argument(initializer, ref);
-    auto bound = bind(value, ref, at);
+    return keepReference(bind(value, ref, at), value, ref, at, owner, permanent, first);
+}
+
+Id Generator::keepReference(Id bound, Value value, Ty ref, const Token& at, Id owner, bool permanent,
+                            std::size_t first) {
     if (!permanent && owner == none) return bound;
 
     // A base or field can designate part of a larger temporary. Aliases

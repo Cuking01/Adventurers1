@@ -21,6 +21,11 @@ void Generator::initializeGlobal(const Variable& global) {
     // Static values land in the image before any dynamic initialization runs.
     if (global.flags.constant) return;
     auto index = tx.globals.at(global.name.text).address;
+    if (!global.bindings.empty() && global.type->tag == Tag::Array) {
+        auto source = eval(global.init);
+        copy(address(index, true), global.type, source, global.name);
+        return endExpression();
+    }
     if (global.flags.staticInit) return initializeStaticImage(index, global, global.type);
     if (staticArray(index, global.type, global.init, global.name))
         return;
@@ -156,6 +161,7 @@ void Translation::build(Object& object) {
             const auto first = setup->f.blocks[start].code.size();
             setup->initializeGlobal(var);
             if (setup->block == start) setup->staticAddresses(var, first);
+            if (!var.bindings.empty()) setup->initializeBindings(var);
             setup->staticContext = nullptr;
             if (shared && !var.flags.constant) flush(globals.at(var.name.text).address);
         } else

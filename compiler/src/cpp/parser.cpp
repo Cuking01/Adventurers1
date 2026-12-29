@@ -683,20 +683,34 @@ S Parser::declarations(bool globalScope, bool terminate) {
     auto base = specifier(true, &spec);
     bool typeDependent = !globalScope && (base->undeduced() || dependent(first, pos));
     S locals = globalScope ? nullptr : unit.make(Stmt::declarations, start);
-    if (!globalScope && base->tag == Tag::Auto &&
-        (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
-        if (spec.internal || spec.external || spec.constant || spec.staticInit || spec.placeholder)
+    if (base->tag == Tag::Auto && (at("[") || ((at("&") || at("&&")) && peek(1).text == "["))) {
+        if (base == types.exact || (!globalScope && spec.internal) || spec.inlined || spec.external ||
+            spec.constant || spec.immediate || spec.staticInit || spec.placeholder)
             fail(start, "invalid structured binding specifier");
         if (at("&") || at("&&")) base = types.reference(base, take().text == "&&");
-        Variable var{expect("["), base};
+        Variable var{expect("["), base, nullptr, spec};
+        if (globalScope) var.name.text = space + "[";
         do {
             auto item = identifier();
-            declareLocal(item, nullptr);
+            if (globalScope) {
+                if (!var.bindings.empty()) var.name.text += ",";
+                var.name.text += item.text;
+                item.text = space + item.text;
+                if (!unit.names.insert(item.text).second) fail(item, "redefinition of '" + item.text + "'");
+            } else
+                declareLocal(item, nullptr);
             var.bindings.push_back(std::move(item));
         } while (eat(","));
         expect("]");
         var.init = initializer();
-        locals->variables.push_back(std::move(var));
+        if (var.init && var.init->form == Form::list && !var.init->copyList && var.init->args.size() == 1)
+            var.init = var.init->args.front();
+        if (globalScope) {
+            var.name.text += "]";
+            if (!var.init) fail(var.name, "structured binding requires an initializer");
+            unit.globals.push_back(std::move(var));
+        } else
+            locals->variables.push_back(std::move(var));
         if (terminate) expect(";");
         return locals;
     }

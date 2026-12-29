@@ -1,6 +1,7 @@
 #pragma once
 #include "advcc/link.hpp"
 #include "ast.hpp"
+#include "bindings.hpp"
 #include "numeric.hpp"
 
 #include <span>
@@ -19,6 +20,14 @@ struct Global {
     const Variable* syntax;
     bool requiresStaticInit{};
     bool declaredExtern{};
+};
+// Direct bindings project an element or member at a fixed offset relative
+// to the hidden object. A user get<I>() runs only at initialization.
+struct BindingPath {
+    Ty parent{};
+    Index offset{};
+    const Field* member{};
+    BindingAccessor get{};
 };
 struct Translation {
     Unit& unit;
@@ -88,6 +97,12 @@ struct Translation {
     void build(Object& object);
     void finishObject(Object& object);
     bool sharedData(const Variable& var) const;
+    struct GlobalBinding {
+        const Variable* owner;
+        BindingPath path;
+        Index saved = none; // address of a reference returned by get<I>()
+    };
+    std::map<std::string, GlobalBinding> globalBindings;
 };
 
 // Scalar expressions hold a value or the address of a place. Records and
@@ -175,6 +190,8 @@ class Generator {
     Id staticReference(E initializer, Ty ref, const Token& at) {
         return initializeReference(initializer, ref, at, none, true);
     }
+    Id keepReference(Id bound, Value value, Ty ref, const Token& at, Id owner, bool permanent,
+                     std::size_t first);
     void persist(Value storage, const Token& at);
     std::vector<Index> guards;
     unsigned conditionalDepth{};
@@ -353,6 +370,10 @@ class Generator {
     void loop(S stmt);
     void range(S stmt);
     void decompose(const Variable& var);
+    std::vector<BindingPath> bindingPaths(const Variable& var, Ty type, bool lvalue);
+    Value projectBinding(const BindingPath& path, Value object);
+    Value getBinding(const BindingAccessor& accessor, Value object, const Token& name, bool permanent);
+    void initializeBindings(const Variable& var);
     void switchStatement(S stmt);
     void exit(E expr, const Token& token);
 
