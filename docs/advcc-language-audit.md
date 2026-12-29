@@ -9,9 +9,13 @@
 | 位域、空成员 | 原来只有普通字段和空基类优化。新增位域打包、读改写、初始化、常量求值及空成员地址冲突检测 | docs/advcc-bit-fields.md |
 | 函数签名模板 | 原来无法从 R(A...) 直接推导返回和形参。补足函数、函数指针、函数引用、内层成员模板展开外层包 | compiler/tests/corpus/packs/member_thunk.cpp |
 | 包后默认形参 | 函数模板可在参数包之后按顺序绑定带默认值的形参，检测依赖整组实参的 SFINAE 条件 | compiler/tests/corpus/packs/tail_sfinae.cpp |
-| 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导 | compiler/tests/corpus/ctad/class_alias.cpp |
+| 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导。候选指引仅在解析形参需要时实例化结果的类定义 | compiler/tests/corpus/ctad/class_alias.cpp、compiler/tests/corpus/ctad/unused_candidate.cpp |
+| 模板模板形参 | 替换时实参数量与传入的类模板或别名模板不匹配，会移除相应候选。类体中的错误仍正常报告 | compiler/tests/corpus/template_template/arity_substitution.cpp |
+| 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |
+| 丢弃值的常量表达式 | 显式转为 void 的操作数仍会执行，保留副作用。条件表达式中只有实际执行的 __adv_trap 会阻止常量求值 | compiler/tests/corpus/constants/discarded.cpp |
 | 右值引用重载 | const T& 与 T&& 同时接收可构造 T 的列表时出现歧义。可直接绑定临时对象的右值引用优先 | compiler/tests/corpus/overloads/list_temporary.cpp |
 | 数组引用重载 | 直接绑定数组时错误地偏好先退化再增加元素 const 的指针候选 | compiler/tests/corpus/clang_sema/array_reference.cpp |
+| 多层指针引用 | 指针经过安全的多层限定转换后，引用仍需观察原地址的写入。补足函数返回、成员、常量求值及重载中的处理 | compiler/tests/corpus/overloads/reference_qualification.cpp、compiler/tests/trait_differential.py |
 | 聚合初始化 | 过去只支持数组的部分省略花括号形式。现在可以递归跨基类、普通字段及数组匹配，保留整对象转换 | compiler/tests/corpus/clang_sema/braces.cpp |
 | 头文件中的 inline | 未用函数体的外部引用也会报链接错误。保留前端诊断，按可达关系激活 inline 定义和私有闭包依赖 | compiler/tests/archive.py |
 | 简单 RTTI | 新增静态及多态对象的 typeid、type_info 和 type_index。含跨翻译单元合并，覆盖构造与析构期的动态类型 | docs/advcc-rtti.md |
@@ -29,7 +33,7 @@
 | P1 | 可用 | C++17 参数包、指引与隐式类模板推导、重载和引用、匿名命名空间 | packs、ctad、overloads、namespaces |
 | P1 | 部分支持 | 依赖名查找和模板约束偏序。深层模式的匹配有边界 | sfinae、constraints、template_template |
 | P2 | 可用 | C++20 条件 explicit、指定初始化器、缩写模板、constinit、默认相等比较、范围 for 初始化 | modern/conditional_template.cpp、modern/union_designated.cpp、modern/abbreviated.cpp、modern/constinit_order.cpp、modern/comparisons.cpp、modern/range_init.cpp |
-| P2 | 部分支持 | C++20 结构化类模板实参及跨单元对象同一性。暂未处理指针、联合体、闭包和转换构造 | modern/class_argument.cpp、modern/class_argument_nested.cpp、compiler/tests/archive.py |
+| P2 | 部分支持 | C++20 结构化类模板实参及跨单元对象同一性。支持字符串推导。暂未处理指针、联合体和闭包 | modern/class_argument.cpp、modern/class_argument_nested.cpp、compiler/tests/archive.py |
 | P2 | 可用 | C++23 静态调用与下标、多维下标、范围 for 临时对象、if consteval | cpp23/static_operators.cpp、cpp23/multidimensional.cpp、cpp23/range_conditional.cpp、cpp23/goto_consteval.cpp |
 | P3 | 部分支持 | 具名联合体允许用户管理非平凡成员的生命周期。暂未提供匿名联合体 | unions、constant_unions |
 | P3 | 部分支持 | 三路比较和直接、反向关系重写。暂未合并所有候选做统一排名 | modern/three_way.cpp、docs/advcc-comparisons.md |
@@ -39,11 +43,12 @@
 
 ## 已有行为的交叉验证
 
-compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，收录 21 个 C++17 源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
+compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而来，收录 23 个 C++17 源文件，保留上游文件名、用例名和许可证路径。用 GCC 13、Clang 18 的未定义行为检查与 advcc 的 O0、O1、O2 三档比较返回值。带预期失败注释的原始文件不能整份当作运行时回归，因此保留参与判断的类型和重载关系，另外构造可观察的返回值。上游的短整数、volatile、异常、虚基类和可变参数相关分支超出方言范围。
 
 - 临时对象。检查 operator-> 产生的代理在完整表达式结束前存活且只析构一次。检查默认构造实参在两次调用之间不复用对象，类型删除复制构造也可通过。
 - 闭包和绑定。通过嵌套闭包分别引用和复制可变成员，核对按值捕获数组、复制 *this 和按引用展开不可复制的对象。后者使用 C++20，单独放在 compiler/tests/corpus/modern/pack_capture_ref.cpp。
 - 特殊成员。核对含 const 子对象和引用成员的隐式默认构造是否可用。原有 compiler/tests/corpus/special_members 继续覆盖移动抑制、委托、基类和数组成员的赋值。
+- 结构化类实参。对照括号和花括号聚合初始化推导的类型与值，也检查只有匿名位域的形参对象地址。见 compiler/tests/corpus/modern/nttp_aggregate.cpp 和 compiler/tests/corpus/modern/nttp_unnamed.cpp。
 - 参数包及重载。嵌套 initializer_list 的包展开可忽略空子列表，保留已推导出来的异构元素类型。基类指针的限定转换排在直接绑定之后。
 
 ## 尚有限制和取舍

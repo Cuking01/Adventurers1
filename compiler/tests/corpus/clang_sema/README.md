@@ -1,6 +1,6 @@
 # Clang semantic regression cases
 
-These programs adapt LLVM's Clang tests at https://github.com/llvm/llvm-project/tree/llvmorg-18.1.8/clang/test/SemaCXX (Apache-2.0 WITH LLVM-exception). The full Clang notice is in compiler/tests/corpus/llvm/clang-notice. The directory compiler/tests/corpus/llvm also contains the project's license.
+These programs adapt LLVM's Clang tests at https://github.com/llvm/llvm-project/tree/llvmorg-18.1.8/clang/test/SemaCXX (Apache-2.0 WITH LLVM-exception). The SemaTemplate cases below come from https://github.com/llvm/llvm-project/tree/llvmorg-18.1.8/clang/test/SemaTemplate at the same revision. The full Clang notice is in compiler/tests/corpus/llvm/clang-notice. The directory compiler/tests/corpus/llvm also contains the project's license.
 
 Each case replaces the original diagnostic harness with a standalone program. It uses executable operations and returns the same checksum on the script VM and the native compilers. The adaptations omit exception handling, unsupported host integer widths, GNU-only syntax and diagnostic wording. Run compiler/tests/differential.py --suite clang_sema to compare GCC or Clang with all three advcc optimization levels. Tests in sibling suites use their own standard, modern for C++20 and cpp23 for C++23. Use a host compiler supporting explicit object parameters for cpp23, such as Clang 18.
 
@@ -27,6 +27,10 @@ Each case replaces the original diagnostic harness with a standalone program. It
 | capture_object.cpp | cxx1z-lambda-star-this.cpp, test_star_this | Capture *this by value and modify the captured object through an inner lambda |
 | init_template.cpp | cxx1z-init-statement-template.cpp | Check if and switch initializers in a function template, including evaluation count |
 | member_elision.cpp | cxx1z-copy-omission.cpp, AsMember | Construct a non-copyable member or parameter from a prvalue and check destruction |
+| qualification_array.cpp | qualification-conversion.cpp, test_quals and test_aquals | Preserve all intermediate qualifiers through pointer-to-array conversions |
+| reference_lists.cpp | cxx0x-initializer-references.cpp, reference::overloading | Rank scalar and aggregate reference overloads from a braced list |
+| ../modern/nttp_aggregate.cpp | ctad.cpp, GH64347 | Deduce a structural template argument from a parenthesized or braced aggregate |
+| ../modern/nttp_unnamed.cpp | SemaTemplate/temp_arg_nontype_cxx20.cpp, UnnamedBitfield | Compare and take the address of parameter objects whose class has only an unnamed bit-field |
 | ../modern/pack_capture_ref.cpp | lambda-pack-expansion.cpp, GH49266 | C++20 reference init-capture of empty and nonempty packs of non-copyable objects |
 | ../modern/three_way_overload.cpp | cxx2a-three-way-comparison.cpp | C++20 free and member spaceship operators with an integer result and relational rewrites |
 | ../cpp23/explicit_operators.cpp | cxx2b-deducing-this-constexpr.cpp, test | Explicit object calls with subscripts, arithmetic, comparisons and parameter packs |
