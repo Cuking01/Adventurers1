@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -231,7 +232,7 @@ def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, p
                   flush=True)
 
 
-def device_corpus(build: Path, tmp: Path, suites: list[str]) -> None:
+def device_corpus(build: Path, tmp: Path, suites: list[str], output: Path | None = None) -> None:
     """Batch trusted fixtures on the tablet without a native compiler or Python there."""
     sys.path.insert(0, str(ROOT / "compiler/tests"))
     import differential as diff
@@ -267,12 +268,29 @@ def device_corpus(build: Path, tmp: Path, suites: list[str]) -> None:
         results = invoke("/system/bin/sh", "corpus.sh", timeout=max(120, len(cases))).splitlines()
     if len(results) != len(cases) * 3:
         raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
+    checked = {}
     for i, case in enumerate(cases):
         values = results[i * 3:i * 3 + 3]
         if len(set(values)) != 1 or not re.fullmatch(r"-?[0-9]+", values[0]):
             raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
         if case.path.parent.name in ("chibicc", "llvm") and int(values[0]):
             raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
+        checked[case.name] = {"value": int(values[0])}
+    if output:
+        # Hash the exact bytes sent to the tablet. A fixture may have been
+        # edited locally during a long run. Publish only completed batches.
+        with tarfile.open(bundle) as archive:
+            for member in archive:
+                name = member.name.removeprefix("corpus/")
+                if member.isfile() and name in checked:
+                    with archive.extractfile(member) as source:
+                        checked[name]["source"] = hashlib.sha256(source.read()).hexdigest()
+        data = {"schema": 1, "cases": checked}
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            path = Path(directory) / "results.json"
+            path.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+            path.replace(output)
     print(f"android: {len(cases)} corpus cases agree at -O0/-O1/-O2 (no native oracle)")
 
 
@@ -288,6 +306,8 @@ def main() -> None:
                         help="run Android checks locally on the device, no host build or Wine")
     parser.add_argument("--device-suites", nargs="+", metavar="SUITE",
                         help="with --android-only, also compare corpus optimization levels (or all)")
+    parser.add_argument("--device-output", type=Path,
+                        help="save verified tablet outputs for differential.py --device-results")
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
@@ -297,6 +317,8 @@ def main() -> None:
         parser.error("--android-only cannot be combined with --skip-android or --peer-dir")
     if options.device_suites and not options.android_only:
         parser.error("--device-suites requires --android-only")
+    if options.device_output and not options.device_suites:
+        parser.error("--device-output requires --device-suites")
     if not options.tests and options.skip_cli and not options.device_suites:
         parser.error("no checks selected")
 
@@ -306,7 +328,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="advcc-targets-") as directory:
         tmp = Path(directory)
         if options.device_suites:
-            device_corpus(options.android_dir, tmp, options.device_suites)
+            device_corpus(options.android_dir, tmp, options.device_suites, options.device_output)
             if not names:
                 return
         host = None if options.android_only else linux(options.host_dir, names, tmp)

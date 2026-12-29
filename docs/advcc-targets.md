@@ -96,3 +96,19 @@ python3 -B tools/test-advcc-targets.py --android-only --tests --skip-cli --devic
 ```
 
 设备侧 CLI 重新加载本地生成的对象、静态库和映像。语料以一次传输的 tar 包和批处理脚本运行，沿用主机的栈大小与 -lnew 规则。每次编译执行限时 30 秒。三个优化等级的输出逐例比较。这项检查无法发现三个等级共享的错误，仍需用 differential.py 和独立原生编译器交叉验证。保留原命令进行跨平台逐字节比较。
+
+## 把设备结果与原生编译器对照
+
+先在平板逐个验证三个优化级别，全部通过后写出 JSON。桌面随后只运行原生编译器，直接和保存的平板输出比较。
+
+~~~bash
+python3 tools/test-advcc-targets.py --android-only --android-dir build/android/arm64-v8a \
+  --skip-cli --tests --device-suites chibicc llvm --device-output build/fixtures-arm.json
+python3 compiler/tests/differential.py --suite chibicc --suite llvm --check-headers \
+  --device-results build/fixtures-arm.json --native-cache build/native-oracles \
+  --cxx g++ --cxx clang++ --jobs 1
+~~~
+
+设备结果保存实际传输的每个测试源文件的 SHA-256 和三档一致的数值。输出描述该次运行，设备二进制或头文件更新后需重新采样。原生对照可以选同一批中的子集。指定 --device-results 会关闭随机生成，缺失样例、主源文件内容变化和结果不同均报错。只有设备自差分时不会宣称验证过原生结果。
+
+--native-cache 也可用于普通差分或 --native-only。目录只放原生执行结果及依赖记录。键覆盖测试名和源码内容、编译器可执行文件与版本、目标、驱动代码、选项和搜索环境。每次重用均按内容检查 GCC 或 Clang 通过 -MD 列出的头文件，包括系统头文件。更换同版本系统运行库、修改工具链内部文件或改变头文件遮蔽关系后请用新的缓存目录。此机制供受信任的本地测试使用。最终验证可省略 --native-cache 强制重算。

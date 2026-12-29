@@ -8,6 +8,7 @@ Cases run concurrently and are reported in suite, file and seed order.
 from __future__ import annotations
 
 import argparse
+import json
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -25,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 from typing import NamedTuple
+
+import native_cache
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
@@ -119,7 +122,7 @@ def fixtures(suites: list[str], temp: Path, seed: int, generated: int) -> Iterat
                       "llvm", "modern", "constraints", "bit", "views", "string_view", "constant_pointers",
                       "constant_lambdas", "constant_captures")
             standard = "c++20" if suite in modern or name == "stdlib/bit.cpp" else "c++17"
-            if suite in ("expected", "cpp23"):
+            if suite in ("expected", "cpp23", "erasure"):
                 standard = "c++23"
             yield Fixture(name, path, standard)
         if suite == "basic":
@@ -133,6 +136,7 @@ class Driver(NamedTuple):
     compiler: str
     obj: str
     native_expected: bool
+    key: str
 
 
 def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
@@ -154,7 +158,11 @@ def prepare(args: argparse.Namespace, temp: Path) -> list[Driver]:
                 print(f"{cxx}: native std::expected unavailable, checking the script header only")
         obj = str(temp / f"driver_{i}.o")
         execute([cxx, "-std=c++17", "-c", str(driver), "-o", obj], args.timeout)
-        drivers.append(Driver(cxx, obj, native_expected))
+        key = ""
+        if args.native_cache:
+            key = native_cache.compiler_key(cxx, execute([cxx, "--version"], args.timeout),
+                                            execute([cxx, "-dumpmachine"], args.timeout), DRIVER)
+        drivers.append(Driver(cxx, obj, native_expected, key))
     return drivers
 
 
@@ -163,6 +171,7 @@ class Result:
     case: Fixture
     outputs: dict[str, int] = field(default_factory=dict)
     checked_headers: bool = False
+    cached: int = 0
     error: str = ""
 
 
@@ -177,17 +186,29 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
     flags = ["-pedantic-errors", "-fno-fast-math", "-ffp-contract=off"]
     if args.ubsan:
         flags.extend(["-fsanitize=undefined", "-fno-sanitize-recover=undefined"])
-    for i, (cxx, obj, native_expected) in enumerate(drivers):
+    for i, (cxx, obj, native_expected, key) in enumerate(drivers):
         use_native = path.parent.name != "expected" or native_expected
         variants = [("", [])] if use_native else []
         if result.checked_headers or not use_native:
             variants.append((" (script headers)", ["-nostdinc++", "-I", str(LIBRARY)]))
         for j, (label, extra) in enumerate(variants):
             native = str(work / f"native-{i}-{j}.exe")
-            command = [cxx, "-std=" + standard, "-O2", *flags, *extra,
-                       "-Dmain=advcc_test_main", str(path), obj, "-o", native]
+            options = ["-std=" + standard, "-O2", *flags, *extra, "-Dmain=advcc_test_main"]
+            command = [cxx, *options, str(path), obj, "-o", native]
+            oracle = None
+            if args.native_cache:
+                oracle = native_cache.Oracle(args.native_cache, key, result.case.name, path, options)
+                cached = oracle.read()
+                if cached is not None:
+                    result.cached += 1
+                    result.outputs[cxx + label] = cached
+                    continue
+                depfile = work / "headers.d"
+                command.extend(["-MD", "-MF", str(depfile), "-MT", "advcc_oracle"])
             execute(command, args.timeout)
             result.outputs[cxx + label] = output([native], args.timeout)
+            if oracle:
+                oracle.write(depfile, result.outputs[cxx + label])
     if len(set(result.outputs.values())) != 1:
         raise RuntimeError("native compilers disagree")
     if path.parent.name in ("chibicc", "llvm") and any(result.outputs.values()):
@@ -227,7 +248,15 @@ def check(args: argparse.Namespace, temp: Path, drivers: list[Driver], case: Fix
         with tempfile.TemporaryDirectory(dir=temp) as directory:
             work = Path(directory)
             compare_native(args, work, result, drivers)
-            if not args.native_only:
+            if args.device_results:
+                record = args.device_cases.get(case.name)
+                if (not isinstance(record, dict) or type(record.get("value")) is not int or
+                        record.get("source") != native_cache.fingerprint(case.path)):
+                    raise RuntimeError("missing, malformed or stale Android result")
+                result.outputs["Android -O0/-O1/-O2"] = record["value"]
+                if len(set(result.outputs.values())) != 1:
+                    raise RuntimeError("Android disagrees with native result")
+            elif not args.native_only:
                 compare_vm(args, work, result)
     except (OSError, RuntimeError) as e:
         result.error = str(e)
@@ -255,14 +284,25 @@ def ordered(cases: Iterable[Fixture], worker: Callable[[Fixture], Result], jobs:
 
 
 def run(args: argparse.Namespace, temp: Path) -> int:
+    if args.native_cache:
+        args.native_cache.mkdir(parents=True, exist_ok=True)
+    if args.device_results:
+        try:
+            data = json.loads(args.device_results.read_text(encoding="utf-8"))
+            if data["schema"] != 1 or not isinstance(data["cases"], dict):
+                raise ValueError("invalid schema")
+            args.device_cases = data["cases"]
+        except (KeyError, ValueError, TypeError) as e:
+            raise RuntimeError(f"invalid Android results: {e}") from e
     worker = partial(check, args, temp, prepare(args, temp))
     cases = fixtures(args.suite, temp, args.seed, args.generated)
-    failed = total = checked = 0
+    failed = total = checked = cached = 0
     with closing(ordered(cases, worker, args.jobs)) as results:
         for result in results:
             name, path, _ = result.case
             total += 1
             checked += result.checked_headers
+            cached += result.cached
             if result.error:
                 failed += 1
                 sys.stdout.flush()
@@ -275,7 +315,11 @@ def run(args: argparse.Namespace, temp: Path) -> int:
                 print(f"PASS {name} {result.outputs}")
     if args.check_headers:
         print(f"{checked} cases also compiled against the script headers")
+    if args.native_cache:
+        print(f"{cached} native results reused from cache")
     mode = "native-only" if args.native_only else "advcc -O0, -O1, -O2"
+    if args.device_results:
+        mode = "Android -O0, -O1, -O2"
     print(f"{total - failed}/{total} cases passed ({mode}, {', '.join(args.cxx)})")
     return int(failed > 0 or total == 0)
 
@@ -294,6 +338,9 @@ def main() -> int:
     parser.add_argument("--cxx", action="append", help="native C++ compiler (repeatable, default g++)")
     parser.add_argument("--suite", action="append", choices=[*SUITES, "all"], help="repeatable, default basic")
     parser.add_argument("--native-only", action="store_true", help="validate only the native oracles")
+    parser.add_argument("--native-cache", type=Path, help="cache integer native results with compiler dependencies")
+    parser.add_argument("--device-results", type=Path,
+                        help="compare saved Android results instead of running local advcc")
     parser.add_argument("--compare-advcc", "--peer-advcc", metavar="EXE",
                         help="also compare each ADVM image against a second build of the compiler")
     parser.add_argument("--check-headers", action="store_true",
@@ -312,9 +359,13 @@ def main() -> int:
     if not math.isfinite(args.timeout) or args.timeout <= 0 or args.generated < 0:
         parser.error("timeout must be positive and generated count must be nonnegative")
     args.cxx = list(dict.fromkeys(args.cxx or ["g++"]))
+    if args.device_results and (args.compare_advcc or args.native_only):
+        parser.error("--device-results is incompatible with --compare-advcc and --native-only")
+    if args.device_results:
+        args.generated = 0  # the tablet runner packages only fixed fixtures
     if args.compare_advcc and args.native_only:
         parser.error("--compare-advcc/--peer-advcc requires advcc execution")
-    tools = [] if args.native_only else [args.advcc]
+    tools = [] if args.native_only or args.device_results else [args.advcc]
     if args.compare_advcc:
         tools.append(args.compare_advcc)
     for command in args.cxx + tools:

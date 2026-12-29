@@ -1,6 +1,8 @@
 """Exercise the differential runner without requiring a native toolchain."""
 from contextlib import closing, redirect_stderr, redirect_stdout
 from io import StringIO
+import json
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -10,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import differential as diff
+from native_cache import Oracle, fingerprint
 
 
 class RunnerTests(unittest.TestCase):
@@ -111,6 +114,49 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("2 cases also compiled", out)
         self.assertIn("7/7 cases passed", out)
         self.assertIn("older: native std::expected unavailable", out)
+
+    def test_native_cache_dependencies(self):
+        source = self.corpus / "main.cpp"
+        header = self.corpus / "header #1$.hpp"
+        dep = self.corpus / "main.d"
+        source.write_text("int main() { return 0; }")
+        header.write_text("one")
+        prefix = shlex.quote(str(self.corpus))
+        dep.write_text(f"advcc_oracle: {prefix}/main.cpp \\\n {prefix}/header\\ \\#1$$.hpp\n")
+
+        def oracle(key="a", opt="-O2"):
+            return Oracle(self.corpus, key, "main.cpp", source, [opt])
+
+        oracle().write(dep, 0)
+        self.assertEqual(oracle().read(), 0)
+        self.assertIsNone(oracle(key="b").read())
+        self.assertIsNone(oracle(opt="-O0").read())
+        source.write_text("int main() { return 1; }")
+        self.assertIsNone(oracle().read())
+        oracle().write(dep, -1)
+        self.assertEqual(oracle().read(), -1)
+        header.write_text("two")
+        self.assertIsNone(oracle().read())
+        oracle().write(dep, -2)
+        header.unlink()
+        self.assertIsNone(oracle().read())
+        oracle().file.write_text("{")
+        self.assertIsNone(oracle().read())
+
+    def test_device_outputs(self):
+        self.fixture("basic", "a.cpp")
+        path = self.corpus / "basic/a.cpp"
+        results = self.corpus / "arm.json"
+
+        def run(value):
+            record = {"source": fingerprint(path), "value": value}
+            results.write_text(json.dumps({"schema": 1, "cases": {"basic/a.cpp": record}}))
+            return self.invoke(1, "--device-results", str(results))
+
+        self.assertEqual(run(path.stat().st_size)[0], 0)
+        self.assertIn("Android disagrees", run(-1)[2])
+        path.write_text("int main() {return 1;}")
+        self.assertIn("stale Android", self.invoke(1, "--device-results", str(results))[2])
 
     def test_fail_fast_and_keep_going(self):
         for name in ("a.cpp", "slow.cpp", "z.cpp"):
