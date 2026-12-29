@@ -23,7 +23,7 @@ int main() {
 ## 迭代器
 
 - back_inserter 与 front_inserter 分别调用容器的 push_back、push_front。inserter 用 insert 的返回位置更新游标，可以在 vector 扩容后继续插入。
-- make_move_iterator 改变解引用结果的值类别，底层游标仍按原来的方向前进。把它交给 copy 可以转移 unique_ptr 等只可移动的元素。也可直接用 move 或 ranges::move。
+- make_move_iterator 改变解引用结果的值类别，底层游标仍按原来的方向前进。若结束位置与迭代器类型不同，可使用 move_sentinel 表示终点。把它交给 copy 可以转移 unique_ptr 等只可移动的元素。也可直接用 move 或 ranges::move。
 - iterator_traits 能识别对象指针及提供 value_type、difference_type、pointer、reference 的迭代器。自定义迭代器可显式提供 iterator_category。iter_move、iter_swap 支持普通解引用和元素级 swap，尚未提供自定义迭代器级 ADL 钩子。
 
 ## 输出和原地改写

@@ -96,11 +96,12 @@ public:
     using iterator_concept = typename __adv_iter_concept<I>::type;
 
     constexpr move_iterator() = default;
-    constexpr explicit move_iterator(I it) : current(it) {}
+    constexpr explicit move_iterator(I it) : current(std::move(it)) {}
     template<class J, class = enable_if_t<is_convertible_v<J, I>>>
     constexpr move_iterator(const move_iterator<J>& other) : current(other.base()) {}
 
-    constexpr I base() const { return current; }
+    constexpr const I& base() const& { return current; }
+    constexpr I base() && { return std::move(current); }
     constexpr reference operator*() const { return std::ranges::iter_move(current); }
     constexpr pointer operator->() const { return current; }
     constexpr reference operator[](difference_type n) const { return *(*this + n); }
@@ -134,7 +135,7 @@ public:
     }
 };
 template<class I> struct __adv_offset_iterator<move_iterator<I>> : __adv_offset_iterator<I> {};
-template<class I> constexpr move_iterator<I> make_move_iterator(I it) { return move_iterator<I>(it); }
+template<class I> constexpr move_iterator<I> make_move_iterator(I it) { return move_iterator<I>(std::move(it)); }
 template<class I> constexpr move_iterator<I> operator+(ptrdiff_t n, const move_iterator<I>& it) {
     return it + n;
 }
@@ -150,6 +151,38 @@ template<class I, class J>
 constexpr bool operator<=(const move_iterator<I>& a, const move_iterator<J>& b) { return !(b < a); }
 template<class I, class J>
 constexpr bool operator>=(const move_iterator<I>& a, const move_iterator<J>& b) { return !(a < b); }
+
+template<class S>
+class move_sentinel {
+    S end_{};
+public:
+    constexpr move_sentinel() = default;
+    explicit constexpr move_sentinel(S last) : end_(std::move(last)) {}
+    template<class T, class = enable_if_t<is_convertible_v<const T&, S>>>
+    constexpr move_sentinel(const move_sentinel<T>& other) : end_(other.base()) {}
+    template<class T, class = enable_if_t<is_assignable_v<S&, const T&>>>
+    constexpr move_sentinel& operator=(const move_sentinel<T>& other) {
+        end_ = other.base();
+        return *this;
+    }
+    constexpr S base() const { return end_; }
+};
+template<class I, class S>
+constexpr bool operator==(const move_iterator<I>& it, const move_sentinel<S>& stop) {
+    return it.base() == stop.base();
+}
+template<class I, class S>
+constexpr bool operator!=(const move_iterator<I>& it, const move_sentinel<S>& stop) { return !(it == stop); }
+template<class I, class S>
+constexpr bool operator==(const move_sentinel<S>& stop, const move_iterator<I>& it) { return it == stop; }
+template<class I, class S>
+constexpr bool operator!=(const move_sentinel<S>& stop, const move_iterator<I>& it) { return !(it == stop); }
+template<class I, class S>
+constexpr auto operator-(const move_sentinel<S>& stop, const move_iterator<I>& it)
+    -> decltype(stop.base() - it.base()) { return stop.base() - it.base(); }
+template<class I, class S>
+constexpr auto operator-(const move_iterator<I>& it, const move_sentinel<S>& stop)
+    -> decltype(it.base() - stop.base()) { return it.base() - stop.base(); }
 
 template<class C, bool Front>
 class __adv_end_insert {

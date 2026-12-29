@@ -255,6 +255,38 @@ struct __adv_filter_iter {
     constexpr bool operator==(const __adv_stop<S>& end) const { return current == end.last; }
     constexpr bool operator!=(const __adv_stop<S>& end) const { return current != end.last; }
 };
+// An offset avoids retaining any pointer into the old view on copy or
+// move. Keep the cache empty when propagating the view to another object.
+struct __adv_begin_cache {
+    ptrdiff_t offset = -1;
+    constexpr __adv_begin_cache() = default;
+    constexpr __adv_begin_cache(const __adv_begin_cache&) {}
+    constexpr __adv_begin_cache(__adv_begin_cache&& other) { other.offset = -1; }
+    constexpr __adv_begin_cache& operator=(const __adv_begin_cache&) { offset = -1; return *this; }
+    constexpr __adv_begin_cache& operator=(__adv_begin_cache&& other) {
+        offset = -1;
+        other.offset = -1;
+        return *this;
+    }
+};
+
+template<bool Skip, class V, class S, class F>
+constexpr iterator_t<V> __adv_first_match(V& source, const S& last, F& pred, [[maybe_unused]] __adv_begin_cache& cache) {
+    auto it = std::ranges::begin(source);
+    if constexpr (__adv_offset_iterator<iterator_t<V>>::value) {
+        if (cache.offset >= 0) {
+            if (cache.offset != 0) it += cache.offset;
+            return it;
+        }
+        auto start = it;
+        while (it != last && static_cast<bool>(std::invoke(pred, *it)) == Skip) ++it;
+        cache.offset = it == start ? 0 : it - start;
+    } else {
+        while (it != last && static_cast<bool>(std::invoke(pred, *it)) == Skip) ++it;
+    }
+    return it;
+}
+
 template<class V, class F>
 class filter_view {
     V base_;
@@ -262,12 +294,13 @@ class filter_view {
     using I = iterator_t<V>;
     using S = sentinel_t<V>;
     using Cursor = __adv_filter_iter<I, S, F>;
+    __adv_begin_cache cache_;
 public:
     constexpr filter_view(V base, F pred) : base_(std::move(base)), pred_(std::move(pred)) {}
     constexpr Cursor begin() {
-        Cursor first{std::ranges::begin(base_), std::ranges::end(base_), std::addressof(pred_)};
-        first.satisfy();
-        return first;
+        auto last = std::ranges::end(base_);
+        auto first = std::ranges::__adv_first_match<false>(base_, last, pred_, cache_);
+        return Cursor{std::move(first), last, std::addressof(pred_)};
     }
     constexpr conditional_t<is_same_v<I, S>, Cursor, __adv_stop<S>> end() {
         auto last = std::ranges::end(base_);

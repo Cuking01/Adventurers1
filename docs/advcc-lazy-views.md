@@ -22,16 +22,19 @@ int main() {
 
 - all 借用左值容器，接收右值容器的所有权。已有视图按值复制或移动。single 和 empty 生成单元素与空视图。
 - iota 支持同类型的起点和终点。只给起点时生成无界序列。要求区间递增且运算可表示。对无界序列做全量遍历、排序或翻转前要先限制长度。
-- filter 在 begin 和递增迭代器时查找匹配项。当前没有首个匹配位置缓存，多次获取 begin 可能重复判断。修改筛选结果时要让修改后的元素仍符合谓词。
+- filter 在 begin 和递增迭代器时查找匹配项。修改筛选结果时要让修改后的元素仍符合谓词。
 - transform 支持函数对象和成员指针，按返回类型保留引用。keys、values 和 elements 按元组位置进行变换。对 map 使用 values 可以直接修改映射值。
 - take 与 drop 要求非负数量，超过长度时按实际区间处理。对可直接偏移的序列使用游标算术，对筛选结果使用计数和终点判断。reverse 要求能反向移动，遇到单独的哨兵时可能先遍历一次以确定终点。
+- take_while 保留从开头起连续满足条件的前缀，到首个不满足条件的位置停止。drop_while 丢弃这个前缀，保留其余所有元素。二者也能用于无界 iota，调用方要确保遍历可以结束。
+- 对可直接偏移的底层迭代器，filter 和 drop_while 首次查找后缓存偏移量。复制或移动视图不会沿用缓存。暂时无法直接偏移的输入在 begin 时重新筛选。底层数据变化导致匹配位置变化时，重新构造视图。
+- as_rvalue 只改变解引用结果。对元素引用使用移动迭代器，已有右值或按值生成的范围保持原样。实际移动发生在消费元素时。可衔接 append_range、insert_range 和 ranges::to，见 compiler/tests/corpus/range_containers/move_view.cpp。
 - 可以预先组合多个适配器，再将组合应用于不同输入。保留函数对象也会保留它捕获的引用。使用前要保证被引用对象仍然存活。
 
 ## 生命周期
 
 ref_view 不拥有数据。owning_view 持有传入的临时容器，只能移动。临时 initializer_list 的元素寿命无法通过复制列表描述符延长，因此不能直接交给 all。
 
-filter 和 transform 的迭代器还引用视图中的函数对象。对这种临时视图调用查找算法，返回的位置是 std::ranges::dangling。take、drop 和 reverse 可以保留底层视图的借用属性。需要迭代器时，先保存视图对象再查找。跨越视图的移动或销毁、底层容器重新分配后，都应重新获取迭代器。
+filter 和 transform 的迭代器还引用视图中的函数对象。对这种临时视图调用查找算法，返回的位置是 std::ranges::dangling。take_while 的哨兵引用谓词，临时视图同样不能借出结果。take、drop、reverse、drop_while 和 as_rvalue 可以保留底层视图的借用属性。需要迭代器时，先保存视图对象再查找。跨越视图的移动或销毁、底层容器重新分配后，都应重新获取迭代器。
 
 首版没有通用 view_interface 基类或任意第三方视图的定制协议。例子位于 compiler/tests/corpus/range_algorithms/v_*.cpp。
 

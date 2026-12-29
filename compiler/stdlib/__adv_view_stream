@@ -1,0 +1,128 @@
+#pragma once
+
+namespace std::ranges {
+// The stopping test borrows the predicate, so take_while does not let
+// iterators from a temporary view escape as borrowed results.
+template<class S, class F>
+struct __adv_while_end {
+    S last;
+    const F* pred;
+    constexpr S base() const { return last; }
+};
+template<class I, class S, class F>
+constexpr bool operator==(const I& it, const __adv_while_end<S, F>& end) {
+    return it == end.last || !std::invoke(*end.pred, *it);
+}
+template<class I, class S, class F>
+constexpr bool operator!=(const I& it, const __adv_while_end<S, F>& end) { return !(it == end); }
+template<class I, class S, class F>
+constexpr bool operator==(const __adv_while_end<S, F>& end, const I& it) { return it == end; }
+template<class I, class S, class F>
+constexpr bool operator!=(const __adv_while_end<S, F>& end, const I& it) { return !(it == end); }
+
+template<class V, class F>
+class take_while_view {
+    V base_;
+    F pred_;
+public:
+    constexpr take_while_view(V base, F pred) : base_(std::move(base)), pred_(std::move(pred)) {}
+    constexpr auto begin() { return std::ranges::begin(base_); }
+    constexpr auto end() {
+        return __adv_while_end<sentinel_t<V>, F>{std::ranges::end(base_), std::addressof(pred_)};
+    }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr auto begin() const { return std::ranges::begin(base_); }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr auto end() const {
+        return __adv_while_end<sentinel_t<B>, F>{std::ranges::end(base_), std::addressof(pred_)};
+    }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr const F& pred() const { return pred_; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V, class F>
+struct __adv_is_view<take_while_view<V, F>> : true_type {};
+
+template<class V, class F>
+class drop_while_view {
+    V base_;
+    F pred_;
+    __adv_begin_cache cache_;
+public:
+    constexpr drop_while_view(V base, F pred) : base_(std::move(base)), pred_(std::move(pred)) {}
+    constexpr auto begin() {
+        return std::ranges::__adv_first_match<true>(base_, std::ranges::end(base_), pred_, cache_);
+    }
+    constexpr auto end() { return std::ranges::end(base_); }
+    template<class B = V, class = enable_if_t<__adv_offset_iterator<iterator_t<B>>::value &&
+                                              is_same_v<iterator_t<B>, sentinel_t<B>>>>
+    constexpr size_t size() {
+        return static_cast<size_t>(std::ranges::distance(this->begin(), this->end()));
+    }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr const F& pred() const { return pred_; }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V, class F>
+struct __adv_is_view<drop_while_view<V, F>> : true_type {};
+template<class V, class F>
+struct __adv_view<drop_while_view<V, F>> : bool_constant<enable_borrowed_range<V>> {};
+
+template<class V>
+class as_rvalue_view {
+    V base_;
+    template<class B>
+    using End = conditional_t<is_same_v<iterator_t<B>, sentinel_t<B>>,
+                              move_iterator<iterator_t<B>>, move_sentinel<sentinel_t<B>>>;
+public:
+    explicit constexpr as_rvalue_view(V base) : base_(std::move(base)) {}
+    constexpr auto begin() { return std::make_move_iterator(std::ranges::begin(base_)); }
+    constexpr End<V> end() { return End<V>(std::ranges::end(base_)); }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr auto begin() const { return std::make_move_iterator(std::ranges::begin(base_)); }
+    template<class B = const V, class = enable_if_t<__adv_range<B>::value>>
+    constexpr End<B> end() const { return End<B>(std::ranges::end(base_)); }
+    template<class B = V, class = enable_if_t<__adv_sized<B>::value>>
+    constexpr auto size() { return std::ranges::size(base_); }
+    template<class B = const V, class = enable_if_t<__adv_sized<B>::value>>
+    constexpr auto size() const { return std::ranges::size(base_); }
+    constexpr bool empty() { return this->begin() == this->end(); }
+    constexpr decltype(auto) front() { return *this->begin(); }
+    constexpr V base() const& { return base_; }
+    constexpr V base() && { return std::move(base_); }
+};
+template<class V>
+struct __adv_is_view<as_rvalue_view<V>> : true_type {};
+template<class V>
+struct __adv_view<as_rvalue_view<V>> : bool_constant<enable_borrowed_range<V>> {};
+
+namespace views {
+template<bool Drop>
+struct __adv_while {
+    template<class R, class F, class = enable_if_t<__adv_can_wrap<R>>>
+    constexpr auto operator()(R&& values, F pred) const {
+        auto base = std::ranges::views::all(std::forward<R>(values));
+        if constexpr (Drop) return drop_while_view<decltype(base), F>(std::move(base), std::move(pred));
+        else return take_while_view<decltype(base), F>(std::move(base), std::move(pred));
+    }
+    template<class F> constexpr auto operator()(F pred) const {
+        return __adv_closure<__adv_while, F>(std::move(pred));
+    }
+};
+inline constexpr __adv_while<false> take_while{};
+inline constexpr __adv_while<true> drop_while{};
+struct __adv_as_rvalue : __adv_pipe {
+    template<class R, class = enable_if_t<__adv_can_wrap<R>>>
+    constexpr auto operator()(R&& values) const {
+        if constexpr (is_same_v<range_reference_t<R>, range_rvalue_reference_t<R>>)
+            return std::ranges::views::all(std::forward<R>(values));
+        else return as_rvalue_view<all_t<R>>(std::ranges::views::all(std::forward<R>(values)));
+    }
+};
+inline constexpr __adv_as_rvalue as_rvalue{};
+}
+}

@@ -301,4 +301,5 @@ using borrowed_subrange_t = conditional_t<__adv_borrowed<R>, subrange<iterator_t
 #include <__adv_views>
 #include <__adv_view_slice>
 #include <__adv_range_concepts>
+#include <__adv_view_stream>
 #include <__adv_range_to>
