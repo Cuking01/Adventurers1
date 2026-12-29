@@ -227,6 +227,15 @@ class Generator {
     Id load(Id pointer, Ty type);
     void store(Id pointer, Id value);
     void writeScalar(Value dest, Id value);
+    // Numeric constexpr objects remain lvalues through overload resolution.
+    // The corresponding SSA address is needed only when a reference escapes.
+    struct ConstantPlace {
+        Word bits;
+        Global* global;
+    };
+    std::map<Id, ConstantPlace> constantPlaces;
+    bool constantPlace(const Variable& variable, Ty type, Id id, Global* global = nullptr);
+    void materializeConstantPlaces();
     Id readScalar(Value source);
     Id temporary(Ty type, const Token& at);
     Value read(Value value, const Token& at);

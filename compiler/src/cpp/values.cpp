@@ -33,9 +33,44 @@ Id Generator::temporary(Ty type, const Token& at) {
     return address(start);
 }
 
+// Pointers, member pointers and aggregates may need relocations. Only
+// scalar values whose full representation is independent of linking can
+// be substituted here.
+bool Generator::constantPlace(const Variable& variable, Ty type, Id id, Global* global) {
+    if (!variable.flags.constant || (!type->numeric() && type->tag != Tag::Enum)) return false;
+    auto value = unit.constants.find(variable.name.text);
+    if (value == unit.constants.end()) return false;
+    auto bits = castConstant(t, variable.name, value->second, type).bits;
+    constantPlaces.emplace(id, ConstantPlace{bits, global});
+    return true;
+}
+
+void Generator::materializeConstantPlaces() {
+    if (constantPlaces.empty()) return;
+    // Only a use of the address itself needs storage. This includes
+    // reference arguments, a returned address and conditional lvalues
+    // forwarded to a successor block. Resolve in source emission order.
+    std::vector<bool> used(f.nodes.size());
+    for (const auto& node : f.nodes)
+        for (auto input : node.inputs)
+            used[input] = true;
+    for (const auto& bb : f.blocks) {
+        if (bb.end.value != none) used[bb.end.value] = true;
+        for (auto input : bb.end.yes.arguments)
+            used[input] = true;
+        for (auto input : bb.end.no.arguments)
+            used[input] = true;
+    }
+    for (auto [id, place] : constantPlaces)
+        if (place.global && used[id])
+            f.nodes[id] = {ir::Kind::global, ir::Type::pointer, tx.storage(*place.global)};
+}
+
 // A bit-field expression carries its enclosing cell until lvalue-to-rvalue
 // conversion. Only ?: can require deciding the slice at run time.
 Id Generator::readScalar(Value src) {
+    if (auto place = constantPlaces.find(src.id); place != constantPlaces.end())
+        return constant(place->second.bits, src.type);
     auto value = load(src.id, src.type);
     if (!src.bitField() || src.bits.width == 64) return value;
     auto type = src.type;
@@ -324,6 +359,15 @@ std::optional<Value> Generator::lookupGlobal(const Token& token) {
     if (auto it = tx.globals.find(name); it != tx.globals.end()) {
         auto& g = it->second;
         if (g.syntax) unit.deprecated(token, g.syntax->flags.attributes);
+        // The global initializer recognizes and relocates addresses as
+        // each declaration completes. It must see their final identity.
+        if (active && !unevaluated && g.syntax && g.syntax->flags.constant) {
+            // Keep a distinct SSA identity for every possible use of the
+            // address. A pure value read never acquires a VM global cell.
+            auto id = Id(f.nodes.size());
+            if (constantPlace(*g.syntax, g.type, id, &g))
+                return Value{g.type, constant(0, t.pointer(g.type)), true};
+        }
         Id a = address(unevaluated ? g.address : tx.storage(g), true);
         if (g.type->reference()) return Value{g.type->sub, load(a, g.type), true, false, g.type};
         return Value{g.type, a, true};
@@ -506,6 +550,10 @@ void Generator::staticLocal(const Variable& var, Ty type) {
     auto target = address(start, true);
     if (!type->reference()) allowSkippedDeclaration(target);
     if (!type->reference()) define(var.name, {type, target, true, false, nullptr, false, start});
+    if (!unevaluated && constantPlace(var, type, target)) {
+        globals[start - 1] = constantPlaces.at(target).bits;
+        return;
+    }
     // A static constexpr aggregate can itself own backing arrays. Use the
     // stored image so views and pointers retain the same object identity.
     if (var.flags.staticInit ||

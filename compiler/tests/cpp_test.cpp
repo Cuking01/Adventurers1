@@ -173,7 +173,42 @@ void captures() {
     reject("int main(){int x=2; auto f=[]{return [=]{return x;}();}; return f();}", "was not captured");
 }
 
+void scalarConstantUses() {
+    // Folding direct reads is a frontend guarantee, independent of inlining
+    // or global memory analysis. The script may expose the value by address
+    // in a different function in the same translation unit.
+    CompileOptions options;
+    options.optimization = 0;
+    auto read = compile({"read.cpp", R"cpp(
+        struct Packed {
+            static constexpr unsigned mask = 0x1fffffu;
+            static unsigned extract(unsigned x) { return (x >> 21) & mask; }
+        };
+        constexpr double factor = 1.5;
+        constexpr bool enabled = true;
+        int main() { return enabled ? int(Packed::extract(28u << 21) * factor) : 0; }
+    )cpp"}, options);
+    CHECK(read.module.globals.empty());
+    auto take = compile({"take.cpp", R"cpp(
+        struct Packed { static constexpr unsigned mask = 0x1fffffu; };
+        const unsigned* address() { return &Packed::mask; }
+        unsigned main() { return *address() & Packed::mask; }
+    )cpp"}, options);
+    CHECK(take.module.globals.size() == 1);
+    CHECK(take.module.globals.front() == 0x1fffffu);
+    check(R"cpp(
+        constexpr int low = 5;
+        constexpr int high = 7;
+        const int& get(bool b) { return b ? low : high; }
+        int main() {
+            static constexpr int factor = 2 + 3;
+            return (&get(false) == &high && &get(true) == &low) ? high * factor + high : 0;
+        }
+    )cpp", 42);
+}
+
 void constantValues() {
+    scalarConstantUses();
     reject(R"cpp(
         struct Piece {
             int n;

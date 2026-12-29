@@ -161,6 +161,7 @@ void Generator::endScope() {
 }
 
 void Generator::prologue() {
+    materializeConstantPlaces();
     if (guards.empty()) return;
     // Insert before the first instruction, including on functions whose entry
     // block already branches. All later iterations clear the same slots.

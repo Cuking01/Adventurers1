@@ -390,3 +390,9 @@ compiler/tests/corpus/constant_callbacks/reference_fields.cpp、reference_captur
 复制普通记录按实际选择的构造函数检查读取。自定义构造函数若只读取固定字段，可以省略对可变缓存的复制。联合体的默认复制需要整个表示，若含 mutable 成员，不能从已经保存的常量对象复制。不同求值之间的区分也适用于函数体中已单独求值的 constexpr 局部常量。GCC 13 和 Clang 18/21 对后者有差异，这里保留 GCC 的限制。若需在本次求值内更新状态，可使用普通局部对象或 const 局部对象。
 
 回归见 compiler/tests/corpus/constant_methods/mutable_state.cpp、compiler/tests/corpus/constant_copies/mutable_member.cpp 和 compiler/tests/corpus/constant_unions/mutable_alternative.cpp。
+
+## 标量常量与对象地址
+
+读取命名空间或类内的 constexpr 整数、枚举和浮点数时，函数体中的值直接进入 IR。只有传递地址、绑定引用、返回引用等需要对象身份的路径才要求全局存储。条件表达式选择的两个左值也需要保留各自地址。局部 static constexpr 标量保留静态存储，但直接读取同样使用常数。指针、成员指针和记录仍走重定位及对象初始化流程。
+
+compiler/tests/cpp_test.cpp 中 scalarConstantUses 在 O0 检查直接读取不占全局单元、取地址只分配一次。compiler/tests/corpus/constants/identity.cpp 覆盖同值对象地址不同、跨函数引用、静态指针与引用初始化。以 21 位掩码为例，O2 可以将右移和按位与直接识别为一条 BFE。
