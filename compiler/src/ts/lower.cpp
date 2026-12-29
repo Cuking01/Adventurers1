@@ -477,7 +477,7 @@ class Reachability {
              (e->type->tag == Tag::record && (e->form == Form::object || e->form == Form::construct))))
             origins.insert(e->type);
         if (e->field && e->form == Form::member && e->args[0]->type->tag == Tag::shape)
-            if (auto b = stable(e->args[0])) loopUses[b].fields.insert(e->field->offset);
+            if (auto b = stable(e->args[0])) loopUses[b].fields.insert(storageField(*e)->offset);
         if (e->callee) {
             if (virtualCall(*e)) {
                 if (auto b = stable(e->args[0]->args[0])) loopUses[b].methods.insert(e->method);

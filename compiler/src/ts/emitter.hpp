@@ -16,6 +16,16 @@ inline bool virtualCall(const Expression& e) {
            e.args[0]->args[0]->form != Form::construct;
 }
 
+// A recheck can read an inherited field through a base or interface
+// layout. Flow facts retain the original member identity. Loads and loop
+// hoisting must both use the actual receiver's slot.
+inline const Field* storageField(const Expression& e) {
+    if (!e.field || e.form != Form::member) return e.field;
+    auto receiver = e.args[0]->type;
+    return receiver->tag == Tag::shape || receiver->tag == Tag::record ? receiver->find(e.field->name)
+                                                                       : e.field;
+}
+
 // Only these operations consume a callback synchronously, without storing
 // or exposing the function object. Other arguments keep full identity.
 inline Id immediateCallback(Builtin op) {

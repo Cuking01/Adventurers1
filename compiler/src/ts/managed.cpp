@@ -187,14 +187,15 @@ Id Emitter::methodTarget(Value receiver, Id method) {
 
 Place Emitter::place(const Expression& e) {
     if (e.binding) return binding(*e.binding);
-    if (e.field)
+    auto member = storageField(e);
+    if (member)
         if (auto view = stableView(e.args[0])) {
-            auto it = view->fields.find(e.field->offset);
-            if (it != view->fields.end()) return field(e.field->type, it->second);
+            auto it = view->fields.find(member->offset);
+            if (it != view->fields.end()) return field(member->type, it->second);
         }
     auto object = expr(e.args[0]);
     if (e.form == Form::index && !e.field) return {e.type, none, none, object.id, index(expr(e.args[1]))};
-    if (e.builtin == Builtin::commonField) {
+    if (object.type->tag == Tag::sum) {
         // Only the source object is a root. An interior address never
         // escapes through an expression value or into the collector.
         static const Type address{Tag::record, Cell::pointer, "$address"};
@@ -205,7 +206,7 @@ Place Emitter::place(const Expression& e) {
     }
     // A branch can refine a nullable or union field. Its physical layout
     // always remains that of its declaration, including a presence tag.
-    return field(e.field->type, fieldAddress(object, *e.field));
+    return field(member->type, fieldAddress(object, *member));
 }
 
 Place Emitter::resolve(Place p) {

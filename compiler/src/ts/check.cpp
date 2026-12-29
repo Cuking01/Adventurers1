@@ -280,12 +280,16 @@ Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
 }
 
 Ty Checker::inspect(const E& e, Ty hint, Test mode) {
-    auto tagged = [&](const E& receiver, const E& member) -> Ty {
+    auto storage = [&](const E& receiver) -> Ty {
         auto key = access(*receiver);
         if (!observable(key) || receiver->type == key.declared() || receiver->type->tag == Tag::missing)
             return nullptr;
-        auto type = definite(key.declared());
-        return discriminant(type, member->token.text) ? type : nullptr;
+        return definite(key.declared());
+    };
+    auto tagged = [&](const E& receiver, const E& member) -> Ty {
+        if (member->field && member->field->restricted) return nullptr;
+        auto type = storage(receiver);
+        return type && discriminant(type, member->token.text) ? type : nullptr;
     };
     // Type the receiver before the optional access. expr() caches the
     // result, so neither the receiver nor the arguments are duplicated.
@@ -310,6 +314,25 @@ Ty Checker::inspect(const E& e, Ty hint, Test mode) {
             return e->type = &stringType;
         }
     }
+    // An explicit read of a common data field can use the declared
+    // receiver layout. Keep the original field as the flow key. Do not
+    // redirect a getter, a private field or a field needing conversion.
+    auto shared = [&](const E& receiver, const E& member) {
+        if (member->form != Form::member || !member->field || member->field->restricted) return;
+        auto base = storage(receiver);
+        if (!base || base == definite(receiver->type)) return;
+        auto matches = [&](Ty part) {
+            auto field = part->find(member->token.text);
+            return field && !field->restricted && field->type == member->field->type;
+        };
+        auto common = base->tag == Tag::sum ? std::ranges::all_of(base->arms, matches) : matches(base);
+        if (!common) return;
+        receiver->type = program.optional(base, receiver->type->missing);
+        if (receiver != member->args[0]) member->args[0]->type = base;
+    };
+    if (e->form == Form::member) shared(e->args[0], e);
+    if (e->form == Form::optional && e->args[2]->form == Form::member && e->args[2]->args[0] == e->args[1])
+        shared(e->args[0], e->args[2]);
     auto key = access(*e);
     if (!observable(key) || type == key.declared()) return type;
     if (mode == Test::any || (mode == Test::fallback && type->tag == Tag::missing))

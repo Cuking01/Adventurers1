@@ -359,6 +359,25 @@ def projection_guards():
         }
         function main(){return read({kind:"hit",power:1});}
     """, """
+        type Action={kind:"hit";score:number|null}|{kind:"wait";score:string|null};
+        function read(x:Action) {
+            const replace=()=>{x={kind:"wait",score:null};};
+            if (x.kind!=="hit" || x.score===null) return -1;
+            replace();
+            return x.score===null?42:0;
+        }
+        function main(){return read({kind:"hit",score:1});}
+    """, """
+        class First { score:number|null=1; }
+        class Other { get score():number|null {return [42][8];} }
+        function read(x:First|Other) {
+            const replace=()=>{x=new Other();};
+            if (!(x instanceof First)) return -1;
+            replace();
+            return x.score??42;
+        }
+        function main(){return read(new First());}
+    """, """
         function measure(x:number){return x+1;}
         function read(x:number|null) {
             const clear=()=>{x=null;};
