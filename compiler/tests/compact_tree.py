@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 
-def check(cc, root):
+def check(cc, ar, root):
     def invoke(*args, fault=False):
         out = subprocess.run([cc, *args], cwd=root, text=True, capture_output=True, timeout=120)
         if fault:
@@ -61,13 +61,55 @@ def check(cc, root):
     """, encoding="utf-8")
     (root / "unused.cpp").write_text("""
         #include <set>
+        int plain();
         extern std::set<int> declaration;
         constexpr std::set<int>* pointer = nullptr;
         int dormant() { std::set<int> s; s.insert(1); return *s.begin(); }
-        int main() {return !pointer && sizeof(declaration) > 0 ? 4 : -1;}
+        int main() {return !pointer && sizeof(declaration) > 0 ? plain() : -1;}
     """, encoding="utf-8")
-    for name in ("driver", "more", "local", "global", "unused"):
+    # A global function pointer pulls the tree member from the same
+    # archive where unused.cpp pulls only the ordinary member.
+    (root / "plain.cpp").write_text("int plain() {return 4;}", encoding="utf-8")
+    (root / "indirect.cpp").write_text("""
+        int more();
+        int (*callback)() = &more;
+        int main() {return callback();}
+    """, encoding="utf-8")
+    # The first node's value is in the very last VM cell. Subsequent
+    # rotations and a two-child erase must preserve that node's address.
+    (root / "edge.cpp").write_text("""
+        #include <set>
+        constexpr unsigned limit = 1u << 21;
+        unsigned top = limit;
+        unsigned live;
+        void* operator new(unsigned n) {
+            if (n != 2 || top < limit - 8) __adv_trap(51);
+            top -= n;
+            live |= 1u << ((limit - top) / 2);
+            return reinterpret_cast<void*>(top);
+        }
+        void operator delete(void* p) {
+            if (!p) return;
+            unsigned a = reinterpret_cast<unsigned>(p);
+            if (a >= limit || a < top || a % 2 != 0) __adv_trap(52);
+            unsigned bit = 1u << ((limit - a) / 2);
+            if (!(live & bit)) __adv_trap(53);
+            live ^= bit;
+        }
+        int main() {
+            {
+                std::set<int> s{6, 2, 4, 8, 1};
+                auto saved = s.find(6);
+                if (saved == s.end() || reinterpret_cast<unsigned>(&*saved) != limit - 1) return -1;
+                if (!s.erase(4) || s.find(6) != saved || *saved != 6) return -2;
+                if (*s.begin() != 1 || *s.rbegin() != 8 || s.size() != 4) return -3;
+            }
+            return live == 0 ? 42 : -4;
+        }
+    """, encoding="utf-8")
+    for name in ("driver", "more", "local", "global", "unused", "plain", "indirect", "edge"):
         invoke("-c", name + ".cpp", "-o", name + ".o")
+    subprocess.run([ar, "rcs", "libpack.a", "more.o", "plain.o"], cwd=root, check=True, timeout=120)
     pair = ["driver.o", "more.o", "-lnew"]
     text = invoke("-O0", "--emit-ir", *pair)
     marker = re.findall(r"^(f\d+) std::__adv_requires_compact_tree ", text, re.M)
@@ -83,12 +125,22 @@ def check(cc, root):
             if invoke(*supported, name, "-lnew").strip() != expected:
                 raise RuntimeError(f"{opt}: invalid empty tree at exact memory limit: {name}")
             invoke(*large, name, "-lnew", fault=True)
-        if invoke(*large, "unused.o", "-lnew").strip() != "4":
+        if invoke(*large, "unused.o", "libpack.a", "-lnew").strip() != "4":
             raise RuntimeError(f"{opt}: unreachable tree code affected the image")
+        if invoke(*supported, "indirect.o", "libpack.a", "-lnew").strip() != "2":
+            raise RuntimeError(f"{opt}: invalid indirect tree call")
+        invoke(*large, "indirect.o", "libpack.a", "-lnew", fault=True)
+        if invoke(*supported, "edge.o").strip() != "42":
+            raise RuntimeError(f"{opt}: access failed at the top of memory")
+        invoke(*large, "edge.o", fault=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--advcc", required=True, type=Path)
+    parser.add_argument("--advar", type=Path)
+    args = parser.parse_args()
+    cc = args.advcc.resolve()
+    ar = args.advar.resolve() if args.advar else cc.with_name("advar" + cc.suffix)
     with tempfile.TemporaryDirectory() as directory:
-        check(parser.parse_args().advcc.resolve(), Path(directory))
+        check(cc, ar, Path(directory))

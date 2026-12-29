@@ -233,7 +233,7 @@ if(BUILD_TESTING)
             add_test(NAME advcc_archive COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/archive.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_compact_tree COMMAND "${Python3_EXECUTABLE}" -B
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_tree.py" --advcc $<TARGET_FILE:advcc>)
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_tree.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_codegen COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/codegen.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"

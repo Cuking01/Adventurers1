@@ -23,9 +23,12 @@ int decide() {
 
 ## 验证
 
-compiler/tests/compact_tree.py 检查跨单元去重、初始化之前的故障、局部和全局空树以及未使用的类型与函数。compiler/tests/corpus/tree 覆盖值寿命、不可移动值、字符串键、状态比较器和旋转后的迭代。可扩大不变量测试规模，校验双向遍历、黑高、父链和节点颜色。读取内部链接的检查只在 advcc 中执行。
+compiler/tests/compact_tree.py 在三档优化下分别运行 2²¹ 和 2²¹＋1 格的映像，检查跨单元去重、初始化之前的故障、局部和全局空树以及未使用的类型与函数。测试还从同一静态库分别选取普通成员和通过函数指针调用的树成员，验证只有后者需要检查。边界用例通过自定义分配器把第一个节点的值放在内存最后一格，再验证旋转和删除之后的位置与释放配对。
+
+compiler/tests/corpus/tree 覆盖值寿命、不可移动值、字符串键、状态比较器和旋转后的迭代。state.cpp 在升序和降序两棵非空树间交换内容，然后移动构造并移动赋值，检查顺序和节点地址。可扩大不变量测试规模，校验双向遍历、黑高、父链和节点颜色。读取内部链接的检查只在 advcc 中执行。
 
 ```sh
+python3 compiler/tests/compact_tree.py --advcc build/advcc/advcc --advar build/advcc/advar
 build/advcc/advcc -O2 --run --stack-words 4096 --budget 100000000 \
     -DTREE_STEPS=1000 -DTREE_KEYS=47 compiler/tests/corpus/tree/invariants.cpp -lnew
 ```
