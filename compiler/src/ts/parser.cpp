@@ -221,8 +221,20 @@ class Parser {
                     fail(id, "duplicate type alias");
                 endStatement();
             } else {
-                if (exported) fail(peek(), "expected exported declaration");
-                module.statements.push_back(statement());
+                if (exported && !at("const") && !at("let")) fail(peek(), "expected exported declaration");
+                auto stmt = statement();
+                if (exported) {
+                    auto publish = [&](Variable& value) {
+                        if (!module.exportedValues.emplace(value.name.text, &value).second)
+                            fail(value.name, "duplicate exported value");
+                    };
+                    if (stmt->var.name.text.starts_with("$destructure#")) {
+                        for (auto& child : stmt->list)
+                            publish(child->var);
+                    } else
+                        publish(stmt->var);
+                }
+                module.statements.push_back(std::move(stmt));
             }
         }
     }
@@ -747,18 +759,23 @@ void Parser::function(bool exported) {
 }
 
 void Parser::imports() {
-    require("{");
     auto start = module.imports.size();
-    do {
-        Token id = bindingName();
-        auto alias = accept("as") ? bindingName() : id;
-        module.imports.push_back({id, alias, {}});
-    } while (accept(",") && !at("}"));
-    require("}");
-    require("from");
+    if (accept("{")) {
+        if (!at("}")) {
+            do {
+                Token id = bindingName();
+                auto alias = accept("as") ? bindingName() : id;
+                module.imports.push_back({id, alias, {}});
+            } while (accept(",") && !at("}"));
+        }
+        require("}");
+        require("from");
+    }
     if (peek().kind != TokenKind::string) fail(peek(), "expected module specifier");
     auto path = take();
     path.text = path.text.substr(1, path.text.size() - 2);
+    if (path.text.empty()) fail(path, "empty module specifier");
+    if (module.imports.size() == start) module.imports.push_back({{}, {}, {}});
     for (auto i = start; i < module.imports.size(); ++i)
         module.imports[i].path = path;
     endStatement();

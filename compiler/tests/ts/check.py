@@ -75,6 +75,33 @@ def syntax_boundaries():
     """, "42")
 
 
+def modules():
+    example = ROOT / 'examples/ts/live.ts'
+    invoke('-c', example, '-o', 'live.o')
+    for level in LEVELS:
+        assert invoke(level, '--run', '--repeat', '3', 'live.o') == ['42', '43', '44']
+    (directory / 'state.ts').write_text("""
+        export type Rank = number;
+        export const Rank = 32;
+        export let n = 1;
+        export function update() {n+=4;}
+        export const [a,b] = [2,3];
+    """, encoding='utf-8')
+    expect("""
+        import {Rank, n as count, update, a, b} from './state';
+        function main(){
+            const offset: Rank = Rank;
+            update();
+            return count + a + b + offset;
+        }
+    """, "42")
+    reject("import {n} from './state'; function main(){++n;return n;}", 'imported binding')
+    reject("import {n} from './state'; const n=0; function main(){return n;}", 'duplicate binding')
+    reject("import {n,update as n} from './state';", 'duplicate import')
+    (directory / 'cycle.ts').write_text("import './bad';", encoding='utf-8')
+    reject("import './cycle'; function main(){return 0;}", 'cyclic')
+
+
 def scalar_cases():
     example = ROOT / 'examples/ts/lineup.ts'
     invoke("-c", example, "-o", "example.o")
@@ -883,6 +910,7 @@ if __name__ == '__main__':
         directory = Path(tmp)
         scalar_cases()
         syntax_boundaries()
+        modules()
         classes()
         callbacks()
         arrays()

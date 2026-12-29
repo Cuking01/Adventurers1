@@ -190,3 +190,9 @@ compiler/examples/ts/ordering.ts 以不同字段布局的对象演示按优先�
 - sort 与 toSorted 的稳定归并排序在 compiler/lib/ts/collections.ts 中实现。排序前复制元素序列，比较器可分配、收集或修改原数组。相等及比较结果 NaN 保持原相对顺序。undefined 放在最后并跳过比较器。sort 写回原数组并返回原句柄，toSorted 总是产生独立数组。
 - 默认比较仅支持 string，采用项目的 Unicode 标量顺序。其他元素要求显式比较器，避免隐含 JS 数值转字符串规则。比较器须遵守通常的排序一致性，调用次数与调用次序由实现决定。
 - 新增 findLast、findLastIndex、reduceRight。reduce 与 reduceRight 均可省略初值，这时用第一个或最后一个元素作为起始累积值，空数组触发 TRAP 21。
+
+## 2026-12-30　跨模块状态与共享用例
+
+模块支持 export const、export let、具名导入及重命名、只执行初始化的 import "./module"。依赖只初始化一次。读取导入值直接访问定义模块的绑定，保留更新结果和对象身份。导入者不能给绑定重新赋值，仍可按类型修改对象成员。compiler/examples/ts/live.ts 经两条路径导入同一状态，三次输出 42、43、44。暂不支持循环导入、默认导出和任意再导出。
+
+compiler/tests/ts/cases.py 统一记录每个正例的路径、参数值、逐次期望结果、预算、三个优化级别的栈大小以及总内存。栈大小 0 表示沿用默认值。compiler/tests/ts/differential.py 先单独核对 Node 输出与记录，然后将每一份 VM 结果直接与 Node 结果比较。该清单也供其他目标平台运行器使用。

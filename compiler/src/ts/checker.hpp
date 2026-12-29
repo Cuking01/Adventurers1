@@ -97,6 +97,8 @@ class Checker {
             return;
         }
         if (!lhs->binding) fail(lhs->token, "expected assignable expression");
+        if (lhs->binding->global && module.importedValues.contains(lhs->token.text))
+            fail(lhs->token, "cannot assign to an imported binding");
         if (lhs->binding->immutable) fail(lhs->token, "cannot assign to const binding");
         lhs->binding->written = true;
     }
@@ -142,6 +144,12 @@ class Checker {
     Checker(Program& p, Module& m, Function* f = nullptr, std::size_t level = 0, Checker* enclosing = nullptr)
         : program(p), module(m), fn(f), depth(level), enclosing(enclosing) {}
     void globals() {
+        // Dependencies have already been checked in initialization order.
+        // Alias their storage to keep live bindings and object identity.
+        for (auto& [name, value] : module.importedValues) {
+            if (!value->binding) fail(value->name, "imported value has no binding");
+            module.globals.emplace(name, value->binding);
+        }
         for (auto& s : module.statements)
             reserve(s);
         for (auto& s : module.statements)

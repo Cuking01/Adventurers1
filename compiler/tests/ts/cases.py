@@ -1,0 +1,44 @@
+"""Shared executable corpus for strict tsc/Node and native VM target runners."""
+
+from pathlib import Path
+from typing import List, NamedTuple, Optional, Tuple
+
+
+class Case(NamedTuple):
+    path: Path
+    args: List[str]
+    results: List[int]
+    budget: Optional[int] = None
+    stack: Tuple[int, int, int] = (0, 0, 0)  # O0, O1, O2. Zero selects the VM default.
+    words: Optional[int] = None
+
+
+def cases():
+    examples = Path(__file__).resolve().parents[2] / 'examples/ts'
+    tests = Path(__file__).resolve().parent
+    debug = (1536, 0, 0)
+    large = (1536, 1536, 1536)
+    return [
+        Case(examples / 'lineup.ts', ['25'], [17, 18, 19]),
+        Case(examples / 'combat.ts', [], [141, 132, 123]),
+        Case(examples / 'live.ts', [], [42, 43, 44]),
+        Case(examples / 'inheritance.ts', [], [66, 66, 66]),
+        Case(examples / 'labels.ts', [], [49, 49]),
+        Case(examples / 'callbacks.ts', [], [22, 44, 66]),
+        Case(examples / 'captures.ts', [], [36, 72, 108]),
+        Case(examples / 'views.ts', [], [47, 47, 47]),
+        Case(examples / 'uniform.ts', [], [850, 850, 850]),
+        Case(examples / 'nullable.ts', [], [35, 35, 35]),
+        Case(examples / 'union.ts', [], [9, 9, 9]),
+        Case(examples / 'switch.ts', [], [26, 26, 26]),
+        Case(examples / 'generics.ts', [], [46, 46, 46]),
+        Case(examples / 'collections.ts', [], [42, 42], stack=debug),
+        Case(examples / 'arrays.ts', [], [42, 42, 42], stack=debug),
+        Case(examples / 'ordering.ts', [], [42, 42, 42], budget=500000, stack=debug),
+        Case(tests / 'roots.ts', [], [42, 43, 44], budget=3000000, stack=large, words=4096),
+        *(Case(path, [], [42, 42], budget=500000, stack=large)
+          for path in sorted((tests / 'corpus' / 'test262').glob('*.ts'))),
+    ]
+
+
+CASES = cases()

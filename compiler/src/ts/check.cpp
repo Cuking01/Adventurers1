@@ -44,13 +44,15 @@ class Loader {
                 if (!dep) fail(imp.path, "cannot find module '" + path + "'");
                 dependency = &load(*dep);
             }
+            if (imp.name.text.empty()) continue;
+            bool found = false;
             auto alias = dependency->aliases.find(imp.name.text);
             if (alias != dependency->aliases.end() && alias->second->exported &&
                 alias->second->module == dependency) {
                 if (module.types.contains(imp.local.text) ||
                     !module.aliases.emplace(imp.local.text, alias->second).second)
                     fail(imp.local, "duplicate imported type");
-                continue;
+                found = true;
             }
             auto type = dependency->types.find(imp.name.text);
             if (type != dependency->types.end() && type->second->exported &&
@@ -58,13 +60,27 @@ class Loader {
                 if (module.aliases.contains(imp.local.text) ||
                     !module.types.emplace(imp.local.text, type->second).second)
                     fail(imp.local, "duplicate imported type");
-                continue;
+                found = true;
             }
             auto fn = dependency->names.find(imp.name.text);
-            if (fn == dependency->names.end() || !fn->second->exported || fn->second->module != dependency)
-                fail(imp.name, "no export named '" + imp.name.text + "'");
-            if (!module.names.emplace(imp.local.text, fn->second).second)
-                fail(imp.local, "duplicate import binding");
+            if (fn != dependency->names.end() && fn->second->exported && fn->second->module == dependency) {
+                if (module.importedValues.contains(imp.local.text) ||
+                    !module.names.emplace(imp.local.text, fn->second).second)
+                    fail(imp.local, "duplicate import binding");
+                found = true;
+            }
+            auto value = dependency->exportedValues.find(imp.name.text);
+            if (value != dependency->exportedValues.end()) {
+                if (module.names.contains(imp.local.text) ||
+                    !module.importedValues.emplace(imp.local.text, value->second).second)
+                    fail(imp.local, "duplicate import binding");
+                found = true;
+            }
+            if (!found) fail(imp.name, "no export named '" + imp.name.text + "'");
+        }
+        for (auto& [name, type] : module.types) {
+            if (!type->isInterface && (module.names.contains(name) || module.importedValues.contains(name)))
+                fail(type->name, "duplicate class or value binding");
         }
         loading.erase(module.name);
         loaded.emplace(module.name, &module);
@@ -512,8 +528,6 @@ Ty Checker::infer(Expression& e, Ty hint) {
 void check(Program& program) {
     for (auto* module : program.order) {
         for (auto& record : module->records) {
-            if (!record.isInterface && module->names.contains(record.name.text))
-                fail(record.name, "duplicate class or function binding");
             if (!record.generics.empty()) continue;
             Tag tag = record.isInterface ? Tag::shape : Tag::record;
             record.type = &program.types.emplace_back(Type{tag, ir::Type::pointer, record.name.text});

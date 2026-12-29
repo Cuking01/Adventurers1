@@ -259,6 +259,8 @@ struct Module {
     std::vector<S> statements;
     std::vector<Import> imports;
     std::map<std::string, Function*> names;
+    std::map<std::string, Variable*> exportedValues;
+    std::map<std::string, Variable*> importedValues;
     std::map<std::string, Binding*> globals;
 };
 
