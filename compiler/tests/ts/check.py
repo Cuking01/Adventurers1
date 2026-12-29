@@ -348,9 +348,15 @@ def managed_cases(advcc):
     assert invoke('--run', '--words', '65536', 'combat.o', '-lgc16') == ['141']
     assert invoke('--run', '--words', '70000', 'combat.o', '-lgc32') == ['141']
     invoke('-c', Path(__file__).with_name('roots.ts'), '-o', 'roots.o')
+    graph = next(case for case in CASES if case.path.name == 'graph.ts')
+    invoke('-c', graph.path, '-o', 'graph.o')
     invoke('-c', Path(__file__).with_name('high.ts'), '-o', 'high.o')
     for level in LEVELS:
         for lib in ('-lgc16', '-lgc32'):
+            actual = invoke(level, 'graph.o', lib, '--stack-words', str(graph.stack[LEVELS.index(level)]),
+                            '--run', '--words', str(graph.words), '--repeat', str(len(graph.results)),
+                            '--budget', str(graph.budget))
+            assert actual == list(map(str,graph.results)), (level,lib,actual)
             invoke(level, 'roots.o', lib, '--stack-words', '1536', '-o', 'roots.advm')
             actual = invoke('--run', 'roots.advm', '--words', '4096', '--repeat', '3', '--budget', '3000000')
             assert actual == ['42', '43', '44'], (level, lib, actual)
