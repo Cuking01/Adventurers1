@@ -31,6 +31,7 @@ def cases():
         Case(examples / 'classguard.ts', [], [42, 42, 42]),
         Case(examples / 'labels.ts', [], [49, 49]),
         Case(examples / 'callbacks.ts', [], [22, 44, 66]),
+        Case(examples / 'functions.ts', [], [42, 42, 42], stack=debug),
         Case(examples / 'predicates.ts', [], [42, 42, 42]),
         Case(examples / 'immediate.ts', [], [42, 42, 42]),
         Case(examples / 'captures.ts', [], [36, 72, 108]),

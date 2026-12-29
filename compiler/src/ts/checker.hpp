@@ -101,7 +101,11 @@ class Checker {
     }
 
     Binding* lookup(const Token& at) {
+        if (fn && fn->ordinary && at.text == "this")
+            fail(at, "dynamic this is not supported in function expressions");
         auto initialized = [&](Binding* binding) {
+            if (!binding && fn && at.text == fn->self.name.text)
+                fail(at, "recursive function expression requires a return type");
             if (!binding) fail(at, "binding '" + at.text + "' used before initialization");
             return binding;
         };

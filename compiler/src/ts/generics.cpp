@@ -96,6 +96,8 @@ class Substitution {
         f.restricted = source.restricted;
         f.getter = source.getter;
         f.lambda = source.lambda;
+        f.ordinary = source.ordinary;
+        f.self.name = source.self.name;
         f.specialized = true;
         for (auto& p : source.params)
             f.params.push_back(variable(p));

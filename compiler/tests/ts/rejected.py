@@ -14,6 +14,10 @@ SYNTAX = {
 }
 
 TYPES = {
+    'expression_name': ('function f(){const g=function inner(){return 1;};return inner();}',
+                        'unknown function'),
+    'expression_self': ('function f(){const g=function inner():number{inner=()=>0;return 1;};}',
+                        'const binding'),
     'alias_super': ('class A{} type Base=A;class B extends Base{}', 'class constructor'),
     'mapped_readonly': ('function f(x:Readonly<{n:number}>){x.n=0;}', 'readonly'),
     'mapped_pick': ('type T=Pick<{x:number},"y">;', 'no public data property'),

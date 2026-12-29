@@ -243,10 +243,12 @@ struct Function {
     Ty result{};
     Record* owner{};
     Variable receiver;
+    Variable self;
     bool constructor{};
     bool override_{};
     bool overridden{};
     bool lambda{};
+    bool ordinary{}; // function expression, without lexical this
     bool pattern{}, specialized{}, signatureReady{};
     bool restricted{}, getter{}, discardResult{};
     Parameters generics;

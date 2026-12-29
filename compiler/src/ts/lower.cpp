@@ -9,6 +9,7 @@ void Emitter::emit(Function& fn) {
     Id i = 0;
     if (fn.result->pair()) secondResult = params[i++];
     if (fn.lambda) environment = params[i++];
+    if (fn.self.binding) bind(*fn.self.binding, {fn.self.declared, environment});
     if (fn.owner) bind(*fn.receiver.binding, {fn.owner->type, params[i++]});
     for (auto& parameter : fn.params) {
         auto& b = *parameter.binding;

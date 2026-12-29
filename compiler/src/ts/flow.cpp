@@ -317,6 +317,16 @@ void Checker::function() {
     if (fn->state == Function::active) fail(fn->name, "recursive function requires a return type");
     if (depth > 96) fail(fn->name, "return type inference limit exceeded");
     fn->state = Function::active;
+    if (!fn->self.name.text.empty()) {
+        // Named function expressions introduce an immutable, inner-only
+        // binding. Parameters may shadow it just like any enclosing name.
+        scopes.emplace_back();
+        fn->self.immutable = true;
+        if (fn->self.declared)
+            declare(fn->self, fn->self.declared);
+        else
+            scopes.back().emplace(fn->self.name.text, nullptr);
+    }
     scopes.emplace_back();
     if (fn->owner) {
         fn->receiver.name = fn->name;

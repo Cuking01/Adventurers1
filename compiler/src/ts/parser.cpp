@@ -206,7 +206,7 @@ class Parser {
     E expression(unsigned minimum = 1);
     bool startsArrow() const;
     bool genericCall() const;
-    E arrow();
+    E closure(bool ordinary);
     E primary();
     void callArguments(const E& call) {
         if (!at(")")) {
@@ -522,22 +522,29 @@ bool Parser::startsArrow() const {
     return false;
 }
 
-E Parser::arrow() {
-    auto atArrow = peek();
+E Parser::closure(bool ordinary) {
+    auto atArrow = ordinary ? take() : peek();
     auto& fn = module.functions.emplace_back();
     fn.name = atArrow;
-    fn.name.text = "$arrow#" + std::to_string(module.functions.size());
+    fn.name.text = (ordinary ? "$function#" : "$arrow#") + std::to_string(module.functions.size());
     fn.module = &module;
     fn.lambda = true;
+    fn.ordinary = ordinary;
     fn.pattern = !active.empty();
-    if (at("(")) {
+    if (ordinary && !at("(")) {
+        fn.self.name = bindingName();
+        fn.name.text += "." + fn.self.name.text;
+    }
+    if (ordinary || at("(")) {
         parameters(fn);
         fn.annotation = annotation();
     } else
         fn.params.push_back({bindingName(), {}, nullptr});
-    if (newline()) fail(peek(), "line break before arrow");
-    require("=>");
-    if (at("{"))
+    if (!ordinary) {
+        if (newline()) fail(peek(), "line break before arrow");
+        require("=>");
+    }
+    if (ordinary || at("{"))
         fn.body = block();
     else {
         fn.body = std::make_shared<Statement>(Stmt::block, atArrow);
@@ -551,7 +558,8 @@ E Parser::arrow() {
 }
 
 E Parser::primary() {
-    if (startsArrow()) return arrow();
+    if (at("function")) return closure(true);
+    if (startsArrow()) return closure(false);
     if (at("new")) {
         auto e = node(Form::construct, take());
         e->annotation.name = name();
@@ -826,6 +834,7 @@ S Parser::block() {
 
 S Parser::statement() {
     Guard guard(*this);
+    if (at("function")) fail(peek(), "local function declarations require a const binding");
     if (at("{")) return block();
     auto s = std::make_shared<Statement>(Stmt::empty, peek());
     if (accept(";")) return s;

@@ -98,6 +98,9 @@ Ty Checker::callable(Function& target, Ty hint) {
     }
     if (target.lambda) {
         if (!target.result && hint && hint->tag == Tag::callable) target.result = hint->element;
+        if (!target.self.name.text.empty() && target.result)
+            target.self.declared =
+                program.functionOf(types, target.result, target.minimum(), target.variadic());
         Checker(program, *target.module, &target, depth + 1, this).function();
     } else {
         if (!target.result) Checker(program, *target.module, &target, depth + 1).function();

@@ -95,6 +95,9 @@ void Emitter::capture(const Function& fn, Id p) {
 Emitter::Callback Emitter::callback(const E& e) {
     if (e->form != Form::closure) return {expr(e)};
     auto& fn = *e->callee;
+    // A named function may be passed on as a value by its own body,
+    // including through a nested escaping closure. Keep its identity.
+    if (fn.self.binding) return {expr(e), &fn};
     if (!fn.lambda || fn.captures.empty()) return {{e->type, constant(0, Cell::pointer)}, &fn};
     // Immediate arrows never expose the environment's address. Every
     // captured reference stays rooted in the enclosing activation or

@@ -570,6 +570,34 @@ def text_math():
 
 
 def callbacks():
+    example = ROOT / 'examples/ts/functions.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        function main(){
+            let saved:(n:number)=>number=n=>n;
+            const state={score:40};
+            const first=(function count(n:number):number{
+                saved=count;
+                gc.collect();
+                return n===0?state.score:count(n-1)+1;
+            })(1);
+            gc.collect();
+            if(first!==41)return -1;
+            return saved(2);
+        }
+    """, "42", debug_stack=1536)
+    expect("""
+        function main(){
+            const f=function shadow(shadow:number):number{return shadow;};
+            const g=function local(x:number){return x*2;};
+            return f(g(21));
+        }
+    """, "42")
+    reject("function main(){const x=function recurse(){return recurse();};return x();}",
+           "requires a return type")
+    reject("class A{n=1;f(){return function(){return this.n;};}}", "dynamic this")
     example = ROOT / 'examples/ts/immediate.ts'
     for level in LEVELS:
         assert invoke(level, '--run', example, '--repeat', '3') == ['42'] * 3
