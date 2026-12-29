@@ -40,18 +40,22 @@ Word reverseGroups(Word x, Index control) {
 
 // Round the magnitude using integer cells. The operation is independent
 // of host libm and retains both the sign of zero and all NaN payload bits.
-constexpr Word roundIntegral(Word x, Rounding mode) {
+// Keep this uncommon operation out of the main dispatch loop.
+#if __has_cpp_attribute(gnu::noinline)
+[[gnu::noinline]]
+#endif
+Word roundIntegral(Word x, Rounding mode) {
     constexpr Word one = 0x3ff0000000000000ULL;
     constexpr Word half = 0x3fe0000000000000ULL;
     const Word magnitude = x & ~sign;
     const Word exponent = magnitude >> 52;
-    if (exponent >= 1023 + 52) return x;
+    if (!magnitude || exponent >= 1023 + 52) return x;
     const bool negative = (x & sign) != 0;
     const bool away = mode == (negative ? Rounding::down : Rounding::up);
-    const bool nearest = mode >= Rounding::nearestAway;
+    const bool nearest = mode == Rounding::nearestAway || mode == Rounding::nearestUp;
     const bool tiesToZero = negative && mode == Rounding::nearestUp;
     if (exponent < 1023) {
-        const bool grow = (away && magnitude) || (nearest && magnitude >= half + tiesToZero);
+        const bool grow = away || (nearest && magnitude >= half + tiesToZero);
         return (x & sign) | (grow ? one : 0);
     }
     // The low 1..52 bits encode the fractional part. Bias by half a
