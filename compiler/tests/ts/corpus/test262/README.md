@@ -94,3 +94,22 @@ source notices and use the same LICENSE as the rest of this directory.
 | test/built-ins/Array/prototype/with/index-negative.js | f4db686c1725fed9edd70d2077c44d33ef0511bf |
 | test/built-ins/Array/prototype/with/index-smaller-than-minus-length.js | a24a36fa0e3a4511fa5d03689fccb178cb26f59f |
 | test/built-ins/Array/prototype/with/negative-fractional-index-truncated-to-zero.js | ab50faeb4f2da1d2fd1b2439baa80c2babc003fe |
+
+## Live Map and Set traversal
+
+iterator.ts adapts these cases at tc39/test262 commit
+3bdf15a6e251c469fea90cc613486b84272785a7. Each test uses a typed for-of loop
+and checks the visited values and their order. The Map and Set iterator
+tests cover appending during traversal. The script language has no public
+iterator objects, so repeated next() calls after exhaustion are excluded.
+Deletion followed by reinsertion also changes the Map value to distinguish
+a live read from a precomputed list.
+
+| Upstream path | Git blob |
+| --- | --- |
+| test/built-ins/MapIteratorPrototype/next/iteration-mutable.js | 0dfee3241c3856bde16a0ff29996278f8c3153da |
+| test/built-ins/SetIteratorPrototype/next/iteration-mutable.js | c762089063e53ef5d02728ab3047b8c955ac4ac1 |
+| test/language/statements/for-of/set-contract-expand.js | 4507e1b4f6d65d42d4653a80425868e3c775d078 |
+| test/language/statements/for-of/set-expand-contract.js | 9690c80de4ff8d8bb0cae843582d6e46661148e3 |
+| test/language/statements/for-of/map-contract-expand.js | 2e081e0ad17e6803088c7b73606585c76f6cb660 |
+| test/language/statements/for-of/map-expand-contract.js | 4e8fac3a64e3a6cb9a746427c4043b88da9c1a2e |

@@ -302,7 +302,7 @@ void Emitter::switchStatement(const S& s) {
         block = miss;
     }
     jump(fallback);
-    controls.emplace(s.get(), Target{roots, exit});
+    controls.emplace(s.get(), Target{roots, exit, none, iterators.size()});
     for (std::size_t i = 0; i < arms.size(); ++i) {
         block = arms[i];
         scoped(s->list[i]);
@@ -317,7 +317,7 @@ void Emitter::statement(const S& s) {
     if (!s || block == none) return;
     if (!s->labels.empty() && !s->loop() && s->form != Stmt::switch_) {
         auto exit = f.addBlock();
-        controls.emplace(s.get(), Target{roots, exit});
+        controls.emplace(s.get(), Target{roots, exit, none, iterators.size()});
         emitStatement(s);
         controls.erase(s.get());
         jump(exit);
@@ -325,6 +325,13 @@ void Emitter::statement(const S& s) {
         return;
     }
     emitStatement(s);
+}
+
+// Emit closes on this edge only. The enclosing loops are still open
+// when generating the other arm of a conditional.
+void Emitter::closeIterators(std::size_t keep) {
+    for (auto n = iterators.size(); n > keep; --n)
+        completed(iterators[n - 1]);
 }
 
 void Emitter::emitStatement(const S& s) {
@@ -357,10 +364,14 @@ void Emitter::emitStatement(const S& s) {
             auto arg = expr(s->expr);
             if (result != &unit) {
                 auto converted = adapt(arg, result);
+                // Closing the last iterator may compact the collection
+                // and collect a freshly converted return value.
+                if (!iterators.empty() && result->managed()) protect(converted.id);
                 if (result->pair()) write(secondResult, converted.extra);
                 value = converted.id;
             }
         }
+        closeIterators(0);
         f.ret(block, value);
         block = none;
         break;
@@ -371,6 +382,7 @@ void Emitter::emitStatement(const S& s) {
     case Stmt::break_:
     case Stmt::continue_: {
         auto target = controls.at(s->target);
+        closeIterators(target.iterators);
         release(target.roots);
         jump(s->form == Stmt::break_ ? target.leave : target.next);
         block = none;
@@ -409,7 +421,8 @@ void Emitter::emitStatement(const S& s) {
         };
         if (s->init && s->init->form == Stmt::declaration) collect(collect, s->init);
         auto step = s->step || !counters.empty() ? f.addBlock() : head;
-        controls.emplace(s.get(), Target{roots, exit, step});
+        if (s->cleanup) iterators.push_back(s->cleanup);
+        controls.emplace(s.get(), Target{roots, exit, step, iterators.size()});
         jump(s->form == Stmt::do_ ? body : head);
         block = head;
         if (s->expr && !(s->expr->form == Form::boolean && s->expr->bits)) {
@@ -431,6 +444,10 @@ void Emitter::emitStatement(const S& s) {
         }
         block = exit;
         controls.erase(s.get());
+        if (s->cleanup) {
+            completed(s->cleanup);
+            iterators.pop_back();
+        }
         release(mark);
         break;
     }
@@ -500,6 +517,7 @@ class Reachability {
         scan(stmt->var.value);
         scan(stmt->expr);
         scan(stmt->step);
+        scan(stmt->cleanup);
         scan(stmt->init);
         scan(stmt->body);
         scan(stmt->alternate);

@@ -396,10 +396,13 @@ def scalar_cases():
     for case in CASES:
         if case.path.name not in ('sequence.ts', 'numbers.ts', 'remainder.ts', 'paths.ts',
                                   'maybeview.ts', 'recheck.ts', 'copy-views.ts', 'optional-index.ts',
-                                  'change.ts', 'copy-sequence.ts'):
+                                  'change.ts', 'copy-sequence.ts', 'iteration.ts', 'iterator-exit.ts',
+                                  'iterator-map.ts', 'iterator-sequence.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             flags = ('--stack-words', str(stack)) if stack else ()
+            if case.words is not None:
+                flags += ('--words', str(case.words))
             actual = invoke(level, '--run', case.path, '--repeat', str(len(case.results)),
                             '--budget', str(case.budget), *flags)
             assert actual == list(map(str, case.results)), (case.path, level, actual)

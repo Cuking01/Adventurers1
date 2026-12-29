@@ -2,6 +2,40 @@
 #include "checker.hpp"
 
 namespace advcc::ts {
+namespace {
+E node(Form form, Token t, std::vector<E> args = {}) {
+    return std::make_shared<Expression>(form, std::move(t), std::move(args));
+}
+
+E member(const E& receiver, std::string name) {
+    auto t = receiver->token;
+    t.text = std::move(name);
+    return node(Form::member, t, {receiver});
+}
+
+Record* collection(Ty type) {
+    auto record = type->declaration;
+    if (!record || !record->module->library || !record->origin) return nullptr;
+    auto& name = record->origin->name.text;
+    return name == "Map" || name == "Set" ? record : nullptr;
+}
+
+// Only simple positional bindings can read the live row directly.
+// A default initializer or nested pattern can run user code between
+// fields. In that case the pair has to be a snapshot of both values.
+bool simplePair(const Statement& pattern) {
+    if (pattern.temporary != Statement::pattern || pattern.var.annotation) return false;
+    return std::ranges::all_of(pattern.list, [&](const S& part) {
+        auto& access = part->var.value;
+        if (part->temporary != Statement::ordinary || access->form != Form::index ||
+            access->args[0]->token.text != pattern.var.name.text)
+            return false;
+        auto& key = access->args[1]->token.text;
+        return key == "0" || key == "1";
+    });
+}
+} // namespace
+
 void Program::loadCollections() {
     if (std::ranges::none_of(order, [](auto m) { return m->needsCollections; })) return;
     auto& module = modules.emplace_back();
@@ -16,6 +50,83 @@ void Program::loadCollections() {
     }
     order.insert(order.begin(), &module);
     initialization.insert(initialization.begin(), &module);
+}
+
+Ty Checker::iterable(E& input, Ty hint) {
+    auto type = expr(input, hint);
+    auto record = collection(type);
+    if (!record) return type;
+    // Spreading a collection and copying it without a mapper cannot
+    // interleave iteration with user code. Take an ordered snapshot.
+    auto receiver = member(input, record->origin->name.text == "Set" ? "values" : "entries");
+    auto call = node(Form::call, input->token, {receiver});
+    call->spread = input->spread;
+    input = std::move(call);
+    return expr(input);
+}
+
+E Checker::collectionCall(Record& record, std::string name, const E& receiver) {
+    auto& target = *record.module->names.at(name + record.origin->name.text);
+    auto& instance = program.instantiate(target, record.arguments, receiver->token);
+    auto call = node(Form::call, receiver->token, {node(Form::name, target.name), receiver});
+    call->type = arguments(*call, instance, 1);
+    return call;
+}
+
+bool Checker::collectionLoop(const S& wrapper) {
+    auto source = wrapper->list.front();
+    auto record = collection(expr(source->var.value));
+    if (!record) return false;
+    auto loop = wrapper->list.back();
+    auto at = loop->token;
+    auto token = [&](std::string name) {
+        auto t = at;
+        t.text = std::move(name);
+        return t;
+    };
+    // Evaluate the original collection once. Reuse the parser's indexed
+    // loop for its backing rows, rereading the length at each iteration.
+    auto sequence = source->var.name;
+    source->var.name = token("$for#collection");
+    reserve(source);
+    statement(source);
+    auto& kind = record->origin->name.text;
+    auto receiver = node(Form::name, source->var.name);
+    auto rows = std::make_shared<Statement>(Stmt::declaration, at);
+    rows->var = {sequence, {}, collectionCall(*record, "__tsOpen", receiver), true};
+    reserve(rows);
+    statement(rows);
+    wrapper->list.insert(wrapper->list.begin() + 1, rows);
+    loop->cleanup = collectionCall(*record, "__tsClose", receiver);
+
+    // Deleted entries are holes in the row table. A live key or value
+    // can itself be undefined, so test the row before projecting either.
+    auto& body = loop->body->list;
+    auto binding = body.front();
+    auto& item = binding->var;
+    auto row = std::make_shared<Statement>(Stmt::declaration, at);
+    row->var = {token("$for#row"), {}, item.value, true};
+    auto entry = [&] { return node(Form::name, row->var.name); };
+    auto skip = std::make_shared<Statement>(Stmt::if_, at);
+    skip->expr = node(Form::unary, token("!"), {entry()});
+    skip->body = std::make_shared<Statement>(Stmt::continue_, at);
+    auto field = [&](const char* name) { return member(entry(), name); };
+    if (kind == "Set")
+        item.value = field("key");
+    else if (simplePair(*binding)) {
+        for (auto& part : binding->list) {
+            auto& access = part->var.value;
+            access = field(access->args[1]->token.text == "0" ? "key" : "value");
+        }
+        body.erase(body.begin());
+        body.insert(body.begin(), binding->list.begin(), binding->list.end());
+    } else {
+        item.value = node(Form::array, at, {field("key"), field("value")});
+        if (!item.annotation)
+            item.annotation = {token("$pair"), {}, program.tupleOf(record->arguments, false, at)};
+    }
+    body.insert(body.begin(), {row, skip});
+    return true;
 }
 
 Ty Checker::callbackType(const E& callback, const Types& available, Ty requested, const Token& at) {
@@ -50,6 +161,34 @@ Ty Checker::arrayFrom(Expression& e) {
     }
     auto& input = e.args[0];
     auto hint = item ? program.arrayOf(item) : nullptr;
+    if (map) {
+        if (auto record = collection(expr(input, hint))) {
+            auto& kind = record->origin->name.text;
+            auto args = record->arguments;
+            auto actual = kind == "Set" ? args.front() : program.tupleOf(args, false, e.token);
+            if (item) assignable(actual, item, input->token);
+            auto mapper = callbackType(e.args[1], {item ? item : actual, &number}, result, e.token);
+            if (mapper->element == &unit) fail(e.token, "Array.from mapper must return a value");
+            if (result) assignable(mapper->element, result, e.token);
+            // Keep the checked operations as ordinary expression children,
+            // including their call targets for reachability and inlining.
+            // The receiver and the current occupied row are evaluated once.
+            auto receiver = node(Form::placeholder, e.token);
+            receiver->type = input->type;
+            auto size = member(receiver, "size");
+            expr(size);
+            auto open = collectionCall(*record, "__tsOpen", receiver);
+            auto close = collectionCall(*record, "__tsClose", receiver);
+            auto row = node(Form::placeholder, e.token);
+            row->type = definite(open->type->element);
+            auto project = member(row, "key");
+            if (kind == "Map") project = node(Form::array, e.token, {project, member(row, "value")});
+            expr(project, actual);
+            e.args.insert(e.args.end(), {size, open, project, close});
+            e.builtin = Builtin::arrayFrom;
+            return program.arrayOf(result ? result : mapper->element);
+        }
+    }
     auto source = iterable(input, hint);
     auto length = source->find("length");
     bool sized = (source->tag == Tag::shape || source->tag == Tag::record) && length && numeric(length->type);

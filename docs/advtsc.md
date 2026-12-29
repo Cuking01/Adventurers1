@@ -21,7 +21,7 @@ ctest --test-dir build/advcc -R '^advtsc_' --output-on-failure
 | 替换库和检查 ABI | compiler/src/ts/runtime.cpp、compiler/lib/ts_gc.cpp、compiler/lib/ts/collections.ts |
 | 跑正例、拒绝案例和跨平台对照 | compiler/tests/ts/cases.py、compiler/tests/ts/rejected.py、compiler/tests/ts/check.py、compiler/tests/ts/differential.py、tools/test-advcc-targets.py |
 
-主要边界仍是静态对象布局和可验证的类型收窄。没有动态属性、任意类型断言、完整交叉类型或任意条件类型。原地读写字段和调用签名必须保持实际槽位含义，部分 tsc 允许的转换也会拒绝。数组是稠密存储，越界下标触发故障，字符串按 Unicode 标量索引。Map 和 Set 使用线性查找，迭代接口与 JS 存在差别。优化以静态布局、循环内复用和可确定目标的直接调用为主，尚未做按所有调用点专门生成函数副本的全程序特化。
+主要边界仍是静态对象布局和可验证的类型收窄。没有动态属性、任意类型断言、完整交叉类型或任意条件类型。原地读写字段和调用签名必须保持实际槽位含义，部分 tsc 允许的转换也会拒绝。数组是稠密存储，越界下标触发故障，字符串按 Unicode 标量索引。Map 和 Set 使用线性查找。直接遍历会看到元素变化，显式 keys、values 和 entries 仍返回数组快照。优化以静态布局、循环内复用和可确定目标的直接调用为主，尚未做按所有调用点专门生成函数副本的全程序特化。
 
 ## 2026-12-29　标量程序与模块
 
@@ -153,7 +153,7 @@ build/advcc/advtsc -O0 --stack-words 1536 --run compiler/examples/ts/collections
 
 - compiler/lib/ts/collections.ts 是通过普通 TS 前端编译的泛型代码。CMake 构建时嵌入工具，无需运行时搜索源码。实例按需生成，依靠现有托管对象、数组、闭包和回收器。代码可单独审阅，安装时也保留源码。
 - Map 提供 size、get、set、has、delete、clear、keys、values、entries、forEach。Set 提供 size、add、has、delete、clear、keys、values、entries、forEach。按插入顺序遍历，按对象身份或字符串内容查找，同一类型的 NaN 互相匹配，正负零视作同一键。使用线性表，适合小集合。删除回收引用，按需压缩空槽。forEach 允许边遍历边删除、清空或追加。
-- keys、values 和 entries 返回新数组，直接 for...of 集合也先取快照。这里与 JS 的活动迭代器有区别。初始化可传适配的数组，Map 可从第一个键值元组推断类型。无初值时推荐显式写明类型参数。
+- keys、values 和 entries 返回新数组。直接 for...of 集合的行为已更新，见下文的集合遍历。初始化可传适配的数组，Map 可从第一个键值元组推断类型。无初值时推荐显式写明类型参数。
 - 支持有类型上下文的固定长度元组、只读元组、常量索引、数组和元组的一层解构、类的 private 字段与方法、只读 getter、具名函数和方法的尾部可选参数。具有函数类型上下文的箭头可省略后续形参，返回 void 的回调可忽略表达式结果。
 
 ### 链接前裁剪
@@ -313,7 +313,7 @@ compiler/examples/ts/invariant.ts 在字段顺序与虚方法槽均不同的两�
 
 ## 2026-12-30　Array.from 映射
 
-compiler/examples/ts/from.ts 覆盖带映射函数的 Array.from、显式泛型、数值 length 对象、元组、字符串、Set 和回调期间的数组增删。普通数组遵循迭代器的动态长度，每次回调后重新读取长度与后备块。Map、Set 延续本库的快照语义。只含 length 的对象没有动态下标，元素为 undefined，适合用索引构造初值。暂不提供 thisArg 或自定义迭代器协议。
+compiler/examples/ts/from.ts 覆盖带映射函数的 Array.from、显式泛型、数值 length 对象、元组、字符串、Set 和回调期间的数组增删。普通数组遵循迭代器的动态长度，每次回调后重新读取长度与后备块。带映射函数的 Map、Set 遍历也会看到后续修改。只含 length 的对象没有动态下标，元素为 undefined，适合用索引构造初值。暂不提供 thisArg 或自定义迭代器协议。
 
 ## 2026-12-30　静态键和工具类型
 
@@ -431,3 +431,13 @@ compiler/tests/ts/gc.cpp 的 recycled 入口逐个测试 1 到 33 格的负载�
 with 的相对下标向零截断，负数从尾部计数，NaN 取零。越界时触发 VM 故障码 17，对照 Node 的 RangeError。toSpliced 和 splice 至少传起点，省略删除数量时一直删除到尾部，显式传 undefined 时删除零项。有插入项时按严格 TypeScript 重载要求传入数值删除数量。lastIndexOf 的起点省略时从尾部搜索，显式传 undefined 时从下标零开始。slice、fill、copyWithin、indexOf 和 includes 的可选位置也接受 number | undefined。
 
 对照环境需要 Node 实现以上 ES2023 方法。compiler/tests/ts/corpus/test262/README.md 记录本组 17 份上游输入及许可。compiler/tests/ts/copy-views.ts 检查视图、实参改变接收数组长度和回收期间的别名。compiler/tests/ts/copy-sequence.ts 在同一个实例上连续生成不同的操作序列，每次执行 80 步，返回滚动校验值。
+
+## 2026-12-30　集合遍历期间修改元素
+
+直接对 Map 或 Set 使用 for...of，或者在 Array.from 中传入集合和映射函数时，按插入顺序访问仍然存在的行。访问前被删除的行跳过。原键更新保持顺序，删除后重新插入移到末尾。clear 后新加入的元素也会被访问。回调不断向末尾追加元素可能耗尽预算。显式调用 keys()、values()、entries() 得到的是本库的数组副本，暂未提供独立的迭代器对象。
+
+遍历使用 compiler/lib/ts/collections.ts 中的计数和延迟压缩逻辑。循环保存集合与行数组的引用，每步重新读取长度和数组后备存储。嵌套循环、带标签跳转和 return 按实际离开的循环逆序结束遍历。最后一次退出才能压缩，压缩可能触发 GC，因此返回的托管对象必须保持有根。实现入口在 compiler/src/ts/library.cpp、compiler/src/ts/lower.cpp 和 compiler/src/ts/callbacks.cpp。
+
+Map 的普通 [key, value] 解构可以直接从当前行读两个字段。若接收整个键值对、有默认值或嵌套模式，先构造独立元组，避免默认值中的代码修改正在读取的行。Array.from 先求值集合与回调，再以当前 size 预分配结果。已访问的元素个数单独计数，删除造成的空洞不会占用输出下标。
+
+compiler/tests/ts/corpus/test262/iterator.ts 记录了六个上游输入的改编。compiler/tests/ts/iteration.ts、iterator-map.ts、iterator-exit.ts、iterator-sequence.ts 分别覆盖短路退出和快照、回调实参及返回接口、受限堆中的循环清理和可重复的随机编辑。后者的状态在同一 VM 实例中持续更新。

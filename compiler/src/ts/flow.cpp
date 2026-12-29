@@ -226,6 +226,7 @@ Completion exits(const S& s) {
 
 } // namespace
 bool Checker::block(const S& s) {
+    if (s->forOfWrapper && collectionLoop(s)) return statement(s->list.back());
     bool returns = false;
     for (auto& item : s->list)
         reserve(item);
@@ -322,7 +323,7 @@ bool Checker::checkStatement(const S& s) {
             auto before = expr(receiver);
             if (!before->missing) optionalCopy = inspect(receiver, nullptr, Test::receiver)->missing;
         }
-        auto value = var.name.text == "$for#sequence" ? iterable(var.value, t) : transfer(var.value, t);
+        auto value = transfer(var.value, t);
         if (optionalCopy) {
             t = value;
             value = var.value->args[2]->type;

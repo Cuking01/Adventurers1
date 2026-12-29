@@ -123,6 +123,26 @@ export class Set<T> {
     }
 }
 
+// Only the compiler calls these module-local helpers. Keep the array
+// handle stable, including across clear(), until the last loop exits.
+function __tsOpenMap<K,V>(items: Map<K,V>): (Entry<K,V> | undefined)[] {
+    ++items.iterating;
+    return items.rows;
+}
+
+function __tsCloseMap<K,V>(items: Map<K,V>): void {
+    --items.iterating;
+    items.compact();
+}
+
+function __tsOpenSet<T>(items: Set<T>): (Entry<T,boolean> | undefined)[] {
+    return __tsOpenMap<T,boolean>(items.data);
+}
+
+function __tsCloseSet<T>(items: Set<T>): void {
+    __tsCloseMap<T,boolean>(items.data);
+}
+
 // Stable bottom-up merge sort over a private snapshot. A comparator can
 // mutate the source or allocate; neither affects the pending merge runs.
 function __tsCompareText(a: string, b: string): number {

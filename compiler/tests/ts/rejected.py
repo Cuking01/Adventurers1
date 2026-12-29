@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'iterator_counter': ('function f(m: Map<number,number>){return m.iterating;}', 'private member'),
+    'iterator_open': ('function f(m: Set<number>){return __tsOpenSet(m);}', 'unknown function'),
+    'iterator_callback': ('function f(s: Set<number>){return Array.from(s,(x:string)=>x.length);}',
+                          'cannot assign'),
+    'iterator_entry': ('function f(m: Map<number,string>){for(const [k,v] of m){v.push(k);}}',
+                       'unknown method'),
     'with_missing': ('function f(a: number[]){return a.with(1);}', 'wrong number of arguments'),
     'with_value': ('function f(a: readonly number[]){return a.with(-1, "bad");}', 'cannot assign'),
     'with_index': ('function f(a: number[]){return a.with(undefined, 1);}', 'cannot assign'),

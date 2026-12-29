@@ -15,6 +15,9 @@ class Checker {
     Checker* enclosing;
     void visible(Record* owner, const Token& at) const {
         if (!owner) return;
+        // The embedded collection helpers share access within their own
+        // module. No source module can import those private helpers.
+        if (module.library && owner->module == &module) return;
         for (auto checker = this; checker; checker = checker->enclosing)
             if (checker->fn && checker->fn->owner == owner) return;
         fail(at, "private member of '" + owner->name.text + "'");
@@ -252,6 +255,8 @@ class Checker {
     Ty arrayFrom(Expression& e);
     Ty callbackType(const E& callback, const Types& inputs, Ty requested, const Token& at);
     Ty iterable(E& input, Ty hint = nullptr);
+    bool collectionLoop(const S& wrapper);
+    E collectionCall(Record& record, std::string name, const E& receiver);
     Ty library(Expression& e, std::string_view space);
     Ty arguments(Expression& e, Function& target, std::size_t first);
     bool block(const S& s);

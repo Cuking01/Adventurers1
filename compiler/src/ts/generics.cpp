@@ -78,6 +78,7 @@ class Substitution {
         s->var = variable(source->var);
         s->expr = expression(source->expr);
         s->step = expression(source->step);
+        s->cleanup = expression(source->cleanup);
         s->init = statement(source->init);
         s->body = statement(source->body);
         s->alternate = statement(source->alternate);

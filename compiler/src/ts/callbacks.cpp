@@ -6,12 +6,22 @@ namespace advcc::ts {
 
 Value Emitter::arrayFrom(const Expression& e) {
     auto source = expr(e.args[0]);
-    bool map = e.args.size() == 2;
+    bool map = e.args.size() >= 2;
     Callback mapper{{&unit, none}};
     if (map) mapper = callback(e.args[1]);
-    bool sized = source.type->tag == Tag::record || source.type->tag == Tag::shape;
+    // A mapped collection carries size, open, row projection and close
+    // expressions after the public arguments. The output index need not
+    // equal the row number because the input may have deleted entries.
+    bool collection = e.args.size() == 6;
+    bool sized = !collection && (source.type->tag == Tag::record || source.type->tag == Tag::shape);
+    auto saved = placeholder;
+    auto receiver = source;
     Id length;
-    if (sized) {
+    if (collection) {
+        placeholder = receiver;
+        length = index(completed(e.args[2]));
+        source = expr(e.args[3]);
+    } else if (sized) {
         auto& member = *source.type->find("length");
         auto count = load(field(member.type, fieldAddress(source, member)));
         length = position(count, constant(0xffffffff), Position::count);
@@ -49,15 +59,39 @@ Value Emitter::arrayFrom(const Expression& e) {
         // during mapping. Ordinary map captures only the initial length.
         auto head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
         auto cursor = f.parameter(head, Cell::u64);
-        f.jump(block, head, {constant(0)});
+        auto used = collection ? f.parameter(head, Cell::u64) : cursor;
+        auto advance = [&](Id next, Id count) {
+            if (collection)
+                f.jump(block, head, {next, count});
+            else
+                f.jump(block, head, {next});
+        };
+        auto zero = constant(0);
+        advance(zero, zero);
         block = head;
         auto more = compute(Op::ULT, Cell::mask, {cursor, read(source.id, Cell::u64)});
         f.branch(block, more, {body}, {done});
         block = body;
-        put(arrayRead(source, cursor), cursor);
-        f.jump(block, head, {compute(Op::ADD, Cell::u64, {cursor, constant(1)})});
+        auto input = arrayRead(source, cursor);
+        if (collection) {
+            auto occupied = f.addBlock(), hole = f.addBlock();
+            f.branch(block, present(input), {occupied}, {hole});
+            block = hole;
+            advance(compute(Op::ADD, Cell::u64, {cursor, constant(1)}), used);
+            block = occupied;
+            placeholder = project(input, definite(input.type), false);
+            input = completed(e.args[4]);
+        }
+        put(input, used);
+        auto next = compute(Op::ADD, Cell::u64, {cursor, constant(1)});
+        advance(next, collection ? compute(Op::ADD, Cell::u64, {used, constant(1)}) : next);
         block = done;
-        write(dest.id, cursor);
+        write(dest.id, used);
+        if (collection) {
+            placeholder = receiver;
+            completed(e.args[5]);
+            placeholder = saved;
+        }
     }
     return dest;
 }

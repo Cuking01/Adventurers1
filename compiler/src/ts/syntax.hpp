@@ -224,7 +224,7 @@ enum class Stmt {
 struct Statement {
     Stmt form;
     Token token;
-    E expr, step;
+    E expr, step, cleanup;
     Variable var;
     S init, body, alternate;
     std::vector<S> list;

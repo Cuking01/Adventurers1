@@ -115,9 +115,12 @@ class Emitter {
     ir::Function& f;
     Id block = 0;
     struct Target {
-        Id roots, leave, next = none;
+        Id roots, leave, next;
+        std::size_t iterators;
     };
     std::map<const Statement*, Target> controls;
+    std::vector<E> iterators;
+    void closeIterators(std::size_t keep);
     Id roots = 0, high = 0;
     Id secondResult = none;
     Ty result;

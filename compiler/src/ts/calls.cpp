@@ -152,23 +152,6 @@ Ty Checker::indirect(Expression& e) {
     return type->element;
 }
 
-Ty Checker::iterable(E& input, Ty hint) {
-    auto type = expr(input, hint);
-    auto record = type->declaration;
-    if (!record || !record->module->library || !record->origin) return type;
-    auto& name = record->origin->name.text;
-    if (name != "Map" && name != "Set") return type;
-    // The collection library exposes a dense snapshot of the iteration
-    // order. Use the same convention in for-of, Array.from and spread.
-    auto member = input->token;
-    member.text = name == "Set" ? "values" : "entries";
-    auto receiver = std::make_shared<Expression>(Form::member, member, std::vector<E>{input});
-    auto call = std::make_shared<Expression>(Form::call, input->token, std::vector<E>{receiver});
-    call->spread = input->spread;
-    input = std::move(call);
-    return expr(input);
-}
-
 Ty Checker::arrayMethod(Expression& e, Ty array) {
     auto& at = e.args[0]->token;
     const auto& name = at.text;

@@ -74,6 +74,11 @@ def cases():
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'maybeview.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'recheck.ts', [], [42, 42, 42], budget=500000, stack=large),
+        Case(tests / 'iteration.ts', [], [42, 42, 42], budget=500000, stack=large, words=4096),
+        Case(tests / 'iterator-map.ts', [], [42, 42, 42], budget=500000, stack=large, words=4096),
+        Case(tests / 'iterator-exit.ts', [], [42, 42], budget=1500000, stack=large, words=1900),
+        Case(tests / 'iterator-sequence.ts', [], [1431525305, 1486672495, 80336601],
+             budget=5000000, stack=large, words=4096),
         *(Case(path, [], [42, 42], budget=500000, stack=large)
           for path in sorted((tests / 'corpus').glob('*/*.ts'))),
     ]
