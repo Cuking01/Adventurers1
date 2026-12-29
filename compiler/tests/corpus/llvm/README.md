@@ -32,5 +32,7 @@ These C++ cases use the [llvmorg-18.1.8](https://github.com/llvm/llvm-project/tr
 | string_replace_range.cpp | libcxx/test/std/strings/basic.string/string.modifiers/string_replace/iter_iter_pointer_size.pass.cpp | Use a compact matrix of empty, growing and shrinking replacements. Check the returned reference, resulting size and embedded zeros. |
 | callback_target.cpp | libcxx/test/std/utilities/function.objects/func.wrap/func.wrap.func/func.wrap.func.targ/target.pass.cpp | Test mutable and const queries, a heap-sized callable and a function pointer, wrong-type null results, and lifetime checks. |
 | callback_type.cpp | libcxx/test/std/utilities/function.objects/func.wrap/func.wrap.func/func.wrap.func.targ/target_type.pass.cpp | Check an inline object and the empty state, with a copy followed by reset. |
+| any_pointer.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_pointer.pass.cpp | Check result types for cv-qualified values, null and mismatched lookups, aliasing and function pointer access. Omit exception-specification assertions. |
+| any_reference.cpp | libcxx/test/std/utilities/any/any.nonmembers/any.cast/any_cast_reference.pass.cpp | Compare mutable, const and rvalue references to the original object. Check that reference casts neither copy nor move the stored object. |
 
 Use compiler/tests/differential.py --suite llvm to compare each case with native implementations. The original LLVM IR tests check a particular rewrite. These translations check values in C++, without assuming a target-specific IR spelling.
