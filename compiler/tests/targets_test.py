@@ -11,6 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+import float_differential as fp
 import strategy_device
 
 runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/test-advcc-targets.py"))
@@ -73,6 +74,10 @@ class StrategyTests(unittest.TestCase):
                 strategy_device.replay(cases, 7, self.program, 2)
 
     def test_mismatches_and_truncation(self):
+        with self.assertRaisesRegex(RuntimeError, "incomplete Python"):
+            strategy_device.record(7, self.program, 2, self.rows, [1])
+        with self.assertRaisesRegex(RuntimeError, "turn 1.*Python"):
+            strategy_device.record(7, self.program, 2, self.rows, [(1 << 64) - 1, 0])
         for last, message in (("0 27 9 1 11", "turn 1.*-O2"),
                               ("-9223372036854775808 21 9 1 11", "layout"),
                               ("9223372036854775808 27 9 1 11", "signed word"),
@@ -81,6 +86,14 @@ class StrategyTests(unittest.TestCase):
                 strategy_device.record(7, self.program, 2, self.rows[:-1] + [last])
         with self.assertRaisesRegex(RuntimeError, "expected 6 rows"):
             strategy_device.record(7, self.program, 2, self.rows[:-1])
+
+    def test_binary64_reference(self):
+        for seed in range(0xAD00, 0xAD80, 8):
+            self.assertCountEqual([op for i in range(seed, seed + 8) for op in fp.operations(i)], fp.OPS)
+        self.assertEqual(fp.reference(0, 1), [0])  # separate multiply and subtract
+        self.assertEqual(fp.bits(fp.away(-0.25)), 1 << 63)
+        self.assertEqual(fp.bits(fp.away(-0.5)), fp.bits(-1.0))
+        self.assertEqual(fp.bits(fp.away(fp.value(fp.bits(0.5) - 1))), 0)
 
     def test_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:

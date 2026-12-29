@@ -347,7 +347,8 @@ int main() {
 """ + "\n".join(calls) + "\n}\n", encoding="utf-8")
     exe = str(temp / "reference.exe")
     try:
-        execute([cxx, "-std=c++17", "-O1", "-pedantic-errors", "-fsanitize=undefined",
+        execute([cxx, "-std=c++17", "-O1", "-pedantic-errors", "-fno-fast-math", "-ffp-contract=off",
+                 "-fsanitize=undefined",
                  "-fno-sanitize-recover=all", str(source), "-o", exe], args.timeout)
         return results([exe], len(batch) * args.inputs, args.timeout)
     except RuntimeError as error:
@@ -370,9 +371,10 @@ def failure(args: argparse.Namespace, seed: int, program: str, why: str) -> None
         print(f"saved {path}", file=sys.stderr)
 
 
-def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str]) -> int:
+def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str],
+        oracle: Callable[[int, int], list[int]] | None = None) -> int:
     if args.android_dir:
-        return strategy_device.run(args, temp, program_for, failure)
+        return strategy_device.run(args, temp, program_for, failure, oracle)
     device = strategy_device.read(args.device_results, args.inputs) if args.device_results else None
     passed = 0
     end = args.seed + args.generated
@@ -383,6 +385,8 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str])
             lo, hi = i * args.inputs, (i + 1) * args.inputs
             observed = {cxx: output[lo:hi] for cxx, output in references.items()}
             try:
+                if oracle:
+                    observed["Python"] = oracle(seed, args.inputs)
                 if device is not None:
                     observed["Android -O0/-O1/-O2"] = strategy_device.replay(device, seed, program, args.inputs)
                 elif not args.native_only:
@@ -404,13 +408,15 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str])
             else:
                 passed += 1
     mode = "Android report" if device is not None else "native only" if args.native_only else "advcc"
+    sources = (["Python"] if oracle else []) + [f"native UBSan {cxx}" for cxx in args.cxx]
     print(f"{passed}/{args.generated} strategies passed, {args.inputs} decisions each, "
-          f"first seed {args.seed}, {mode}, native UBSan {', '.join(args.cxx)}")
+          f"first seed {args.seed}, {mode}, {', '.join(sources)}")
     return int(passed != args.generated)
 
 
 def main(program_for: Callable[[int], str] | None = None, *,
-         default_count: int = len(VARIANTS), description: str = __doc__) -> int:
+         default_count: int = len(VARIANTS), default_inputs: int = 32, description: str = __doc__,
+         oracle: Callable[[int, int], list[int]] | None = None) -> int:
     if program_for is None:
         program_for = generate
     parser = argparse.ArgumentParser(description=description)
@@ -418,7 +424,7 @@ def main(program_for: Callable[[int], str] | None = None, *,
     parser.add_argument("--cxx", action="append", help="repeatable native compiler, default g++")
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xAD00)
     parser.add_argument("--generated", type=int, default=default_count)
-    parser.add_argument("--inputs", type=int, default=32, help="decisions per program")
+    parser.add_argument("--inputs", type=int, default=default_inputs, help="decisions per program")
     parser.add_argument("--batch-size", type=int, default=16, help="native programs per translation unit")
     parser.add_argument("--timeout", type=float, default=30, help="seconds per subprocess")
     parser.add_argument("--save-failures", type=Path, metavar="DIR")
@@ -452,7 +458,7 @@ def main(program_for: Callable[[int], str] | None = None, *,
             parser.error(f"compiler unavailable: {command}")
     with tempfile.TemporaryDirectory(prefix="advcc-strategy-") as directory:
         try:
-            return run(args, Path(directory), program_for)
+            return run(args, Path(directory), program_for, oracle)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             print(error, file=sys.stderr)
             return 1

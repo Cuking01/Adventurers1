@@ -115,3 +115,17 @@ python3 compiler/bench/corpus_costs.py build/alias-new.json --baseline build/ali
 ~~~
 
 decision_cost 按每个程序的全部决策求和，peak_decision 先取每个程序的最大费用，再汇总。individual decisions 逐个比较相同种子、相同序号的决策，序号从零开始。即使总量和峰值没增加，单次调用费用增加也能触发 --fail-on-regression。以不同优化级别比较时，静态条数、帧长和执行费用可能各有增减。
+
+### 二进制浮点连续决策
+
+compiler/tests/float_differential.py 复用上述采集与复查方法，此外会用 Python binary64 参考计算逐次检查 64 位返回值。在有 UBSan 的宿主上通过 advcc_float_differential 运行小组。参考编译显式使用 -fno-fast-math -ffp-contract=off，保持乘法与加法各自舍入。生成源码仅用脚本内建及对应的 GCC、Clang 内建，不依赖游戏或额外头文件。
+
+每个程序轮流执行四个表达式，直接返回对应结果的位模式或整数计算值。每八个对齐的种子覆盖全部 32 项。默认 256 次决策的前 128 次遍历固定边界，随后按种子构造有限数。覆盖正负零、次正规数、半整数两侧、2⁵²、舍入、整型转换、开方与非融合乘加。无穷和携带不同载荷的静默 NaN 只参与位操作、分类、选择与比较，避免依赖宿主 NaN 算术结果的载荷。另见 tests/vm_float_test.cpp 对 VM 专用语义的检查。
+
+~~~sh
+python3 -B compiler/tests/float_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++
+python3 -B compiler/tests/float_differential.py --android-dir build/android/arm64-v8a \
+  --seed 0xAD00 --generated 1024 --device-output build/float-arm.json --timeout 180
+python3 -B compiler/tests/float_differential.py --device-results build/float-arm.json \
+  --seed 0xAD00 --generated 16 --cxx g++ --cxx clang++
+~~~

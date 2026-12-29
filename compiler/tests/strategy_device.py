@@ -17,10 +17,12 @@ def digest(source: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
-def record(seed: int, source: str, turns: int, rows: list[str]) -> dict:
+def record(seed: int, source: str, turns: int, rows: list[str], expected: list[int] | None = None) -> dict:
     """Rows are ordered by optimization level, then turn within the same instance."""
     if len(rows) != turns * 3:
         raise RuntimeError(f"strategy {seed}: expected {turns * 3} rows, got {len(rows)}")
+    if expected is not None and len(expected) != turns:
+        raise RuntimeError(f"strategy {seed}: incomplete Python reference")
     results = []
     levels = []
     for level in range(3):
@@ -36,6 +38,9 @@ def record(seed: int, source: str, turns: int, rows: list[str]) -> dict:
             # advcc_corpus prints signed words. Generated decisions are uint64_t.
             value %= 1 << 64
             if level == 0:
+                if expected is not None and value != expected[turn]:
+                    raise RuntimeError(f"strategy {seed}: turn {turn} (zero-based) "
+                                       f"Android={value:#018x}, Python={expected[turn]:#018x}")
                 results.append(value)
             elif results[turn] != value:
                 raise RuntimeError(f"strategy {seed}: turn {turn} (zero-based) "
@@ -83,7 +88,7 @@ def pack(path: Path, programs: dict[int, str]) -> None:
         add("cases.txt", "".join(f"{STACK} 0 strategy_{s}.cpp\n" for s in programs))
 
 
-def run(args, temp: Path, program_for, failure) -> int:
+def run(args, temp: Path, program_for, failure, oracle=None) -> int:
     root = Path(__file__).resolve().parents[2]
     targets = runpy.run_path(str(root / "tools/test-advcc-targets.py"))
     seeds = range(args.seed, args.seed + args.generated)
@@ -109,7 +114,8 @@ def run(args, temp: Path, program_for, failure) -> int:
     cases = {}
     for i, (seed, program) in enumerate(programs.items()):
         try:
-            cases[str(seed)] = record(seed, program, args.inputs, rows[i * size:(i + 1) * size])
+            expected = oracle(seed, args.inputs) if oracle else None
+            cases[str(seed)] = record(seed, program, args.inputs, rows[i * size:(i + 1) * size], expected)
         except RuntimeError as error:
             failure(args, seed, program, str(error))
             if not args.keep_going:
@@ -118,6 +124,8 @@ def run(args, temp: Path, program_for, failure) -> int:
           f"{args.inputs} decisions each, first seed {args.seed} (no native oracle)")
     if len(cases) != len(seeds):
         return 1
+    if oracle:
+        print("All decisions also match Python")
     if args.device_output:
         targets["write_report"](args.device_output, dict(schema=FORMAT, turns=args.inputs,
                                                          stack=STACK, cases=cases))
