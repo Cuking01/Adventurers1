@@ -578,6 +578,20 @@ def text_math():
 
 
 def callbacks():
+    example = ROOT / 'examples/ts/filter.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        interface A{n:number}
+        function main(){
+            let values:(A|undefined)[]=[{n:22},undefined,{n:20}];
+            const kept=values.filter(v=>v!==undefined);
+            values=[];
+            gc.collect();
+            return kept[0].n+kept[1].n;
+        }
+    """, "42")
     example = ROOT / 'examples/ts/functions.ts'
     for level in LEVELS:
         stack = ["--stack-words", "1536"] if level == "-O0" else []

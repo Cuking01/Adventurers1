@@ -167,6 +167,7 @@ struct Expression {
     unsigned height = 1;
     Ty type{};
     Ty operands{}; // common numeric type or type of an assignment's destination
+    Ty selected{}; // exact element accepted by a filtering callback
     Binding* binding{};
     Function* callee{};
     Record* classTest{};
@@ -250,6 +251,7 @@ struct Function {
     bool exported{};
     Module* module{};
     Ty result{};
+    Ty accepted{}, rejected{}; // inferred guard on a single parameter
     Record* owner{};
     Variable receiver;
     Variable self;

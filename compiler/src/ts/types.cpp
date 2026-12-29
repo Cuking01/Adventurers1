@@ -30,12 +30,12 @@ namespace {
 // to run a conversion. Keep both the physical representation and the
 // interpretation of each cell. Equal width alone is not enough: two
 // unrelated interface tables or an unboxed pointer and a union differ.
-bool direct(Ty from, Ty to) {
+bool directlyAssignable(Ty from, Ty to) {
     if (!from || !to) return false;
     if (from == to) return true;
     if (from->abi != to->abi || from->width() != to->width() || (from->missing & ~to->missing)) return false;
     if (from->tag == Tag::missing) return true;
-    if (to->tag == Tag::optional) return direct(definite(from), to->element);
+    if (to->tag == Tag::optional) return directlyAssignable(definite(from), to->element);
     if (from->tag == Tag::literal && to == &stringType) return true;
     if (from->tag != to->tag) return false;
     switch (to->tag) {
@@ -47,13 +47,13 @@ bool direct(Ty from, Ty to) {
         return std::ranges::all_of(
             from->arms, [&](Ty arm) { return std::ranges::find(to->arms, arm) != to->arms.end(); });
     case Tag::array:
-        return to->readOnly && direct(from->element, to->element);
+        return to->readOnly && directlyAssignable(from->element, to->element);
     case Tag::tuple:
-        return to->readOnly && std::ranges::equal(from->parameters, to->parameters, direct);
+        return to->readOnly && std::ranges::equal(from->parameters, to->parameters, directlyAssignable);
     case Tag::callable:
         return from->minimum <= to->minimum && from->variadic == to->variadic &&
-               direct(from->element, to->element) &&
-               std::ranges::equal(to->parameters, from->parameters, direct);
+               directlyAssignable(from->element, to->element) &&
+               std::ranges::equal(to->parameters, from->parameters, directlyAssignable);
     default:
         return false;
     }
@@ -62,10 +62,11 @@ bool direct(Ty from, Ty to) {
 bool matching(const Function& implementation, const Function& expected) {
     if (implementation.getter != expected.getter || implementation.restricted != expected.restricted ||
         implementation.variadic() != expected.variadic() || implementation.minimum() > expected.minimum() ||
-        !direct(implementation.result, expected.result))
+        !directlyAssignable(implementation.result, expected.result))
         return false;
-    return std::ranges::equal(expected.params, implementation.params,
-                              [](const auto& x, const auto& y) { return direct(x.declared, y.declared); });
+    return std::ranges::equal(expected.params, implementation.params, [](const auto& x, const auto& y) {
+        return directlyAssignable(x.declared, y.declared);
+    });
 }
 } // namespace
 
@@ -75,14 +76,14 @@ bool compatible(Ty src, Ty dest) {
     if (src->missing & ~dest->missing) return false;
     if (src->tag == Tag::missing) return true;
     if (dest->tag == Tag::optional) return compatible(definite(src), dest->element);
-    if (dest->tag == Tag::callable || dest->tag == Tag::tuple) return direct(src, dest);
+    if (dest->tag == Tag::callable || dest->tag == Tag::tuple) return directlyAssignable(src, dest);
     if (dest->tag == Tag::sum) {
         if (src->tag != Tag::sum) return alternative(src, dest) != nullptr;
-        return direct(src, dest);
+        return directlyAssignable(src, dest);
     }
     if (src->tag == Tag::array && dest->tag == Tag::array && dest->readOnly) {
         auto from = src->element, to = dest->element;
-        if (direct(from, to)) return true;
+        if (directlyAssignable(from, to)) return true;
         if ((from->tag == Tag::record || from->tag == Tag::shape) &&
             (to->tag == Tag::record || to->tag == Tag::shape))
             return compatible(from, to);
@@ -100,7 +101,7 @@ bool compatible(Ty src, Ty dest) {
         // An alias through a writable field can store as well as read.
         if (!actual || actual->restricted) return false;
         if (expected.immutable) {
-            if (!direct(actual->type, expected.type)) return false;
+            if (!directlyAssignable(actual->type, expected.type)) return false;
         } else if (actual->immutable || actual->type != expected.type)
             return false;
     }

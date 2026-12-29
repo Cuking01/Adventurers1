@@ -66,6 +66,15 @@ void Checker::match(const E& value, const E& literal, bool yes) {
 void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
+    if (e->form == Form::call && args.size() == 2) {
+        auto guard = e->builtin == Builtin::indirect ? guardFunction(args[0]) : e->callee;
+        if (guard && (guard->accepted || guard->rejected)) {
+            auto key = access(*args[1]);
+            auto part = yes ? guard->accepted : guard->rejected;
+            if (key && part && current(key) == guard->params[0].declared) flow[key] = part;
+            return;
+        }
+    }
     if (e->builtin == Builtin::instance) {
         auto key = yes ? completed(*args[0]).key() : access(*args[0]);
         if (!key) return;
@@ -307,6 +316,7 @@ bool Checker::checkStatement(const S& s) {
         auto value = var.name.text == "$for#sequence" ? iterable(var.value, t) : expr(var.value, t);
         if (t) assignable(value, t, var.name);
         declare(var, t ? t : value);
+        if (var.immutable && !t && value->tag == Tag::callable) var.binding->guard = guardFunction(var.value);
         for (auto& item : s->list)
             statement(item);
         if (t && !var.binding->global) assigned(var.binding, value);
@@ -375,6 +385,47 @@ bool Checker::checkStatement(const S& s) {
     return false;
 }
 
+void Checker::inferGuard() {
+    if (fn->owner || fn->result != &boolean || fn->annotation || fn->params.size() != 1 ||
+        fn->body->list.size() != 1 || fn->body->list[0]->form != Stmt::return_)
+        return;
+    auto& parameter = fn->params.front();
+    if (parameter.setup || parameter.binding->written || parameter.rest || parameter.optional) return;
+    auto& test = fn->body->list[0]->expr;
+    // Only transfer facts from an exact test of the same binding. Extra
+    // conditions such as score > 0 do not define a type's complement.
+    auto input = [&](const E& arg) { return arg->form == Form::name && arg->binding == parameter.binding; };
+    auto exact = [&](auto&& self, const E& term) -> bool {
+        auto& args = term->args;
+        auto& op = term->token.text;
+        if (term->builtin == Builtin::instance) return input(args[0]);
+        if (term->builtin == Builtin::isArray) return input(args[1]);
+        if (term->form == Form::unary && op == "!") return self(self, args[0]);
+        if (term->form != Form::binary) return false;
+        if (op == "&&" || op == "||") return self(self, args[0]) && self(self, args[1]);
+        if (op != "==" && op != "===" && op != "!=" && op != "!==") return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            auto& literal = args[i];
+            auto& value = args[1 - i];
+            if (literal->form == Form::missing && input(value)) return true;
+            if (literal->form == Form::string &&
+                (value->form == Form::typeOf || value->builtin == Builtin::discriminant) &&
+                input(value->args[0]))
+                return true;
+        }
+        return false;
+    };
+    if (!test || !exact(exact, test)) return;
+    auto outcome = [&](bool yes) -> Ty {
+        flow.clear();
+        assume(test, yes);
+        auto fact = current(parameter.binding);
+        return fact == parameter.declared ? nullptr : fact;
+    };
+    fn->accepted = outcome(true);
+    fn->rejected = outcome(false);
+}
+
 void Checker::function() {
     if (fn->state == Function::done) return;
     if (fn->state == Function::active) fail(fn->name, "recursive function requires a return type");
@@ -418,6 +469,7 @@ void Checker::function() {
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
     if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
+    inferGuard();
     fn->state = Function::done;
 }
 } // namespace advcc::ts

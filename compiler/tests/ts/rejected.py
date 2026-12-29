@@ -14,6 +14,12 @@ SYNTAX = {
 }
 
 TYPES = {
+    'test_explicit': ('function isValue(x:number|null):boolean{return x!==null;}'
+                      'function f(xs:(number|null)[]){const a:number[]=xs.filter(isValue);}', 'cannot assign'),
+    'test_mutation': ('function f(xs:(number|null)[]){const a:number[]=xs.filter(x=>{x=1;'
+                      'return x!==null;});}', 'cannot assign'),
+    'test_partial': ('function f(xs:(number|string)[]){const a:string[]=xs.filter(x=>'
+                     'typeof x==="string"&&x.length>0);}', 'cannot assign'),
     'callback_parameter': ('class A{x=0;} class B extends A{y=1;} function narrow(b:B):A{return b;}'
                            'const run:(a:A)=>A=narrow;', 'cannot assign'),
     'callback_result': ('class A{x=0;} class B extends A{y=1;} function wide(b:A):A{return b;}'

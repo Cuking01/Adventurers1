@@ -70,7 +70,6 @@ Value Emitter::arrayMethod(const Expression& e) {
     if (operation == Builtin::arrayFrom) return arrayFrom(e);
     auto receiver = expr(e.args[0]->args[0]);
     auto callee = callback(e.args[1]);
-    auto element = receiver.type->element;
     Value initial{&unit, none};
     bool reduce = operation == Builtin::reduce || operation == Builtin::reduceRight;
     bool back = operation == Builtin::reduceRight || operation == Builtin::findLast ||
@@ -129,26 +128,30 @@ Value Emitter::arrayMethod(const Expression& e) {
         auto test = truth(value);
         f.branch(block, test, {keep}, {next});
         block = keep;
-        auto ptr =
-            invoke(Service::append, {initial.id, constant(element->width()), descriptor(element, true)});
-        store(field(element, ptr), item);
+        // The selected element may be unboxed or have a different width
+        // and scan layout. Allocate using the result array's actual stride.
+        auto ptr = invoke(Service::append,
+                          {initial.id, constant(e.selected->width()), descriptor(e.selected, true)});
+        store(field(e.selected, ptr), project(item, e.selected));
         jump(next);
         block = next;
     } else if (some || every || findIndex || find) {
         auto stop = f.addBlock(), next = f.addBlock();
         auto pass = truth(value);
         if (every) pass = compute(Op::NOT, Cell::mask, {pass});
-        release(mark);
+        auto live = roots;
         f.branch(block, pass, {stop}, {next});
         block = stop;
         if (find)
-            store(binding(state), item);
+            store(binding(state), project(item, e.selected));
         else if (findIndex)
             store(binding(state), {&number, index});
         else
             store(binding(state), {&boolean, constant(some ? ~Word(0) : 0, Cell::mask)});
+        release(mark);
         jump(done);
         block = next;
+        roots = live;
     }
     release(mark);
     auto increment = back ? i : compute(Op::ADD, Cell::u64, {i, constant(1)});

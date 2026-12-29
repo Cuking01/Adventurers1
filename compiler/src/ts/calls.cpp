@@ -340,10 +340,15 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         if (type->element->tag != Tag::array) fail(at, "flatMap callback must return an array");
         return program.arrayOf(type->element->element);
     }
-    if (e.builtin == Builtin::filter) return program.arrayOf(array->element);
     if (e.builtin == Builtin::findIndex || e.builtin == Builtin::findLastIndex) return &number;
-    if (e.builtin == Builtin::find || e.builtin == Builtin::findLast)
-        return program.optional(array->element, hasUndefined);
+    if (e.builtin == Builtin::filter || e.builtin == Builtin::find || e.builtin == Builtin::findLast) {
+        e.selected = array->element;
+        if (auto guard = guardFunction(e.args[1]);
+            guard && guard->accepted && guard->params[0].declared == array->element)
+            e.selected = guard->accepted;
+        if (e.builtin == Builtin::filter) return program.arrayOf(e.selected);
+        return program.optional(e.selected, hasUndefined);
+    }
     return &boolean;
 }
 

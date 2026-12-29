@@ -135,6 +135,7 @@ struct Binding {
     bool captured{};
     bool written{};
     bool inactive{};
+    Function* guard{};
     bool boxed() const { return captured && written; }
     Id captureWidth() const { return boxed() ? 1 : type->width(); }
 };

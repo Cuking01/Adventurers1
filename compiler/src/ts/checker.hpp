@@ -206,6 +206,11 @@ class Checker {
     Ty assertion(Expression& e);
     Ty arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs);
     Ty invoke(Expression& e);
+    void inferGuard();
+    static Function* guardFunction(const E& value) {
+        if (value->form == Form::closure) return value->callee;
+        return value->binding ? value->binding->guard : nullptr;
+    }
     Ty superReceiver(const E& receiver);
     static void pack(Expression& e, const Function& fn, std::size_t first);
     static void pack(Expression& e, std::size_t first, std::size_t count, Id minimum);
