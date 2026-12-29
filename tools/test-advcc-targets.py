@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run prebuilt advcc tests on Linux, Wine and Android and exchange ADVM images."""
+"""Run prebuilt advcc and advtsc tests on Linux, Wine and Android."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from typing import Callable
+from typing import Callable, NamedTuple
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,7 +77,7 @@ CASES = {
 Invoke = Callable[..., str]
 
 
-def run(*command, timeout=90, **kwargs) -> str:
+def run(*command, timeout=90, stats=False, **kwargs) -> str:
     result = subprocess.run(command, text=True, errors="replace", capture_output=True,
                             timeout=timeout, **kwargs)
     if result.returncode:
@@ -88,7 +88,7 @@ def run(*command, timeout=90, **kwargs) -> str:
             stdout = "... (earlier output omitted)\n" + stdout[-4096:]
         raise RuntimeError(f"{shlex.join(map(str, command))} exited {result.returncode}\n"
                            f"{stdout}{result.stderr}")
-    return result.stdout
+    return result.stdout + result.stderr if stats else result.stdout
 
 
 def binaries(build: Path, names: list[str], suffix: str = "") -> dict[str, Path]:
@@ -105,8 +105,8 @@ def binaries(build: Path, names: list[str], suffix: str = "") -> dict[str, Path]
 def linux(build: Path, names: list[str], tmp: Path) -> Invoke:
     paths = binaries(build, names)
 
-    def invoke(name, *args):
-        return run(paths[name], *args, cwd=tmp)
+    def invoke(name, *args, stats=False):
+        return run(paths[name], *args, cwd=tmp, stats=stats)
 
     return invoke
 
@@ -126,8 +126,8 @@ def windows(build: Path, names: list[str], tmp: Path, tools: Path | None) -> Inv
     else:
         wine = os.getenv("WINE") or shutil.which("wine64") or "wine"
 
-    def invoke(name, *args):
-        return run(wine, paths[name], *args, env=env, cwd=tmp)
+    def invoke(name, *args, stats=False):
+        return run(wine, paths[name], *args, env=env, cwd=tmp, stats=stats)
 
     return invoke
 
@@ -155,9 +155,9 @@ def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
         device("push", "-Z", *paths.values(), *fixtures, remote + "/", timeout=600)
         device("shell", "-T", f"cd {remote} && chmod 700 {shlex.join(names)}")
 
-        def invoke(name, *args, timeout=90):
+        def invoke(name, *args, timeout=90, stats=False):
             command = shlex.join([name if name.startswith("/") else "./" + name, *args])
-            return device("shell", "-T", f"cd {remote} && exec {command}", timeout=timeout)
+            return device("shell", "-T", f"cd {remote} && exec {command}", timeout=timeout, stats=stats)
 
         def pull(name):
             device("pull", f"{remote}/{name}", tmp / name)
@@ -199,10 +199,32 @@ def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, p
         raise RuntimeError(f"{label} failed {len(failures)} suites: " + ", ".join(failures))
 
 
+def execution_metrics(tag: str, lines: list[str], expected: list[str]) -> dict:
+    """Validate one reloaded image. Preserve each call's fee, including initialization."""
+    n = len(expected)
+    if lines[:n] != expected or len(lines) != 2 * n + 2:
+        raise RuntimeError(f"{tag}: expected {expected} and statistics, got {lines!r}")
+    size = re.fullmatch(r"instructions ([0-9]+), functions ([0-9]+), globals ([0-9]+)", lines[n])
+    if not size:
+        raise RuntimeError(f"{tag}: bad image statistics: {lines[n]!r}")
+    costs = []
+    for index, line in enumerate(lines[n + 1:]):
+        stage = "initialization" if index == 0 else "decision"
+        fee = re.fullmatch(stage + r" cost ([0-9]+)/([0-9]+)", line)
+        if not fee or int(fee[1]) > int(fee[2]):
+            raise RuntimeError(f"{tag}: bad {stage} cost: {line!r}")
+        costs.append(int(fee[1]))
+    return {"instructions": int(size[1]), "functions": int(size[2]), "globals": int(size[3]),
+            "results": lines[:n], "initialization": costs[0], "decisions": costs[1:]}
+
+
 def check_cli(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, pull) -> None:
-    def execute(runner, stem, *args):
+    def execute(runner, stem, *args, stats=False):
         expected = CASES[stem][1]
         inputs = () if stem in ("rescue", "salvo") else ("--arg", "5")
+        if stats:
+            output = runner("advcc", "--run", *inputs, "--repeat", "3", "--stats", *args, stats=True)
+            return execution_metrics(f"{label} {args}", output.splitlines(), expected.splitlines())
         output = runner("advcc", "--run", *inputs, "--repeat", "3", *args)
         if output != expected:
             raise RuntimeError(f"{label} {args}: expected {expected!r}, got {output!r}")
@@ -235,14 +257,17 @@ def check_cli(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, pull) 
                     *((source,) if isinstance(source, str) else source),
                     *(("-L.", "-lnew") if stem == "vectors" else ()))
             if host is None:
-                execute(invoke, stem, image)
+                execute(invoke, stem, image, stats=True)
                 print(f"{label}: {stem} -O{level} compiled and reloaded", flush=True)
                 continue
             if pull:
                 pull(image)
-            execute(invoke, stem, reference)
+            measured = execute(invoke, stem, reference, stats=True)
             if label != "linux":
-                execute(host, stem, image)
+                baseline = execute(host, stem, image, stats=True)
+                if baseline != measured:
+                    raise RuntimeError(f"{label} {stem} -O{level}: execution differs: "
+                                       f"Linux {baseline}, target {measured}")
             expected, actual = (tmp / reference).read_bytes(), (tmp / image).read_bytes()
             if actual != expected:
                 first = next((i for i, (a, b) in enumerate(zip(expected, actual)) if a != b),
@@ -404,21 +429,106 @@ def device_codegen(build: Path, tmp: Path) -> None:
     print(f"android: {len(cases)} code quality checks passed")
 
 
-def device_typescript(build: Path, tmp: Path) -> None:
-    """Check saved TS objects with both collector implementations on ARM64."""
-    directory = ROOT / "compiler/examples/ts"
-    tests = ROOT / "compiler/tests/ts"
-    upstream = tests / "corpus"
-    # Share the Node oracle, arguments, budgets and per-level stack limits.
-    cases = runpy.run_path(str(tests / "cases.py"))["CASES"]
-    external = sum(upstream in c.path.parents for c in cases)
-    if not any(c.path.parent == upstream / "test262" for c in cases):
+class ManagedCheck(NamedTuple):
+    source: str
+    obj: str
+    tag: str
+    link: list[str]
+    execute: list[str]
+    expected: list[str]
+
+
+def managed_checks() -> list[ManagedCheck]:
+    """Use identical relative paths, entry arguments and collector options everywhere."""
+    examples = (ROOT / "compiler/examples").resolve()
+    tests = (ROOT / "compiler/tests/ts").resolve()
+    shared = runpy.run_path(str(tests / "cases.py"))
+    cases = shared["CASES"]
+    if not any(c.path.parent == tests / "corpus/test262" for c in cases):
         raise RuntimeError("missing Test262 suites")
+    # GC accounting is VM-specific and has no Node oracle. It returns the
+    # number of cells reclaimed after lexical exits, including labeled jumps.
+    retention = shared["Case"](tests / "retention.ts", [], [42], budget=1000000,
+                               stack=(1536, 1536, 1536), words=4096)
+    checks = []
+    for index, case in enumerate([*cases, retention]):
+        base = tests if tests in case.path.parents else examples
+        source = case.path.relative_to(base).as_posix()
+        name = source.removesuffix(".ts")
+        obj = "ts-combat.o" if name == "ts/combat" else f"case-{index}.o"
+        run_args = ["--run", "output.advm", "--stats", "--repeat", str(len(case.results))]
+        for arg in case.args:
+            run_args.extend(("--arg", arg))
+        if case.words is not None:
+            run_args.extend(("--words", str(case.words)))
+        if case.budget is not None:
+            run_args.extend(("--budget", str(case.budget)))
+        for level, size in enumerate(case.stack):
+            for width in (16, 32):
+                tag = f"{name} -O{level} gc{width}"
+                link = [f"-O{level}", obj, "-L.", f"-lgc{width}", "-o", "output.advm"]
+                if size:
+                    link.extend(("--stack-words", str(size)))
+                checks.append(ManagedCheck(source, obj, tag, link, run_args, list(map(str, case.results))))
+    return checks
+
+
+def managed_fixtures(build: Path) -> list[Path]:
+    tests = ROOT / "compiler/tests/ts"
     lib = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
+    return [ROOT / "compiler/examples/ts", tests / "corpus", *sorted(tests.glob("*.ts")),
+            lib / "libgc16.a", lib / "libgc32.a"]
+
+
+def desktop_managed(invoke: Invoke, tmp: Path, checks: list[ManagedCheck]) -> dict:
+    report = {}
+    previous = None
+    for check in checks:
+        if check.obj != previous:
+            invoke("advtsc", "-c", check.source, "-o", check.obj)
+            obj = hashlib.sha256((tmp / check.obj).read_bytes()).hexdigest()
+            previous = check.obj
+        invoke("advtsc", *check.link)
+        image = hashlib.sha256((tmp / "output.advm").read_bytes()).hexdigest()
+        lines = invoke("advtsc", *check.execute, stats=True).splitlines()
+        report[check.tag] = dict(advo=obj, advm=image,
+                                 **execution_metrics(check.tag, lines, check.expected))
+    return report
+
+
+def read_managed(checks: list[ManagedCheck], records) -> dict:
+    """Decode the single-shell tablet batch, rejecting missing or shifted records."""
+    report = {}
+    previous = None
+
+    def digest(path):
+        line = next(records, "")
+        fields = line.split()
+        if len(fields) != 2 or not re.fullmatch("[0-9a-f]{64}", fields[0]) or fields[1] != path:
+            raise RuntimeError(f"bad {path} digest: {line!r}")
+        return fields[0]
+
+    for check in checks:
+        if check.obj != previous:
+            obj = digest(check.obj)
+            previous = check.obj
+        tag = next(records, "")
+        if tag != check.tag:
+            raise RuntimeError(f"expected {check.tag!r}, got {tag!r}")
+        image = digest("output.advm")
+        lines = [next(records, "") for _ in range(2 * len(check.expected) + 2)]
+        report[tag] = dict(advo=obj, advm=image, **execution_metrics(tag, lines, check.expected))
+    return report
+
+
+def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dict:
+    """Check saved TS objects with both collector implementations on ARM64."""
+    tests = ROOT / "compiler/tests/ts"
     script = tmp / "typescript.sh"
     labels = []
     with script.open("w", encoding="utf-8") as out:
         print("set -eu", file=out)
+
         def expect(tag, command, expected):
             print("echo " + shlex.quote(tag), command, sep="\n", file=out)
             labels.append((tag, expected))
@@ -427,29 +537,20 @@ def device_typescript(build: Path, tmp: Path) -> None:
             print(f"if {command} >log 2>&1; then exit 1; fi", file=out)
             print(f"grep -Fq {shlex.quote(reason)} log || {{ cat log >&2; exit 1; }}", file=out)
 
-        for index, case in enumerate(cases):
-            # Push each tree intact so relative imports and colliding
-            # names in independent upstream suites work as on the host.
-            base = tests if tests in case.path.parents else directory.parent
-            src = case.path.relative_to(base).as_posix()
-            name = src.removesuffix(".ts")
-            obj = "ts-combat.o" if name == "ts/combat" else f"case-{index}.o"
-            flags = [item for arg in case.args for item in ("--arg", arg)]
-            if case.words is not None:
-                flags.extend(("--words", str(case.words)))
-            if case.budget is not None:
-                flags.extend(("--budget", str(case.budget)))
-            print(f"./advtsc -c {shlex.quote(src)} -o {obj}", file=out)
-            for level, size in enumerate(case.stack):
-                stack = f"--stack-words {size}" if size else ""
-                for width in (16, 32):
-                    tag = f"{name} -O{level} gc{width}"
-                    print(f"./advtsc -O{level} {obj} -L. -lgc{width} {stack} -o output.advm", file=out)
-                    expect(tag, f"./advtsc --run output.advm --repeat {len(case.results)} {shlex.join(flags)}",
-                           case.results)
-                    if name == "roots":
-                        reject("./advtsc --run output.advm --words 4096 --budget 10000 --init-budget 100000",
-                               "budget exhausted")
+        previous = None
+        for check in checks:
+            if check.obj != previous:
+                print(f"./advtsc -c {shlex.quote(check.source)} -o {check.obj}", file=out)
+                print(f"sha256sum {check.obj}", file=out)
+                previous = check.obj
+            print("echo " + shlex.quote(check.tag), file=out)
+            print("./advtsc " + shlex.join(check.link), file=out)
+            print("sha256sum output.advm", file=out)
+            print(f"./advtsc {shlex.join(check.execute)} 2>stats || {{ cat stats >&2; exit 1; }}", file=out)
+            print("cat stats", file=out)
+            if check.source == "roots.ts":
+                reject("./advtsc --run output.advm --words 4096 --budget 10000 --init-budget 100000",
+                       "budget exhausted")
         # Exercise the internal runtime ABI, including a 512-node cycle,
         # fragmented free blocks and objects beyond the compact address range.
         print("./advtsc -c high.ts -o high.o", file=out)
@@ -466,19 +567,68 @@ def device_typescript(build: Path, tmp: Path) -> None:
             expect(f"gc{width} {words} cells", f"./advtsc --run ts-combat.o -L. -lgc{width} --words {words}",
                    [141])
         reject("./advtsc --run ts-combat.o -L. -lgc16 --words 65537", "code 16")
-    files = [directory, upstream, script, lib / "libgc16.a", lib / "libgc32.a",
-             *sorted(tests.glob("*.ts")), tests / "gc.cpp"]
+    files = [*managed_fixtures(build), script, tests / "gc.cpp"]
     with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
-        lines = invoke("/system/bin/sh", "typescript.sh", timeout=180).splitlines()
+        records = iter(invoke("/system/bin/sh", "typescript.sh", timeout=300).splitlines())
+    report = read_managed(checks, records)
     for tag, expected in labels:
-        actual, lines = lines[:1 + len(expected)], lines[1 + len(expected):]
+        actual = [next(records, "") for _ in range(1 + len(expected))]
         if actual != [tag, *map(str, expected)]:
             raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
-    if lines:
-        raise RuntimeError(f"unexpected advtsc output: {lines!r}")
-    print(f"android: {len(cases)} TS cases including {external} upstream suites "
-          "at -O0/-O1/-O2 with gc16 and gc32, "
-          "GC stress, budget and layout limits passed")
+    if any(True for _ in records):
+        raise RuntimeError("unexpected trailing advtsc output")
+    print("android: GC stress, budget and layout limits passed", flush=True)
+    return report
+
+
+def compare_managed(label: str, reference: dict, actual: dict) -> None:
+    if actual.keys() != reference.keys():
+        raise RuntimeError(f"{label}: TS case list differs: {sorted(reference.keys() ^ actual.keys())}")
+    for tag, row in reference.items():
+        for field, expected in row.items():
+            value = actual[tag].get(field)
+            if value != expected:
+                raise RuntimeError(f"{label} {tag}: {field} differs: Linux {expected}, target {value}")
+
+
+def check_managed(options, tmp: Path) -> None:
+    checks = managed_checks()
+    programs = {c.source for c in checks}
+    external = sum(src.startswith("corpus/") for src in programs)
+    print(f"TS: {len(programs)} cases including {external} upstream, {len(checks)} images", flush=True)
+    if options.android_only:
+        reference = device_typescript(options.android_dir, tmp, checks)
+        print("android: TS execution and costs checked", flush=True)
+    else:
+        for path in managed_fixtures(options.host_dir):
+            if path.is_dir():
+                shutil.copytree(path, tmp / path.name)
+            else:
+                shutil.copyfile(path, tmp / path.name)
+        host = linux(options.host_dir, ["advtsc"], tmp)
+        reference = desktop_managed(host, tmp, checks)
+        print("linux: TS execution and costs checked", flush=True)
+
+        def compare(label, actual):
+            compare_managed(label, reference, actual)
+            print(f"{label}: TS ADVO, ADVM, results and costs match Linux", flush=True)
+
+        if options.peer_dir:
+            peer = linux(options.peer_dir, ["advtsc"], tmp)
+            compare("peer", desktop_managed(peer, tmp, checks))
+        if not options.skip_windows:
+            wine = windows(options.win_dir, ["advtsc"], tmp, options.wine_tools)
+            compare("windows", desktop_managed(wine, tmp, checks))
+        if not options.skip_android:
+            compare("android", device_typescript(options.android_dir, tmp, checks))
+    if options.ts_report:
+        output = options.ts_report
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            path = Path(directory) / "results.json"
+            path.write_text(json.dumps({"schema": 1, "images": reference}, sort_keys=True, indent=2)
+                            + "\n", encoding="utf-8")
+            path.replace(output)
 
 
 def main() -> None:
@@ -501,6 +651,10 @@ def main() -> None:
                         help="check generated opcodes, results and instruction costs on Android")
     parser.add_argument("--device-ts", action="store_true",
                         help="also run managed TS examples and both GC layouts on Android")
+    parser.add_argument("--ts", action="store_true",
+                        help="compare managed objects, images, results and costs across selected targets")
+    parser.add_argument("--ts-report", type=Path,
+                        help="save verified TS digests, execution results and per-call fees as JSON")
     parser.add_argument("--skip-android", action="store_true")
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--keep-going", action="store_true",
@@ -516,9 +670,14 @@ def main() -> None:
         parser.error("--device-output and --device-batch require --device-suites")
     if options.device_ts and not options.android_only:
         parser.error("--device-ts requires --android-only")
+    if options.ts_report and not (options.ts or options.device_ts):
+        parser.error("--ts-report requires --ts or --device-ts")
+    if (options.ts_report and options.device_output and
+            options.ts_report.resolve() == options.device_output.resolve()):
+        parser.error("--ts-report and --device-output must refer to different files")
     if options.device_codegen and not options.android_only:
         parser.error("--device-codegen requires --android-only")
-    if options.skip_cli and not any((options.tests, options.device_suites, options.device_ts,
+    if options.skip_cli and not any((options.tests, options.device_suites, options.device_ts, options.ts,
                                      options.device_codegen)):
         parser.error("no checks selected")
 
@@ -529,8 +688,8 @@ def main() -> None:
         tmp = Path(directory)
         if options.device_codegen:
             device_codegen(options.android_dir, tmp)
-        if options.device_ts:
-            device_typescript(options.android_dir, tmp)
+        if options.device_ts or options.ts:
+            check_managed(options, tmp)
         if options.device_suites:
             device_corpus(options.android_dir, tmp, options.device_suites, options.device_output,
                           options.device_batch)

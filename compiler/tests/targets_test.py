@@ -50,5 +50,42 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(self.err.getvalue(), "")
 
 
+class ManagedTests(unittest.TestCase):
+    def setUp(self):
+        self.checks = [runner["ManagedCheck"]("x.ts", "case-0.o", f"x -O2 gc{width}", [], [], ["7", "-8"])
+                       for width in (16, 32)]
+        self.stats = ["7", "-8", "instructions 40, functions 3, globals 2",
+                      "initialization cost 9/20", "decision cost 5/10", "decision cost 8/10"]
+
+    def test_uses_one_object_and_two_images(self):
+        first, last = self.checks
+        lines = ["a" * 64 + "  case-0.o", first.tag, "b" * 64 + "  output.advm", *self.stats,
+                 last.tag, "c" * 64 + "  output.advm", *self.stats, "stress check"]
+        records = iter(lines)
+        result = runner["read_managed"](self.checks, records)
+        self.assertEqual(result[first.tag]["advo"], result[last.tag]["advo"])
+        self.assertNotEqual(result[first.tag]["advm"], result[last.tag]["advm"])
+        self.assertEqual(result[first.tag]["initialization"], 9)
+        self.assertEqual(result[first.tag]["decisions"], [5, 8])
+        self.assertEqual(next(records), "stress check")
+        with self.assertRaisesRegex(RuntimeError, "digest"):
+            runner["read_managed"](self.checks, iter(lines[1:]))
+        with self.assertRaisesRegex(RuntimeError, "decision"):
+            runner["read_managed"](self.checks, iter(lines[:-2]))
+
+    def test_costs_are_ordered_and_bounded(self):
+        for line in ("decision cost 21/20", "initialization cost 3/20", "decision cost -2/20"):
+            with self.subTest(line=line), self.assertRaisesRegex(RuntimeError, "decision"):
+                runner["execution_metrics"]("example", [*self.stats[:-1], line], ["7", "-8"])
+
+    def test_same_total_fee_is_not_enough(self):
+        row = runner["execution_metrics"]("test", self.stats, ["7", "-8"])
+        runner["compare_managed"]("peer", {"test": row}, {"test": row})
+        with self.assertRaisesRegex(RuntimeError, "test: decisions differ"):
+            runner["compare_managed"]("peer", {"test": row}, {"test": dict(row, decisions=[8, 5])})
+        with self.assertRaisesRegex(RuntimeError, "case list"):
+            runner["compare_managed"]("peer", {"test": row}, {})
+
+
 if __name__ == "__main__":
     unittest.main()

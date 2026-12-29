@@ -146,6 +146,22 @@ python3 tools/test-advcc-targets.py --android-only --android-dir build/android/a
 
 --device-ts 需要同目录的 advtsc、advcc 和 lib 下两份 GC 库。它把同一份托管 .o 分别与 gc16 和 gc32 链接，在三个优化级别保存并重载程序。compiler/tests/ts/cases.py 是 JS 对照与 Android 复测共享的清单，提供输入、预期返回序列、各档栈大小、内存和预算。外部用例按 compiler/tests/ts/corpus 下的原始目录传输，包括 Test262 和 TypeScript 编译器的改编组。设备侧还检查跨调用闭包、回调中收集、环、碎片、预算故障及 65536、65537、70000 格的地址边界。宽地址测试会实际访问 65535 以上的活动对象。TS 与 JS 的语义对照由 compiler/tests/ts/differential.py 单独执行。
 
+### 跨平台检查托管程序
+
+~~~bash
+python3 -B tools/test-advcc-targets.py --tests --skip-cli --ts \
+  --host-dir build/advcc --win-dir build/win --android-dir build/android/arm64-v8a
+python3 -B tools/test-advcc-targets.py --tests --skip-cli --ts --skip-windows --skip-android \
+  --host-dir build/advcc --ts-report build/ts-linux.json
+python3 -B tools/test-advcc-targets.py --tests --skip-cli --android-only --device-ts \
+  --android-dir build/android/arm64-v8a --ts-report build/ts-arm.json
+diff -u build/ts-linux.json build/ts-arm.json
+~~~
+
+--ts 使用所选平台的 advtsc。每个程序生成一份 ADVO，按三个优化等级和两种 GC 分别链接 ADVM，重载后执行。除清单的预期结果外，逐项对照对象文件和映像的 SHA-256、静态规模、初始化费用及按调用顺序记录的决策费用。只比较相同优化级别和 GC 布局。主机和 Wine 共用主机构建的运行库，Android 使用对应构建目录的运行库。应从相同源码和宿主工具构建。运行库或编译器不同也可能导致报告有差异。
+
+--ts-report 在通过检查后写入 JSON，可分开运行后对照。设备特有的预算与堆边界压力测试单独报告。retention.ts 在变量离开作用域后核对回收量，仅在 VM 执行。原有 C++ CLI 的映像交叉加载也会核对初始化和每次决策费用。
+
 ### 比较两次执行的费用
 
 ~~~bash
