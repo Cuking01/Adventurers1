@@ -54,6 +54,8 @@ compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而
 - 结构化类实参。对照括号和花括号聚合初始化推导的类型与值，也检查只有匿名位域的形参对象地址。见 compiler/tests/corpus/modern/nttp_aggregate.cpp 和 compiler/tests/corpus/modern/nttp_unnamed.cpp。
 - 参数包及重载。嵌套 initializer_list 的包展开可忽略空子列表，保留已推导出来的异构元素类型。基类指针的限定转换排在直接绑定之后。
 
+compiler/tests/trait_differential.py 另有两组按需运行的类型检查。选项 --bindings-only 对照 1869 个绑定查询与 917 组重载。选项 --special-members-only 将 41 种类分别用作独立对象、基类、普通成员、数组元素和 const 成员，检查 1845 个构造、赋值、析构和聚合查询。两组均已用 --check-headers 同时核对 GCC 13 与 Clang 18 的原生头、脚本头以及 advcc 的静态断言。
+
 ## 尚有限制和取舍
 
 - 部分支持。完整模板两阶段查找、任意层次声明符、深层约束偏序和复杂嵌套推导指引仍有限制。构造失败时可优先显式给出模板实参。见 docs/advcc-templates.md、docs/advcc-sfinae.md 和 docs/advcc-constraints.md。

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import itertools
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -155,6 +156,75 @@ def expressions() -> list[str]:
     cases.extend(f"{name}<{a}, {b}>::value"
                  for name in OPERATORS for a in ADDRESS_TYPES for b in ADDRESS_TYPES)
     return cases
+
+
+def special_members() -> tuple[str, list[str]]:
+    """Compare implicit operations on classes and their nested subobjects."""
+    # A protected operation may be available to a derived class but not to
+    # one with a field of the same type. A deleted move and an unavailable
+    # defaulted move participate differently in overload resolution.
+    definitions = {
+        "Plain": "int n;",
+        "Mutable": "int n; T()=default; T(T&); T& operator=(T&);",
+        "DeleteCopy": "T()=default; T(const T&)=delete;",
+        "DeleteMove": "T()=default; T(const T&)=default; T(T&&)=delete;",
+        "DeleteMoveAssign": "T& operator=(const T&)=default; T& operator=(T&&)=delete;",
+        "CopyOnly": "T()=default; T(const T&);",
+        "MoveOnly": "T()=default; T(T&&);",
+        "Assignable": "T& operator=(const T&);",
+        "MoveAssign": "T& operator=(T&&);",
+        "Destruct": "~T(){}",
+        "Protected": "protected: ~T()=default;",
+        "Private": "private: T(const T&)=default; ~T()=default;",
+        "Locked": "T()=delete; ~T()=delete;",
+        "Ref": "int& n;",
+        "Rref": "int&& n;",
+        "Const": "const int n;",
+        "Bit": "const unsigned n:2;",
+        "ConstInit": "const int n=1;",
+        "Templated": "template<class U> T(U&&);",
+        "TemplateAssign": "template<class U> T& operator=(U&&);",
+        "ForwardCopy": "T(const T&)=delete; template<class U> T(U&&);",
+        "ForwardAssign": "T& operator=(const T&)=delete; template<class U> T& operator=(U&&);",
+        "Explicit": "explicit T(const T&);",
+        "ExplicitMove": "explicit T(T&&);",
+        "NoConst": "T(const T&)=delete; T(T&);",
+        "Unusual": "T(T&, int=1);",
+        "PrivateDefault": "private: T()=default;",
+        "PrivateCopy": "private: T(const T&)=default;",
+        "ProtectedCopy": "protected: T(const T&)=default;",
+        "ProtectedAssign": "protected: T& operator=(const T&)=default;",
+        "NoMove": "T(T&&)=delete;",
+        "NoMoveAssign": "T& operator=(T&&)=delete;",
+        "Virtual": "virtual ~T()=default;",
+        "Implicit": "virtual void f(){}",
+        "Uninit": "const int& id;",
+        "Alternative": "T& operator=(T);",
+        "Self": "T& operator=(const T&) &&;",
+        "ConstAssign": "const T& operator=(const T&) const;",
+        "DeletedDefault": "T()=delete; int id=1;",
+        "Conversion": "operator int() const;",
+        "Opaque": "struct Empty {}; [[no_unique_address]] Empty value; int n;",
+    }
+    declarations = ["#include <type_traits>"]
+    cases = []
+    for name, body in definitions.items():
+        forms = {
+            name: "{ " + body + " }",
+            "Derived" + name: ": T {}",
+            "Field" + name: "{ T n; }",
+            "Array" + name: "{ T n[2]; }",
+            "ConstField" + name: "{ const T n; }",
+        }
+        for target, definition in forms.items():
+            definition = re.sub(r"\bT\b", name, definition)
+            declarations.append(f"struct {target} {definition};")
+            cases.extend(f"std::is_{op}_v<{target}>" for op in (
+                "default_constructible", "copy_constructible", "move_constructible",
+                "copy_assignable", "move_assignable", "destructible", "aggregate"))
+            cases.append(f"std::is_constructible_v<{target}, {target}&>")
+            cases.append(f"std::is_assignable_v<{target}&, {target}&>")
+    return "\n".join(declarations) + "\n", cases
 
 
 def binding_queries() -> tuple[str, list[str]]:
@@ -432,9 +502,16 @@ def main() -> None:
     parser.add_argument("--advcc", required=True)
     parser.add_argument("--cxx", action="append")
     parser.add_argument("--check-headers", action="store_true")
-    parser.add_argument("--bindings-only", action="store_true",
+    matrix = parser.add_mutually_exclusive_group()
+    matrix.add_argument("--bindings-only", action="store_true",
                         help="run only the optional pointer, reference and array binding matrix")
+    matrix.add_argument("--special-members-only", action="store_true",
+                        help="run only the optional implicit and defaulted member matrix")
     args = parser.parse_args()
+    if args.special_members_only:
+        count = verify(args, *special_members())
+        print(f"{count} special member queries passed")
+        return
     if args.bindings_only:
         count = verify(args, *binding_queries())
         orders = verify(args, *binding_order())
