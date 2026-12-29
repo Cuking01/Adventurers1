@@ -1,3 +1,12 @@
+import type {Counter,Dormant} from "./type-only";
+
+class AddOne { read(step:number){return step+1;} }
+function typeOnly(input:Dormant|null, active:Counter) {
+    input?.touch();
+    return (input?.value??16)+(input?.measure(1)??15)+(input?.asCounter().read(2)??8)
+        +active.read(2);
+}
+
 // Calls and aliases may invalidate a previous refinement. Explicit tests
 // must inspect the current value without using an obsolete object layout.
 interface State { score:number|null }
@@ -88,5 +97,6 @@ export function decide() {
     if (union(1,[2])!==42 || tag({kind:"hit",power:2})!==42) return -2;
     if (downcast(new Mage())!==undefined || nominal(new Mage())!==42) return -3;
     if (snapshot({score:41})!==42 || subset({kind:"hit",power:1})!==42) return -4;
+    if (typeOnly(null,new AddOne())!==42) return -5;
     return optional(n=>n);
 }

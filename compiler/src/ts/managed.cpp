@@ -432,6 +432,14 @@ Value Emitter::call(const Expression& e) {
         inputs.push_back(input.id);
         if (input.type->pair()) inputs.push_back(input.extra);
     }
+    if (!dynamic && target->owner && !target->module->runtime) {
+        // A type-only class may occur in a nullable signature even
+        // though no constructor for it exists in the runtime graph.
+        // Do not activate its module or emit an unresolved direct call.
+        guard(constant(0, Cell::mask), 20);
+        return {e.type, e.type == &unit ? none : constant(0, e.type->abi),
+                e.type->pair() ? constant(0, Cell::pointer) : none};
+    }
     auto kind = dynamic ? Kind::callIndirect : Kind::call;
     auto result = f.emit(block, {kind, e.type->abi, dynamic ? 0 : target->id, std::move(inputs)});
     return {e.type, result, second == none ? none : read(second, Cell::pointer)};

@@ -102,6 +102,14 @@ def modules():
     reject("import {Entity} from './bridge';function main(){return new Entity().x;}",'type-only import')
     reject("import type {C} from './opaque'; class B extends C {}",'type-only import')
     reject("import type {C} from './opaque';function f(x:C){return x instanceof C;}",'type-only import')
+    (directory / 'active.ts').write_text('export class Player { score(){return 42;} }')
+    (directory / 'relay.ts').write_text('export {Player} from "./active";')
+    expect("""
+        import type {Player} from "./active";
+        import {Player as Live} from "./relay";
+        function read(x:Player|null){return x?.score()??0;}
+        function main(){return read(new Live());}
+    """, "42")
     reject("export {missing};", 'no export named')
     reject("export {n,n} from './log';", 'duplicate export')
     (directory/'named.ts').write_text("""

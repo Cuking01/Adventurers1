@@ -463,6 +463,7 @@ class Reachability {
         return b;
     }
     void include(Function* fn) {
+        if (fn->owner && !fn->module->runtime) return;
         if (fn->body && !fn->pattern && live.insert(fn).second) pending.push_back(fn);
     }
     void scan(const E& e, bool immediate = false) {
