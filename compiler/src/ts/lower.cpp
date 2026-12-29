@@ -3,7 +3,7 @@
 #include <bit>
 
 namespace advcc::ts {
-void Emitter::emit(Function& fn) {
+Id Emitter::emit(Function& fn) {
     owner = &fn;
     auto params = f.blocks[0].parameters;
     Id i = 0;
@@ -20,15 +20,15 @@ void Emitter::emit(Function& fn) {
     }
     statement(fn.body);
     if (block != none) f.ret(block);
-    frame();
+    return high;
 }
 
-void Emitter::initialize(const Program& program) {
+Id Emitter::initialize(const Program& program) {
     for (auto* module : program.initialization)
         for (auto& s : module->statements)
             statement(s);
     f.ret(block);
-    frame(layouts.globalRoots);
+    return high;
 }
 
 Id Emitter::truth(Value value) {
@@ -124,10 +124,19 @@ Value Emitter::binary(std::string_view op, Value lhs, Value rhs, Ty type) {
 
 Value Emitter::expr(const E& expression) {
     Id mark = roots;
-    auto value = evaluate(*expression);
+    auto& e = *expression;
+    auto value = evaluate(e);
+    // Static addresses and permanently bound local/global slots already
+    // survive the parent expression. A mutable binding or an object member
+    // can be overwritten during a later argument, so keep its own root.
+    auto b = e.binding;
+    bool stable = e.form == Form::string || e.form == Form::missing ||
+                  (e.form == Form::closure && !e.callee->lambda) ||
+                  (e.form == Form::name && b && !b->written && b->type == value.type &&
+                   (b->global || b->owner == owner));
     // Nested expressions are roots until the parent has consumed them.
     // Never keep a raw pointer to an array buffer across a call.
-    if (value.type->managed()) {
+    if (value.type->managed() && !stable) {
         Id old = roots;
         roots = mark;
         protect(value.id);
@@ -142,7 +151,9 @@ Value Emitter::expr(const E& expression) {
 
 Value Emitter::completed(const E& expression) {
     Id mark = roots;
-    auto value = expr(expression);
+    // No collection point between completion and transfer to the caller.
+    // Nested operands still use expr() and retain their usual protection.
+    auto value = evaluate(*expression);
     release(mark);
     return value;
 }
@@ -524,6 +535,42 @@ class Reachability {
         }
     }
 };
+
+// At this point every direct application call has its final module index.
+// Runtime imports are above that range, and indirect calls have no static
+// target. Propagate potential collection up the reverse call graph. Pure
+// recursive components need no registration even across forward calls.
+void sealFrames(Layouts& layouts, const std::vector<Id>& slots) {
+    auto& functions = layouts.object.module.functions;
+    std::vector<std::vector<Id>> callers(functions.size());
+    std::vector<unsigned char> collects(functions.size());
+    std::vector<Id> work;
+    auto mark = [&](Id id) {
+        if (collects[id]) return;
+        collects[id] = true;
+        work.push_back(id);
+    };
+    for (Id i = 0; i < functions.size(); ++i) {
+        for (auto& node : functions[i].nodes) {
+            if (node.kind == Kind::call && node.data < functions.size())
+                callers[node.data].push_back(i);
+            else if (node.kind == Kind::call || node.kind == Kind::callIndirect || node.kind == Kind::system)
+                mark(i);
+        }
+    }
+    while (!work.empty()) {
+        auto id = work.back();
+        work.pop_back();
+        for (auto caller : callers[id])
+            mark(caller);
+    }
+    auto& initializers = layouts.object.initializers;
+    auto init = initializers.empty() ? none : initializers.front().function;
+    for (Id i = 0; i < functions.size(); ++i) {
+        auto globals = i == init ? layouts.globalRoots : 0;
+        if (slots[i] || globals) Emitter(layouts, i, &unit).frame(slots[i], globals, collects[i]);
+    }
+}
 } // namespace
 
 Object lower(Program& program) {
@@ -598,10 +645,15 @@ Object lower(Program& program) {
     layouts.classTests = std::move(reachable.classTests);
     layouts.dynamicMethods = std::move(reachable.dynamic);
     layouts.globalRoots = globalRoots;
-    if (initialized) Emitter(layouts, out.initializers.front().function, &unit).initialize(program);
+    std::vector<Id> slots(m.functions.size());
+    if (initialized) {
+        auto init = out.initializers.front().function;
+        slots[init] = Emitter(layouts, init, &unit).initialize(program);
+    }
     for (auto* module : program.initialization)
         for (auto& fn : module->functions)
-            if (fn.id != none) Emitter(layouts, fn.id, fn.result).emit(fn);
+            if (fn.id != none) slots[fn.id] = Emitter(layouts, fn.id, fn.result).emit(fn);
+    sealFrames(layouts, slots);
     layouts.finish();
     return out;
 }

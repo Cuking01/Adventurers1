@@ -33,13 +33,22 @@ void Emitter::dropTemporary(const Binding& b) {
     if (b.type->managed() && !b.captured) write(slot(b.global, b.slot), constant(0, Cell::pointer));
 }
 
-void Emitter::frame(Id globals) {
-    if (!high && !globals) return;
+void Emitter::frame(Id slots, Id globals, bool canCollect) {
+    if (!slots && !globals) return;
+    // Reference slots are ordinary one-cell locals when no descendant
+    // can run the collector. Never elide a persistent global root.
+    bool registerFrame = globals || canCollect;
     Id base = f.locals;
-    if (high) {
-        f.locals += 2 + high;
+    if (slots) {
+        auto first = base + (registerFrame ? 2 : 0);
+        f.locals = first + slots;
         for (auto& n : f.nodes)
-            if (n.kind == Kind::local && n.data > none - high) n.data = base + 2 + (none - n.data);
+            if (n.kind == Kind::local && n.data > none - slots) n.data = first + (none - n.data);
+        if (!registerFrame) {
+            for (Id i = 0; i < slots; ++i)
+                f.scalars.push_back(first + i);
+            return;
+        }
     }
     // Prefix registration only after sealing the frame. The global root
     // record outlives all calls, including the end of this initializer.
@@ -49,10 +58,10 @@ void Emitter::frame(Id globals) {
     auto end = std::exchange(entry.end, {});
     entry.code.clear();
     if (globals) invoke(Service::push, {slot(true, 1), constant(globals)});
-    if (high) invoke(Service::push, {slot(false, base), constant(high)});
+    if (slots) invoke(Service::push, {slot(false, base), constant(slots)});
     entry.code.insert(entry.code.end(), code.begin(), code.end());
     entry.end = std::move(end);
-    if (!high) return;
+    if (!slots) return;
     for (Id i = 0; i < f.blocks.size(); ++i) {
         if (f.blocks[i].end.kind != ir::End::ret) continue;
         block = i;

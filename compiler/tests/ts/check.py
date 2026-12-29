@@ -1508,6 +1508,38 @@ def collections():
 
 
 def reachability():
+    # A static literal and a leaf accepting that reference need no GC
+    # archive or compact-address initialization even at -O0.
+    expect('function size(s:string){return s.length+40;}function main(){return size("ok");}',
+           "42", "--words", "70000")
+    ir = '\n'.join(invoke('-O0', '--emit-ir', 'test.ts'))
+    assert '__ts_push' not in ir and '__ts_pop' not in ir, ir
+    # Reverse edges matter both ways: mutually recursive pure functions
+    # need no stack map, but a single collecting descendant anchors its
+    # callers, including the only remaining reference to a replaced global.
+    expect("""
+        function main(){return even("ok",3)+40;}
+        function odd(s:string,i:number):number{return i===0?s.length:even(s,i-1);}
+        function even(s:string,i:number):number{return i===0?s.length:odd(s,i-1);}
+    ""","42","--words","70000")
+    for lib in ('-lgc16','-lgc32'):
+        expect("""
+            interface Box{value:number}
+            let active:Box={value:41};
+            const other:Box={value:0};
+            function main(){
+                const held=active;
+                active=other;
+                return recurse(3)+held.value;
+            }
+            function recurse(n:number):number{return next(n);}
+            function next(n:number):number{
+                if(n)return recurse(n-1);
+                gc.collect();
+                const replace={value:77};
+                return replace.value-76;
+            }
+        ""","42",lib,debug_stack=1536)
     source = """
         class Thing {
             constructor(public value:number) {}

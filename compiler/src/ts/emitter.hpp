@@ -167,7 +167,6 @@ class Emitter {
     Id protect(Id object);
     void release(Id mark);
     void dropTemporary(const Binding& b);
-    void frame(Id globals = 0);
     void bind(Binding& b, Value value);
     Id box(const Binding& b);
     Id captureSlot(const Binding& b);
@@ -228,8 +227,9 @@ class Emitter {
   public:
     Emitter(Layouts& layouts, Id id, Ty result)
         : layouts(layouts), f(layouts.object.module.functions[id]), result(result) {}
-    void emit(Function& fn);
-    void initialize(const Program& program);
+    Id emit(Function& fn);
+    Id initialize(const Program& program);
+    void frame(Id slots, Id globals, bool canCollect);
 };
 
 void namedClosure(Object& object, Function& fn);
