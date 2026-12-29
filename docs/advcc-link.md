@@ -41,3 +41,9 @@ SYS 直接使用动态编号，无需跨对象匹配签名表。未引用的函�
 ## 回归入口
 
 compiler/tests/archive.py 覆盖分离编译、归档索引、成员选择、版本与损坏诊断、链接顺序及多档映像对照。compiler/tests/object_test.cpp 和 compiler/tests/link_test.cpp 检查内存表示与重定位。compiler/tests/link_differential.py 对照宿主 C++。tools/test-advcc-targets.py 跨平台比较对象、归档和程序映像。
+
+## 紧凑树的映像前置条件
+
+标准库使用保留的无参函数 std::__adv_requires_compact_tree 标记需要 21 位绝对地址的代码。符号仍经过普通的内联定义合并。重定位和死块清理后，链接器从入口、构造序列、init 和全局函数指针出发遍历可达调用与取址。可达的直接标记调用会被移除，链接器只在所有动态初始化之前调用一次检查。此步骤在 O0 也执行，先于内联和其他优化。
+
+上限为 2²¹ 格，最大有效索引为 2²¹−1。超界时初始化触发 TRAP 11。检查读取 VM 填好的初始内存大小，此后用户改写元数据不会重新触发检查。仅包含头文件或只有完全不可达的树代码不要求检查。链接器保守保留取过地址的函数，不证明调用者一定执行到具体分支。边界、跨单元去重和初始化顺序的回归位于 compiler/tests/compact_tree.py。

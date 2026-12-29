@@ -245,11 +245,51 @@ struct Layout {
     }
 };
 
-Id initialize(const std::vector<Layout>& layouts, Module& out, Id hook) {
+// A runtime layout can put a nullary check at its point of use. Hoist it
+// once, before any user code (including dynamic initializers), even at O0.
+// Relocation has already removed unreachable blocks. Follow the same roots
+// as function pruning without changing O0's function numbers or debug dump.
+bool hoistCheck(Compilation& program, const std::vector<Id>& order, Id check) {
+    if (check == none) return false;
+    auto& m = program.module;
+    if (!nullaryVoid(m.functions[check])) invalid("expected a nullary runtime layout check");
+    std::vector<bool> seen(m.functions.size());
+    std::vector<Id> work;
+    auto visit = [&](Id id) {
+        if (seen[id]) return;
+        seen[id] = true;
+        work.push_back(id);
+    };
+    visit(m.entry);
+    for (Id init : order) visit(init);
+    for (Index cell : program.functionCells)
+        if (auto p = m.globals[cell]) visit(functionNumber(p) - 1);
+    bool needed = false;
+    while (!work.empty()) {
+        auto& f = m.functions[work.back()];
+        work.pop_back();
+        for (auto& block : f.blocks) {
+            std::erase_if(block.code, [&](Id id) {
+                const auto& node = f.nodes[id];
+                if (node.kind == Kind::call && node.data == check) {
+                    needed = true;
+                    return true;
+                }
+                if (node.kind == Kind::call || node.kind == Kind::function) visit(Id(node.data));
+                return false;
+            });
+        }
+    }
+    return needed;
+}
+
+Id initialize(const std::vector<Layout>& layouts, Compilation& program, Id hook, Id treeCheck) {
+    auto& out = program.module;
     std::vector<Id> order;
     for (auto it = layouts.rbegin(); it != layouts.rend(); ++it)
         order.insert(order.end(), it->initializers.begin(), it->initializers.end());
     if (hook != none && hook != out.entry) order.push_back(hook);
+    if (hoistCheck(program, order, treeCheck)) order.insert(order.begin(), treeCheck);
     if (order.empty()) return none;
     if (order.size() == 1) return order.front();
     const Id id = checked(out.functions.size());
@@ -358,7 +398,7 @@ Compilation link(std::span<const Object> objects, const LinkOptions& options,
     const auto hook = find("init");
     if (hook != none && !nullaryVoid(m.functions[hook]))
         invalid("expected a single definition of void init()");
-    result.initializer = initialize(layouts, m, hook);
+    result.initializer = initialize(layouts, result, hook, find("std::__adv_requires_compact_tree"));
     ir::detail::optimizeProgram(result, options.optimization);
     return result;
 }

@@ -199,7 +199,7 @@ if(BUILD_TESTING)
     advcc_test(unroll advcc_ir)
     advcc_test(memory advcc_ir)
     advcc_test(ranges advcc_ir)
-    advcc_test(link advcc_cpp)
+    advcc_test(link advcc_ir)
     advcc_test(object advcc_cpp)
     target_link_libraries(advcc_object_test PRIVATE advcc_runtime)
     advcc_test(prune advcc_cpp)
@@ -226,6 +226,8 @@ if(BUILD_TESTING)
         if(Python3_Interpreter_FOUND)
             add_test(NAME advcc_archive COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/archive.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
+            add_test(NAME advcc_compact_tree COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_tree.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
