@@ -291,9 +291,10 @@ Value Emitter::arrayOperation(const Expression& e) {
         if (op == Builtin::arraySlice) return removed;
     }
     std::size_t begin = unshift ? 0 : std::min<std::size_t>(2, args.size());
-    for (std::size_t i = begin; i < args.size(); ++i)
-        args[i] = adapt(args[i], element);
-    auto insert = constant(args.size() - begin);
+    if (!e.packed)
+        for (std::size_t i = begin; i < args.size(); ++i)
+            args[i] = adapt(args[i], element);
+    auto insert = e.packed ? read(args.back().id, Cell::u64) : constant(args.size() - begin);
     auto nextLength = add(sub(length, remove), insert);
     if (args.size() > begin) {
         indices(span(length, nextLength), [&](Id) {
@@ -301,8 +302,11 @@ Value Emitter::arrayOperation(const Expression& e) {
         });
     }
     move(add(first, remove), add(first, insert), sub(available, remove));
-    for (std::size_t i = begin; i < args.size(); ++i)
-        store(target(add(first, constant(i - begin))), args[i]);
+    if (e.packed)
+        indices(insert, [&](Id i) { store(target(add(first, i)), arrayRead(args.back(), i)); });
+    else
+        for (std::size_t i = begin; i < args.size(); ++i)
+            store(target(add(first, constant(i - begin))), args[i]);
     if (!unshift) {
         // Clear old references before shortening: the collector scans all
         // capacity to preserve references while an append is in progress.

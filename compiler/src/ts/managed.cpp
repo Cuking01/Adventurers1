@@ -326,6 +326,13 @@ Value Emitter::call(const Expression& e) {
     if (e.builtin == Builtin::collect) return {&u64, invoke(Service::collect)};
     if (e.builtin == Builtin::arrayPush) {
         auto array = expr(e.args[0]->args[0]);
+        if (e.packed) {
+            // A single spread does not need a snapshot. All reads use
+            // the original length and append only writes beyond it.
+            auto& items = e.args[1];
+            appendAll(array, expr(items->args.size() == 1 ? items->args.front() : items));
+            return {&number, compute(Op::U2F, Cell::f64, {read(array.id, Cell::u64)})};
+        }
         auto element = array.type->element;
         // Evaluate all arguments before mutating the receiver.
         std::vector<Value> items;

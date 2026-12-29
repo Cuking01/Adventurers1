@@ -145,11 +145,43 @@ Value Emitter::builtin(const Expression& e) {
         bool min = operation == Builtin::min;
         auto value = real(min ? infinity : -infinity);
         auto invalid = constant(0, Cell::mask);
-        for (std::size_t n = 1; n < e.args.size(); ++n) {
-            auto v = argument(n);
+        auto include = [&](Id v) {
             auto nan = compute(Op::FTEST, Cell::mask, {v, constant(0x300)});
             invalid = compute(Op::OR, Cell::mask, {invalid, nan});
             value = compute(min ? Op::FMIN : Op::FMAX, Cell::f64, {value, v});
+        };
+        // Numeric arguments cannot invoke user conversions. Reduce each
+        // spread before the next argument can mutate the source, without
+        // allocating or materializing a potentially very large argument list.
+        auto& list = e.packed ? e.args[1]->args : e.args;
+        for (std::size_t n = e.packed ? 0 : 1; n < list.size(); ++n) {
+            auto& arg = list[n];
+            auto mark = roots;
+            auto input = expr(arg);
+            if (!arg->spread)
+                include(convert(input, &number));
+            else if (input.type->tag == Tag::tuple) {
+                for (auto& item : input.type->fields)
+                    include(convert(load(field(item.type, offset(input.id, item.offset))), &number));
+            } else {
+                auto count = read(input.id, Cell::u64);
+                auto head = f.addBlock(), step = f.addBlock(), done = f.addBlock();
+                f.jump(block, head, {constant(0), value, invalid});
+                block = head;
+                auto i = f.parameter(head, Cell::u64);
+                auto result = f.parameter(head, Cell::f64);
+                auto anyNaN = f.parameter(head, Cell::mask);
+                f.branch(block, compute(Op::ULT, Cell::mask, {i, count}), {step}, {done});
+                block = step;
+                value = result;
+                invalid = anyNaN;
+                include(convert(arrayRead(input, i), &number));
+                f.jump(block, head, {compute(Op::ADD, Cell::u64, {i, constant(1)}), value, invalid});
+                block = done;
+                value = result;
+                invalid = anyNaN;
+            }
+            release(mark);
         }
         // JS propagates any NaN, VM FMIN/FMAX alone skip a single NaN.
         auto nan = real(std::numeric_limits<double>::quiet_NaN());

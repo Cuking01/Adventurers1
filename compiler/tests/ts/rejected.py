@@ -14,6 +14,8 @@ SYNTAX = {
 }
 
 TYPES = {
+    'spread_push': ('function f(a:number[]){a.push(...["x"]);}', 'cannot assign'),
+    'spread_math': ('function f(a:string[]){return Math.min(...a);}', 'cannot assign'),
     'chain_nullable': ('function f(x:{a:string|null}|null){if(x?.a!==null)return x.a;return "";}', 'no property'),
     'chain_absent': ('function f(x:{a?:string}|undefined){if(x?.a===undefined)return x.a;return "";}',
                      'no property'),

@@ -1,6 +1,11 @@
 #include "checker.hpp"
 
 namespace advcc::ts {
+namespace {
+bool hasSpread(const Expression& e) {
+    return std::ranges::any_of(e.args, [](const E& arg) { return arg->spread; });
+}
+} // namespace
 Ty Checker::library(Expression& e, std::string_view space) {
     struct Method {
         std::string_view receiver, key;
@@ -45,6 +50,12 @@ Ty Checker::library(Expression& e, std::string_view space) {
     auto& key = e.args[0]->token;
     for (auto& method : methods) {
         if (space != method.receiver || key.text != method.key) continue;
+        if ((method.op == Builtin::min || method.op == Builtin::max) && hasSpread(e)) {
+            pack(e, 1, 1, 0);
+            expr(e.args[1], program.arrayOf(&number));
+            e.builtin = method.op;
+            return &number;
+        }
         auto count = e.args.size() - 1;
         if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
@@ -242,6 +253,10 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         if (!e.typeArguments.empty()) fail(at, "unexpected type arguments");
         if (method.mutating && array->readOnly) fail(at, "cannot modify a readonly array");
         e.builtin = method.operation;
+        if ((name == "push" || name == "unshift" || name == "splice") && hasSpread(e)) {
+            auto fixed = name == "splice" ? 2 : 0;
+            pack(e, 1, 1 + fixed, fixed);
+        }
         auto count = e.args.size() - 1;
         if (count < method.min || count > method.max) fail(at, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
@@ -249,7 +264,9 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
             bool value = name == "push" || name == "unshift" || (name == "splice" && i > 2) ||
                          (i == 1 && (name == "fill" || name == "indexOf" || name == "includes" ||
                                      name == "lastIndexOf"));
-            Ty target = value ? array->element : &number;
+            Ty target = e.packed && i == count ? program.arrayOf(array->element)
+                        : value                ? array->element
+                                               : &number;
             assignable(expr(arg, target), target, arg->token);
         }
         if (name == "pop" || name == "shift" || name == "at")

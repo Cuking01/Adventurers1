@@ -1000,6 +1000,34 @@ def generics():
 
 
 def arrays():
+    example = ROOT / 'examples/ts/varargs.ts'
+    for level in LEVELS:
+        stack = ["--stack-words", "1536"] if level == "-O0" else []
+        assert invoke(level, '--run', example, '--repeat', '3', *stack) == ['42'] * 3
+    expect("""
+        interface Stat {n:number}
+        function copy(xs:readonly Stat[]) {
+            const ys:Stat[]=[];
+            ys.push(...xs);
+            ys.unshift(...ys);
+            const old=ys.splice(1,1,...ys);
+            const saved=old[0];
+            gc.collect();
+            saved.n++;
+            return ys[0].n+ys[2].n;
+        }
+        function main(){return copy([{n:20, label:"ok"}]);}
+    """, '42', debug_stack=1536)
+    expect("""
+        function main(){
+            const keys=new Set<number>([4,11,2]);
+            const data:number[]=[];
+            data.push(...keys);
+            data.unshift(...data,data.length+10);
+            if(data[3]!==13||data.length!==7)return -1;
+            return Math.max(...keys,...data,10)+Math.min(...keys)+27;
+        }
+    """, '42', debug_stack=1536)
     expect("""
         function main(){
             const kv=new Map<number,string>();

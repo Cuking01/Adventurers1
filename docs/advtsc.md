@@ -276,3 +276,7 @@ compiler/examples/ts/rest.ts 展示函数、泛型、类、继承构造函数、
 compiler/examples/ts/chain.ts 展示嵌套可选链、空值、判别字段和 typeof。只有在条件排除了短路返回 undefined 的可能时，才沿链条把接收者收窄为非空类型。例如 x?.field !== null 仍允许 x 缺失，x?.field === null 才能据此确认 x 存在。
 
 可选调用的实参或下标表达式可能根本不执行，后续代码只能沿用跳过与执行两条路径都成立的类型结论。与同时可能为 null 和 undefined 的变量做严格不等比较，也不再错误地排除两种空值。
+
+## 2026-12-30　原生库中的变长实参
+
+compiler/examples/ts/varargs.ts 覆盖 Math.min、Math.max、Array.push、unshift 和 splice 中的展开。splice 只在前两个位置实参之后接收展开。数值极值按源顺序读完每段后再求值后续表达式，无需先构造实参数组，同时保持 NaN 和正负零规则。单次 push 展开固定读取原长度，自身追加也能正确处理。需要移动旧内容的 unshift 和 splice 则先保存参数快照。
