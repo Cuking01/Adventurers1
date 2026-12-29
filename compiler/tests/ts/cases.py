@@ -41,7 +41,7 @@ def cases():
         Case(examples / 'ordering.ts', [], [42, 42, 42], budget=500000, stack=debug),
         Case(tests / 'roots.ts', [], [42, 43, 44], budget=3000000, stack=large, words=4096),
         *(Case(path, [], [42, 42], budget=500000, stack=large)
-          for path in sorted((tests / 'corpus' / 'test262').glob('*.ts'))),
+          for path in sorted((tests / 'corpus').glob('*/*.ts'))),
     ]
 
 

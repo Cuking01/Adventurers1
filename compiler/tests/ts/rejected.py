@@ -14,6 +14,14 @@ SYNTAX = {
 }
 
 TYPES = {
+    # Adapted and modified from Microsoft TypeScript v5.9.3 under Apache-2.0.
+    # Source paths, Git blobs and license in corpus/typescript.
+    'upstream_generic': ('function pair<T>(obj:{x:T,y:T},z:T){return z;}'
+                         'const result=pair<number>({x:3,y:""},4);', 'cannot assign'),
+    'upstream_inherited': ('class C{p=0;}class D extends C{constructor(public p?:number){super();}}',
+                           'duplicate or incompatible'),
+    'upstream_null': ('function f(x:{v:number|null}){const absent:null=null;'
+                      'if(x.v===absent){const n:number=x.v;}}', 'cannot assign'),
     'changed_parent': ('function f(x:{a?:{b:string|null}}){if(x.a && x.a.b!==null){'
                        'x.a={b:null};return x.a.b.length;}return -1;}', 'no property'),
     'changed_field': ('function f(x:{a:string|null}){if(x.a!==null){'

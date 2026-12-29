@@ -1,0 +1,49 @@
+# Adapted TypeScript compiler tests
+
+Upstream TypeScript v5.9.3, copyright Microsoft Corporation and contributors,
+is licensed under Apache-2.0. LICENSE reproduces LICENSE.txt (Git blob
+8746124b277914d0f0fd9cf4aef2ed3b587143d9) with normalized whitespace.
+The selected compiler tests contain no separate third-party notices.
+Source names are relative to
+https://github.com/microsoft/TypeScript/tree/v5.9.3/tests/cases/compiler.
+
+| Adaptation | Source | Git blob |
+| --- | --- | --- |
+| flow.ts | controlFlowNullTypeAndLiteral.ts | ee66f441f14271d36c19351878cebf15a76d5daa |
+| flow.ts | narrowingOfQualifiedNames.ts | e74da83c954a3ea77b3e7ac949147f1d5ee32bc9 |
+| flow.ts | narrowingTypeofParenthesized1.ts | abdc5b4bc685143588aad6c4e5ff75feb3f3a834 |
+| flow.ts | narrowingTypeofFunction.ts | 987dc80876b7d3ebe39cf5beb8ee1557138eb04b |
+| flow.ts | narrowingTruthyObject.ts | edc72686c40a1553002f743d0513737085748943 |
+| guard.ts | narrowingByTypeofInSwitch.ts | 8f6e23e1b1f9b0269ce3d703daec8aadb64555ad |
+| guard.ts | narrowingByDiscriminantInLoop.ts | f394018d2ce2c58d432577475a18e67390cf6c1a |
+| guard.ts | controlFlowArrays.ts | 786b61aea211bd83da8a1d8b3e9eedbbe43a1674 |
+| defaults.ts | defaultParameterAddsUndefinedWithStrictNullChecks.ts | d2e167c83a350fb3fe3f3e6632b1feabc2874076 |
+| defaults.ts | controlFlowInitializedDestructuringVariables.ts | d87dba83a0f42eedb5e1661d0482bede3a28d11b |
+| defaults.ts | optionalParameterRetainsNull.ts | a3b50a82d2cddf4c2638acd02b1ae3b8a4e1e363 |
+| defaults.ts | genericArray1.ts | dfea2abd2a8608a897a99eb72ba32f30c14b3588 |
+| defaults.ts | genericClassInheritsConstructorFromNonGenericClass.ts | d0fc533b75c4f71fbbeec8c7cf0a69ff2ca5611f |
+| rejected.py | genericCallWithObjectLiteralArguments1.ts | 6ff5a088df06ebdb19c920b47b6145fb499623d5 |
+| rejected.py | optionalParameterProperty.ts | 1f547d4af26a72fc8e00a6135af893391495e0fc |
+| rejected.py | controlFlowNullTypeAndLiteral.ts | ee66f441f14271d36c19351878cebf15a76d5daa |
+
+These adaptations remove the upstream compiler-harness directives, replace
+ambient declarations with executable inputs and check results in decide().
+They cover selected examples within the language subset, including changes
+to declarations and values. They do not claim parity with all cases in the
+source files.
+
+- flow.ts tests optional and nested properties, explicit null constants,
+  parenthesized typeof, callable values and truthiness. It uses closed
+  unions in place of intersections and unknown. It omits local type aliases.
+- guard.ts tests narrowing in a switch and in a for-of loop. It selects
+  supported alternatives and uses a typed array with explicit element types.
+- defaults.ts tests omission and explicit undefined, destructuring defaults,
+  nullable optional values, typed callbacks, and forwarding a constructor
+  through a generic class. A length read replaces unary numeric coercion.
+- ../../rejected.py holds separately named negative cases for inconsistent
+  generic arguments, an incompatible derived property, and accessing a
+  field after testing for null. These run through the two frontends only.
+
+Run compiler/tests/ts/check.py for the fixed VM results. The independent
+compiler/tests/ts/differential.py harness checks strict tsc diagnostics and
+compares each of the three VM optimization levels against Node.

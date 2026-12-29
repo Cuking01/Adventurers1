@@ -932,8 +932,8 @@ def ordering():
 
 
 def collections():
-    corpus = Path(__file__).resolve().parent / 'corpus' / 'test262'
-    for path in sorted(corpus.glob('*.ts')):
+    corpus = Path(__file__).resolve().parent / 'corpus'
+    for path in sorted(corpus.glob('*/*.ts')):
         for level in LEVELS:
             actual = invoke(level, '--stack-words', '1536', '--budget', '500000', '--run', path)
             assert actual == ['42'], (level, path, actual)
