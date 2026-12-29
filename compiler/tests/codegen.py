@@ -100,6 +100,13 @@ def probes() -> list[Probe]:
     for name, op in [("countl_zero", "CLZ"), ("countr_zero", "CTZ"), ("popcount", "POPCNT")]:
         probe(f"#include <bit>\nint decide(unsigned x) {{return std::{name}(x);}}",
               op, 2, [((0,), 0 if op == "POPCNT" else 64, 2)])
+    high = 2**63
+    probe("#include <bit>\nunsigned decide(unsigned x) {return std::bit_floor(x);}",
+          "CLZ SHR", 6, [((0,), 0, 3), ((5,), 4, 4), ((2**64 - 1,), high, 4)])
+    # The script library specifies zero for an unrepresentable ceiling.
+    probe("#include <bit>\nunsigned decide(unsigned x) {return std::bit_ceil(x);}",
+          "CLZ SHR", 8, [((0,), 1, 3), ((1,), 1, 3), ((5,), 8, 6),
+                         ((high,), high, 6), ((high + 1,), 0, 6)])
     for name, op in [("rotl", "ROTL"), ("rotr", "ROTR")]:
         probe(f"#include <bit>\nunsigned decide(unsigned x,int n) {{return std::{name}(x,n);}}",
               op, 2, [((1, -1), 2**63 if name == "rotl" else 2, 2)])

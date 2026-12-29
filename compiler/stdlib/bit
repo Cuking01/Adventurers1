@@ -38,6 +38,9 @@ constexpr int bit_width(uint64_t x) {
 }
 
 constexpr uint64_t bit_floor(uint64_t x) {
+#ifdef __ADVCC__
+    if !consteval { return x ? 0x8000000000000000ULL >> __adv_clz(x) : 0; }
+#endif
     uint64_t mask = __adv_low_mask(x);
     return mask - (mask >> 1);
 }
@@ -46,6 +49,9 @@ constexpr uint64_t bit_ceil(uint64_t x) {
     if (x <= 1) return 1;
     // An unrepresentable power above 2^63 wraps to zero by definition
     // in the script library. Do not shift a word by its full width.
+#ifdef __ADVCC__
+    if !consteval { return (~0ULL >> __adv_clz(x - 1)) + 1; }
+#endif
     return __adv_low_mask(x - 1) + 1;
 }
 
