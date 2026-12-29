@@ -232,10 +232,19 @@ def check(label: str, invoke: Invoke, host: Invoke | None, tmp: Path, options, p
                   flush=True)
 
 
+def corpus_module():
+    # The device runner can also be used without a C++ corpus checkout.
+    sys.path.insert(0, str(ROOT / "compiler/tests"))
+    try:
+        import differential
+        return differential
+    finally:
+        sys.path.pop(0)
+
+
 def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
     """Pack fixtures and the exact standard library used on the tablet."""
-    sys.path.insert(0, str(ROOT / "compiler/tests"))
-    import differential as diff
+    diff = corpus_module()
 
     suites = diff.SUITES if suites == ["all"] else list(dict.fromkeys(suites))
     missing = set(suites) - set(diff.SUITES)
@@ -280,6 +289,7 @@ def prepare_corpus(build: Path, tmp: Path, suites: list[str], batch: bool):
 
 
 def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: Path | None) -> None:
+    assertion_suites = corpus_module().ASSERTION_SUITES
     if len(results) != len(cases) * 3:
         raise RuntimeError(f"Expected {len(cases) * 3} results, got {len(results)}")
     checked = {}
@@ -290,7 +300,7 @@ def check_corpus(bundle: Path, cases, results: list[str], batch: bool, output: P
         values = [row[0] for row in rows]
         if len(set(values)) != 1 or not re.fullmatch(r"-?[0-9]+", values[0]):
             raise RuntimeError(f"{case.name}: -O0/-O1/-O2 mismatch: {values!r}")
-        if case.path.parent.name in ("chibicc", "llvm") and int(values[0]):
+        if case.path.parent.name in assertion_suites and int(values[0]):
             raise RuntimeError(f"{case.name}: failed upstream assertion at {values[0]}")
         checked[case.name] = {"value": int(values[0])}
         if batch:
@@ -331,32 +341,62 @@ def device_typescript(build: Path, tmp: Path) -> None:
         ("labels", [], [49, 49]),
         ("callbacks", [], [22, 44, 66]),
         ("views", [], [47, 47]),
+        ("nullable", [], [35, 35, 35]),
+        ("union", [], [9, 9, 9]),
+        ("switch", [], [26, 26, 26]),
+        ("generics", [], [46, 46, 46]),
+        ("collections", [], [42, 42]),
+        ("uniform", [], [850, 850]),
     ]
     directory = ROOT / "compiler/examples/ts"
+    tests = ROOT / "compiler/tests/ts"
     lib = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
     script = tmp / "typescript.sh"
     labels = []
     with script.open("w", encoding="utf-8") as out:
         print("set -eu", file=out)
-        for name, flags, expected in cases:
-            print(f"./advtsc -c ts/{name}.ts -o {name}.o", file=out)
+        def expect(tag, command, expected):
+            print("echo " + shlex.quote(tag), command, sep="\n", file=out)
+            labels.append((tag, expected))
+
+        def reject(command, reason):
+            print(f"if {command} >log 2>&1; then exit 1; fi", file=out)
+            print(f"grep -Fq {shlex.quote(reason)} log || {{ cat log >&2; exit 1; }}", file=out)
+
+        for name, flags, expected in cases + [("roots", ["--words", "4096", "--budget", "3000000"],
+                                               [42, 43, 44])]:
+            src = "roots.ts" if name == "roots" else f"ts/{name}.ts"
+            print(f"./advtsc -c {src} -o {name}.o", file=out)
             for level in range(3):
                 for width in (16, 32):
                     tag = f"{name} -O{level} gc{width}"
-                    print("echo " + shlex.quote(tag), file=out)
-                    print(f"./advtsc -O{level} {name}.o -L. -lgc{width} -o output.advm", file=out)
-                    print(f"./advtsc --run output.advm --repeat {len(expected)} {shlex.join(flags)}", file=out)
-                    labels.append((tag, expected))
+                    larger = name == "roots" or (name == "collections" and level == 0)
+                    stack = "--stack-words 1536" if larger else ""
+                    print(f"./advtsc -O{level} {name}.o -L. -lgc{width} {stack} -o output.advm", file=out)
+                    expect(tag, f"./advtsc --run output.advm --repeat {len(expected)} {shlex.join(flags)}",
+                           expected)
+                    if name == "roots":
+                        reject("./advtsc --run output.advm --words 4096 --budget 10000 --init-budget 100000",
+                               "budget exhausted")
+        # Exercise the internal runtime ABI, including a 512-node cycle,
+        # fragmented free blocks and objects beyond the compact address range.
+        print("./advtsc -c high.ts -o high.o", file=out)
+        for level in range(3):
+            expect(f"high -O{level}", f"./advtsc -O{level} high.o -L. -lgc32 --run --words 70000 "
+                   "--init-budget 5000000", [42])
+            for width in (16, 32):
+                for entry, words in (("decide", 1024), ("chain", 4096), ("fragments", 1024)):
+                    expect(f"{entry} -O{level} gc{width}",
+                           f"./advcc -O{level} --run --words {words} --budget 3000000 --entry {entry} "
+                           f"--repeat 2 -L. gc.cpp -lgc{width}", [42, 42])
         # Run the same managed object at the two critical layout boundaries.
         for width, words in ((16, 65536), (32, 70000)):
-            tag = f"gc{width} {words} cells"
-            print("echo " + shlex.quote(tag), file=out)
-            print(f"./advtsc --run combat.o -L. -lgc{width} --words {words}", file=out)
-            labels.append((tag, [141]))
-        print("if ./advtsc --run combat.o -L. -lgc16 --words 65537 >log 2>&1; then exit 1; fi", file=out)
-        print("grep -q 'code 16' log || { cat log >&2; exit 1; }", file=out)
-    files = [directory, script, lib / "libgc16.a", lib / "libgc32.a"]
-    with android(build, ["advtsc"], tmp, files) as (invoke, _):
+            expect(f"gc{width} {words} cells", f"./advtsc --run combat.o -L. -lgc{width} --words {words}",
+                   [141])
+        reject("./advtsc --run combat.o -L. -lgc16 --words 65537", "code 16")
+    files = [directory, script, lib / "libgc16.a", lib / "libgc32.a",
+             tests / "roots.ts", tests / "high.ts", tests / "gc.cpp"]
+    with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
         lines = invoke("/system/bin/sh", "typescript.sh", timeout=180).splitlines()
     for tag, expected in labels:
         actual, lines = lines[:1 + len(expected)], lines[1 + len(expected):]
@@ -364,7 +404,8 @@ def device_typescript(build: Path, tmp: Path) -> None:
             raise RuntimeError(f"{tag}: got {actual!r}, expected {expected}")
     if lines:
         raise RuntimeError(f"unexpected advtsc output: {lines!r}")
-    print(f"android: {len(cases)} TS programs at -O0/-O1/-O2 with gc16 and gc32, layout limits passed")
+    print(f"android: {len(cases)} TS examples at -O0/-O1/-O2 with gc16 and gc32, "
+          "GC stress, budget and layout limits passed")
 
 
 def main() -> None:

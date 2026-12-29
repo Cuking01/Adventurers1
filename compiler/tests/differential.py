@@ -30,6 +30,7 @@ from typing import NamedTuple
 import native_cache
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
+ASSERTION_SUITES = {"chibicc", "llvm", "llvm_opt"}
 NEW_SUITES = {"allocator", "allocation", "class_forward", "vector", "ownership", "string",
               "tree", "hash", "adapters", "erasure", "llvm", "range_algorithms"}
 LIBRARY = CORPUS.parent.parent / "stdlib"
@@ -211,7 +212,7 @@ def compare_native(args: argparse.Namespace, work: Path, result: Result, drivers
                 oracle.write(depfile, result.outputs[cxx + label])
     if len(set(result.outputs.values())) != 1:
         raise RuntimeError("native compilers disagree")
-    if path.parent.name in ("chibicc", "llvm") and any(result.outputs.values()):
+    if path.parent.name in ASSERTION_SUITES and any(result.outputs.values()):
         raise RuntimeError("native result failed an upstream assertion")
 
 

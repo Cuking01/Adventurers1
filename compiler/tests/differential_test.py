@@ -158,6 +158,14 @@ class RunnerTests(unittest.TestCase):
         path.write_text("int main() {return 1;}")
         self.assertIn("stale Android", self.invoke(1, "--device-results", str(results))[2])
 
+    def test_agreement_does_not_hide_failed_assertions(self):
+        for suite in diff.ASSERTION_SUITES:
+            self.fixture(suite, "example.cpp")
+        status, out, err = self.invoke(1, "--keep-going")
+        self.assertEqual(status, 1)
+        self.assertEqual(err.count("failed an upstream assertion"), len(diff.ASSERTION_SUITES))
+        self.assertIn("0/", out)
+
     def test_fail_fast_and_keep_going(self):
         for name in ("a.cpp", "slow.cpp", "z.cpp"):
             self.fixture("basic", name)
