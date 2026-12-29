@@ -420,6 +420,7 @@ class Evaluator {
         Parser::completeBody(unit, fn);
         return probeResult(fn);
     }
+    std::map<const Function*, Ty> probing;
     Ty probeResult(const Function& fn);
     Ty expressionType(E e, const Argument& value) {
         if (!e->parenthesized && (e->form == Form::name || e->form == Form::member))
@@ -3567,39 +3568,83 @@ Ty Evaluator::probeResult(const Function& fn) {
         frame.locals.push_back({param.name.text, slot});
     }
     if (result->needsLookup()) return typeContext(frame).resolve(result, fn.name);
-    // A forwarding helper may select its return expression by type. Follow
-    // only compile-time conditions, never a runtime branch or a statement
-    // with side effects in the caller's frame.
-    auto ret = fn.body;
-    while (ret && ret->kind != Stmt::ret) {
-        charge(ret->token);
-        if (ret->kind == Stmt::label) {
-            ret = ret->body.front();
-        } else if (ret->kind == Stmt::block) {
-            S next = nullptr;
-            for (auto child : ret->body) {
-                if (child->kind == Stmt::assertion || (child->kind == Stmt::expression && !child->expr))
-                    continue;
-                if (next) return result;
-                next = child;
+    if (!fn.body) return result;
+    // Only declaration types and non-discarded returns contribute to
+    // deduction. Never execute a statement or take a runtime branch just
+    // to evaluate decltype or an invocability trait.
+    auto [where, inserted] = probing.emplace(&fn, nullptr);
+    if (!inserted) {
+        if (!where->second) fail(fn.name, "recursive use before deduction of return type");
+        return where->second;
+    }
+    struct Finish {
+        decltype(probing)& active;
+        const Function* fn;
+        ~Finish() { active.erase(fn); }
+    } finish{probing, &fn};
+    auto& deduced = where->second;
+    auto declareType = [&](const Variable& var) {
+        if (!var.bindings.empty() || (var.local && var.local->integer)) return;
+        auto type = typeContext(frame).resolve(var.type, var.name);
+        if (type->tag == Tag::Array && !type->count && var.init)
+            type = arrayBound(unit, var, type, [&](E e) { return argumentType(argument(e, frame, false)); });
+        type = listDeduction(type, var.init, frame);
+        if (type->undeduced()) {
+            auto source = var.init;
+            if (!source) return;
+            if (source->form == Form::list && source->args.size() == 1) source = source->args.front();
+            auto arg = argument(source, frame, false);
+            type = type == t.exact ? expressionType(source, arg)
+                                   : deduceAutoType(t, type, arg.type(), arg.lvalue(), var.name);
+        }
+        Place slot{type->reference() ? type->sub : type};
+        slot.declared = type;
+        frame.locals.push_back({var.name.text, slot});
+    };
+    auto visit = [&](auto& self, S stmt) -> void {
+        if (!stmt) return;
+        charge(stmt->token);
+        if (stmt->kind == Stmt::ret) {
+            Ty type = t.unit;
+            if (stmt->expr) {
+                auto arg = argument(stmt->expr, frame, false);
+                type = result == t.exact ? expressionType(stmt->expr, arg)
+                                         : deduceAutoType(t, result, arg.type(), arg.lvalue(), stmt->token);
             }
-            ret = next;
-        } else if (ret->kind == Stmt::test && ret->compileTime && !ret->init && ret->variables.empty()) {
+            if (deduced && deduced != type) fail(stmt->token, "inconsistent deduced return types");
+            deduced = type;
+            return;
+        }
+        if (stmt->kind == Stmt::declarations) {
+            for (const auto& var : stmt->variables)
+                declareType(var);
+            return;
+        }
+        if (stmt->body.empty()) return;
+        Frame::Scope scope{frame, lives};
+        if (stmt->init) self(self, stmt->init);
+        for (const auto& var : stmt->variables)
+            declareType(var);
+        if (stmt->kind == Stmt::test && stmt->compileTime) {
             Expression condition{*this};
             auto branch =
-                std::size_t(!(ret->selectedBranch ? *ret->selectedBranch : truth(ret->expr, frame)));
-            if (branch >= ret->body.size()) return result;
-            ret = ret->body[branch];
-        } else {
-            return result;
+                std::size_t(!(stmt->selectedBranch ? *stmt->selectedBranch : truth(stmt->expr, frame)));
+            if (branch < stmt->body.size()) self(self, stmt->body[branch]);
+            return;
         }
-    }
-    if (!ret || !ret->expr) return result;
-    auto value = argument(ret->expr, frame, false);
-    auto type = result == t.exact ? expressionType(ret->expr, value)
-                                  : deduceAutoType(t, result, value.type(), value.lvalue(), ret->token);
-    if (fn.flags.placeholder) typeContext(frame).checkPlaceholder(fn.flags, result, type);
-    return type;
+        for (auto child : stmt->body) {
+            if (stmt->kind == Stmt::block)
+                self(self, child);
+            else {
+                Frame::Scope arm{frame, lives};
+                self(self, child);
+            }
+        }
+    };
+    visit(visit, fn.body);
+    if (!deduced) deduced = t.unit;
+    if (fn.flags.placeholder) typeContext(frame).checkPlaceholder(fn.flags, result, deduced);
+    return deduced;
 }
 
 Argument Evaluator::invoke(Target target, const Frame& frame, const Token& name,
