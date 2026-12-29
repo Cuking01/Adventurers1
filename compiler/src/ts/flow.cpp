@@ -313,7 +313,11 @@ void Checker::function() {
         declare(fn->receiver, fn->owner->type);
     }
     for (auto& param : fn->params) {
-        const auto& id = param.setup ? param.setup->var.name : param.name;
+        if (param.setup) {
+            reserve(param.setup);
+            continue;
+        }
+        const auto& id = param.name;
         if (!scopes.back().emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
     }
     for (auto& param : fn->params) {

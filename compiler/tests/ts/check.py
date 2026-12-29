@@ -130,6 +130,27 @@ def defaults():
 
 
 def patterns():
+    example = ROOT / 'examples/ts/binding.ts'
+    for level in LEVELS:
+        assert invoke(level,'--run',example,'--repeat','3')==['42']*3
+    expect("""
+        interface Player { name:string; pos:{n:number}; bonus?:number }
+        function take({pos:{n}, bonus=1, ...metadata}: Player, extra:number=n+bonus){
+            gc.collect();
+            return ()=>metadata.name.length+extra;
+        }
+        function main(){
+            const fn=take({pos:{n:40},name:"x"});
+            gc.collect();
+            return fn();
+        }
+    """,'42')
+    expect("""
+        function item<T>({value}:{value:T}){ return value; }
+        const read=({n}:{n:number}):number=>n;
+        class Box { n:number; constructor({value}:{value:number}){ this.n=value; } }
+        function main(){return read(new Box({value:item<number>({value:42})}));}
+    """,'42')
     example = ROOT / 'examples/ts/literals.ts'
     for level in LEVELS:
         assert invoke(level,'--run',example,'--repeat','3')==['42']*3

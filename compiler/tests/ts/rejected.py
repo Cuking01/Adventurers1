@@ -14,6 +14,10 @@ SYNTAX = {
 }
 
 TYPES = {
+    'binding_optional': ('function f({x}?:{x:number}){return x;}', 'cannot be optional'),
+    'binding_excluded': ('function f({x,...rest}:{x:number;y:number}){return rest.x;}', 'no property'),
+    'binding_shadow': ('function f({x}:{x:number},x:number){return x;}', 'duplicate binding'),
+    'binding_late': ('function f(x:number=y,{y}:{y:number}){return x;}', 'before initialization'),
     'logical_readonly': ('function f(x:{readonly p?:number}){x.p??=2;}', 'readonly'),
     'logical_type': ('function f(x:{n?:number}){x.n||="s";}', 'cannot assign'),
     'logical_write': ('function f(a:number|undefined){let x:string|null="s";'

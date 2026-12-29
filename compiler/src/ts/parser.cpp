@@ -351,8 +351,15 @@ void Parser::parameters(Function& fn) {
             bool promoted = fn.constructor && accept("public");
             bool restricted = fn.constructor && !promoted && accept("private");
             bool readonly = fn.constructor && accept("readonly");
-            auto id = bindingName();
+            S unpack;
+            if (at("[") || at("{")) {
+                if (promoted || restricted || readonly || (fn.owner && fn.owner->isInterface))
+                    fail(peek(), "parameter binding pattern requires a plain implementation parameter");
+                unpack = std::make_shared<Statement>(Stmt::declaration, peek());
+            }
+            auto id = unpack ? pattern(unpack, false) : bindingName();
             bool optional = accept("?");
+            if (optional && unpack) fail(id, "a parameter binding pattern cannot be optional");
             auto type = annotation();
             E fallback;
             if (accept("=")) {
@@ -387,14 +394,15 @@ void Parser::parameters(Function& fn) {
                 member.value = node(Form::name, id);
                 fn.owner->fields.push_back(std::move(member));
             }
-            if (fallback) {
-                // Only the ABI argument is optional. Its source-level name
-                // denotes the initialized local, with the declared type.
+            if (fallback || unpack) {
+                // Keep one ABI input for a binding pattern. Its extracted
+                // names become ordinary locals before the next parameter.
                 auto& param = fn.params.back();
                 param.name.text = "$parameter#" + std::to_string(fn.params.size());
-                param.optional = true;
-                param.setup = std::make_shared<Statement>(Stmt::declaration, id);
-                param.setup->var = {id, param.annotation, defaultValue(param.name, fallback)};
+                param.optional = bool(fallback);
+                param.setup = unpack ? unpack : std::make_shared<Statement>(Stmt::declaration, id);
+                auto value = fallback ? defaultValue(param.name, fallback) : node(Form::name, param.name);
+                param.setup->var = {id, param.annotation, value};
             }
         } while (accept(",") && !at(")"));
     }
@@ -458,7 +466,8 @@ bool Parser::startsArrow() const {
         else if (token == ")" && --level == 0)
             return tokens[i + 1].text == "=>" || (typed && tokens[i + 1].text == ":");
         else if (level == 1 && token == ":" && i >= 2 &&
-                 (tokens[i - 2].text == "(" || tokens[i - 2].text == ","))
+                 (tokens[i - 2].text == "(" || tokens[i - 2].text == "," || tokens[i - 1].text == "}" ||
+                  tokens[i - 1].text == "]"))
             typed = true;
     }
     return false;
@@ -666,14 +675,25 @@ Token Parser::pattern(const S& owner, bool immutable) {
     auto id = take();
     id.text = "$destructure#" + std::to_string(pos);
     auto end = object ? "}" : "]";
+    std::vector<std::string> extracted;
     for (unsigned i = 0; !at(end); ++i) {
         if (!object && accept(",")) continue;
         auto item = std::make_shared<Statement>(Stmt::declaration, peek());
         E access;
         Token target;
-        if (object) {
+        if (object && at("...")) {
+            auto key = take();
+            target = bindingName();
+            if (!at("}")) fail(peek(), "rest binding must be last");
+            auto source = node(Form::name, id);
+            source->spread = true;
+            access = node(Form::object, key, {source});
+            access->keys.push_back(key);
+            access->excluded = std::move(extracted);
+        } else if (object) {
             auto key =
                 peek().kind == TokenKind::identifier && tokens[pos + 1].text == ":" ? name() : bindingName();
+            extracted.push_back(key.text);
             target = accept(":") ? pattern(item, immutable) : key;
             access = node(Form::member, key, {node(Form::name, id)});
         } else {
