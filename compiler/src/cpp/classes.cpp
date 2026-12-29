@@ -341,6 +341,13 @@ void Parser::record(Ty enclosing, Access typeAccess) {
             replayMemberTemplate(definition, owner);
     for (auto v : delayed)
         staticConstant(unit, type, *v);
+    // A definition can also supply the type of a declaration. Leave its
+    // declarators for the ordinary namespace or member parser, after the
+    // class scope has closed. Preserve every original token location.
+    if (!instance && (peek().kind == TokenKind::identifier || at("*") || at("&") || at("&&") || at("("))) {
+        tokens.insert(tokens.begin() + pos, name);
+        return;
+    }
     expect(";");
 }
 
