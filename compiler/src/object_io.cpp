@@ -16,7 +16,7 @@ using ir::Word;
 
 // ADVO and ADVA share framing, not the executable image ABI. Changes to
 // IR tag numbering, symbol identity or layout require a new object version.
-constexpr Index objectVersion = adventure::vm::Version{0, 0, 6}.packed();
+constexpr Index objectVersion = adventure::vm::Version{0, 0, 7}.packed();
 constexpr Index archiveVersion = adventure::vm::Version{0, 0, 1}.packed();
 constexpr std::size_t objectLimit = 64u << 20, archiveLimit = 256u << 20;
 constexpr std::size_t headerSize = 24;
@@ -198,6 +198,11 @@ void objectFields(auto& io, auto& obj) {
     words(obj.functionCells);
     words(obj.globalCells);
     words(obj.pastEndCells);
+    io.sequence(obj.contracts, [&](auto& c) {
+        io.text(c.name);
+        io.text(c.layout);
+        io.text(c.definition);
+    });
 }
 
 std::string packed(const Object& object) {

@@ -19,7 +19,7 @@ def call(*args, error=None):
 
 def check_binary(cc, ar, file, magic):
     data = Path(file).read_bytes()
-    major, minor, patch = (0, 0, 6) if magic == b"ADVO" else (0, 0, 1)
+    major, minor, patch = (0, 0, 7) if magic == b"ADVO" else (0, 0, 1)
     version = (major << 24) | (minor << 16) | patch
     assert struct.unpack('<4sIQII', data[:24]) == (magic, version, len(data)-24, zlib.crc32(data[24:]), 0)
     corrupt = Path('bad' + Path(file).suffix)
@@ -204,6 +204,21 @@ def test(cc, ar):
          "int decide(){return score(select());}",
          command + " Game::Action select(){return Game::Cast;} int score(Game::Action a){return a;}",
          "42 42")
+    # A declaration commits to the representation. A genuine empty
+    # definition also commits to the absence of enumerators.
+    pair("enum E:unsigned; E pick(E); int decide(){return pick(E{41u});}",
+         "enum E:unsigned{first=41,second}; E pick(E e){return e==first?second:first;}", "42 42")
+    pair("enum class E; E pass(E); int decide(){return int(pass(E{42}));}",
+         "enum class E; E pass(E e){return e;}", "42 42")
+    pair("enum class E {}; int decide(){return 0;}", "enum class E {item};",
+         error="incompatible definition")
+    pair("enum E:unsigned; int decide(){return 0;}", "enum E:int;",
+         error="incompatible definition")
+    # Instantiating a different specialization first must not change the ABI.
+    nested = "template<class T>struct S{enum class Kind{hit=42};};"
+    pair(nested + "using Extra=S<unsigned>; Extra extra; using P=S<int>; int read(P::Kind);"
+         "int decide(){return read(P::Kind::hit);}",
+         nested + "using P=S<int>; int read(P::Kind v){return int(v);}", "42 42")
     point = "namespace Game{typedef struct{int x,y;} Point,*Ptr;}"
     pair("enum {Other};" + point + " int score(Game::Point); int decide(){return score({4,2});}",
          point + " int score(Game::Point p){Game::Ptr q=&p;return q->x*10+p.y;}", "42 42")

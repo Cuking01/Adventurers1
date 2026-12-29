@@ -28,6 +28,14 @@ struct InitStep {
     ir::Index owner = 0;
 };
 
+// Type-only checks never provide a symbol or pull a member from an archive.
+// Declarations commit to a layout. Only definitions commit to the contents.
+struct TypeContract {
+    std::string name;
+    std::string layout;
+    std::string definition; // empty for a declaration, nonempty even for {}
+};
+
 struct Object {
     ir::Module module; // unoptimized, entry ignored
     std::vector<InitStep> initializers;
@@ -36,6 +44,7 @@ struct Object {
     // past-end address rebase the preceding cell, then add one.
     std::vector<ir::Index> functionCells, globalCells, pastEndCells;
     std::string name; // diagnostic label, not part of the symbol identity
+    std::vector<TypeContract> contracts;
 };
 
 struct LinkOptions {

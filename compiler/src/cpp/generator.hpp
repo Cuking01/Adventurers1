@@ -268,8 +268,8 @@ class Generator {
     Value retype(Value value, Ty to, const Token& at);
     Value convert(Value value, Ty to, const Token& at, bool explicitCast = false);
     Id bind(Value value, Ty ref, const Token& at);
-    Value lookupNamespace(const Token& token);
-    Value lookup(const Token& token);
+    Value lookupNamespace(const Token& token, std::size_t through = 0);
+    Value lookup(const Token& token, std::size_t through = 0);
     std::optional<Value> lookupGlobal(const Token& token);
     void define(const Token& name, Value value);
     void assign(Value lhs, Value rhs, const Token& token);

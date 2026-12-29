@@ -221,8 +221,20 @@ struct Inputs {
 Definitions resolve(const Inputs& inputs) {
     Definitions defs;
     std::map<std::string, SymbolKind> kinds;
+    std::map<std::string_view, const TypeContract*> contracts;
     for (std::size_t i = 0; i < inputs.files.size(); ++i) {
         const auto& object = *inputs.files[i];
+        // Check only selected files. A declaration can be linked without
+        // a definition, but must not mask conflicts between two definitions.
+        for (const auto& type : object.contracts) {
+            auto [it, added] = contracts.try_emplace(type.name, &type);
+            if (added) continue;
+            const auto& prior = *it->second;
+            if (prior.layout != type.layout || (!prior.definition.empty() && !type.definition.empty() &&
+                                                prior.definition != type.definition))
+                error(object, "incompatible definition of '" + type.name + "'");
+            if (prior.definition.empty()) it->second = &type;
+        }
         for (const auto& s : object.symbols) {
             if (s.imported) continue;
             if (kinds.try_emplace(s.name, s.kind).first->second != s.kind)
@@ -404,6 +416,10 @@ Id initialize(const std::vector<Layout>& layouts, Compilation& program, Id hook,
 void advcc::detail::checkObject(const Object& obj) {
     const auto& m = obj.module;
     verifyObject(m);
+    std::set<std::string_view> contracts;
+    for (const auto& c : obj.contracts)
+        if (c.name.empty() || c.layout.empty() || !contracts.insert(c.name).second)
+            error(obj, "invalid or duplicate type contract '" + c.name + "'");
     std::vector<bool> functions(m.functions.size()), storage(m.globals.size()), reserved(m.globals.size());
     std::vector<Cell> cells(m.globals.size());
     std::set<std::string> keys;

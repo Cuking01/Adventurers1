@@ -640,7 +640,15 @@ E Parser::operatorExpression(Form kind, Token op, std::vector<E> args, std::size
     return result;
 }
 
+void Unit::checkEnumerator(const Token& use, std::size_t through) const {
+    if (!through) return;
+    auto it = enumeratorPoints.find(use.text);
+    if (it != enumeratorPoints.end() && it->second > through)
+        fail(use, "use of enumerator '" + use.text + "' before its declaration");
+}
+
 E Parser::identifierExpression() {
+    const auto first = pos;
     bool absolute = at("::");
     bool templateKeyword = false;
     Ty conversion = nullptr;
@@ -668,6 +676,10 @@ E Parser::identifierExpression() {
         expression->lookup =
             &unit.lookups.emplace_back(std::move(paths), qualified ? std::string{} : spelling);
     }
+    // A template can be replayed after the enum body. Only a dependent
+    // qualifier (e.g. T::value) can then acquire a later enumerator.
+    if (!expression->local && unit.enumeratorPoints.contains(name.text))
+        expression->definitionPoint = dependent(first, pos) ? unit.history.point : functionPoint();
     if (!qualified && !expression->local && expression->token.text == name.text) {
         if (auto context = enclosingClass()) {
             auto& owner = unit.record(context);
@@ -751,6 +763,7 @@ void Parser::usingEnum(bool local) {
     auto name = qualifiedName();
     auto type = findType(name.text);
     if (!type || type->tag != Tag::Enum) fail(name, "using enum requires an enumeration");
+    if (!unit.enumerators.contains(type->name)) fail(name, "using enum requires a definition");
     auto& scope = names.back();
     for (const auto& item : unit.enumerators.at(type->name)) {
         auto target = type->name + "::" + item;
@@ -762,7 +775,8 @@ void Parser::usingEnum(bool local) {
             auto key = space + item;
             if (known(key) && (!unit.constants.contains(key) || unit.constants.at(key).type != type))
                 fail(name, "conflicting enumerator '" + item + "'");
-            unit.constants.emplace(key, unit.constants.at(target));
+            if (unit.constants.emplace(key, unit.constants.at(target)).second && !enclosingClass())
+                unit.enumeratorPoints.emplace(key, ++unit.history.point);
         }
     }
     expect(";");
@@ -904,8 +918,7 @@ bool Parser::enumeration(bool local, Access typeAccess) {
     if (eat(";")) return false;
     // Resume the ordinary object declaration in the enclosing scope.
     // Even anonymous enums have a unique internal type name.
-    token.text = type->name;
-    if (auto i = token.text.rfind("::"); i != std::string::npos) token.text.erase(0, i + 2);
+    token.text = local ? type->name.substr(type->name.rfind(':') + 1) : type->name.substr(space.size());
     tokens.insert(tokens.begin() + pos, std::move(token));
     return true;
 }
@@ -919,10 +932,19 @@ Ty Parser::enumDefinition(bool local, Access typeAccess, bool inTypedef) {
         if (scoped) fail(name, "scoped enumeration requires a name");
         name.text = "$enum" + std::to_string(unit.aliases.size());
     } else
-        name = identifier();
+        name = qualifiedName();
+    const bool qualified = name.text.contains("::");
+    if (qualified) {
+        name.text = resolveName(name.text);
+        if (local || enclosingClass() || !name.text.starts_with(space) || !unit.aliases.contains(name.text))
+            fail(name, "qualified enum definition requires a prior declaration in an enclosing namespace");
+    }
     const bool fixed = at(":") || scoped;
-    auto underlying = eat(":") ? specifier() : types.integer;
+    auto underlying = eat(":") ? types.plain(specifier()) : types.integer;
     if (underlying != types.integer && underlying != types.natural) fail(name, "invalid underlying type");
+    const bool opaque = at(";");
+    if (opaque && (!fixed || anonymous || inTypedef || qualified))
+        fail(name, "opaque enumeration requires an unqualified name and a fixed underlying type");
     // A direct typedef supplies the linkage name of an otherwise unnamed
     // enum. Establish it before interning the type or its enumerators so
     // different translation units agree regardless of declaration order.
@@ -931,17 +953,43 @@ Ty Parser::enumDefinition(bool local, Access typeAccess, bool inTypedef) {
     // Values in a lexical block must retain distinct types after parsing,
     // including when the same function template is instantiated again.
     auto shortName = name.text;
-    name.text = (local ? "$enum_scope" + std::to_string(unit.uniqueName++) + "::" : space) + shortName;
+    if (local) {
+        auto& scope = names.back();
+        if (auto prior = scope.aliases.find(shortName); prior != scope.aliases.end()) {
+            auto t = prior->second;
+            if (!t->name.starts_with("$enum_scope") || !t->name.ends_with("::" + shortName))
+                fail(name, "conflicting local enumeration");
+            name.text = t->name;
+        } else {
+            if (scope.locals.contains(shortName)) fail(name, "conflicting local enumeration");
+            name.text = "$enum_scope" + std::to_string(unit.uniqueName++) + "::" + shortName;
+        }
+    } else if (!qualified)
+        name.text = space + shortName;
     auto type = types.get({Tag::Enum, underlying, false, Index(scoped), name.text});
+    auto [prior, inserted] = unit.aliases.emplace(name.text, type);
+    if (!inserted && (prior->second != type || unit.fixedEnums.contains(type) != fixed))
+        fail(name, "conflicting enumeration declaration");
+    if (!local && enclosingClass()) {
+        auto [it, added] = unit.typeMembers.try_emplace(name.text, enclosingClass(), typeAccess);
+        if (!added && it->second.access != typeAccess) fail(name, "enum redeclared with different access");
+    }
+    if (local) names.back().aliases.emplace(shortName, type);
     if (fixed) unit.fixedEnums.insert(type);
-    if (attrs) unit.annotated[type] = attrs;
-    if (!unit.aliases.emplace(name.text, type).second) fail(name, "redefinition of enumeration");
-    if (!local && enclosingClass()) unit.typeMembers[name.text] = {enclosingClass(), typeAccess};
-    if (local && !names.back().aliases.emplace(shortName, type).second)
-        fail(name, "redefinition of enumeration");
+    if (attrs) unit.annotated[type] = unit.merge(unit.typeAttributes(type), attrs);
+    // A fixed underlying type makes the enum complete immediately. Absence
+    // from enumerators distinguishes a declaration from a definition of {}.
+    if (opaque) return type;
+    if (unit.enumerators.contains(name.text)) fail(name, "redefinition of enumeration");
     expect("{");
+    auto previous = space;
+    if (qualified) {
+        space = parent(name.text);
+        if (!space.empty()) space += "::";
+    }
     Scope enumerators(*this);
     auto& members = unit.enumerators[name.text];
+    auto point = !local && !enclosingClass() ? ++unit.history.point : 0;
     Word next = 0;
     std::vector<std::string> aliases;
     while (!eat("}")) {
@@ -956,6 +1004,7 @@ Ty Parser::enumDefinition(bool local, Access typeAccess, bool inTypedef) {
         auto add = [&](const std::string& key) {
             if (!unit.constants.emplace(key, Literal{underlying, next}).second)
                 fail(item, "duplicate enumerator");
+            if (point) unit.enumeratorPoints.emplace(key, point);
             aliases.push_back(key);
         };
         add(full);
@@ -978,6 +1027,7 @@ Ty Parser::enumDefinition(bool local, Access typeAccess, bool inTypedef) {
     }
     for (auto& alias : aliases)
         unit.constants.at(alias).type = type;
+    space = previous;
     return type;
 }
 

@@ -65,7 +65,7 @@ Action decide() {
 | 范围 for、结构化绑定 | 支持数组、可访问的数据成员和元组协议。用户类可通过 tuple_size、tuple_element 与 get 指定公开元素，区分复制与引用。见 docs/advcc-tuple.md |
 | goto 与标签 | 支持函数内标签、越出多层循环与反向跳转。检查跨初始化跳转并析构离开的对象。保守拒绝跳过无初始化类对象和静态引用。见 docs/advcc-goto.md |
 | const、auto、using、typedef、命名空间、限定名 | 首批。保留命名空间别名、using 声明、匿名命名空间与作用域枚举，避免库和宿主名称冲突 |
-| enum、enum class、显式底层类型 | 首批。支持枚举值、标志位和 switch，强枚举不隐式转整数 |
+| enum、enum class、显式底层类型 | 首批。支持固定底层类型的前置声明、枚举值、标志位和 switch，强枚举不隐式转整数 |
 | decltype、decltype(auto)、尾置返回、返回类型推导 | 保留。泛型查询包装需要正确保留引用，尤其要区分 decltype(x) 和 decltype((x)) |
 | constexpr、static_assert、编译期数组长度 | 首批支持常量表达式及带消息或单参数的断言。保留 constexpr 函数、循环、构造及查表计算。按语言规定做常量求值，不能依赖优化等级 |
 | nodiscard、maybe_unused、fallthrough、deprecated 属性 | 保留诊断用途，例如提示遗忘返回行动或意外贯穿分支 |

@@ -46,27 +46,42 @@ class InterfaceType {
         key += level == Access::public_ ? '+' : level == Access::protected_ ? '#' : '-';
     }
 
+    std::string enumName(Ty type) {
+        const auto& name = type->name;
+        if (!name.contains('$')) return name;
+        if (name.contains("$anonymous") || name.starts_with("$enum") || name.contains("::$enum")) {
+            local = true;
+            return name;
+        }
+        // An enclosing class template's parser serial depends on the order
+        // in which specializations were requested in this translation unit.
+        for (auto sep = name.find("::", name.find('$')); sep != std::string::npos;
+             sep = name.find("::", sep + 2)) {
+            auto owner = unit.records.find(name.substr(0, sep));
+            if (owner == unit.records.end() || owner->second.primary.empty()) continue;
+            InterfaceType identity(unit, site);
+            auto prefix = identity.descriptor(owner->second.type);
+            local |= identity.internal();
+            return prefix + name.substr(sep);
+        }
+        return name;
+    }
+
     void enumeration(Ty type) {
         type = unit.types.plain(type);
-        if (type->name.starts_with("$enum") || type->name.contains("::$enum")) local = true;
         if (nominal) {
-            local |= type->name.contains("$anonymous");
-            key += "enum{" + type->name + "}";
+            key += "enum{" + enumName(type) + "}";
             return;
         }
         const auto [it, first] = enums.emplace(type, enums.size());
         key += "enum#" + std::to_string(it->second);
         if (!first) return;
-        key += "{" + type->name;
+        // A declaration and a definition have the same layout and overload
+        // key. Compare the enumerators separately for the selected objects.
+        key += "{" + enumName(type);
         if (type->count) key += '!';
         if (unit.fixedEnums.contains(type)) key += ':';
         append(type->sub);
-        // The same word must denote the same action in every instance.
-        // Compare evaluated values, independent of how they were spelled.
-        for (const auto& item : unit.enumerators.at(type->name)) {
-            auto bits = unit.constants.at(type->name + "::" + item).bits;
-            key += ";" + item + "=" + std::to_string(bits);
-        }
         key += '}';
     }
 
@@ -163,6 +178,19 @@ class InterfaceType {
 
   public:
     InterfaceType(Unit& unit, const Token& site) : unit(unit), site(site) {}
+    TypeContract enumContract(Ty type) {
+        TypeContract contract{"enum " + enumName(type), signature(type), {}};
+        if (auto it = unit.enumerators.find(type->name); it != unit.enumerators.end()) {
+            // Preserve order, aliases and evaluated values, including {}.
+            contract.definition = "{";
+            for (const auto& item : it->second) {
+                auto bits = unit.constants.at(type->name + "::" + item).bits;
+                contract.definition += item + "=" + std::to_string(bits) + ";";
+            }
+            contract.definition += "}";
+        }
+        return contract;
+    }
     std::string descriptor(Ty type) {
         key = "$typeinfo/";
         nominal = true;
@@ -325,6 +353,14 @@ bool Translation::sharedData(const Variable& v) const {
 }
 
 void Translation::finishObject(Object& object) {
+    for (const auto& [name, type] : unit.aliases) {
+        if (type->tag != Tag::Enum || name != type->name) continue;
+        const Token site{TokenKind::identifier, name, {}};
+        InterfaceType key(unit, site);
+        auto contract = key.enumContract(type);
+        if (!key.internal()) object.contracts.push_back(std::move(contract));
+    }
+    std::ranges::sort(object.contracts, {}, &TypeContract::name);
     // Do not serialize the pointer ordering of Unit::typeDescriptors.
     // Incomplete pointees and full definitions must agree on identity.
     std::map<std::string, Index> descriptors;

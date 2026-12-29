@@ -20,6 +20,6 @@
 
 每种被运行时代码使用的静态类型占一个全局单元。仅在常量求值中比较且未导出地址的非多态类型不占运行时空间。每个已生成虚表的多态类都会保留一个描述符，每张虚表在原槽零之前多一个记录描述符地址的全局单元。对象中的表指针仍指向槽零，虚调用和 this 调整沿用原来的槽位置。对象大小不变，普通虚调用不用读类型标识。
 
-各翻译单元按限定类型名和模板实参生成可合并符号，包括仅有前置声明的指针所指类型。匿名命名空间的类型、局部类和闭包在当前实现中保留翻译单元内身份。旧对象缺少虚表前缀，须用 ADVO 0.0.6 的工具重编全部 .o 与 .a。ADVA 包装格式版本不变。
+各翻译单元按限定类型名和模板实参生成可合并符号，包括仅有前置声明的指针所指类型。匿名命名空间的类型、局部类和闭包在当前实现中保留翻译单元内身份。旧对象缺少虚表前缀，须用当前版本的工具重编全部 .o 与 .a。虚表前缀始于 ADVO 0.0.6，当前格式见 docs/advcc-link.md。ADVA 包装格式版本不变。
 
 实现位置为 compiler/src/cpp/types.cpp、compiler/src/cpp/inheritance.cpp、compiler/src/cpp/object_file.cpp、compiler/src/cpp/eval.cpp 和 compiler/src/cpp/constexpr.cpp。回归用例位于 compiler/tests/corpus/rtti、compiler/tests/corpus/cpp23/type_constexpr.cpp 和 compiler/tests/archive.py。

@@ -368,7 +368,7 @@ Value Generator::evaluate(E e) {
              (e->lookup && (e->lookup->ordinary.size() > 1 || e->lookup->ordinary.begin()->second))) &&
             functionName(e))
             return callbackAddress(e, nullptr);
-        return e->globalName() ? lookupNamespace(at) : lookup(at);
+        return e->globalName() ? lookupNamespace(at, e->definitionPoint) : lookup(at, e->definitionPoint);
     case Form::literal: {
         if (at.kind == TokenKind::string) {
             if (unevaluated)

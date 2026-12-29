@@ -302,7 +302,7 @@ Ty Parser::specifier(bool deduction, Flags* declaration) {
         bool nestedType = eat("typename");
         const bool isUnion = at("union");
         const bool tagged = eat("struct") || eat("class") || eat("union");
-        if (!tagged) eat("enum");
+        const bool enumTag = !tagged && eat("enum");
         auto name = qualifiedName();
         auto qualifier = name.text.find("::");
         if (discarded && nestedType &&
@@ -334,6 +334,12 @@ Ty Parser::specifier(bool deduction, Flags* declaration) {
                 throw SubstitutionFailure(name.location, "missing dependent type '" + name.text + "'");
         }
         if (!type) fail(name, "unknown type '" + name.text + "'");
+        if (enumTag) {
+            const auto id = name.text.substr(name.text.rfind(':') + 1);
+            if (type->tag != Tag::Enum || (type->name != id && !type->name.ends_with("::" + id)))
+                fail(name, "expected an enumeration name after 'enum'");
+        }
+        if (tagged && type->tag == Tag::Enum) fail(name, "conflicting enum and class tags");
         if (tagged && type->tag == Tag::Record && unit.declaration(type).union_ != isUnion)
             fail(name, "conflicting union and class tags");
         if (type->tag == Tag::Query && nestedType && eat("::")) {
@@ -821,8 +827,14 @@ bool Parser::recordStart() const {
 }
 
 bool Parser::enumStart() const {
-    return at("enum") &&
-           (oneOf(peek(1).text, {"class", "struct", "{", ":", "["}) || oneOf(peek(2).text, {"{", ":"}));
+    if (!at("enum")) return false;
+    if (oneOf(peek(1).text, {"class", "struct", "{", ":", "["})) return true;
+    // An elaborated type such as "enum N::E value" is an ordinary
+    // declarator. A qualified definition must be parsed here.
+    std::size_t part = peek(1).text == "::" ? 2 : 1;
+    while (peek(part + 1).text == "::" && peek(part + 2).kind == TokenKind::identifier)
+        part += 2;
+    return oneOf(peek(part + 1).text, {"{", ":", ";"});
 }
 
 void Parser::global() {

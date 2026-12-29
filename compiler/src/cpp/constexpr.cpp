@@ -334,7 +334,8 @@ class Evaluator {
     Place immutable(const std::string& key);
     Ty globalType(const Variable& var);
     Place namedStorage(const Variable& var);
-    Place global(const std::string& name, Frame& frame, const Token& at, bool execute);
+    Place global(const std::string& name, Frame& frame, const Token& at, bool execute,
+                 std::size_t through = 0);
     ConstantPointer freeze(Index slot, const Cell& cell, const Token& at);
     ConstantObject freezeObject(Place dest, const Token& at);
     Ty listDeduction(Ty type, E init, Frame& frame);
@@ -1190,6 +1191,8 @@ Place Evaluator::closure(E expr, Frame& frame, bool execute) {
                 }
             } else if (auto binding = uncaptured(frame, name)) {
                 bindings.emplace(name.text, *binding);
+            } else if (!parent.type && !lambda.generic) {
+                unit.checkEnumerator(name, expr->definitionPoint);
             } else if (parent.type && !hasThis && !unit.staticUse(parent.type, name.text)) {
                 if (needed && (name.text == "this" || methodOwner(parent, name, frame).type ||
                                memberOwner(parent, name.text, frame, name, false).type)) {
@@ -1309,7 +1312,8 @@ Place Evaluator::namedStorage(const Variable& var) {
     return place;
 }
 
-Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, bool execute) {
+Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, bool execute,
+                        std::size_t through) {
     if (auto it = unit.staticMembers.find(name); it != unit.staticMembers.end()) {
         const auto& member = it->second;
         if (!unit.accessible(member.owner, member.access, frame.active, frame.context()))
@@ -1321,6 +1325,7 @@ Place Evaluator::global(const std::string& name, Frame& frame, const Token& at, 
         }
     }
     if (unit.constants.contains(name) || unit.constantObjects.contains(name)) {
+        unit.checkEnumerator(at, through);
         auto slot = immutable(name);
         if (!slot.type->reference()) return slot;
         auto ref = slot.type;
@@ -1399,7 +1404,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
     if (e->form == Form::name) {
         auto& name = at.text;
         if (e->globalName()) {
-            if (auto place = global(name, frame, at, execute); place.type) return place;
+            if (auto place = global(name, frame, at, execute, e->definitionPoint); place.type) return place;
             mismatch(at, "undeclared global identifier '" + name + "'");
         }
         if (auto local = frame.lookup(name); local.type) return local;
@@ -1442,7 +1447,7 @@ Place Evaluator::address(E e, Frame& frame, bool execute) {
                 return result;
             }
         }
-        if (auto place = global(name, frame, at, execute); place.type) return place;
+        if (auto place = global(name, frame, at, execute, e->definitionPoint); place.type) return place;
     }
     if (substituting && e->form == Form::name && !at.text.contains("::"))
         fail(at, "undeclared identifier '" + at.text + "'");

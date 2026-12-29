@@ -801,6 +801,10 @@ struct Unit {
     std::set<Ty> fixedEnums;
     bool probingListConstant = false;
     std::map<std::string, std::vector<std::string>> enumerators;
+    // A namespace enumerator only becomes visible at its definition.
+    // Class members use complete-class lookup, local enums have lexical IDs.
+    std::unordered_map<std::string, std::size_t> enumeratorPoints;
+    void checkEnumerator(const Token& use, std::size_t through) const;
     std::unordered_map<std::string, ConstantObject> constantObjects;
     std::size_t constantCells{};
     std::set<std::string> pendingConstants;

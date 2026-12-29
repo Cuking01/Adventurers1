@@ -391,7 +391,7 @@ std::optional<Value> Generator::lookupGlobal(const Token& token) {
     return {};
 }
 
-Value Generator::lookup(const Token& token) {
+Value Generator::lookup(const Token& token, std::size_t through) {
     const auto& name = token.text;
     if (!inDefaultMember)
         for (auto i = scopes.rbegin(); i != scopes.rend(); ++i) {
@@ -431,10 +431,10 @@ Value Generator::lookup(const Token& token) {
         qualified.text = active->owner->name + "::" + name;
         return lookup(qualified);
     }
-    return lookupNamespace(token);
+    return lookupNamespace(token, through);
 }
 
-Value Generator::lookupNamespace(const Token& token) {
+Value Generator::lookupNamespace(const Token& token, std::size_t through) {
     const auto& name = token.text;
     if (auto global = lookupGlobal(token)) return *global;
     if (unevaluated) {
@@ -448,6 +448,7 @@ Value Generator::lookupNamespace(const Token& token) {
         }
     }
     if (auto it = unit.constants.find(name); it != unit.constants.end()) {
+        unit.checkEnumerator(token, through);
         auto [type, bits] = it->second;
         return {type, constant(bits, type)};
     }

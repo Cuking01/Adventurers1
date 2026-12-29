@@ -112,6 +112,54 @@ void sharedEnums() {
     }
 }
 
+void opaqueEnums() {
+    auto caller = object(R"(
+        namespace Game {enum class Act; struct Request {Act value;};}
+        extern Game::Act initial;
+        Game::Request choose(Game::Act);
+        int decide() {return int(choose(initial).value);}
+    )");
+    auto provider = object(R"(
+        namespace Game {enum class Act {step=40, cast=42}; struct Request {Act value;};}
+        Game::Act initial=Game::Act::step;
+        Game::Request choose(Game::Act a) {return {a==Game::Act::step?Game::Act::cast:a};}
+    )");
+    CHECK(caller.contracts.size() == 1 && caller.contracts[0].definition.empty());
+    CHECK(provider.contracts.size() == 1 && !provider.contracts[0].definition.empty());
+    auto conflict = object("namespace Game {enum class Act {step=40, cast=41};} int unused(){return 0;}");
+    auto opaque = object("namespace Game {enum struct Act:int;}");
+    const std::array plan{caller, provider}, reverse{provider, caller};
+    const std::array alone{caller};
+    const std::array library{Archive{{{"unused.o", conflict}, {"actions.o", provider}}, "actions.a"}};
+    for (unsigned level : {0u, 1u, 2u}) {
+        auto check = [level](auto&& units, std::span<const Archive> libraries = {}) {
+            Instance vm(buildImage(link(units, {"decide", level}, libraries), level != 0));
+            CHECK(vm.initialize() && vm.run({}) && vm.result() == 42);
+        };
+        check(plan);
+        check(reverse);
+        check(alone, library);
+    }
+    // The intervening declaration must not suppress a definition mismatch.
+    for (auto& different : {conflict, object("namespace Game {enum class Act{};}"),
+                            object("namespace Game {enum class Act {cast=42, step=40};}"),
+                            object("namespace Game {enum class Act : unsigned;}"),
+                            object("namespace Game {enum Act : int;}")}) {
+        const std::array files{caller, provider, opaque, different};
+        rejects([&] { advcc::link(files); }, "incompatible definition of 'enum Game::Act'");
+    }
+    const std::array unnamed{object("namespace {enum class Act{a};} int decide(){return 42;}"),
+                             object("namespace {enum class Act{b};}")};
+    advcc::link(unnamed);
+    auto invalid = caller;
+    std::stringstream encoded;
+    invalid.contracts.push_back(caller.contracts.front());
+    rejects([&] { writeObject(encoded, invalid); }, "duplicate type contract");
+    invalid = caller;
+    invalid.contracts[0].layout.clear();
+    rejects([&] { writeObject(encoded, invalid); }, "invalid or duplicate type contract");
+}
+
 std::string bytes(const Image& image) {
     std::ostringstream out(std::ios::binary);
     writeImage(out, image);
@@ -895,6 +943,7 @@ int main() {
     permutationObject();
     roundObject();
     sharedEnums();
+    opaqueEnums();
     headerDeclarations();
     staticBindings();
     initializationPhases();

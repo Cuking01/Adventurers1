@@ -8,6 +8,9 @@ namespace advcc::cpp {
 
 E Parser::lambda() {
     auto result = unit.make(Form::lambda, expect("["));
+    // A non-generic body may never be invoked. Free namespace names still
+    // have to be visible where the closure is formed.
+    result->definitionPoint = unit.history.point;
     auto& lambda = unit.lambdas.emplace_back();
     result->lambda = &lambda;
     std::set<std::string> captured;
@@ -542,6 +545,8 @@ Ty Generator::closureType(E e) {
             }
         } else if (auto binding = lexicalBinding(name)) {
             bindings.emplace(name, *binding);
+        } else if (!parent.type && !lambda.generic) {
+            unit.checkEnumerator(token, e->definitionPoint);
         } else if (parent.type && !hasThis && !unit.staticUse(parent.type, name)) {
             if (needed &&
                 (name == "this" || hasMethod(parent.type, name) || memberOwner(parent.type, name, false))) {

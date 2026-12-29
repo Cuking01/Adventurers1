@@ -68,10 +68,13 @@ compiler/tests/corpus/clang_sema 从 LLVM 18.1.8 的 Clang 语义用例改写而
 
 compiler/tests/trait_differential.py 另有两组按需运行的类型检查。选项 --bindings-only 对照 1869 个绑定查询与 917 组重载。选项 --special-members-only 将 41 种类分别用作独立对象、基类、普通成员、数组元素和 const 成员，检查 1845 个构造、赋值、析构和聚合查询。两组均已用 --check-headers 同时核对 GCC 13 与 Clang 18 的原生头、脚本头以及 advcc 的静态断言。
 
+### 枚举前置声明
+
+enum class Action; 与 enum struct Action; 默认采用 int。普通枚举需要写出底层类型，如 enum Rank : unsigned;。声明后即可获取大小、存储对象、进行显式转换和重载选择。using enum 要等到完整定义可见。完整定义可在同一作用域补充，也可以在外层命名空间用限定名定义已声明的成员。跨单元的表示与枚举项检查见 docs/advcc-link.md。用例位于 compiler/tests/corpus/enum_forward、compiler/tests/object_test.cpp 和 compiler/tests/archive.py。
+
 ## 尚有限制和取舍
 
 - 部分支持。完整模板两阶段查找、任意层次声明符、深层约束偏序和复杂嵌套推导指引仍有限制。构造失败时可优先显式给出模板实参。见 docs/advcc-templates.md、docs/advcc-sfinae.md 和 docs/advcc-constraints.md。
 - 局部类和闭包采用翻译单元内的类型身份。要跨单元传递对象或比较类型标识，建议将具名类定义在共享头文件中。匿名类的 typedef 首个声明符必须直接命名该类型，不能只声明指针或数组别名。
-- 枚举暂不支持前置声明。跨单元链接要检查同名枚举的项名和数值，可以将完整定义放在共享头文件中。若要支持只有底层类型的声明，还需要明确它与完整定义的接口校验方式。
 - 有意排除。暂不提供虚基类、通用 dynamic_cast、throw、try、catch、noexcept、C 风格变长参数、线程局部存储和宿主汇编。整数宽度、字符、对齐、指针和故障处理均按脚本 VM 的规则解释。
 - 不同于原生实现。GCC 13 配合 UBSan 会拒绝在 static_assert 中比较两个不同类型的 type_info 地址。本轮把同一类型的 constexpr 相等判断保留在三方用例中，不同类型的运行时比较同样三方执行，编译期不等判断单独放在 compiler/tests/archive.py。
