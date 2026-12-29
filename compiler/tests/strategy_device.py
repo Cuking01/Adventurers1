@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from functools import lru_cache
 from pathlib import Path
 import re
 import runpy
@@ -11,10 +12,26 @@ import tarfile
 
 STACK = 4096
 FORMAT = "advcc-strategies-1"
+STDLIB = Path(__file__).resolve().parents[1] / "stdlib"
+
+
+@lru_cache(maxsize=1)
+def header_digest() -> bytes:
+    # Include the same tree that is supplied to advcc_corpus. In particular,
+    # changing an inline library implementation must invalidate old results.
+    digest = hashlib.sha256()
+    for file in sorted(STDLIB.rglob("*")):
+        if file.is_file():
+            digest.update(file.relative_to(STDLIB).as_posix().encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(file.read_bytes()).digest())
+    return digest.digest()
 
 
 def digest(source: str) -> str:
-    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+    key = hashlib.sha256(source.encode("utf-8"))
+    if "#include" in source:
+        key.update(header_digest())
+    return key.hexdigest()
 
 
 def record(seed: int, source: str, turns: int, rows: list[str], expected: list[int] | None = None) -> dict:
@@ -95,7 +112,10 @@ def run(args, temp: Path, program_for, failure, oracle=None) -> int:
     bundle = temp / "cases.tar"
     programs = {s: program_for(s) for s in seeds}
     pack(bundle, programs)
-    with targets["android"](args.android_dir, ["advcc_corpus"], temp, [bundle]) as (invoke, _):
+    payload = [bundle]
+    if any("#include" in program for program in programs.values()):
+        payload.append(STDLIB)
+    with targets["android"](args.android_dir, ["advcc_corpus"], temp, payload) as (invoke, _):
         invoke("/system/bin/tar", "-xf", "cases.tar")
         try:
             rows = invoke("advcc_corpus", "cases.txt", "--repeat", str(args.inputs),

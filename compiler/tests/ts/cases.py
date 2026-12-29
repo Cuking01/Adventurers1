@@ -63,6 +63,7 @@ def cases():
              budget=4000000, stack=large, words=3072),
         Case(tests / 'sequence.ts', [], [278906802, 821295129, 279281006], budget=2000000, stack=large),
         Case(tests / 'numbers.ts', [], [238462871, 238462871], budget=500000, stack=large),
+        Case(tests / 'remainder.ts', [], [42, 42], budget=5000),
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'maybeview.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'recheck.ts', [], [42, 42, 42], budget=500000, stack=large),

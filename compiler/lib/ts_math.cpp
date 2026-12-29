@@ -1,22 +1,7 @@
-// The TS runtime is compiled to VM instructions. No call here depends on
-// a platform libm, host floating point environment or native remainder().
-double __ts_mod(double a, double b) {
-    double x = a < 0 ? -a : a;
-    double y = b < 0 ? -b : b;
-    if (y != y || y == 0 || x - x != 0) return (x - x) / (x - x);
-    if (x < y) return a;
-    // Binary long division. A double quotient need not retain the low
-    // integer bits needed to recover a small exact remainder.
-    double scale = y;
-    while (scale + scale <= x)
-        scale += scale;
-    for (;;) {
-        if (x >= scale) x -= scale;
-        if (scale == y) break;
-        scale *= 0.5;
-    }
-    return a < 0 ? -x : x;
-}
+#include <cmath>
+
+// Keep JS remainder and the script library on the same VM-only implementation.
+double __ts_mod(double a, double b) { return std::fmod(a, b); }
 
 // Keep this entry point for previously emitted objects. New TS code uses FRINT.
 // op 0 truncates, 1 floors, 2 ceils, 3 rounds ties towards +infinity.

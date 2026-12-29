@@ -1,5 +1,5 @@
 #pragma once
-#include <__adv_bit_cast>
+#include <bit>
 
 namespace std {
 // The script branch uses VM operations only. Keep host builtins behind
@@ -85,5 +85,66 @@ constexpr double round(double x) {
     if !consteval { return __adv_round(x); }
 #endif
     return __adv_round_bits(x, __adv_rounding::nearest);
+}
+
+// The integer quotient can overflow even when the remainder is tiny.
+// Reduce the significands in chunks instead of rounding a / b.
+constexpr double fmod(double a, double b) {
+    constexpr uint64_t sign = 1ULL << 63;
+    constexpr uint64_t infinity = 0x7ff0000000000000ULL;
+    constexpr uint64_t implicit = 1ULL << 52;
+    // Array indices and counters are often stored as binary64. Only convert
+    // when 0 < b <= a < 2^64, and check that neither lost a fractional part.
+    if (a >= 0.0 && b > 0.0) {
+        if (a < b) return a; // also preserves -0
+        if (a < 0x1p64) {
+            auto lhs = static_cast<uint64_t>(a);
+            auto rhs = static_cast<uint64_t>(b);
+            if (static_cast<double>(lhs) == a && static_cast<double>(rhs) == b)
+                return static_cast<double>(lhs % rhs);
+        }
+        if (a - b < b) return a - b; // exact when b <= a < 2*b
+    }
+    uint64_t raw = std::bit_cast<uint64_t>(a);
+    uint64_t x = raw & ~sign;
+    uint64_t y = std::bit_cast<uint64_t>(b) & ~sign;
+    if (x >= infinity || y > infinity || !y)
+        return std::bit_cast<double>(0x7ff8000000000000ULL);
+    if (x < y) return a;
+
+    int ex = static_cast<int>(x >> 52);
+    int ey = static_cast<int>(y >> 52);
+    // Subnormals have the scale of exponent field 1, without the hidden bit.
+    if (ex)
+        x = implicit | (x & (implicit - 1));
+    else
+        ex = 1;
+    if (ey)
+        y = implicit | (y & (implicit - 1));
+    else
+        ey = 1;
+    int remaining = ex - ey;
+    // Cancel powers of two in the divisor for long divisions. One chunk
+    // always fits if at most 64 - 53 bits remain.
+    if (remaining > 11) {
+        int skip = std::countr_zero(y);
+        if (skip > remaining) skip = remaining;
+        y >>= skip;
+        ey += skip;
+        remaining -= skip;
+    }
+    while (x) {
+        // x is at most 53 bits initially and strictly less than y thereafter.
+        // The shift is in [1, 63] unless this is the last reduction.
+        int shift = std::countl_zero(x);
+        if (shift > remaining) shift = remaining;
+        x = (x << shift) % y;
+        remaining -= shift;
+        if (!remaining) break;
+    }
+    // The exact multiplier is 2^(ey - 1023 - 52). If its exponent
+    // field would be zero, encode it directly in the subnormal fraction.
+    uint64_t scale = ey > 52 ? (uint64_t(ey - 52) << 52) : (1ULL << (ey - 1));
+    return static_cast<double>(x) * std::bit_cast<double>(scale | (raw & sign));
 }
 }

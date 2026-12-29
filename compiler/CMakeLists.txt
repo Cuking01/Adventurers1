@@ -282,6 +282,9 @@ if(BUILD_TESTING)
                     add_test(NAME advcc_float_differential COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/float_differential.py"
                         --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
+                    add_test(NAME advcc_remainder_differential COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/remainder_differential.py"
+                        --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")
                     add_test(NAME advcc_union_differential COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/union_differential.py"
                         --advcc $<TARGET_FILE:advcc> --cxx "${CMAKE_CXX_COMPILER}")

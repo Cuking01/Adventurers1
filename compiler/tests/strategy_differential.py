@@ -394,7 +394,8 @@ def run(args: argparse.Namespace, temp: Path, program_for: Callable[[int], str],
                     source.write_text(program, encoding="utf-8")
                     for level in ("-O0", "-O1", "-O2"):
                         # Generated strategies stress recursive calls before optimization.
-                        command = [args.advcc, level, "--stack-words", str(strategy_device.STACK), "--run",
+                        command = [args.advcc, level, "-nostdinc++", "-I" + str(strategy_device.STDLIB),
+                                   "--stack-words", str(strategy_device.STACK), "--run",
                                    "--repeat", str(args.inputs), str(source)]
                         observed[level] = results(command, args.inputs, args.timeout)
                 for decision in range(args.inputs):

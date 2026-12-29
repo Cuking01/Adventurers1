@@ -217,7 +217,7 @@ compiler/tests/corpus/virtuals 覆盖多级覆盖、模板、友元、返回独�
 
 | 范围 | 优先内容 | 依赖或限制 |
 |---|---|---|
-| 基础头 | cstddef、cstdint、limits、cmath 的常用子集 | size_t、固定 64 位整数、边界值、分类、绝对值、平方根。没有精确窄类型就不声明对应 typedef |
+| 基础头 | cstddef、cstdint、limits、cmath 的常用子集 | size_t、固定 64 位整数、边界值、分类、绝对值、平方根、浮点取整与 fmod。没有精确窄类型就不声明对应 typedef |
 | 第一批泛型库 | array、utility、algorithm 的子集 | 定长数组、pair、交换、min/max、clamp、find_if、min_element、count_if。先用简单循环和静态可调用对象 |
 | 已支持子集 | C++17 optional、C++20 span 与 bit、C++23 expected | 表达无目标、连续视图、位运算和显式错误，不依赖异常 |
 | 已支持子集 | vector、inplace_vector | 使用全局分配运算符或对象内存储，不提供 Allocator 模板参数。见 docs/advcc-vector.md |

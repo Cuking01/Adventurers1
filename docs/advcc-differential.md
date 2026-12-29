@@ -129,3 +129,17 @@ python3 -B compiler/tests/float_differential.py --android-dir build/android/arm6
 python3 -B compiler/tests/float_differential.py --device-results build/float-arm.json \
   --seed 0xAD00 --generated 16 --cxx g++ --cxx clang++
 ~~~
+
+### 浮点余数
+
+compiler/tests/remainder_differential.py 通过同一批处理入口对照 std::fmod 的每个结果。Python 将两个有限数换为同一分母的整数，直接对绝对值取余并恢复符号。原生程序在有效输入上用系统数学库，无效输入约定为规范 NaN，避开不同平台的域错误处理。测试同时检查零的符号。每逢种子为 16 的倍数，前 1024 个输入遍历 32 个边界值的笛卡尔积。其他输入包括极端指数差、相近数、整数、次正规数和任意 64 位模式。
+
+带头文件的生成程序会将 compiler/stdlib 一并推送，桌面 advcc 也显式使用这份目录。结果文件的源码校验包括标准库文件树，复查时应使用完全相同的头文件版本。
+
+~~~sh
+python3 -B compiler/tests/remainder_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++
+python3 -B compiler/tests/remainder_differential.py --android-dir build/android/arm64-v8a \
+  --seed 0xAD00 --generated 64 --inputs 4096 --device-output build/mod-arm.json --timeout 180
+python3 -B compiler/tests/remainder_differential.py --device-results build/mod-arm.json \
+  --seed 0xAD00 --generated 8 --inputs 4096 --cxx g++ --cxx clang++
+~~~

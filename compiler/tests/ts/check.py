@@ -394,12 +394,14 @@ def projection_guards():
 
 def scalar_cases():
     for case in CASES:
-        if case.path.name not in ('sequence.ts','numbers.ts','paths.ts','maybeview.ts','recheck.ts'):
+        if case.path.name not in ('sequence.ts', 'numbers.ts', 'remainder.ts', 'paths.ts',
+                                  'maybeview.ts', 'recheck.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
-            actual=invoke(level,'--run',case.path,'--repeat',str(len(case.results)),
-                          '--budget',str(case.budget),'--stack-words',str(stack))
-            assert actual==list(map(str,case.results)), (case.path,level,actual)
+            flags = ('--stack-words', str(stack)) if stack else ()
+            actual = invoke(level, '--run', case.path, '--repeat', str(len(case.results)),
+                            '--budget', str(case.budget), *flags)
+            assert actual == list(map(str, case.results)), (case.path, level, actual)
     example = ROOT / 'examples/ts/lineup.ts'
     invoke("-c", example, "-o", "example.o")
     for level in LEVELS:

@@ -53,13 +53,17 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
     # the native C++ compiler or archiver changed.
     set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${script_cc}" "${script_ar}")
     set(runtime "${CMAKE_CURRENT_SOURCE_DIR}/../../lib")
+    set(script_headers "${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib")
     set(gc_source "${runtime}/ts_gc.cpp")
     set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS
-        "${gc_source}" "${runtime}/ts_math.cpp" "${runtime}/ts_text.cpp")
+        "${gc_source}" "${runtime}/ts_math.cpp" "${runtime}/ts_text.cpp"
+        "${script_headers}/cmath" "${script_headers}/bit"
+        "${script_headers}/__adv_bit_cast" "${script_headers}/cstdint")
     set(dir "$<TARGET_FILE_DIR:advtsc>/lib")
     add_custom_command(TARGET advtsc POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
-        COMMAND "${script_cc}" -c "${runtime}/ts_math.cpp" -o "${dir}/ts_math.o"
+        COMMAND "${script_cc}" -nostdinc++ "-I${script_headers}"
+            -c "${runtime}/ts_math.cpp" -o "${dir}/ts_math.o"
         COMMAND "${script_cc}" -c "${runtime}/ts_text.cpp" -o "${dir}/ts_text.o"
         VERBATIM)
     foreach(bits IN ITEMS 16 32)
