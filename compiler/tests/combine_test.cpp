@@ -258,6 +258,75 @@ void arithmetic() {
     }
 }
 
+void displacements() {
+    using enum Type;
+    for (auto inner : {Op::ADD, Op::SUB}) {
+        for (auto outer : {Op::ADD, Op::SUB}) {
+            for (auto a : {Word(64), Word(0) - 7, Word(1) << 63}) {
+                for (auto b : {Word(3), a, Word(0) - a}) {
+                    Module m;
+                    auto& f = m.functions.emplace_back("offset arithmetic", u64);
+                    const Id x = f.parameter(0, u64), y = f.parameter(0, u64);
+                    const Id product = f.compute(0, Op::MUL, u64, {x, y});
+                    auto adjust = [&](Op op, Id v, Word value) {
+                        const Id k = f.constant(0, value, u64);
+                        return op == Op::ADD ? f.compute(0, op, u64, {k, v}) : f.compute(0, op, u64, {v, k});
+                    };
+                    f.ret(0, adjust(outer, adjust(inner, product, a), b));
+                    vm::Machine original(lower(m, false));
+                    std::vector<PassReport> reports;
+                    combine(m, reports);
+                    const auto program = lower(m);
+                    CHECK(program.code.size() == 2);
+                    CHECK(program.code.front().op == Op::MUL || program.code.front().op == Op::IMAD);
+                    vm::Machine optimized(program);
+                    for (Word v : samples) {
+                        const auto expected = execute(original, {v, ~v});
+                        CHECK(execute(optimized, {v, ~v}) == expected);
+                    }
+                }
+            }
+        }
+    }
+
+    // A two-dimensional array subscript stays a direct frame access
+    // even if the row offset is shared by another computation.
+    Module m;
+    auto& f = m.functions.emplace_back("fixed matrix", u64);
+    f.locals = 96;
+    const Id data = f.emit(0, {Kind::local, pointer, 0});
+    const Id row = f.constant(0, 64, u64), column = f.constant(0, 31, u64);
+    const Id shifted = f.compute(0, Op::SUB, pointer, {data, f.constant(0, 5, u64)});
+    const Id first = f.compute(0, Op::ADD, pointer, {shifted, f.constant(0, 5, u64)});
+    const Id start = f.compute(0, Op::ADD, pointer, {first, row});
+    const Id address = f.compute(0, Op::ADD, pointer, {start, column});
+    f.emit(0, {Kind::store, unit, 0, {address, row}});
+    f.ret(0, f.emit(0, {Kind::load, u64, 0, {address}}));
+    std::vector<PassReport> reports;
+    combine(m, reports);
+    const auto p = lower(m);
+    CHECK(p.code.size() == 3 && p.code[0].mode(0) == vm::Mode::local && p.code[0].value[0] == 96);
+    vm::Machine machine(p);
+    CHECK(execute(machine, {}) == 64);
+
+    // Preserving the grouped reads avoids two copies before the store.
+    Module loads;
+    loads.globals = {12, 3};
+    auto& g = loads.functions.emplace_back("grouped reads", u64);
+    const Id a = g.parameter(0, pointer), b = g.parameter(0, pointer);
+    const Id left = g.emit(0, {Kind::load, u64, 0, {a}});
+    const Id right = g.emit(0, {Kind::load, u64, 0, {b}});
+    const Id sum = g.compute(0, Op::ADD, u64, {left, right});
+    const Id biased = g.compute(0, Op::ADD, u64, {sum, g.constant(0, 4, u64)});
+    g.emit(0, {Kind::store, unit, 0, {a, g.constant(0, 42, u64)}});
+    g.ret(0, g.compute(0, Op::ADD, u64, {biased, g.constant(0, 5, u64)}));
+    combine(loads, reports);
+    const auto q = lower(loads);
+    CHECK(q.code.size() == 4 && q.code[0].op == Op::ADD);
+    vm::Machine grouped(q);
+    CHECK(execute(grouped, {vm::globalBase, vm::globalBase + 1}) == 24);
+}
+
 void offsetAndShift() {
     std::mt19937_64 rng(5915);
     for (Type type : {Type::i64, Type::u64}) {
@@ -465,6 +534,7 @@ int main() {
     lowBitInserts();
     packedOperations();
     arithmetic();
+    displacements();
     offsetAndShift();
     pairedSums();
     costDecisions();

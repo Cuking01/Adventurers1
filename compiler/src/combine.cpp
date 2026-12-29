@@ -61,6 +61,55 @@ void combineSum(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) 
     }
 }
 
+struct Displacement {
+    Id base = none;
+    Id literal = none;
+    Word amount = 0;
+};
+
+Displacement displacement(const Function& f, Id id) {
+    const auto& n = f.nodes[id];
+    if (n.op != Op::ADD && n.op != Op::SUB) return {};
+    auto base = n.inputs[0], literal = n.inputs[1];
+    if (n.op == Op::ADD && f.nodes[literal].kind != Kind::constant) std::swap(base, literal);
+    if (f.nodes[literal].kind != Kind::constant) return {};
+    const Word value = f.nodes[literal].data;
+    return {base, literal, n.op == Op::ADD ? value : -value};
+}
+
+// Collapse constant offsets before forming IADD3. A frame or global
+// address with one offset can often be used directly by the backend.
+// Walk only through single-use nodes, preserving subtraction order.
+bool combineDisplacements(Function& f, const Uses& uses, Id id, std::vector<bool>& erase) {
+    auto [base, literal, total] = displacement(f, id);
+    if (base == none || !uses.canFold(base, id)) return false;
+    auto next = displacement(f, base);
+    if (next.base == none) return false;
+    const Id slot = base;
+    // Dead literals between a producer and a bitcast block coalescing.
+    if (uses.canFold(literal, id)) erase[literal] = true;
+    do {
+        if (uses.canFold(next.literal, id)) erase[next.literal] = true;
+        erase[base] = true;
+        total += next.amount;
+        base = next.base;
+        if (!uses.canFold(base, id)) break;
+        next = displacement(f, base);
+    } while (next.base != none);
+
+    auto& sum = f.nodes[id];
+    if (total) {
+        erase[slot] = false;
+        f.nodes[slot] = {Kind::constant, Type::u64, total};
+        sum.op = Op::ADD;
+        sum.inputs = {base, slot};
+    } else {
+        sum.op = Op::MOV;
+        sum.inputs = {base};
+    }
+    return true;
+}
+
 // Materialize a new immediate in the absorbed node. The original literal
 // can have other uses (even in other blocks) and must not be changed.
 bool combineOffset(Function& f, const Uses& uses, Id id) {
@@ -105,15 +154,12 @@ bool combineScale(Function& f, const Uses& uses, Id id) {
     auto scaled = mul.inputs[0], factor = mul.inputs[1];
     if (f.nodes[factor].kind != Kind::constant) std::swap(scaled, factor);
     if (f.nodes[factor].kind != Kind::constant || !uses.canFold(scaled, id)) return false;
-    auto& sum = f.nodes[scaled];
-    if (sum.op != Op::ADD && sum.op != Op::SUB) return false;
-    auto value = sum.inputs[0], bias = sum.inputs[1];
-    if (sum.op == Op::ADD && f.nodes[bias].kind != Kind::constant) std::swap(value, bias);
-    if (f.nodes[bias].kind != Kind::constant) return false;
-    Word offset = f.nodes[bias].data * f.nodes[factor].data;
-    sum = {Kind::constant, sum.type, sum.op == Op::SUB ? -offset : offset};
+    const auto offset = displacement(f, scaled);
+    if (offset.base == none) return false;
+    const Word product = offset.amount * f.nodes[factor].data;
+    f.nodes[scaled] = {Kind::constant, f.nodes[scaled].type, product};
     mul.op = Op::IMAD;
-    mul.inputs = {value, factor, scaled};
+    mul.inputs = {offset.base, factor, scaled};
     return true;
 }
 
@@ -524,8 +570,19 @@ void combine(Module& m, std::vector<PassReport>& reports) {
             for (auto it = code.rbegin(); it != code.rend(); ++it) {
                 Id id = *it;
                 if (erase[id]) continue;
-                const auto op = f.nodes[id].op;
+                auto op = f.nodes[id].op;
                 if (BitMatch{f, uses, id, erase}.match(op)) continue;
+                if ((op == Op::ADD || op == Op::SUB) && combineDisplacements(f, uses, id, erase)) {
+                    rewritten = true;
+                    op = f.nodes[id].op;
+                    // Keep a pair of indirect reads at their original use.
+                    // Sinking both past a write would require two copies.
+                    const auto& base = f.nodes[f.nodes[id].inputs[0]];
+                    if ((base.op == Op::ADD || base.op == Op::MUL) &&
+                        f.nodes[base.inputs[0]].kind == Kind::load &&
+                        f.nodes[base.inputs[1]].kind == Kind::load)
+                        continue;
+                }
                 if ((op == Op::ADD || op == Op::SUB) && combineOffset(f, uses, id)) {
                     rewritten = true;
                     continue;
