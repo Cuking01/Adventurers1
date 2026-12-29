@@ -89,6 +89,13 @@ def probes() -> list[Probe]:
             ("a | (1u << b)", "BSET"), ("a & ~(1u << b)", "BCLR"), ("a ^ (1u << b)", "BTOG"),
             ("a & -a", "BLSI"), ("a & (a - 1)", "BLSR"), ("(a << 12) | (a >> 52)", "ROTL")]:
         integer(expr, op, 2)
+    integer("((a & 0x5555555555555555u) << 1) | ((a >> 1) & 0x5555555555555555u)",
+            "GREV", 2, [((1, 0, 0), 2, 2), ((2**63, 0, 0), 2**62, 2)])
+    probe("""unsigned decide(unsigned a) {
+        a = ((a & 0x00ff00ff00ff00ffu) << 8) | ((a >> 8) & 0x00ff00ff00ff00ffu);
+        a = ((a & 0x0000ffff0000ffffu) << 16) | ((a >> 16) & 0x0000ffff0000ffffu);
+        return (a << 32) | (a >> 32);
+    }""", "GREV", 2, [((0x0102030405060708,), 0x0807060504030201, 2)])
     integer("(a & (1u << b)) != 0", "BTEST", 4, [((2**63, 63, 0), 1, 4)])
     for name, op in [("countl_zero", "CLZ"), ("countr_zero", "CTZ"), ("popcount", "POPCNT")]:
         probe(f"#include <bit>\nint decide(unsigned x) {{return std::{name}(x);}}",

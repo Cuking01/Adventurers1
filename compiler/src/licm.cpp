@@ -39,6 +39,7 @@ bool total(Op op) {
     case BTEST:
     case BLSR:
     case BLSI:
+    case GREV:
     case LOP3:
     case SMIN:
     case SMAX:

@@ -33,7 +33,8 @@ void dispatchEquivalence() {
                            0x7ff0000000000000ULL, 0x7ff0000000000001ULL, 0x123456789abcdef0ULL};
     for (Op op : operations) {
         const auto count = signature(op).count;
-        const auto control = usesBitField(op) ? bitField(17, 41) : op == LOP3 ? 0x96u : 0u;
+        const auto control = usesBitField(op) ? bitField(17, 41) : op == LOP3 ? 0x96u :
+                             op == GREV ? 63u : 0u;
         const I instruction{op, a, a, count >= 3 ? b : Operand{}, count == 4 ? c : Operand{}, control};
         for (Word x : words) {
             for (Word y : words) {
@@ -83,6 +84,20 @@ void comparisonBranches() {
     }
     Machine loop(make({I::branch(JEQ, imm(1), imm(1), 0), RET}), {.budget = 11});
     CHECK(loop.execute().fault == Fault::budget);
+}
+
+void permutations() {
+    // Probe every bit of every control word independently of the SWAR implementation.
+    for (Index control = 0; control < 64; ++control) {
+        Machine vm(make({{GREV, a, a, {}, {}, control}, RET}));
+        for (Index bit = 0; bit < 64; ++bit) {
+            const Word input = Word{1} << bit;
+            const Word expected = Word{1} << (bit ^ control);
+            CHECK(evaluate(GREV, input, 0, 0, control) == expected);
+            vm.entryFrame()[0] = ~input;
+            CHECK(vm.execute() && vm.entryFrame()[0] == ~expected);
+        }
+    }
 }
 
 void fields() {
@@ -414,6 +429,12 @@ void validation() {
         reject(make({{SBFE, a, b, {}, {}, bad}, RET}));
         reject(make({{BFI, a, b, c, {}, bad}, RET}));
     }
+    reject(make({{GREV, a, b, {}, {}, 64}, RET}));
+    auto reverse = make({{GREV, a, b, {}, {}, 63}, RET});
+    reverse.extensions = permutation;
+    reject(reverse, {.enabled = allExtensions ^ permutation});
+    reverse.extensions = 0;
+    reject(reverse);
     auto bitProgram = make({{CTZ, a, b}, RET});
     bitProgram.extensions = bitOps;
     reject(bitProgram, {.enabled = allExtensions ^ bitOps});
@@ -455,6 +476,7 @@ int main() {
     comparisonBranches();
     integers();
     fields();
+    permutations();
     addressing();
     calls();
     indirectControl();

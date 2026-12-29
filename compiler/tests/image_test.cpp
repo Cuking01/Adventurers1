@@ -94,6 +94,22 @@ void golden() {
     reject([&] { disassemble(image); });
 }
 
+void permutation() {
+    Compilation c;
+    auto& f = c.module.functions.emplace_back("reverse", Type::u64);
+    Id x = f.parameter(0, Type::u64);
+    f.ret(0, f.compute(0, Op::GREV, Type::u64, {x}, 56));
+    auto data = encode(buildImage(c));
+    const auto copy = decode(data);
+    CHECK(encode(copy) == data && copy.program.extensions == vm::permutation);
+    const auto text = disassemble(copy);
+    CHECK(text.find("GREV ") != std::string::npos && text.find(", 56\n") != std::string::npos);
+    vm::Machine machine(copy.program);
+    machine.entryFrame()[1] = 0x1234;
+    CHECK(machine.execute() && machine.entryFrame()[0] == 0x3412000000000000ULL);
+    reject([&] { decode(data, {.enabled = vm::allExtensions ^ vm::permutation}); });
+}
+
 void comparisonJumps() {
     for (Op op : {Op::JEQ, Op::JNE, Op::JSLT, Op::JULT, Op::JSLE, Op::JULE}) {
         Image image;
@@ -164,6 +180,7 @@ void roundTrip() {
 
 int main() {
     golden();
+    permutation();
     comparisonJumps();
     roundTrip();
 }

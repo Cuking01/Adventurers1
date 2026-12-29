@@ -26,7 +26,7 @@ enum class Kind {
     local,        // address of cell at index within the function's locals
     global,       // one-based global index, rebased during lowering
     function,     // zero-based function index; becomes a one-based pointer
-    compute,      // VM arithmetic/logic opcode, data holds the LOP3 table
+    compute,      // VM arithmetic/logic opcode, data holds the validated control field
     load,         // address
     store,        // address, value
     call,         // data is function index, inputs are arguments

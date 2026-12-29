@@ -18,6 +18,26 @@ Word logic(Word a, Word b, Word c, Index table) {
     return (low & ~a) | (high & a);
 }
 
+// XOR the bit index with the control word. The six independent stages
+// commute. The three widest together are an octet reversal.
+template<unsigned N>
+constexpr Word exchange(Word x) {
+    constexpr Word low = ~Word{0} / ((Word{1} << N) + 1);
+    return ((x & low) << N) | ((x >> N) & low);
+}
+
+Word reverseGroups(Word x, Index control) {
+    if (control == 63) return std::byteswap(exchange<4>(exchange<2>(exchange<1>(x))));
+    if (control & 1) x = exchange<1>(x);
+    if (control & 2) x = exchange<2>(x);
+    if (control & 4) x = exchange<4>(x);
+    if (control == 56) return std::byteswap(x);
+    if (control & 8) x = exchange<8>(x);
+    if (control & 16) x = exchange<16>(x);
+    if (control & 32) x = std::rotl(x, 32);
+    return x;
+}
+
 // Both the VM loader and evaluate() validate the control word first.
 constexpr Word fieldMask(Index control) { return ~Word{0} >> (64 - fieldWidth(control)); }
 
@@ -63,6 +83,7 @@ Word calculate(Opcode op, Word x, Word y, Word z, Index extra) {
     case BTEST: return mask((x >> (y & 63)) & 1);
     case BLSR: return x & (x - 1);
     case BLSI: return x & -x;
+    case GREV: return reverseGroups(x, extra);
     case SBFE: {
         const auto shift = 64 - fieldWidth(extra);
         return Signed(x << (shift - fieldPosition(extra))) >> shift;

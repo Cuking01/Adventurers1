@@ -162,6 +162,35 @@ void packedOperations() {
             });
         }
     }
+    for (bool first : {false, true}) {
+        for (auto op : {Op::OR, Op::XOR}) {
+            check(Op::GREV, 27, [=](Id x, Id, auto c, auto emit) {
+                for (unsigned k : {1, 2, 4, 8, 16}) {
+                    Word low = ~Word{} / ((Word{1} << k) + 1);
+                    Id left = first ? emit(Op::SHL, emit(Op::AND, x, c(low)), c(k))
+                                    : emit(Op::AND, c(~low), emit(Op::SHL, x, c(k)));
+                    Id right = first ? emit(Op::SHR, emit(Op::AND, c(~low), x), c(k))
+                                     : emit(Op::AND, emit(Op::SHR, x, c(k)), c(low));
+                    x = emit(op, right, left);
+                }
+                return emit(op, emit(Op::SHL, x, c(32)), emit(Op::SHR, x, c(32)));
+            });
+        }
+    }
+    // The last exchange may consume the previous result only when no
+    // other operand needs it. Different sources, signs, shifts and masks
+    // must not become a permutation, even when most bits match.
+    for (int variant = 0; variant < 5; ++variant) {
+        check(Op::NOP, 0, [=](Id x, Id y, auto c, auto emit) {
+            Id low = c(0x5555555555555555ULL);
+            Id left = emit(Op::SHL, emit(Op::AND, x, low), c(1));
+            Id right = emit(variant == 1 ? Op::SAR : Op::SHR, variant == 2 ? y : x,
+                            c(variant == 3 ? 2 : 1));
+            Id swapped = emit(Op::OR, left, emit(Op::AND, right, variant == 4 ? c(0x55555555) : low));
+            Id final = emit(Op::OR, emit(Op::SHL, swapped, c(32)), emit(Op::SHR, swapped, c(32)));
+            return emit(Op::ADD, final, swapped);
+        });
+    }
     check(Op::ROTL, 2, [](Id x, Id, auto c, auto emit) {
         return emit(Op::OR, emit(Op::SHR, x, c(52)), emit(Op::SHL, x, c(12)));
     });

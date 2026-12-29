@@ -65,6 +65,7 @@ constexpr Index bitField(Index position, Index width) {
     return position | (width << 8);
 }
 constexpr bool validComputeControl(Op op, Word control) {
+    if (op == Op::GREV) return control <= 63;
     if (op == Op::LOP3) return control <= 255;
     if (!usesBitField(op)) return control == 0;
     const Word width = control >> 8;

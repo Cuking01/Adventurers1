@@ -95,11 +95,15 @@ enum class Op : std::uint8_t {
     JSLT,
     JULT,
     JSLE,
-    JULE
+    JULE,
+    GREV
 };
 
-enum Extension : Index { compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16 };
-inline constexpr Index allExtensions = compound | numeric | squareRoot | bitOps | compareBranch;
+enum Extension : Index {
+    compound = 1, numeric = 2, squareRoot = 4, bitOps = 8, compareBranch = 16, permutation = 32
+};
+inline constexpr Index allExtensions =
+    compound | numeric | squareRoot | bitOps | compareBranch | permutation;
 
 enum class Mode : std::uint8_t { unused, local, indirect, absolute, indirectAbsolute, immediate };
 struct Operand {
@@ -113,7 +117,7 @@ constexpr Operand indirectAbsolute(Word address) { return {Mode::indirectAbsolut
 constexpr Operand imm(Word value) { return {Mode::immediate, value}; }
 constexpr Operand fp(double value) { return imm(std::bit_cast<Word>(value)); }
 
-// In-memory representation only. extra holds a PC, function index, truth table or bit field.
+// In-memory representation only. extra holds a PC, function index, truth table, bit field or permutation.
 // CALL takes a static frame offset in operand 0.
 struct Instruction {
     // Preserve invalid mode tags for rejection instead of silently truncating them.

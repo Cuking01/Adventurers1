@@ -247,6 +247,62 @@ struct BitMatch {
         return true;
     }
 
+    struct Half {
+        Id source = none, inner = none;
+        Index width = 0;
+        bool left = false;
+    };
+
+    // One side of a swap of adjacent groups. The mask may precede or
+    // follow the shift. A 32-place shift already discards the other half.
+    Half swapHalf(Id arm) const {
+        Word bits = 0;
+        Id v = masked(arm, bits);
+        bool after = v != none;
+        if (!after) v = arm;
+        bool left = producer(v, Op::SHL);
+        if (!left && !producer(v, Op::SHR)) return {};
+        const auto& args = f.nodes[v].inputs;
+        const auto& amount = f.nodes[args[1]];
+        Index width = amount.data & 63;
+        if (amount.kind != Kind::constant || !std::has_single_bit(width)) return {};
+        Id inner = v, source = args[0];
+        if (!after) {
+            Id raw = masked(source, bits);
+            if (raw == none)
+                return width == 32 ? Half{source, arm, width, left} : Half{};
+            inner = source;
+            source = raw;
+        }
+        Word low = ~Word{0} / ((Word{1} << width) + 1);
+        if (bits != (left == after ? ~low : low)) return {};
+        return {source, inner, width, left};
+    }
+
+    bool permutation() {
+        Index control = 0;
+        Id root = id;
+        while (f.nodes[root].op == Op::OR || f.nodes[root].op == Op::XOR) {
+            const auto& inputs = f.nodes[root].inputs;
+            auto a = swapHalf(inputs[0]);
+            if (a.source == none) break;
+            auto b = swapHalf(inputs[1]);
+            if (a.source != b.source || a.width != b.width || a.left == b.left) break;
+            // These arms have disjoint bits. Each exchange XORs the bit
+            // index with its width, so repeated stages cancel exactly.
+            erase[inputs[0]] = erase[inputs[1]] = erase[a.inner] = erase[b.inner] = true;
+            if (root != id) erase[root] = true;
+            control ^= a.width;
+            root = a.source;
+            // Both users of the preceding stage have just been consumed.
+            // Preserve an intermediate result used anywhere else.
+            if (uses.count[root] != 2 || uses.owner[root] != uses.owner[id]) break;
+        }
+        if (root == id) return false;
+        replace(control ? Op::GREV : Op::MOV, {root}, control);
+        return true;
+    }
+
     // Shifts and rotations use counts modulo 64. Only OR is also valid
     // when both shifts are zero. Do not fuse a variable-count XOR or ADD.
     bool rotate(Id left, Id right) {
@@ -335,6 +391,7 @@ struct BitMatch {
         if (op == Op::AND) {
             if (extract(a, b) || extract(b, a)) return true;
         } else if (op == Op::OR || op == Op::XOR) {
+            if (permutation()) return true;
             if (op == Op::OR && (rotate(a, b) || rotate(b, a))) return true;
             if (insert(a, b) || insert(b, a)) return true;
         } else

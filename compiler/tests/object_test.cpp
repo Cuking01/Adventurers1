@@ -48,6 +48,32 @@ Object variant(Object o, std::string prefix, const std::map<std::string, std::st
     return o;
 }
 
+void permutationObject() {
+    // Ordinary objects precede optimization. Exercise IR created directly by
+    // another frontend as well, including the non-compute tags in between.
+    auto obj = object("unsigned decide(unsigned x) { return ~x; }");
+    ir::Node* reverse = nullptr;
+    for (auto& f : obj.module.functions)
+        for (auto& n : f.nodes)
+            if (n.op == ir::Op::NOT) reverse = &n;
+    CHECK(reverse);
+    reverse->op = ir::Op::GREV;
+    reverse->data = 63;
+    std::stringstream encoded;
+    writeObject(encoded, obj);
+    const std::array plan{readObject(encoded)};
+    for (auto level : {0u, 1u, 2u}) {
+        Instance vm(buildImage(advcc::link(plan, {"decide", level}), level != 0));
+        CHECK(vm.initialize() && vm.run(std::array{ir::Word{1}}));
+        CHECK(vm.result() == (ir::Word{1} << 63));
+    }
+    reverse->data = 64;
+    rejects([&] { writeObject(encoded, obj); });
+    reverse->op = ir::Op::JULE;
+    reverse->data = 0;
+    rejects([&] { writeObject(encoded, obj); });
+}
+
 void sharedEnums() {
     auto policy = object(R"(
         enum class Act {none = -1, hit, cast = 1 + 2, ult = cast};
@@ -850,6 +876,7 @@ void initializationPhases() {
 
 int main() {
 
+    permutationObject();
     sharedEnums();
     headerDeclarations();
     staticBindings();
