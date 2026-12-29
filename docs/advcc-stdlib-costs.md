@@ -113,3 +113,21 @@ fold_left_first 在循环内反复解引用 optional 时费用为 540。把引�
 ```sh
 python3 compiler/bench/stdlib/costs.py build/advcc/advcc --case fold --check-fold --opt 2
 ```
+
+## 首个匹配位置
+
+compiler/bench/stdlib/prefix.cpp 用 0 至 31 的数组构造 filter，筛选大于 17 的值。首次决策读取一次 begin，第二次决策在新建的视图上读取八次。两次结果分别为 18、144，初始化费用为 130。
+
+```sh
+build/advcc/advcc -nostdinc++ -Icompiler/stdlib -O2 --run --stats --repeat 2 --arg 17 -o build/prefix.advm compiler/bench/stdlib/prefix.cpp -lnew
+```
+
+同一版编译器和输入下，只替换视图相关的头文件。测量使用含 de26020 的前端。
+
+| 定位方式 | 一次 | 八次 |
+|---|---:|---:|
+| 每次重新找首项，8286463 | 107 | 737 |
+| 可随机访问时缓存偏移，a6cc33d | 129 | 318 |
+| 前向迭代器缓存位置 | 121 | 240 |
+
+缓存会为每个视图保存一个迭代器和一个有效标记。这个用例中，只读取一次的费用增加 14，重复读取八次的总费用减少 497。节点迭代器的缓存和单遍输入的行为分别由 compiler/tests/corpus/range_algorithms/v_cache_nodes.cpp 和 compiler/tests/corpus/range_algorithms/v_input.cpp 检查。

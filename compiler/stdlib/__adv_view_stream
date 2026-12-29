@@ -49,11 +49,20 @@ template<class V, class F>
 class drop_while_view {
     V base_;
     F pred_;
-    __adv_begin_cache cache_;
+    __adv_begin_cache<V> cache_;
 public:
     constexpr drop_while_view(V base, F pred) : base_(std::move(base)), pred_(std::move(pred)) {}
     constexpr auto begin() {
-        return std::ranges::__adv_first_match<true>(base_, std::ranges::end(base_), pred_, cache_);
+        if constexpr (__adv_begin_cache<V>::enabled)
+            if (cache_.ready) return cache_.first;
+        auto first = std::ranges::begin(base_);
+        auto last = std::ranges::end(base_);
+        while (first != last && std::invoke(pred_, *first)) ++first;
+        if constexpr (__adv_begin_cache<V>::enabled) {
+            cache_.first = first;
+            cache_.ready = true;
+        }
+        return first;
     }
     constexpr auto end() { return std::ranges::end(base_); }
     template<class B = V, class = enable_if_t<__adv_offset_iterator<iterator_t<B>>::value &&
