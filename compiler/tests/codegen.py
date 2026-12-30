@@ -175,6 +175,17 @@ def probes() -> list[Probe]:
     # indexed load in the shorter version must not suppress unrolling.
     probe((corpus / "local_loops/state.cpp").read_text(encoding="utf-8"),
           "XOR", 30, [((), 31101, 836)])
+    # All four initializers vanish if the loop stays. Counting their
+    # stores in the one-instruction exception would allow 13 -> 18.
+    probe("""using U = unsigned long long;
+        U decide(U x, U y) {
+            U row[4] = {y, x, y, x}, sum = 0;
+            for (U i = 0; i < 4; ++i) {
+                sum = ((x + sum) * x ^ x) * y;
+                row[i] = sum;
+            }
+            return x ^ row[0] ^ row[1] ^ row[2] ^ row[3];
+        }""", "", 13, [((3, 5), 171587, 34)])
     probe((corpus / "local_loops/countdown.cpp").read_text(encoding="utf-8"),
           "IMAD XOR", 18, [((), 27760, 1900)])
     probe((corpus / "control/branches.cpp").read_text(encoding="utf-8"),

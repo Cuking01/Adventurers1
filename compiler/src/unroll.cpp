@@ -191,7 +191,13 @@ bool unroll(Function& f, const std::vector<Word>& globals) {
     // A fused indexed access can save one static instruction but still
     // repeat several times. Allow at most that one instruction when
     // scalarization shrinks the frame and at least halves execution cost.
-    if (code > oldCode && (code != oldCode + 1 || trips < 2 || budget(old, trips) < 2 * code)) return false;
+    if (code > oldCode) {
+        if (code != oldCode + 1 || trips < 2 || budget(old, trips) < 2 * code) return false;
+        // The retained loop can still lose its initializers in simplifyFills.
+        // If so, these costs cannot justify the one-instruction exception.
+        auto retained = f;
+        if (simplifyFills(retained)) return false;
+    }
     f = std::move(g);
     return true;
 }
