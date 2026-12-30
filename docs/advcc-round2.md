@@ -294,6 +294,13 @@ Android ARM64 的 2041 例固定语料三档返回值一致。相对 167f467 的
 - GCC 14.2 的 nontype-auto 组暴露两类问题。偏特化会把数值参数的类型当作未使用，函数也可能因此错过正确重载，甚至绕开已删除的重载。修正从模板实参和数组长度推导类型的规则，允许该类型位于参数包之后。延迟处理依赖前序数值参数的 decltype，并在重复声明类型别名时比较解析后的类型。
 - compiler/tests/corpus/function_templates/bound_type.cpp 和 compiler/tests/corpus/function_templates/value_types.cpp 在 GCC 13、Clang 18 开启 UBSan 时均与三档 advcc 一致，另作脚本头文件对照。Linux 增量构建通过对象与诊断单测。外部原样用例和设备测试另计。
 
+### 复制推导与指引声明点
+
+- 将复制推导作为独立候选处理，按转换等级、形参模式及指引种类排序。支持从派生类推导基类模板，保留能胜出的用户指引和构造函数。按声明位置筛选用户指引，覆盖普通构造、列表初始化、表达式和直接别名。类可以只授权特定友元特化。
+- Linux 增量构建的 22 个 ctad 程序、4 个别名推导程序和 1 个聚合可见性程序均通过三档优化及 UBSan 原生对照。GCC 13 检查全部，Clang 18 不支持其中 4 个别名推导程序。15 个还用脚本头文件复查。首次测试发现合成的复制形参会在 std::optional 内重新查找类名，改为直接采用推导出的类类型后，library.cpp 恢复为 420。对象、诊断单测通过。
+- 对 gcc/testsuite/g++.dg/cpp1z 中 class-deduction1 至 32、class-deduction-access1 至 3、nontype-auto1 至 16 的原文分别检查。原来只有 23 份正例在三方都能编译。这次新增固定 30 份正例和 10 份反例，仅提交路径、摘要和判定。GCC 13、Clang 18 和 Linux 上的 advcc 完整清单各通过 81 项，运行入口见 docs/advcc-targets.md。
+- 另列 11 份。class-deduction32 的 initializer_list 推导在 GCC 和 Clang 间有差异。class-deduction8、21、22 在 advcc 中先遇到 C 风格省略号、short 或别名限制。7 份正例仍有差异，涉及依赖模板头、指引的默认实参、C 风格变参、指针与引用非类型参数和变量模板的直接初始化。暂不把它们计入通过数。
+
 ### 命名空间结构化绑定
 
 筛查剩余用例后，加入 cpp1z/decomp13.C、cpp1z/decomp58.C 两个正例和 cpp1z/decomp26.C 一个反例。Linux 原型与 GCC 13、Clang 18 的原样编译组增至 39 份。最初的 55 份中还有 7 份共同接受的正例、6 份共同拒绝的反例和 3 份两端有分歧，仍单列。

@@ -394,7 +394,6 @@ struct Function {
     std::vector<std::pair<Token, E>> members{};
     Index virtualSlot = none;
     bool templateInstance{};
-    bool userGuide{};
     const Pattern* origin{};
     const MemberConstraint* restriction{};
     // Ref-qualification distinguishes C++ overloads. At the VM boundary
@@ -675,7 +674,9 @@ struct Pattern : TemplateEnvironment {
     std::vector<Pattern> partials;
     std::string deductionTarget; // guides never produce a runtime function
     bool guidesReady = false;
-    bool implicitGuide = false; // class template parameters are not forwarding references
+    enum class Guide : unsigned char { none, written, constructor, aggregate, copy };
+    Guide guide{};
+    bool implicitGuide() const { return guide != Guide::none && guide != Guide::written; }
     bool refQualified = false;
     struct FunctionHeader {
         std::size_t open{}, close{}, end{};

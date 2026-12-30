@@ -51,7 +51,8 @@ Ty Generator::deduceList(E expr) {
 // viable do ordinary overloads receive separate arguments.
 static Function* listCandidate(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
                                const Record* record, bool empty, bool probe,
-                               const std::function<bool(Ty)>& accepts = {}) {
+                               const std::function<bool(Ty)>& accepts = {},
+                               const ImportedFunctions* visible = nullptr) {
     std::vector<Function*> candidates;
     const std::size_t skip = record ? 1 : 0;
     auto collect = [&](Function* fn) {
@@ -77,7 +78,7 @@ static Function* listCandidate(Unit& unit, const Token& name, const std::functio
     if (candidates.empty() && !deduce) return nullptr;
     std::vector<ArgumentType> shape{{unit.types.unit, false, false, inspect()}};
     if (deduce)
-        for (auto fn : Parser::specialize(unit, name, {}, shape))
+        for (auto fn : Parser::specialize(unit, name, {}, shape, visible))
             collect(fn);
     auto viable = std::ranges::find_if(
         candidates, [&](auto fn) { return canPass(unit, shape.front(), fn->parameters[skip].type); });
@@ -87,8 +88,9 @@ static Function* listCandidate(Unit& unit, const Token& name, const std::functio
 }
 
 Function* listOverload(Unit& unit, const Token& name, const std::function<BracedElements()>& inspect,
-                       const Record* record, bool empty, const std::function<bool(Ty)>& accepts) {
-    return listCandidate(unit, name, inspect, record, empty, false, accepts);
+                       const Record* record, bool empty, const std::function<bool(Ty)>& accepts,
+                       const ImportedFunctions* visible) {
+    return listCandidate(unit, name, inspect, record, empty, false, accepts, visible);
 }
 
 namespace {

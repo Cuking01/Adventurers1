@@ -1508,6 +1508,10 @@ constexpr Invalid cases[] = {
     {"template<class> struct F; class A{template<class, class> friend struct F;}; int main(){}",
      "conflicting class template declaration"},
     {"class A{template<class T = int> friend struct F;}; int main(){}", "cannot declare default arguments"},
+    {"template<class T> struct Reader; class A{int n; friend Reader<int>;};"
+     "template<class T> struct Reader{int read(A& a){return a.n;}};"
+     "int main(){A a;return Reader<bool>{}.read(a);}",
+     "inaccessible"},
     {"class A{int n; friend struct F;}; struct B{int f(A& a){return a.n;}}; int main(){}", "inaccessible"},
 
     {"int main(){auto f=[]<class T>(T a,T b){return a+b;};return f(1,2.5);}", "no matching call"},
@@ -1550,6 +1554,12 @@ constexpr Invalid cases[] = {
     {"template<class T>struct Bucket{T value;};template<class T>requires false using Empty=Bucket<T>;"
      "int main(){Empty bucket{42};}",
      "cannot deduce class template 'Empty'"},
+    {"template<class T>struct Box{Box(int){}};Box first{1};Box(int)->Box<int>;",
+     "cannot deduce class template 'Box'"},
+    {"template<class T>struct Box{T value;};Box(int)->Box<int>{}", "cannot have a body"},
+    {"template<class T>struct Box{T value;};static Box(int)->Box<int>;", "invalid specifier"},
+    {"namespace a{template<class T>struct Box{T value;};}a::Box(int)->a::Box<int>;",
+     "deduction guide must be declared"},
     {"template<class T>struct Box{T value;};Box(int)->int;", "must return its own class template"},
     {"template<class T>struct Box{T value;};int main(){Box* p=nullptr;}",
      "invalid class deduction declarator"},

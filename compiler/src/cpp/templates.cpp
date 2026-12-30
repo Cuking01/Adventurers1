@@ -288,7 +288,7 @@ void Parser::templateFormals(Pattern& decl, const std::map<std::string, std::str
                 // position. In T&& range, the declarator may shadow a
                 // visible concept with the same name.
                 const bool typeStart = formal.empty() || (formal.size() == 1 && formal[0].text == "const");
-                if (decl.implicitGuide && typeStart && nesting.at(0) && !defaulted &&
+                if (decl.implicitGuide() && typeStart && nesting.at(0) && !defaulted &&
                     peek().kind == TokenKind::identifier && !at("const")) {
                     // Resolve simple aliases in both the deduction pattern and
                     // the signature replay. A losing candidate must not need

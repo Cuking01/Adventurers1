@@ -108,6 +108,12 @@ int main() {
 
 上例返回 28。支持变量声明、临时对象、同类型复制、普通构造函数、简单公开聚合和显式编写的推导指引。指引可以写成 `template<class T> Box(T) -> Box<T>;` 或 `Box(double) -> Box<int>;`，返回类型必须指向同一个主模板。脚本头为 array、pair、span、optional 和 unexpected 提供了常用指引。
 
+从同一主模板的实例复制时，假想的复制推导候选也参加重载选择。它能从基类推导，而且优先于同等匹配的普通构造指引。若用户写了同等匹配的 `Box(Box<T>) -> Box<Box<T>>`，这条指引优先。先比较转换等级和形参模式，再应用这些平局规则。选出类型后，还要单独检查实际初始化是否可行。
+
+推导只考虑使用位置已经声明的指引。对普通聚合，在第一条用户指引之前仍可按字段推导。指引在主模板作用域内以非限定名声明，不允许函数体或 static、inline、constexpr 说明符。见 compiler/tests/corpus/ctad/copy_guide.cpp、compiler/tests/corpus/ctad/copy_base.cpp 和 compiler/tests/corpus/modern/aggregate_visibility.cpp。
+
+类内可以用 `friend Reader<T>;` 或 `friend struct Reader<T>;` 只授权给指定特化。对于 `friend T;`，代入非类类型时忽略这条授权。验证见 compiler/tests/corpus/ctad/friend_type.cpp。
+
 推导时按表达式类型与值类别匹配形参，再选择具体特化并执行初始化。推导指引只有用于重载选择的签名，不会产生目标代码。仅为候选结果建立类声明。构造形参中的简单类型别名可以直接解析。查询其他嵌套成员或使用最终结果时才需要类定义，避免落选指引过早触发无关特化中的静态断言，见 compiler/tests/corpus/ctad/unused_candidate.cpp 和 compiler/tests/corpus/ctad/unused_alias_candidate.cpp。会改变状态的初始化实参仍只执行一次。常量求值器与代码生成器共享推导路径。
 
 C++20 的直接类模板别名也可以推导。例如 `template<class T> using Slot = Storage<T, 2, false>;` 中只有 T 参与推导。固定位置保留原类型与值，仍然影响构造函数的转换排序。类参数允许换序，别名默认实参在定义别名的作用域解析。按另一个对象复制推导或选用显式指引时，会核对所有固定位置和别名约束。花括号初始化会在比较候选指引之前排除不匹配的结果。支持类的直接别名，每个别名参数必须单独占用一个位置。暂不推导别名链、重复参数、嵌套变换和参数包。

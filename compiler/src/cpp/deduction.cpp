@@ -445,7 +445,7 @@ struct Parser::Deduction {
             // the class being deduced. A written guide has its own T.
             if (forwarding && place && !cv && !pointer) {
                 bool classParameter =
-                    decl.implicitGuide &&
+                    decl.implicitGuide() &&
                     std::ranges::any_of(unit.classTemplates.at(decl.deductionTarget).parameters,
                                         [&](const auto& parameter) { return parameter.name.text == head; });
                 if (!classParameter) actual = t.reference(actual);

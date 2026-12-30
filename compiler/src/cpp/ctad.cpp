@@ -47,7 +47,7 @@ struct AliasProjection {
         Pattern guide;
         static_cast<TemplateEnvironment&>(guide) = source;
         guide.name.text = guideKey(alias.name.text);
-        guide.implicitGuide = source.implicitGuide;
+        guide.guide = source.guide;
         guide.deductionTarget = source.deductionTarget;
         guide.leadingConstraint = source.leadingConstraint;
         guide.constraints = source.constraints;
@@ -55,7 +55,7 @@ struct AliasProjection {
         guide.formals = source.formals;
         guide.parameterPack = source.parameterPack;
         guide.required = source.required;
-        if (!source.implicitGuide) return guide;
+        if (!source.implicitGuide()) return guide;
 
         // Defaults and fixed arguments are looked up in the alias scope.
         // The signature and any constructor defaults retain their own scope.
@@ -107,21 +107,34 @@ void Parser::deducedInitializer(Variable& var) {
     }
     var.init = unit.make(Form::construct, token, std::move(args), types.plain(var.type));
     var.init->copyList = copy;
+    var.init->definitionPoint = functionPoint();
     var.type = types.qualified(types.deduced, var.type->readOnly);
 }
 
 bool Parser::guideStart() const {
-    return peek().kind == TokenKind::identifier && peek(1).text == "(" &&
-           unit.classTemplates.contains(space + peek().text);
+    std::size_t i = at("static") || at("inline") || at("constexpr");
+    if (peek(i).kind != TokenKind::identifier) return false;
+    if (peek(i + 1).text == "(") return unit.classTemplates.contains(space + peek(i).text);
+    if (peek(i + 1).text != "::") return false;
+    auto name = peek(i);
+    while (peek(i + 1).text == "::" && peek(i + 2).kind == TokenKind::identifier) {
+        name.text += "::" + peek(i + 2).text;
+        i += 2;
+    }
+    return peek(i + 1).text == "(" && findClassTemplate(name);
 }
 
 void Parser::guideDeclaration(Pattern guide) {
+    if (at("static") || at("inline") || at("constexpr"))
+        fail(peek(), "invalid specifier on a deduction guide");
+    guide.guide = Pattern::Guide::written;
     guide.name = identifier();
+    if (at("::")) fail(guide.name, "a deduction guide must be declared unqualified in the template's scope");
     guide.deductionTarget = space + guide.name.text;
     if (!unit.classTemplates.at(guide.deductionTarget).record)
         fail(guide.name, "deduction guide requires a class template");
     guide.context = names;
-    guide.context.front().definitionPoint = functionPoint();
+    guide.context.front().definitionPoint = ++unit.history.point;
     guide.space = space;
     auto first = pos;
     templateFormals(guide);
@@ -129,8 +142,16 @@ void Parser::guideDeclaration(Pattern guide) {
     expect("->");
     if (!at(guide.name.text) || peek(1).text != "<")
         fail(peek(), "deduction guide must return its own class template");
-    while (!at(";"))
-        take();
+    take();
+    expect("<");
+    TemplateNesting result{1};
+    do {
+        if (end() || at(";")) fail(peek(), "incomplete deduction guide result");
+        result.accept(take().text);
+        if (!result.valid()) fail(peek(), "invalid deduction guide result");
+    } while (!result.at(0));
+    if (at("{")) fail(peek(), "a deduction guide cannot have a body");
+    if (!at(";")) fail(peek(), "unexpected deduction guide suffix");
     guide.tokens.assign(tokens.begin() + first, tokens.begin() + pos);
     guide.tokens.push_back({TokenKind::end, {}, take().location});
     auto key = guide.name.text = guideKey(guide.deductionTarget);
@@ -143,7 +164,7 @@ void Parser::guideDeclaration(Pattern guide) {
 void Parser::instantiateGuide() {
     expect("(");
     std::vector<Variable> args;
-    bool written = !pattern->implicitGuide;
+    bool written = pattern->guide == Pattern::Guide::written;
     Ty result;
     if (written) {
         args = parameters();
@@ -159,8 +180,15 @@ void Parser::instantiateGuide() {
         // Enter the specialization's scope, but only complete the shell
         // on demand, e.g. when a parameter actually uses a private alias.
         result = instantiate(unit, primary, std::move(arguments), substituting, true).type;
-        Scope owner(*this, result);
-        args = parameters();
+        if (pattern->guide == Pattern::Guide::copy) {
+            // The single parameter is the result itself. Its synthetic
+            // pattern is for deduction only, not a fresh lookup in X.
+            args.push_back({pattern->name, result});
+            pos = tokens.size() - 1;
+        } else {
+            Scope owner(*this, result);
+            args = parameters();
+        }
     }
     if (!result || result->tag != Tag::Record || unit.declaration(result).primary != pattern->deductionTarget)
         fail(pattern->name, "invalid deduction guide result");
@@ -171,7 +199,6 @@ void Parser::instantiateGuide() {
     token.text = instance->name;
     auto& fn = unit.guides.emplace_back(token, types.function(result, signature), std::move(args));
     fn.templateInstance = !pattern->parameters.empty();
-    fn.userGuide = written;
     instance->function = &fn;
 }
 
@@ -197,7 +224,7 @@ void Parser::implicitGuides(Pattern& primary) {
         guide.parameters = primary.parameters;
         guide.leadingConstraint = primary.leadingConstraint;
         guide.constraints = primary.constraints;
-        guide.implicitGuide = true;
+        guide.guide = Pattern::Guide::constructor;
         if (!head.empty()) {
             // The deduction engine supports one trailing parameter pack.
             // A class pack followed by a second head needs distinct packs.
@@ -224,8 +251,11 @@ void Parser::implicitGuides(Pattern& primary) {
 
     pos = 1; // class-key
     attributes();
-    auto className = identifier().text;
-    bool aggregate = guides.empty();
+    auto classToken = identifier();
+    const auto& className = classToken.text;
+    // A user guide declared later cannot suppress aggregate deduction
+    // at an earlier point of use. Filter it during overload resolution.
+    bool aggregate = true;
     while (!at("{")) {
         if (at(":")) aggregate = false;
         take();
@@ -328,7 +358,22 @@ void Parser::implicitGuides(Pattern& primary) {
     if (aggregate && fields.size() > 1) {
         fields.push_back(symbol(primary.name, ")"));
         add(std::move(fields));
+        guides.back().guide = Pattern::Guide::aggregate;
     }
+
+    // The hypothetical X(X) participates in ordinary deduction. A more
+    // specialized written guide can beat it, and X<T> can match a base
+    // class of the actual argument, subject to normal overload ranking.
+    std::vector<Token> copy{symbol(classToken, "("), classToken, symbol(classToken, "<")};
+    for (const auto& param : primary.parameters) {
+        if (copy.size() > 3) copy.push_back(symbol(classToken, ","));
+        copy.push_back(param.name);
+        if (param.pack) copy.push_back(symbol(classToken, "..."));
+    }
+    copy.push_back(symbol(classToken, ">"));
+    copy.push_back(symbol(classToken, ")"));
+    add(std::move(copy));
+    guides.back().guide = Pattern::Guide::copy;
 }
 
 Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
@@ -362,8 +407,6 @@ Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
             return false;
         }
     };
-    if (args.size() == 1 && args[0].type->tag == Tag::Record && matches(args[0].type))
-        return unit.types.plain(args[0].type);
     if (!target->guidesReady) {
         target->guidesReady = true;
         Parser parser(unit, target->tokens);
@@ -371,18 +414,43 @@ Ty Parser::deduceClass(Unit& unit, E e, const std::vector<ArgumentType>& args) {
     }
     Token key = e->token;
     key.text = guideKey(primary.name.text);
-    if (!primary.guidesReady) {
-        auto& guides = unit.functionTemplates[key.text];
-        for (const auto& source : unit.functionTemplates.at(guideKey(target->name.text)))
-            guides.push_back(projection->adapt(source));
-        primary.guidesReady = true;
+    using Guide = Pattern::Guide;
+    auto& guides = unit.functionTemplates[key.text];
+    if (projection) {
+        const auto& original = unit.functionTemplates.at(guideKey(target->name.text));
+        while (guides.size() < original.size())
+            guides.push_back(projection->adapt(original[guides.size()]));
     }
-    if (e->token.text == "{" && !args.empty()) {
+    auto writtenHere = [&](const Pattern& p) {
+        return p.guide == Guide::written && p.context.front().definitionPoint <= e->definitionPoint;
+    };
+    const bool useAggregate = std::ranges::none_of(guides, writtenHere);
+    auto visible = [&](const Pattern& p) {
+        if (p.guide == Guide::aggregate) return useAggregate;
+        return p.guide != Guide::written || writtenHere(p);
+    };
+    // Initializers can be lowered after the entire file has been read.
+    // A later written guide does not affect an earlier declaration.
+    ImportedFunctions window;
+    const ImportedFunctions* filter = nullptr;
+    if (!std::ranges::all_of(guides, visible)) {
+        for (const auto& guide : guides)
+            if (visible(guide)) window.templates.insert(&guide);
+        filter = &window;
+    }
+    bool singleRecord = args.size() == 1 && args[0].type && args[0].type->tag == Tag::Record;
+    std::vector<Function*> candidates;
+    if (singleRecord) candidates = specialize(unit, key, {}, args, filter);
+    const bool copying =
+        std::ranges::any_of(candidates, [](const auto* fn) { return fn->origin->guide == Guide::copy; });
+    if (!copying && e->token.text == "{" && !args.empty()) {
         auto sequence = [&] { return std::make_shared<const std::vector<ArgumentType>>(args); };
-        if (auto guide = listOverload(unit, key, sequence, nullptr, false, matches))
+        if (auto guide = listOverload(unit, key, sequence, nullptr, false, matches, filter))
             return guide->type->sub;
     }
-    auto candidates = specialize(unit, key, {}, args);
+    if (!singleRecord) candidates = specialize(unit, key, {}, args, filter);
+    if (copying)
+        std::erase_if(candidates, [](const auto* fn) { return fn->origin->guide == Guide::aggregate; });
     if (projection)
         std::erase_if(candidates, [&](auto fn) { return !matches(fn->type->sub); });
     if (candidates.empty() && args.empty() &&

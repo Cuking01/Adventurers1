@@ -491,23 +491,31 @@ void Parser::friendDeclaration(Record& owner) {
     }
     const bool isUnion = at("union");
     const bool tagged = eat("struct") || eat("class") || eat("union");
-    if (tagged || (startsType() && peek(1).text == ";")) {
+    if (tagged) {
         auto name = qualifiedName();
-        auto type = findType(name.text);
+        auto type = at("<") ? specializeClass(name) : findType(name.text);
         if (!type && name.text.find("::") == std::string::npos) {
             type = types.get({Tag::Record, nullptr, false, 0, ns + name.text});
             unit.aliases.emplace(type->name, type);
             unit.records.try_emplace(type->name, name, type).first->second.union_ = isUnion;
         }
         if (!type || type->tag != Tag::Record) fail(name, "expected friend class");
-        if (tagged && unit.declaration(type).union_ != isUnion)
-            fail(name, "conflicting union and class tags");
+        if (unit.declaration(type).union_ != isUnion) fail(name, "conflicting union and class tags");
         owner.friendTypes.push_back(type);
         expect(";");
         return;
     }
+    auto start = pos;
     auto spec = flags();
-    auto d = declarator(specifier());
+    auto typeOnly = pos == start;
+    auto result = specifier();
+    if (typeOnly && eat(";")) {
+        // A substituted friend type grants access to that specialization
+        // alone. A non-class type in such a declaration is ignored.
+        if (result->tag == Tag::Record) owner.friendTypes.push_back(types.plain(result));
+        return;
+    }
+    auto d = declarator(result);
     if (d.type->tag != Tag::Function || spec.internal) fail(d.name, "expected friend function");
     d.name.text = ns + d.name.text;
     unit.names.insert(d.name.text);

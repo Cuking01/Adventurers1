@@ -427,7 +427,9 @@ E Parser::primary() {
         auto open = take();
         if (open.text != "(" && open.text != "{") fail(open, "expected initializer after type");
         unit.requireDefinition(type, open);
-        return unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
+        auto value = unit.make(Form::construct, open, arguments(open.text == "(" ? ")" : "}"), type);
+        if (type->deducedClass()) value->definitionPoint = functionPoint();
+        return value;
     }
     if (auto suffix = literalSuffix(token); !suffix.empty()) return userLiteral(take(), std::string(suffix));
     if (token.kind == TokenKind::number || token.kind == TokenKind::character ||

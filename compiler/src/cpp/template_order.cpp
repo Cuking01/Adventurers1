@@ -328,6 +328,10 @@ bool preferredTemplate(const Function& a, const Function& b, std::size_t count) 
         int order = orderPatterns(*a.origin, *b.origin, count - a.method(), true);
         if (order != 0) return order < 0;
     }
-    return a.userGuide && !b.userGuide;
+    if (!a.origin || !b.origin) return false;
+    using Guide = Pattern::Guide;
+    if (a.origin->guide == Guide::written || b.origin->guide == Guide::written)
+        return a.origin->guide == Guide::written && b.origin->guide != Guide::written;
+    return a.origin->guide == Guide::copy && b.origin->guide != Guide::copy;
 }
 } // namespace advcc::cpp
