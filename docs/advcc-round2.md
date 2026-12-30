@@ -457,6 +457,12 @@ Wine 执行 MinGW 构建的 vm_test 时，宿主 std::round 把 0x3fdfffffffffff
 
 保留原有输入覆盖，测试参考改用 std::trunc 后的精确小数部分与 0.5 比较。额外独立断言上述两个位模式的参考值。仅重编测试后，Linux、Android 和 Wine 均通过 vm_test、vm_float_test，浮点摘要为 c508197fe041ef24。未改动 VM 取整行为。未在原生 Windows 上复验。
 
+### 字符串运行库
+
+新增 split、padStart、padEnd、replace 和 replaceAll。平板用 f4f7bd5 的后端和新版 TS 前端、运行库通过 72 个程序的 432 份映像、135 个拒绝样例和两套回收器测试。新增正例由严格 tsc 与 Node 检查，另有 7 个错误用例与 tsc 结论相同。再以固定状态生成 128 轮、每轮 20 组字符串操作，每轮累加输出长度及全部字符的摘要。两种 GC 和三档优化均逐轮匹配 Node。Linux 的 advtsc_cli、advtsc_differential、advtsc_visibility、advtsc_installed 通过。
+
+最初把新函数放入 ts_text.o，导致 26 个旧程序在 O0 下每个多出 714 条指令。改为三个独立归档成员后，对照 f4f7bd5 既有的 414 份映像，返回序列、静态规模、初始化和逐轮决策费用不变。414 份 ADVO 摘要相同，306 份 ADVM 摘要相同。运行库内部函数的定义顺序及链接属性有变动。接口范围见 docs/advtsc.md。
+
 ## 待继续验证
 
 - 复查 Linux 旧指令流和固定映像的吞吐。新改动完成后再从同一提交重建各平台工具并重跑关键回归。

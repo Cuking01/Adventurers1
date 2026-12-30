@@ -61,7 +61,7 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
     set(script_headers "${CMAKE_CURRENT_SOURCE_DIR}/../../stdlib")
     set(gc_source "${runtime}/ts_gc.cpp")
     set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS
-        "${gc_source}" "${runtime}/ts_math.cpp" "${runtime}/ts_text.cpp"
+        "${gc_source}" "${runtime}/ts_math.cpp" "${runtime}/ts_text.hpp"
         "${script_headers}/cmath" "${script_headers}/bit"
         "${script_headers}/__adv_bit_cast" "${script_headers}/cstdint")
     set(dir "$<TARGET_FILE_DIR:advtsc>/lib")
@@ -69,15 +69,23 @@ if(NOT CMAKE_CROSSCOMPILING OR ADVCC_HOST_TOOLS)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${dir}"
         COMMAND "${script_cc}" -nostdinc++ "-I${script_headers}"
             -c "${runtime}/ts_math.cpp" -o "${dir}/ts_math.o"
-        COMMAND "${script_cc}" -c "${runtime}/ts_text.cpp" -o "${dir}/ts_text.o"
         VERBATIM)
+    # Keep unused string operations out of unoptimized images too.
+    set(text_objects)
+    foreach(name IN ITEMS ts_text ts_pad ts_split ts_replace)
+        set(source "${runtime}/${name}.cpp")
+        set_property(TARGET advtsc APPEND PROPERTY LINK_DEPENDS "${source}")
+        add_custom_command(TARGET advtsc POST_BUILD
+            COMMAND "${script_cc}" -c "${source}" -o "${dir}/${name}.o" VERBATIM)
+        list(APPEND text_objects "${dir}/${name}.o")
+    endforeach()
     foreach(bits IN ITEMS 16 32)
         set(obj "${dir}/gc${bits}.o")
         set(lib "${dir}/libgc${bits}.a")
         add_custom_command(TARGET advtsc POST_BUILD
             COMMAND "${script_cc}" "-DADVTS_BITS=${bits}" -c "${gc_source}" -o "${obj}"
             COMMAND "${CMAKE_COMMAND}" -E rm -f "${lib}"
-            COMMAND "${script_ar}" rcs "${lib}" "${dir}/ts_math.o" "${dir}/ts_text.o" "${obj}"
+            COMMAND "${script_ar}" rcs "${lib}" "${dir}/ts_math.o" ${text_objects} "${obj}"
             VERBATIM)
         install(FILES "${lib}" DESTINATION share/advcc/lib COMPONENT advtsc)
     endforeach()

@@ -1,14 +1,8 @@
-// Immutable TS strings use one size cell and one cell per Unicode scalar.
-// Inputs stay rooted by the caller. Each routine allocates at most once.
-unsigned* __ts_allocate(unsigned n, unsigned* descriptor);
+#include "ts_text.hpp"
+
+using namespace text_detail;
 
 namespace {
-unsigned* text(unsigned n) {
-    auto s = __ts_allocate(n + 1, nullptr);
-    s[0] = n;
-    return s;
-}
-
 unsigned position(double x, unsigned n, bool relative) {
     if (x != x) return 0;
     if (x >= static_cast<double>(n)) return n;
@@ -16,12 +10,6 @@ unsigned position(double x, unsigned n, bool relative) {
     int i = static_cast<int>(x);
     if (i < 0) return relative ? n + static_cast<unsigned>(i) : 0u;
     return static_cast<unsigned>(i);
-}
-
-bool equalAt(unsigned* s, unsigned* pattern, unsigned offset) {
-    for (unsigned i = 1; i <= pattern[0]; ++i)
-        if (s[offset + i] != pattern[i]) return false;
-    return true;
 }
 
 // ECMAScript WhiteSpace and LineTerminator, independent of the host locale.

@@ -458,3 +458,13 @@ compiler/examples/ts/access.ts 演示派生类开放方法、受保护 getter �
 python3 -B compiler/tests/ts/visibility.py --advtsc build/advcc/advtsc
 python3 -B compiler/tests/ts/visibility.py --android-dir build/android/arm64-v8a
 ~~~
+
+## 2026-12-30　字符串拆分、填充与替换
+
+compiler/tests/ts/text-edit.ts 包含与严格 TypeScript 和 Node 共用的样例。所有索引、长度和填充单位沿用 Unicode 标量。含非 BMP 字符及内嵌零的 VM 边界检查在 compiler/tests/ts/check.py。
+
+- split 接收字符串分隔符和可选的数量上限。上限按 ToUint32 处理，省略或 undefined 时取 0xffffffff。空分隔符按单个标量拆分。非空分隔符保留开头、相邻和末尾的空片段。先统计字段数，再一次分配数组后备区。填充时由运行时为数组句柄挂根，因此每次分配字符串触发的 GC 也能追踪已填字段。
+- padStart 和 padEnd 默认补空格，最后一次重复可以截断。空填充字符串不分配，目标长度超过可分配范围且确实需要填充时触发内存故障。
+- replace 和 replaceAll 仅接受字符串搜索项和字符串替换项。按不重叠的匹配从左到右处理。空搜索项可以命中首尾边界。替换项支持 $$、$&、美元符加反引号和美元符加单引号，分别表示美元符、匹配部分、原串前缀和原串后缀。没有捕获组，$1 等留作字面量。暂不提供正则表达式和替换回调。
+
+三组操作分别放在 ts_split.o、ts_pad.o 和 ts_replace.o 中，由 libgc16.a 和 libgc32.a 按需提供。使用这些方法的程序需要匹配的新版运行库。未调用新方法的程序在 O0 下也不会因此引入三组函数。

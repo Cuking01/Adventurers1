@@ -591,6 +591,9 @@ def text_math():
             if (words.join(undefined)!=='x,y' || words.join('')!=='xy') return -5;
             const empty:string[]=[];
             if (empty.join()!=='' || words.join(' ').trim()!=='x y') return -6;
+            if (text.split('').length!==2 || text.split('')[1]!=='🌞') return -7;
+            if (text.padStart(3,'🌞!')!=='🌞冰🌞' || text.replaceAll('',':')!==':冰:🌞:') return -8;
+            if ('a\0b'.replace('\0', '🌞')!=='a🌞b' || 'a\0b'.split('\0').join('')!=='ab') return -9;
             return 42;
         }
     ''', '42', debug_stack=1536)
@@ -661,7 +664,8 @@ def text_math():
     reject(r'function main() { return "\xF".length; }', 'escape')
     reject('function main() { return Math.sqrt("2"); }', 'cannot assign')
     for value in ('"x"[1]', 'String.fromCodePoint(0xD800)', '"x".repeat(-1)',
-                  '"".repeat(Infinity)', '"a".repeat(4294967296)'):
+                  '"".repeat(Infinity)', '"a".repeat(4294967296)', '"x".padStart(Infinity)',
+                  '"".padEnd(4294967295, "a")', '"x".padStart(65536)'):
         (directory/'trap.ts').write_text('function main() { return ' + value + '.length; }')
         invoke('--run', 'trap.ts', error='trap')
 

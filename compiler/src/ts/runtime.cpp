@@ -37,6 +37,12 @@ Runtime::Import Runtime::signature(Service s) {
         return {"__ts_trim", T::pointer, {T::pointer, T::u64}};
     case Service::repeat:
         return {"__ts_repeat", T::pointer, {T::pointer, T::f64}};
+    case Service::pad:
+        return {"__ts_pad", T::pointer, {T::pointer, T::f64, T::pointer, T::u64}};
+    case Service::split:
+        return {"__ts_split", T::pointer, {T::pointer, T::pointer, T::u64, T::pointer}};
+    case Service::replace:
+        return {"__ts_replace", T::pointer, {T::pointer, T::pointer, T::pointer, T::u64}};
     }
     throw std::logic_error("unknown TS runtime function");
 }

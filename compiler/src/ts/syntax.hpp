@@ -156,7 +156,12 @@ enum class Builtin {
     lastIndexOf,
     includes,
     startsWith,
-    endsWith
+    endsWith,
+    padStart,
+    padEnd,
+    split,
+    replace,
+    replaceAll
 };
 
 struct Expression {

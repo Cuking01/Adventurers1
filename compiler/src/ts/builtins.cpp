@@ -118,6 +118,18 @@ Value Emitter::builtin(const Expression& e) {
     auto real = [&](double d) { return constant(std::bit_cast<Word>(d), Cell::f64); };
     auto argument = [&](std::size_t n) { return convert(expr(e.args[n]), &number); };
     auto infinity = std::numeric_limits<double>::infinity();
+    // Reduce to a signed residue before F2I, which faults on large
+    // or non-finite numbers. Scaling by 2^32 is exact for every
+    // integral quotient. Tiny inputs truncate to zero in both steps.
+    auto residue = [&](Id x) {
+        auto scale = compute(Op::FMUL, Cell::f64, {x, real(0x1p-32)});
+        auto q = f.compute(block, Op::FRINT, Cell::f64, {scale}, Word(adventure::vm::Rounding::towardZero));
+        auto high = compute(Op::FMUL, Cell::f64, {q, real(0x1p32)});
+        auto low = compute(Op::FSUB, Cell::f64, {x, high});
+        auto finite = compute(Op::FTEST, Cell::mask, {x, constant(0x7e)});
+        auto safe = compute(Op::SEL, Cell::f64, {finite, low, real(0)});
+        return compute(Op::F2I, Cell::i64, {safe});
+    };
     switch (operation) {
     case Builtin::canonicalKey:
         return canonicalKey(expr(e.args[1]));
@@ -133,19 +145,6 @@ Value Emitter::builtin(const Expression& e) {
     }
     case Builtin::clz32:
     case Builtin::imul: {
-        // Reduce to a signed residue before F2I, which faults on large
-        // or non-finite numbers. Scaling by 2^32 is exact for every
-        // integral quotient. Tiny inputs truncate to zero in both steps.
-        auto residue = [&](Id x) {
-            auto scale = compute(Op::FMUL, Cell::f64, {x, real(0x1p-32)});
-            auto q =
-                f.compute(block, Op::FRINT, Cell::f64, {scale}, Word(adventure::vm::Rounding::towardZero));
-            auto high = compute(Op::FMUL, Cell::f64, {q, real(0x1p32)});
-            auto low = compute(Op::FSUB, Cell::f64, {x, high});
-            auto finite = compute(Op::FTEST, Cell::mask, {x, constant(0x7e)});
-            auto safe = compute(Op::SEL, Cell::f64, {finite, low, real(0)});
-            return compute(Op::F2I, Cell::i64, {safe});
-        };
         auto x = residue(argument(1));
         constexpr auto field = adventure::vm::bitField(0, 32);
         if (operation == Builtin::clz32) {
@@ -234,17 +233,41 @@ Value Emitter::builtin(const Expression& e) {
         break;
     }
     auto self = expr(e.args[0]->args[0]);
-    if (operation == Builtin::arrayJoin) {
-        Id sep = none;
-        if (e.args.size() == 2) {
-            auto input = expr(e.args[1]);
-            sep = input.id;
-            if (input.type->missing)
-                sep = compute(Op::SEL, Cell::pointer,
-                              {present(input), input.id, slot(true, layouts.string({','}))});
-        } else
-            sep = slot(true, layouts.string({','}));
-        return {&stringType, invoke(Service::join, {self.id, sep})};
+    auto separator = [&](std::size_t i, char32_t fallback) {
+        auto defaultValue = [&] { return slot(true, layouts.string({fallback})); };
+        if (i >= e.args.size()) return defaultValue();
+        auto input = expr(e.args[i]);
+        if (!input.type->missing) return input.id;
+        return compute(Op::SEL, Cell::pointer, {present(input), input.id, defaultValue()});
+    };
+    if (operation == Builtin::arrayJoin)
+        return {&stringType, invoke(Service::join, {self.id, separator(1, ',')})};
+    if (operation == Builtin::padStart || operation == Builtin::padEnd) {
+        auto length = argument(1);
+        auto fill = separator(2, ' ');
+        return {&stringType,
+                invoke(Service::pad, {self.id, length, fill, constant(operation == Builtin::padEnd)})};
+    }
+    if (operation == Builtin::replace || operation == Builtin::replaceAll) {
+        auto pattern = expr(e.args[1]);
+        auto replacement = expr(e.args[2]);
+        return {&stringType, invoke(Service::replace, {self.id, pattern.id, replacement.id,
+                                                       constant(operation == Builtin::replaceAll)})};
+    }
+    if (operation == Builtin::split) {
+        auto pattern = expr(e.args[1]);
+        auto limit = constant(0xffffffff);
+        if (e.args.size() > 2) {
+            auto input = expr(e.args[2]);
+            if (input.type->tag != Tag::missing) {
+                auto value = project(input, definite(input.type), false);
+                auto low = residue(convert(value, &number));
+                auto count = f.compute(block, Op::BFE, Cell::u64, {low}, adventure::vm::bitField(0, 32));
+                limit =
+                    input.type->missing ? compute(Op::SEL, Cell::u64, {present(input), count, limit}) : count;
+            }
+        }
+        return {e.type, invoke(Service::split, {self.id, pattern.id, limit, descriptor(&stringType, true)})};
     }
     if (operation == Builtin::trim || operation == Builtin::trimStart || operation == Builtin::trimEnd) {
         auto mode = operation == Builtin::trim ? 0 : operation == Builtin::trimStart ? 1 : 2;

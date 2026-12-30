@@ -13,6 +13,7 @@ Ty Checker::library(Expression& e, std::string_view space) {
         Ty result;
         std::size_t lo = 1, hi = 1;
         Ty first = &number;
+        Ty second = &number;
     };
     static constexpr Method methods[] = {
         {"Math", "abs", Builtin::abs, &number},
@@ -43,6 +44,11 @@ Ty Checker::library(Expression& e, std::string_view space) {
         {"string", "trimStart", Builtin::trimStart, &stringType, 0, 0},
         {"string", "trimEnd", Builtin::trimEnd, &stringType, 0, 0},
         {"string", "repeat", Builtin::repeat, &stringType},
+        {"string", "padStart", Builtin::padStart, &stringType, 1, 2, &number, &stringType},
+        {"string", "padEnd", Builtin::padEnd, &stringType, 1, 2, &number, &stringType},
+        {"string", "split", Builtin::split, nullptr, 1, 2, &stringType},
+        {"string", "replace", Builtin::replace, &stringType, 2, 2, &stringType, &stringType},
+        {"string", "replaceAll", Builtin::replaceAll, &stringType, 2, 2, &stringType, &stringType},
         {"string", "indexOf", Builtin::indexOf, &number, 1, 2, &stringType},
         {"string", "lastIndexOf", Builtin::lastIndexOf, &number, 1, 2, &stringType},
         {"string", "includes", Builtin::includes, &boolean, 1, 2, &stringType},
@@ -61,12 +67,16 @@ Ty Checker::library(Expression& e, std::string_view space) {
         auto count = e.args.size() - 1;
         if (count < method.lo || count > method.hi) fail(key, "wrong number of arguments");
         for (std::size_t i = 1; i <= count; ++i) {
-            auto expected = i == 1 || !method.first ? method.first : &number;
+            auto expected = i == 1 || !method.first ? method.first : method.second;
+            if (i == 2 && (method.op == Builtin::split || method.op == Builtin::padStart ||
+                           method.op == Builtin::padEnd))
+                expected = program.optional(expected, hasUndefined);
             auto actual = expected ? expr(e.args[i], expected) : inspect(e.args[i]);
             if (actual == &unit) fail(e.args[i]->token, "expected a value");
             if (expected) assignable(actual, expected, e.args[i]->token);
         }
         e.builtin = method.op;
+        if (method.op == Builtin::split) return program.arrayOf(&stringType);
         if (method.op == Builtin::codePointAt || method.op == Builtin::stringAt)
             return program.optional(method.result, hasUndefined);
         return method.result;

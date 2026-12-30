@@ -14,6 +14,13 @@ SYNTAX = {
 }
 
 TYPES = {
+    'split_separator': ('function f(s:string){return s.split(1);}', 'cannot assign'),
+    'split_limit': ('function f(s:string){return s.split(",", null);}', 'cannot assign'),
+    'split_result': ('function f(s:string){s.split(",")[0] = 42;}', 'cannot assign'),
+    'pad_width': ('function f(s:string){return s.padStart("3");}', 'cannot assign'),
+    'pad_fill': ('function f(s:string){return s.padEnd(2, 1);}', 'cannot assign'),
+    'replace_pattern': ('function f(s:string){return s.replace(1, "2");}', 'cannot assign'),
+    'replace_missing': ('function f(s:string){return s.replaceAll("a");}', 'wrong number of arguments'),
     'protected_external': ('class A{protected n=1;} function f(){return new A().n;}', 'protected member'),
     'protected_base': ('class A{protected n=1;} class B extends A{f(a:A){return a.n;}}',
                        'protected member'),
