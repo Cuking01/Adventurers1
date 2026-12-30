@@ -59,6 +59,17 @@ def probes() -> list[Probe]:
     # The two independently formed addresses may name the same cell.
     probe("int row[8]; int decide(int i,int j,int v){row[i]=v;return row[j];}",
           "STX LDX", 3, [((0, 0, 42), 42, 3), ((0, 7, 42), 0, 3), ((7, 7, -6), -6, 3)])
+    # The indexed store can change the very index used by the next load.
+    # An unordered comparison and negative zero must both skip the bad index.
+    probe("""#include <bit>
+        int cells[2];
+        int decide(unsigned long long bits, int i) {
+            if (!(std::bit_cast<double>(bits) < 0.0)) return 7;
+            cells[cells[i]] = 1;
+            return cells[cells[i]];
+        }""", "JFLT STX LDX", 7,
+          [((0xbff0000000000000, 0), 0, 5), ((0xbff0000000000000, 1), 1, 5),
+           ((0x7ff8000000000001, -8193), 7, 3), ((0x8000000000000000, -8193), 7, 3)])
     # Static stores and endpoints-first stores through a variable pointer.
     probe("int row[8]; int decide(int i){row[0]=row[1]=row[2]=row[3]="
           "row[4]=row[5]=row[6]=row[7]=42; return row[i];}",
