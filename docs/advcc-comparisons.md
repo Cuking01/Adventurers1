@@ -46,10 +46,10 @@ static_assert(Priority{2, 3} < Priority{2, 4});
 
 compiler/tests/corpus/modern/order_categories.cpp 和同目录 three_way、rewrite 系列覆盖比较类别、无序值、指针、枚举、重载选择、查找、数组、基类与短路。外部改编用例的来源及许可见 compiler/tests/corpus/clang_sema/README.md。
 
-用两套宿主编译器校验接受、拒绝和选中的函数。宿主答案不一致的表达式独立计数。
+用至少两套宿主编译器校验接受、拒绝和选中的函数。宿主答案不一致的表达式独立计数。附加 --check-disagreements 会对这些表达式分别运行 advcc 的 O0、O1、O2，要求三档结果相同且至少有一个宿主给出该结果。拒绝表达式必须有相应的重载诊断，成功运行返回 0 不能代替拒绝诊断。这组检查单独报告，不计入宿主共识通过数。省略 --group comparisons 会同时验证普通运算符重载。
 
 ```sh
-python3 compiler/tests/operator_differential.py --group comparisons --advcc build/compiler/advcc --cxx g++ --cxx clang++
+python3 compiler/tests/operator_differential.py --group comparisons --advcc build/advcc/advcc --cxx g++ --cxx clang++ --check-disagreements
 ```
 
 规则参考 [P2468R2](https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2022/p2468r2.html) 和 [over.match.oper](https://eel.is/c++draft/over.match.oper)。

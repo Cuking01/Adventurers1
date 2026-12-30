@@ -125,28 +125,38 @@ def reference(cases, directory, cxx):
     return result
 
 
-def check(advcc, directory, i, case, expected):
+def check(advcc, directory, i, case, votes):
     decl, obj, expression = case
     expr = expression.replace("@", obj)
+    choices = sorted(set(votes))
+    assertion = " || ".join(f"run() == {value}" for value in choices)
     source = (decl + f"constexpr int run() {{ {LOCALS} int* p = nullptr; return {expr}; }}\n"
-              f"static_assert(run() == {expected});\nint main() {{ return run(); }}\n")
+              f"static_assert({assertion});\nint main() {{ return run(); }}\n")
+    errors = ("no matching", "ambiguous")
+    if "operator==" in decl:
+        errors += ("use of deleted function", "rewritten operator== must return bool")
     path = directory / f"case{i}.cpp"
     path.write_text(source, encoding="utf-8")
     try:
-        result = subprocess.run([advcc, "-O2", "--run", str(path)], text=True, capture_output=True,
-                                timeout=15)
+        levels = ("-O2",) if len(choices) == 1 else ("-O0", "-O1", "-O2")
+        expected = choices
+        for level in levels:
+            result = subprocess.run([advcc, level, "--run", str(path)], text=True, capture_output=True,
+                                    timeout=15)
+            # Zero denotes a rejected expression. A successful program
+            # returning zero must never satisfy a negative test.
+            value = None
+            if result.returncode == 1 and any(text in result.stderr for text in errors):
+                value = "0"
+            elif result.returncode == 0 and result.stdout.strip() in ("1", "2"):
+                value = result.stdout.strip()
+            if value not in expected:
+                raise RuntimeError(f"case {i} {level} expected {expected}, got {result.returncode}\n"
+                                   f"{result.stdout}{result.stderr}\n{source}")
+            expected = [value]
+        return expected[0]
     finally:
         path.unlink()
-    if expected == "0":
-        errors = ("no matching", "ambiguous")
-        if "operator==" in decl:
-            errors += ("use of deleted function", "rewritten operator== must return bool")
-        if result.returncode == 1 and any(text in result.stderr for text in errors):
-            return
-    elif result.returncode == 0 and result.stdout.strip() == expected:
-        return
-    raise RuntimeError(f"case {i} expected {expected}, got {result.returncode}\n"
-                       f"{result.stdout}{result.stderr}\n{source}")
 
 
 def main():
@@ -155,6 +165,8 @@ def main():
     parser.add_argument("--cxx", action="append", required=True, help="repeat for each native compiler")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--group", choices=("original", "comparisons", "all"), default="all")
+    parser.add_argument("--check-disagreements", action="store_true",
+                        help="also require a stable result observed by at least one native compiler")
     args = parser.parse_args()
     if len(set(args.cxx)) < 2 or args.jobs < 1:
         parser.error("supply at least two different --cxx commands and a positive --jobs")
@@ -164,16 +176,23 @@ def main():
     with tempfile.TemporaryDirectory(prefix="advcc-operators-") as tmp:
         directory = Path(tmp)
         answers = [reference(cases, directory, cxx) for cxx in args.cxx]
-        common = [(i, case, votes[0]) for i, (case, votes) in enumerate(zip(cases, zip(*answers)))
-                  if len(set(votes)) == 1]
+        common, disputed = [], []
+        for i, (case, votes) in enumerate(zip(cases, zip(*answers))):
+            group = common if len(set(votes)) == 1 else disputed
+            group.append((i, case, votes))
         if not common:
             raise RuntimeError("no common reference results")
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            work = [pool.submit(check, args.advcc, directory, *test) for test in common]
-            for task in work:
-                task.result()
+            tests = common + disputed if args.check_disagreements else common
+            work = [pool.submit(check, args.advcc, directory, *test) for test in tests]
+            results = [task.result() for task in work]
     print(f"{len(common)}/{len(cases)} shared operator results passed, "
-          f"{len(cases) - len(common)} native disagreements excluded")
+          f"{len(disputed)} native disagreements excluded from consensus")
+    if args.check_disagreements and disputed:
+        print(f"{len(disputed)} disputed expressions stable at -O0/-O1/-O2")
+        for j, cxx in enumerate(args.cxx):
+            matches = sum(votes[j] == value for (_, _, votes), value in zip(disputed, results[len(common):]))
+            print(f"  {matches} match {cxx}")
 
 
 if __name__ == "__main__":
