@@ -1014,15 +1014,21 @@ class Emitter {
         return result && (*result != 0) == enterOnTrue;
     }
 
+    bool bareReturn(Id id) const {
+        const auto& target = fn.blocks[id];
+        const auto result = target.end.value;
+        return target.code.empty() && target.end.kind == End::ret &&
+               (result == none ||
+                (frame.value[result].mode == vm::Mode::local && !frame.value[result].value));
+    }
+
     void jump(const Edge& edge, Id next) {
         copies(edge);
         if (edge.block != next) {
             const auto& header = fn.blocks[edge.block];
             const auto& test = header.end;
             // Edge copies already established the return slot.
-            if (optimize && header.code.empty() && test.kind == End::ret &&
-                (test.value == none ||
-                 (frame.value[test.value].mode == vm::Mode::local && !frame.value[test.value].value))) {
+            if (optimize && bareReturn(edge.block)) {
                 emit(Op::RET);
                 return;
             }
@@ -1076,9 +1082,14 @@ class Emitter {
         const auto& t = block.end;
         // Prefer a fallthrough. Copies must execute only on their own edge,
         // after the condition has been read (it may share a parameter slot).
-        const bool fallYes = optimize && t.yes.block == t.no.block
-                                 ? !needsCopies(t.no)
-                                 : t.yes.block == next || (t.no.block != next && !needsCopies(t.no));
+        bool fallYes = optimize && t.yes.block == t.no.block
+                           ? !needsCopies(t.no)
+                           : t.yes.block == next || (t.no.block != next && !needsCopies(t.no));
+        // A shared exit may be physically distant. Emit its RET directly
+        // after a backward branch instead of a jump on every iteration.
+        if (optimize && fallYes && t.yes.block != next && t.yes.block != t.no.block &&
+            labels[t.yes.block] != none && !needsCopies(t.yes) && bareReturn(t.no.block))
+            fallYes = false;
         const Edge& fall = fallYes ? t.yes : t.no;
         const Edge& taken = fallYes ? t.no : t.yes;
         const auto at = pc();
@@ -1165,7 +1176,15 @@ class Emitter {
         const Id after = cfg.position[exit.block];
         if (head >= first || first > last || last - first >= selected.size()) return {};
         const bool split = first < after && after < last;
-        if (after != head + 1 && !(first == head + 1 && (split || after == last + 1))) return {};
+        if (after != head + 1) {
+            if (first != head + 1) return {};
+            if (!split && after != last + 1) {
+                // An out-of-line return can replace the old latch jump.
+                // Don't introduce a new jump from a fallthrough predecessor.
+                const Id pre = preds[0] == latch ? preds[1] : preds[0];
+                if (cfg.position[pre] + 1 == head || !bareReturn(exit.block) || needsCopies(exit)) return {};
+            }
+        }
         if (cfg.predecessors[body.block].size() != 1 || needsCopies(body)) return {};
         if (split) {
             // The jump to the first test can be inverted in place only

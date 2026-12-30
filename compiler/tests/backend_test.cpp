@@ -976,6 +976,57 @@ void nestedLoops() {
     }
 }
 
+// The middle switch arm is a loop. RPO puts another arm between its
+// latch and the shared return, and its entry edge is not a fallthrough.
+void sharedLoopReturn() {
+    using enum Type;
+    for (bool invert : {false, true}) {
+        for (bool cleanup : {false, true}) {
+            Module m;
+            m.globals = {0};
+            auto& f = m.functions.emplace_back("shared return");
+            const Id tag = f.parameter(0, u64), count = f.parameter(0, u64);
+            const Id zero = f.constant(0, 0, u64), one = f.constant(0, 1, u64);
+            const Id out = f.emit(0, {Kind::global, pointer, 1});
+            const Id first = f.addBlock(), dispatch = f.addBlock(), other = f.addBlock();
+            const Id head = f.addBlock(), body = f.addBlock(), done = f.addBlock();
+            f.branch(0, f.compute(0, Op::EQ, mask, {tag, zero}), {first}, {dispatch});
+            f.branch(dispatch, f.compute(dispatch, Op::EQ, mask, {tag, one}), {head, {count}}, {other});
+            f.emit(first, {Kind::store, unit, 0, {out, f.constant(first, 11, u64)}});
+            f.jump(first, done);
+            f.emit(other, {Kind::store, unit, 0, {out, f.constant(other, 22, u64)}});
+            f.jump(other, done);
+            const Id i = f.parameter(head, u64);
+            if (invert)
+                f.branch(head, f.compute(head, Op::EQ, mask, {i, zero}), {done}, {body});
+            else
+                f.branch(head, i, {body}, {done});
+            const auto add = [&](Id b, Id value) {
+                const Id old = f.emit(b, {Kind::load, u64, 0, {out}});
+                f.emit(b, {Kind::store, unit, 0, {out, f.compute(b, Op::ADD, u64, {old, value})}});
+            };
+            add(body, i);
+            f.jump(body, head, {f.compute(body, Op::SUB, u64, {i, one})});
+            if (cleanup) add(done, one);
+            f.ret(done);
+            const auto p = lower(m);
+            if (!cleanup) {
+                for (Index pc = 0; pc < p.code.size(); ++pc)
+                    CHECK(p.code[pc].op != Op::JMP || p.code[pc].extra > pc);
+            }
+            for (Word choice : {0, 1, 2}) {
+                for (Word n : {0, 1, 7}) {
+                    vm::Machine machine(p);
+                    machine.entryFrame()[0] = choice;
+                    machine.entryFrame()[1] = n;
+                    const Word sum = choice == 0 ? 11 : choice == 1 ? n * (n + 1) / 2 : 22;
+                    CHECK(machine.execute() && machine.memory()[vm::globalBase] == sum + cleanup);
+                }
+            }
+        }
+    }
+}
+
 void initialTest() {
     using enum Type;
     enum class Test { enter, inverted, skip, visible, effect, fault };
@@ -2041,6 +2092,7 @@ int main() {
     indirectLoopTest();
     splitLoopExit();
     nestedLoops();
+    sharedLoopReturn();
     branchBits();
     compareJumps();
     initialTest();
