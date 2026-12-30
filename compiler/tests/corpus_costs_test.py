@@ -139,5 +139,91 @@ class CorpusCosts(unittest.TestCase):
             cost["read"](self.result)
 
 
+class ManagedCosts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "libgc16.a").write_bytes(b"small")
+        (self.root / "libgc32.a").write_bytes(b"wide")
+        (self.root / "shared.ts").write_text("export const x = 42;")
+        (self.root / "sample.ts").write_text('import {x} from "./shared";')
+        self.checks = [
+            targets["ManagedCheck"]("sample.ts", "case-2.o", f"sample -O{i} gc{width}",
+                                    [f"-O{i}", "case-2.o", f"-lgc{width}"],
+                                    ["--arg", "42"], ["12", "-3"])
+            for i in range(3) for width in (16, 32)]
+        images = {c.tag: dict(advo="0" * 64, advm="1" * 64, instructions=37, globals=4, functions=3,
+                              initialization=5, decisions=[10, 2], results=c.expected)
+                  for c in self.checks}
+        self.report = dict(schema=1, images=images)
+
+    def read(self, profile=True):
+        path = self.root / "result.json"
+        fields = targets["managed_profile"](self.root, self.checks) if profile else {}
+        targets["write_report"](path, dict(self.report, **fields))
+        return cost["read"](path)
+
+    def test_fixture_identity(self):
+        old = self.read()
+        self.checks = [c._replace(obj="case-3.o", link=[c.link[0], "case-3.o", c.link[2]])
+                       for c in self.checks]
+        self.assertEqual(self.read(), old)
+        for path in ("libgc32.a", "shared.ts"):
+            with self.subTest(path=path):
+                (self.root / path).write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "support"):
+                    cost["matching"](old, self.read(), False, False)
+                with redirect_stderr(io.StringIO()):
+                    self.assertEqual(cost["matching"](old, self.read(), False, True), ["sample"])
+                old = self.read()
+        self.checks[1] = self.checks[1]._replace(execute=["--arg", "43"])
+        with self.assertRaisesRegex(ValueError, "runtime profile"):
+            cost["matching"](old, self.read(), True, True)
+
+    def test_compare_per_turn_and_collector(self):
+        baseline = self.read()
+        self.report["images"]["sample -O2 gc32"]["decisions"] = [7, 3]
+        now = self.read()
+        names = cost["matching"](baseline, now, False, False)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(cost["report"](now, baseline, names, 1))
+        self.assertRegex(output.getvalue(), "gc32 -O2 total_cost +17 -> +15")
+        self.assertIn("gc16 -O2 individual decisions   improved 0   regressed 0", output.getvalue())
+        self.assertIn("+1 sample at decision 1 (2 -> 3)", output.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(cost["report"](now, None, names, 1, (1, 2)))
+        for row in self.report["images"].values():
+            row["results"] = ["12", "3"]
+        with self.assertRaisesRegex(ValueError, "decision 1"):
+            cost["matching"](baseline, self.read(), False, True)
+
+    def test_legacy_requires_matching_object(self):
+        old = self.read(False)
+        with self.assertRaisesRegex(ValueError, "lack hashes"):
+            cost["matching"](old, self.read(), False, False)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cost["matching"](old, self.read(), False, True), ["sample"])
+            for row in self.report["images"].values():
+                row["advo"] = "f" * 64
+            with self.assertRaisesRegex(ValueError, "no matching"):
+                cost["matching"](old, self.read(), False, True)
+
+    def test_incomplete_or_invalid_data(self):
+        images = self.report["images"]
+        tag = "sample -O0 gc16"
+        original = images[tag]
+        for field, value in (("decisions", [10]), ("decisions", [True, 0]),
+                             ("results", ["12", "7"]), ("advo", "f" * 64),
+                             ("advm", None), ("functions", -1)):
+            images[tag] = dict(original, **{field: value})
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                self.read()
+        del images[tag]
+        with self.assertRaisesRegex(ValueError, "missing TS image"):
+            self.read()
+
+
 if __name__ == "__main__":
     unittest.main()

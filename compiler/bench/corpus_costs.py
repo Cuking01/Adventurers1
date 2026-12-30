@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize or compare single-call corpus and multi-call strategy reports.
+"""Summarize or compare corpus, stateful strategy and TS execution reports.
 
 This measures VM instructions and chargeable work. It does not measure
 interpreter throughput. Lower numbers are better in all columns.
@@ -15,6 +15,8 @@ import sys
 
 FIELDS = ("instructions", "max_slots", "init_cost", "decision_cost")
 STRATEGIES = "advcc-strategies-1"
+MANAGED = "advtsc-images-1"
+COLLECTORS = ("gc16", "gc32")
 
 
 def digest(value) -> bool:
@@ -24,6 +26,49 @@ def digest(value) -> bool:
 def sequence(values, count: int) -> bool:
     return (isinstance(values, list) and len(values) == count and
             all(type(v) is int and 0 <= v < 1 << 64 for v in values))
+
+
+def managed_cases(path: Path, data: dict) -> dict:
+    """Group all six variants before comparing the same case on different runs."""
+    images = data["images"]
+    if not isinstance(images, dict) or not images or "cases" in data:
+        raise ValueError(f"{path}: expected a nonempty TS image report")
+    cases = {}
+    for tag, row in images.items():
+        match = re.fullmatch(r"(.+) -O([012]) (gc16|gc32)", tag)
+        if not match or not isinstance(row, dict):
+            raise ValueError(f"{path}: invalid TS image {tag}")
+        name, level, gc = match.groups()
+        if not all(digest(row.get(key)) for key in ("advo", "advm")):
+            raise ValueError(f"{path}: invalid object or image hash in {tag}")
+        results = row.get("results")
+        if not isinstance(results, list) or not results or not all(
+                isinstance(v, str) and re.fullmatch(r"-?[0-9]+", v) for v in results):
+            raise ValueError(f"{path}: invalid TS results in {tag}")
+        case = cases.setdefault(name, {"advo": row["advo"], "results": results})
+        if case["advo"] != row["advo"] or case["results"] != results:
+            raise ValueError(f"{path}: inconsistent TS object or results in {tag}")
+        if (not sequence(row.get("decisions"), len(results)) or
+                any(type(row.get(key)) is not int or row[key] < 0
+                    for key in ("instructions", "functions", "globals", "initialization"))):
+            raise ValueError(f"{path}: invalid TS costs in {tag}")
+        turns = row["decisions"]
+        total = sum(turns)
+        case.setdefault(gc, [None] * 3)[int(level)] = dict(
+            instructions=row["instructions"], functions=row["functions"], globals=row["globals"],
+            init_cost=row["initialization"], decision_costs=turns, decision_cost=total,
+            peak_decision=max(turns), total_cost=total + row["initialization"])
+    for name, case in cases.items():
+        if any(gc not in case or None in case[gc] for gc in COLLECTORS):
+            raise ValueError(f"{path}: missing TS image for {name}")
+    if "support" in data or "fixtures" in data:
+        fixtures = data.get("fixtures")
+        if (not digest(data.get("support")) or not isinstance(fixtures, dict) or
+                fixtures.keys() != cases.keys() or not all(map(digest, fixtures.values()))):
+            raise ValueError(f"{path}: invalid TS fixture profile")
+        for name, case in cases.items():
+            case["source"] = fixtures[name]
+    return {"schema": MANAGED, "support": data.get("support"), "cases": cases}
 
 
 def read(path: Path) -> dict:
@@ -36,6 +81,8 @@ def read(path: Path) -> dict:
             raise ValueError(f"{path}: invalid strategy profile")
     elif type(data.get("schema")) is not int or data["schema"] != 1:
         raise ValueError(f"{path}: unsupported result format")
+    elif "images" in data:
+        return managed_cases(path, data)
     cases = data.get("cases")
     if not isinstance(cases, dict) or not cases:
         raise ValueError(f"{path}: expected at least one case")
@@ -66,7 +113,7 @@ def read(path: Path) -> dict:
 
 def matching(base: dict, now: dict, common: bool, allow_support: bool) -> list[str]:
     if base["schema"] != now["schema"]:
-        raise ValueError("cannot compare a single-call corpus with stateful strategies")
+        raise ValueError("cannot mix single-call, stateful strategy and TS reports")
     if base["schema"] == STRATEGIES:
         if base["stack"] != now["stack"] or base["turns"] != now["turns"]:
             raise ValueError("strategy stack or decision count differs")
@@ -77,6 +124,10 @@ def matching(base: dict, now: dict, common: bool, allow_support: bool) -> list[s
         print("Warning: library or auxiliary inputs differ or could not be checked.", file=sys.stderr)
     old, new = base["cases"], now["cases"]
     keys = ("source", "stack_words", "new")
+    if base["schema"] == MANAGED and not (base["support"] and now["support"]):
+        # Older TS reports have no invocation or source manifest. Even when
+        # explicitly enabled, only compare identical managed input objects.
+        keys = ("advo",)
     names = sorted(n for n in old.keys() & new.keys()
                    if all(old[n].get(k) == new[n].get(k) for k in keys))
     if not names:
@@ -87,7 +138,9 @@ def matching(base: dict, now: dict, common: bool, allow_support: bool) -> list[s
             raise ValueError(message + ", use --common to restrict the comparison")
         print(message)
     for name in names:
-        if base["schema"] == STRATEGIES:
+        if base["schema"] in (STRATEGIES, MANAGED):
+            if len(old[name]["results"]) != len(new[name]["results"]):
+                raise ValueError(f"{name}: decision count differs")
             for i, (a, b) in enumerate(zip(old[name]["results"], new[name]["results"])):
                 if a != b:
                     raise ValueError(f"{name}: result changed at decision {i} from {a} to {b}")
@@ -96,12 +149,12 @@ def matching(base: dict, now: dict, common: bool, allow_support: bool) -> list[s
     return names
 
 
-def compare_turns(current, baseline, names, old_level, new_level, top, label) -> bool:
+def compare_turns(current, baseline, names, old_level, new_level, top, label, group) -> bool:
     better = worse = 0
     largest = []
     for name in names:
-        old = baseline["cases"][name]["levels"][old_level]["decision_costs"]
-        new = current["cases"][name]["levels"][new_level]["decision_costs"]
+        old = baseline["cases"][name][group][old_level]["decision_costs"]
+        new = current["cases"][name][group][new_level]["decision_costs"]
         for turn, (a, b) in enumerate(zip(old, new)):
             if a > b:
                 better += 1
@@ -117,19 +170,33 @@ def compare_turns(current, baseline, names, old_level, new_level, top, label) ->
 
 
 def report(current: dict, baseline: dict | None, names: list[str], top: int, levels=None) -> bool:
-    regression = False
+    if current["schema"] == MANAGED:
+        print(f"{len(names)} TS cases, per-collector totals including per-case decision peaks")
+        fields = ("instructions", "functions", "globals", "init_cost", "decision_cost",
+                  "peak_decision", "total_cost")
+        regression = False
+        for gc in COLLECTORS:
+            regression |= report_group(current, baseline, names, top, levels, gc, fields)
+        return regression
     print(f"{len(names)} cases, per-level totals (max_slots is summed across cases)")
     fields = FIELDS
     if current["schema"] == STRATEGIES:
         fields += ("peak_decision",)
         print(f"{current['turns']} decisions per case, peaks are per-case maxima")
+    return report_group(current, baseline, names, top, levels, "levels", fields)
+
+
+def report_group(current, baseline, names, top, levels, group, fields) -> bool:
+    regression = False
     if levels:
         baseline = current
     for old_level, new_level in ([levels] if levels else [(i, i) for i in range(3)]):
         label = (f"-O{old_level} -> " if levels else "") + f"-O{new_level}"
+        if group in COLLECTORS:
+            label = f"{group} {label}"
         for field in fields:
             def values(run, level):
-                return [run["cases"][n]["levels"][level][field] for n in names]
+                return [run["cases"][n][group][level][field] for n in names]
             new = values(current, new_level)
             line = f"{label} {field:14s}"
             if baseline is None:
@@ -143,8 +210,8 @@ def report(current: dict, baseline: dict | None, names: list[str], top: int, lev
             print(f"{line} {sum(old):9d} -> {sum(new):9d}   improved {better:4d}   regressed {len(worse):4d}")
             for delta, name, previous, value in worse[:top]:
                 print(f"    +{delta} {name} ({previous} -> {value})")
-        if baseline is not None and current["schema"] == STRATEGIES:
-            regression |= compare_turns(current, baseline, names, old_level, new_level, top, label)
+        if baseline is not None and "peak_decision" in fields:
+            regression |= compare_turns(current, baseline, names, old_level, new_level, top, label, group)
     return regression
 
 

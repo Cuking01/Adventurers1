@@ -641,6 +641,25 @@ def managed_fixtures(build: Path) -> list[Path]:
             lib / "libgc16.a", lib / "libgc32.a"]
 
 
+def managed_profile(tmp: Path, checks: list[ManagedCheck]) -> dict:
+    """Identify the staged source tree, collectors and per-program workload."""
+    def digest(value) -> str:
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    # A program may itself be imported by another test. Account for the
+    # entire module tree without trying to reimplement TypeScript imports.
+    inputs = {path.relative_to(tmp).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+              for pattern in ("**/*.ts", "libgc*.a") for path in tmp.glob(pattern) if path.is_file()}
+    workloads = {}
+    for check in checks:
+        name = check.source.removesuffix(".ts")
+        # Temporary object names depend on the order of unrelated fixtures.
+        link = ["<object>" if arg == check.obj else arg for arg in check.link]
+        workloads.setdefault(name, {})[check.tag] = (inputs[check.source], link, check.execute)
+    return {"fixtures": {name: digest(commands) for name, commands in workloads.items()},
+            "support": digest(inputs)}
+
+
 def desktop_managed(invoke: Invoke, tmp: Path, checks: list[ManagedCheck]) -> dict:
     report = {}
     previous = None
@@ -682,7 +701,7 @@ def read_managed(checks: list[ManagedCheck], records) -> dict:
     return report
 
 
-def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dict:
+def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck], fixtures: list[Path]) -> dict:
     """Check saved TS objects with both collector implementations on ARM64."""
     tests = ROOT / "compiler/tests/ts"
     rejections = runpy.run_path(str(tests / "rejected.py"))
@@ -760,7 +779,7 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck]) -> dic
             expect(f"gc{width} {words} cells", f"./advtsc --run ts-combat.o -L. -lgc{width} --words {words}",
                    [141])
         reject("./advtsc --run ts-combat.o -L. -lgc16 --words 65537", "code 16")
-    files = [*managed_fixtures(build), script, tests / "gc.cpp", bad]
+    files = [*fixtures, script, tests / "gc.cpp", bad]
     with android(build, ["advtsc", "advcc"], tmp, files) as (invoke, _):
         records = iter(invoke("/system/bin/sh", "typescript.sh", timeout=300).splitlines())
     report = read_managed(checks, records)
@@ -798,15 +817,19 @@ def check_managed(options, tmp: Path) -> None:
     programs = {c.source for c in checks}
     external = sum(src.startswith("corpus/") for src in programs)
     print(f"TS: {len(programs)} cases including {external} upstream, {len(checks)} images", flush=True)
+    staged = []
+    for path in managed_fixtures(options.android_dir if options.android_only else options.host_dir):
+        target = tmp / path.name
+        if path.is_dir():
+            shutil.copytree(path, target)
+        else:
+            shutil.copyfile(path, target)
+        staged.append(target)
+    profile = managed_profile(tmp, checks) if options.ts_report else {}
     if options.android_only:
-        reference = device_typescript(options.android_dir, tmp, checks)
+        reference = device_typescript(options.android_dir, tmp, checks, staged)
         print("android: TS execution and costs checked", flush=True)
     else:
-        for path in managed_fixtures(options.host_dir):
-            if path.is_dir():
-                shutil.copytree(path, tmp / path.name)
-            else:
-                shutil.copyfile(path, tmp / path.name)
         host = linux(options.host_dir, ["advtsc"], tmp)
         reference = desktop_managed(host, tmp, checks)
         print("linux: TS execution and costs checked", flush=True)
@@ -822,9 +845,10 @@ def check_managed(options, tmp: Path) -> None:
             wine = windows(options.win_dir, ["advtsc"], tmp, options.wine_tools)
             compare("windows", desktop_managed(wine, tmp, checks))
         if not options.skip_android:
-            compare("android", device_typescript(options.android_dir, tmp, checks))
+            compare("android", device_typescript(options.android_dir, tmp, checks,
+                                                 managed_fixtures(options.android_dir)))
     if options.ts_report:
-        write_report(options.ts_report, {"schema": 1, "images": reference}, indent=2)
+        write_report(options.ts_report, {"schema": 1, "images": reference, **profile}, indent=2)
 
 
 def main() -> None:

@@ -205,11 +205,17 @@ diff -u build/ts-linux.json build/ts-arm.json
 ~~~bash
 python3 compiler/bench/corpus_costs.py build/arm-costs.json
 python3 compiler/bench/corpus_costs.py build/arm-costs.json --baseline build/arm-before.json --fail-on-regression
+python3 compiler/bench/corpus_costs.py build/ts-arm.json --levels 1 2
+python3 compiler/bench/corpus_costs.py build/ts-arm.json --baseline build/ts-before.json --fail-on-regression
 ~~~
 
-两次都需使用 --device-batch 和 --device-output。每次汇总三档静态指令、各程序最大单函数帧的合计、初始化和决策费用。单函数帧并不等于整条调用链的栈峰值。这些数值描述虚拟机的工作量，解释器的吞吐要另外计时。
+C++ 单次调用的报告可用 --device-batch 和 --device-output 或者 --compare-corpus 和 --corpus-report 产生。汇总三档静态指令、各程序最大单函数帧的合计、初始化和决策费用。单函数帧并不等于整条调用链的栈峰值。这些数值描述虚拟机的工作量，解释器的吞吐要另外计时。
 
 默认要求两次样例集合、源码、栈配置、分配库选项、头文件及其余辅助输入一致。摘要取自实际传输的 tar 包，忽略条目顺序和时间戳。--common 只比较源码与配置相同的交集。对比含库升级的整套工具链时可明确指定 --allow-support-changes，此时不能把全部差异归因于优化器。程序结果不同始终会中止比较。--top 控制每个指标列出的回退数，--fail-on-regression 对任意单个样例的开销上升返回非零状态。
+
+TS 报告由 --ts-report 产生。每个程序应有同一份 ADVO 和相同的逐次返回值，六个变体缺一不可。按 gc16 和 gc32 分开统计静态规模、初始化、决策、各程序单轮峰值和含初始化的总费用。--fail-on-regression 会逐轮检查，某一轮变贵即使合计下降也会触发。--levels 只用于观察同一份报告的不同优化等级，此时各档的栈配置可能不同。
+
+TS 输入摘要覆盖实际使用的整棵模块树和两份 GC 库，避免漏记其他测试也会导入的模块。每个测试还单独记录入口源码和链接、执行参数的联合摘要。增加测试也会改变模块树，可用 --common --allow-support-changes 比较入口及参数未变的部分。旧报告缺少输入摘要，必须显式允许辅助输入变化，且要求配对的 ADVO 摘要一致，调用参数需另行核对。
 
 ## 本地 GCC 上游用例
 
