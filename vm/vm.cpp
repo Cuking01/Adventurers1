@@ -222,16 +222,16 @@ Result Machine::invoke(Index function, Index budget) {
     Index remaining = budget;
     Word trapCode = 0;
     auto* const data = memory_.data();
+    const Word words = options_.words;
 
-    // Validation proves all direct accesses in any admitted frame. Only pointers
-    // read from live VM memory require a dynamic address check.
-    auto address = [&](Mode mode, Word v) -> Word {
-        if (mode == Mode::local) return frame + v;
-        if (mode == Mode::absolute) return v;
-        const Word a = data[mode == Mode::indirect ? frame + v : v];
-        if (!a || a >= options_.words) throw Fault::address;
-        return a;
-    };
+    // Even one outlined case can make GCC materialize the captures on
+    // the stack before every dispatch. Keep the helpers local to the
+    // instruction so frame and data can stay in registers across cases.
+#if defined(__OPTIMIZE__) && __has_cpp_attribute(gnu::always_inline)
+#define ADV_VM_INLINE [[gnu::always_inline]]
+#else
+#define ADV_VM_INLINE
+#endif
 
     try {
         for (;;) {
@@ -240,17 +240,27 @@ Result Machine::invoke(Index function, Index budget) {
             const auto id = ins.extra;
             if (!remaining) throw Fault::budget;
             if (ins.op != SYS) --remaining;
-            auto read = [&](unsigned i) -> Word {
+            // Validation proves direct accesses in each admitted frame.
+            // For pointers and indexed addresses use a single unsigned
+            // range check for [1, words). Zero wraps to the largest Word.
+            auto address = [frame, words, data] ADV_VM_INLINE (Mode mode, Word offset) -> Word {
+                if (mode == Mode::local) return frame + offset;
+                if (mode == Mode::absolute) return offset;
+                const Word a = data[mode == Mode::indirect ? frame + offset : offset];
+                if (a - 1 >= words - 1) throw Fault::address;
+                return a;
+            };
+            auto read = [&ins, &v, &address, data] ADV_VM_INLINE (unsigned i) -> Word {
                 const auto m = ins.mode(i);
-                if (m == Mode::immediate) return v[i];
                 if (m == Mode::unused) return 0;
+                if (m == Mode::immediate) return v[i];
                 return data[address(m, v[i])];
             };
             // Validation requires exactly these operands. Evaluate every
             // declared source (including both SEL arms) before the write.
             // Keep updates to pc in the switch. Capturing it by reference
             // here can force a spill and reload on every dispatch on ARM64.
-            auto compute = [&]<Op op>(std::integral_constant<Op, op> tag) {
+            auto compute = [&]<Op op> ADV_VM_INLINE (std::integral_constant<Op, op> tag) {
                 constexpr auto count = signature(op).count;
                 const Word dest = address(ins.mode(0), v[0]);
                 const Word x = read(1);
@@ -258,16 +268,17 @@ Result Machine::invoke(Index function, Index budget) {
                 const Word z = count == 4 ? read(3) : 0;
                 data[dest] = calculate(tag, x, y, z, id);
             };
-            auto test = [&read]<Op op>(std::integral_constant<Op, op> tag) {
+            auto test = [&read]<Op op> ADV_VM_INLINE (std::integral_constant<Op, op> tag) {
                 const Word x = read(0), y = read(1);
                 return bool(calculate(tag, x, y, 0, 0));
             };
-            auto indexed = [&](unsigned first) {
+            auto indexed = [&] ADV_VM_INLINE (unsigned first) {
                 const Word x = read(first), y = read(first + 1), z = read(first + 2);
                 const Word cell = x + y + z;
-                if (!cell || cell >= options_.words) throw Fault::address;
+                if (cell - 1 >= words - 1) throw Fault::address;
                 return cell;
             };
+#undef ADV_VM_INLINE
             switch (ins.op) {
             case NOP: ++pc; break;
             case LDX: {

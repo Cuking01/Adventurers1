@@ -69,7 +69,7 @@ constexpr bool nanBits(Word bits) { return (bits & ~sign) > infinity; }
 inline double real(Word bits) { return std::bit_cast<double>(bits); }
 inline Word rounded(double value) {
     const auto bits = std::bit_cast<Word>(value);
-    return nanBits(bits) ? canonicalNaN : bits;
+    return std::isnan(value) ? canonicalNaN : bits;
 }
 
 inline Word minmax(Word x, Word y, bool minimum) {
