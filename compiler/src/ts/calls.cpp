@@ -17,6 +17,8 @@ Ty Checker::library(Expression& e, std::string_view space) {
     static constexpr Method methods[] = {
         {"Math", "abs", Builtin::abs, &number},
         {"Math", "sign", Builtin::sign, &number},
+        {"Math", "imul", Builtin::imul, &number, 2, 2},
+        {"Math", "clz32", Builtin::clz32, &number},
         {"Math", "sqrt", Builtin::sqrt, &number},
         {"Math", "trunc", Builtin::trunc, &number},
         {"Math", "ceil", Builtin::ceil, &number},

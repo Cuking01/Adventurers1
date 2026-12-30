@@ -1,4 +1,5 @@
 #include "emitter.hpp"
+#include "opcodes.hpp"
 
 #include <bit>
 #include <limits>
@@ -129,6 +130,34 @@ Value Emitter::builtin(const Expression& e) {
         auto negative = compute(Op::FLT, Cell::mask, {x, real(0)});
         auto sign = compute(Op::SEL, Cell::f64, {negative, real(-1), real(1)});
         return {&number, compute(Op::SEL, Cell::f64, {nonzero, sign, x})};
+    }
+    case Builtin::clz32:
+    case Builtin::imul: {
+        // Reduce to a signed residue before F2I, which faults on large
+        // or non-finite numbers. Scaling by 2^32 is exact for every
+        // integral quotient. Tiny inputs truncate to zero in both steps.
+        auto residue = [&](Id x) {
+            auto scale = compute(Op::FMUL, Cell::f64, {x, real(0x1p-32)});
+            auto q =
+                f.compute(block, Op::FRINT, Cell::f64, {scale}, Word(adventure::vm::Rounding::towardZero));
+            auto high = compute(Op::FMUL, Cell::f64, {q, real(0x1p32)});
+            auto low = compute(Op::FSUB, Cell::f64, {x, high});
+            auto finite = compute(Op::FTEST, Cell::mask, {x, constant(0x7e)});
+            auto safe = compute(Op::SEL, Cell::f64, {finite, low, real(0)});
+            return compute(Op::F2I, Cell::i64, {safe});
+        };
+        auto x = residue(argument(1));
+        constexpr auto field = adventure::vm::bitField(0, 32);
+        if (operation == Builtin::clz32) {
+            auto bits = f.compute(block, Op::BFE, Cell::u64, {x}, field);
+            auto count = compute(Op::CLZ, Cell::u64, {bits});
+            auto result = compute(Op::SUB, Cell::u64, {count, constant(32)});
+            return {&number, compute(Op::U2F, Cell::f64, {result})};
+        }
+        auto y = residue(argument(2));
+        auto product = compute(Op::MUL, Cell::i64, {x, y});
+        auto result = f.compute(block, Op::SBFE, Cell::i64, {product}, field);
+        return {&number, compute(Op::I2F, Cell::f64, {result})};
     }
     case Builtin::sameValue: {
         auto lhs = expr(e.args[1]);

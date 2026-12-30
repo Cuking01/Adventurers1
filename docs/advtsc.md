@@ -88,6 +88,10 @@ build/advcc/advtsc --run --stats compiler/examples/ts/labels.ts
 - 支持 Math.abs、sqrt、min、max、floor、ceil、trunc、round、PI、E、SQRT2，Number.isNaN、isFinite、isInteger，NaN 与 Infinity。min/max 显式传播 NaN，round 恰好半整数时向正无穷舍入。浮点 % 与脚本 std::fmod 共用 binary64 实现。余数取被除数的符号，整除可得到负零。除数为零、被除数无穷或任一操作数为 NaN 时返回规范 NaN。有限数对无穷取余返回原值。两个非负整数落入 uint64_t 范围且除数非零时可直接用整数余数，其他情况按有效位分段约减。指数相差很大时仍会多花 VM 预算。
 - 两个归档都包含独立的 ts_math.o 与 ts_text.o，链接时按需提取。只使用浮点余数或舍入的程序无需引入回收器。
 
+Math.imul(x, y) 和 Math.clz32(x) 的参数与结果都是 number。这两个接口沿用 JavaScript 的 32 位含义。先向零截断并保留低 32 位，非有限数视为零。imul 返回乘积低 32 位对应的有符号数，clz32 对零返回 32。普通 i64、u64 位运算仍使用 64 位。
+
+编译器在浮点域中先减去 2³² 的整数倍，保证后面的 F2I 只看到可表示的值。乘法后用 SBFE 做符号扩展，计数时对零扩展的值执行 CLZ 并减去 32。验证见 compiler/tests/ts/bitmath.ts。
+
 ## 2026-12-29　闭包、回调和只读视图
 
 ```sh

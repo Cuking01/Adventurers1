@@ -138,6 +138,8 @@ enum class Builtin {
     instance,
     sameValue,
     sign,
+    imul,
+    clz32,
     slice,
     substring,
     charAt,

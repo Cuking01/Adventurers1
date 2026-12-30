@@ -397,6 +397,12 @@ fbcd727 的 Android 工具从 0xAD00 开始运行 1024 个二进制浮点策略�
 
 compiler/tests/ts/visibility.py 另生成 177 个独立模块，按预期判定 97 个通过、80 个拒绝。严格 tsc 及平板上的 advtsc 均匹配。访问检查不改变 GC 布局、接口表或调用约定。
 
+### TS 的 32 位乘法和前导零
+
+在 Android 上用 63fde8f 的后端和新增的 TS 前端验证 Math.imul 和 Math.clz32。71 个程序的 426 个映像与 128 个拒绝样例通过，旧的 420 个映像、结果与费用不变。新增用例的 30 个边界输入两两相乘，包含超过 64 位整数范围但低 32 位非零的数。与严格 tsc、Node 对照通过。两种 GC 的 O2 决策费用均为 37552。
+
+另用相同初始状态连续运行 128 次决策，每次产生 128 对输入，覆盖不同数量级的小数、整数及溢出为无穷大的乘积。每次决策返回该轮乘积和计数的摘要，两套 GC、三档优化均与 Node 逐轮一致。
+
 ## 宿主集成
 
 advcc 组件提供基础 CMake 包。向同一安装前缀添加 advtsc 后可使用 advcc::ts 和 advcc::advtsc。Linux 通过 advcc_installed 和 advtsc_installed 两项 CTest。在移动过且含空格的目录中，从宿主编译并连续执行 TS 策略，紧凑和宽地址 GC 均返回 11、22、33。另验过补装前后 find_package 对必须和可选组件的识别。复现命令见 docs/advcc-host.md。交叉构建通过 ADVCC_HOST_TOOLS 提供本机编译器和归档器。
