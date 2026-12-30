@@ -14,6 +14,19 @@ SYNTAX = {
 }
 
 TYPES = {
+    'list_missing': ('function f(){const a=1,b:number;}', 'binding requires an initializer'),
+    'list_late': ('function f(){const n=3;{let a=n,n=2;return a;}}', 'before initialization'),
+    'list_pattern_late': ('function f(){const [a=b]=[undefined],b=2;return a;}', 'before initialization'),
+    'list_duplicate': ('function f(){let a=1,{x:a}={x:2};}', 'duplicate binding'),
+    'list_const': ('function f(){const a=1,b=a+1;++b;}', 'cannot assign to const binding'),
+    'list_type': ('function f(){const n=1,t:string=n;}', 'cannot assign'),
+    'list_loop_late': ('function f(){const n=1;for(let i=n,n=2;i<n;i++){} }', 'before initialization'),
+    'list_loop_exit': ('function f(){for(let i=0,n=2;i<n;i++){}return n;}', 'unknown binding'),
+    'list_for_of': ('function f(xs:number[]){for(const x,y of xs){} }', 'for-of requires a single binding'),
+    'list_for_of_pattern': ('function f(xs:number[][]){for(const [a,b],c of xs){} }',
+                            'for-of requires a single binding'),
+    'list_for_of_init': ('function f(xs:number[]){for(let x=1 of xs){} }', 'for-of binding cannot have'),
+    'list_loop_update': ('function f(){for(let i=0,j=1;i<j;i++,j="x"){} }', 'cannot assign'),
     'split_separator': ('function f(s:string){return s.split(1);}', 'cannot assign'),
     'split_limit': ('function f(s:string){return s.split(",", null);}', 'cannot assign'),
     'split_result': ('function f(s:string){s.split(",")[0] = 42;}', 'cannot assign'),

@@ -252,7 +252,7 @@ class Parser {
     }
     E postfix();
     E postfixTail(E left);
-    Variable variable(const S& owner, bool iterator = false);
+    S declarations(bool forHeader = false);
     Token pattern(const S& owner, bool immutable);
     S forOf(S loop);
     S block();
@@ -303,20 +303,12 @@ class Parser {
             } else {
                 if (exported && !at("const") && !at("let")) fail(peek(), "expected exported declaration");
                 auto stmt = statement();
-                if (stmt->form == Stmt::declaration) {
-                    auto publish = [&](auto&& self, const S& item) -> void {
-                        auto& value = item->var;
-                        if (value.name.text.contains('#')) {
-                            for (auto& child : item->list)
-                                self(self, child);
-                            return;
-                        }
-                        module.declaredValues.emplace(value.name.text, &value);
-                        if (exported && !module.exportedValues.emplace(value.name.text, &value).second)
-                            fail(value.name, "duplicate exported value");
-                    };
-                    publish(publish, stmt);
-                }
+                stmt->forEachBinding([&](Variable& value) {
+                    if (value.name.text.contains('#')) return;
+                    module.declaredValues.emplace(value.name.text, &value);
+                    if (exported && !module.exportedValues.emplace(value.name.text, &value).second)
+                        fail(value.name, "duplicate exported value");
+                });
                 module.statements.push_back(std::move(stmt));
             }
         }
@@ -829,13 +821,28 @@ Token Parser::pattern(const S& owner, bool immutable) {
     return id;
 }
 
-Variable Parser::variable(const S& owner, bool iterator) {
-    bool immutable = take().text == "const";
-    Token id = pattern(owner, immutable);
-    Variable var{id, annotation(), nullptr, immutable};
-    if (accept("=")) var.value = expression();
-    if (!var.value && !(iterator && at("of"))) fail(var.name, "binding requires an initializer");
-    return var;
+S Parser::declarations(bool forHeader) {
+    auto keyword = take();
+    bool immutable = keyword.text == "const";
+    std::vector<S> items;
+    do {
+        auto item = std::make_shared<Statement>(Stmt::declaration, items.empty() ? keyword : peek());
+        auto id = pattern(item, immutable);
+        item->var = {id, annotation(), nullptr, immutable};
+        if (accept("=")) item->var.value = expression();
+        items.push_back(std::move(item));
+    } while (accept(","));
+    if (forHeader && at("of")) {
+        if (items.size() != 1) fail(peek(), "for-of requires a single binding or pattern");
+        if (items.front()->var.value) fail(peek(), "for-of binding cannot have an initializer");
+    } else {
+        for (auto& item : items)
+            if (!item->var.value) fail(item->var.name, "binding requires an initializer");
+    }
+    if (items.size() == 1) return std::move(items.front());
+    auto group = std::make_shared<Statement>(Stmt::declarationList, keyword);
+    group->list = std::move(items);
+    return group;
 }
 
 // Translate for-of over an array or string into the ordinary checked indexing
@@ -857,7 +864,7 @@ S Parser::forOf(S loop) {
     auto i = node(Form::name, index);
     auto len = node(Form::member, token("length"), {seq});
     loop->expr = node(Form::binary, token("<"), {i, len});
-    loop->step = node(Form::unary, token("++"), {i});
+    loop->steps.push_back(node(Form::unary, token("++"), {i}));
     iterator->var.value = node(Form::index, token("["), {seq, i});
     loop->body = std::make_shared<Statement>(Stmt::block, loop->token);
     loop->body->list = {iterator, single()};
@@ -891,12 +898,14 @@ S Parser::statement() {
     }
     if (at("function")) fail(peek(), "local function declarations require a const binding");
     if (at("{")) return block();
+    if (at("let") || at("const")) {
+        auto group = declarations();
+        endStatement();
+        return group;
+    }
     auto s = std::make_shared<Statement>(Stmt::empty, peek());
     if (accept(";")) return s;
-    if (at("let") || at("const")) {
-        s->form = Stmt::declaration;
-        s->var = variable(s);
-    } else if (accept("switch")) {
+    if (accept("switch")) {
         s->form = Stmt::switch_;
         require("(");
         s->expr = expression();
@@ -938,9 +947,8 @@ S Parser::statement() {
         s->form = Stmt::for_;
         require("(");
         if (at("let") || at("const")) {
-            s->init = std::make_shared<Statement>(Stmt::declaration, peek());
-            s->init->var = variable(s->init, true);
-            if (!s->init->var.value && accept("of")) return forOf(s);
+            s->init = declarations(true);
+            if (accept("of")) return forOf(s);
         } else if (!at(";")) {
             s->init = std::make_shared<Statement>(Stmt::expression, peek());
             s->init->expr = expression();
@@ -948,7 +956,11 @@ S Parser::statement() {
         require(";");
         if (!at(";")) s->expr = expression();
         require(";");
-        if (!at(")")) s->step = expression();
+        if (!at(")")) {
+            do {
+                s->steps.push_back(expression());
+            } while (accept(","));
+        }
         require(")");
         s->body = single();
         return s;

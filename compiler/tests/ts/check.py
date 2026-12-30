@@ -38,6 +38,12 @@ def syntax_boundaries():
     for group in (SYNTAX, TYPES):
         for source, expected in group.values():
             reject(source, expected)
+    # advtsc requires every ordinary let to be initialized. Only the
+    # iteration binding of for-of receives its value from the loop.
+    for source in ('let a:number,b=1;', 'let a=1,b:number;', 'for(let i=0,n:number;i<3;i++){}'):
+        reject('function f(){' + source + '}', 'binding requires an initializer')
+    reject('function f(){let a=1,b=2;return (a,b);}', "expected ')'")
+    reject('function f(){for(let i=0,j=2;i<j;++i,){} }', 'expected expression')
     expect("""
         function main() {
             const values = {if: 20, delete: 10};
@@ -397,7 +403,7 @@ def scalar_cases():
         if case.path.name not in ('sequence.ts', 'numbers.ts', 'remainder.ts', 'paths.ts',
                                   'maybeview.ts', 'recheck.ts', 'copy-views.ts', 'optional-index.ts',
                                   'change.ts', 'copy-sequence.ts', 'iteration.ts', 'iterator-exit.ts',
-                                  'iterator-map.ts', 'iterator-sequence.ts'):
+                                  'iterator-map.ts', 'iterator-sequence.ts', 'declarations.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             flags = ('--stack-words', str(stack)) if stack else ()

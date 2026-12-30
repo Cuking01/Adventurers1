@@ -149,12 +149,12 @@ class Checker {
         return found == module.globals.end() ? nullptr : initialized(found->second);
     }
     void reserve(const S& stmt) {
-        if (!stmt || stmt->form != Stmt::declaration) return;
-        auto& scope = !fn && scopes.empty() ? module.globals : scopes.back();
-        auto& id = stmt->var.name;
-        if (!scope.emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
-        for (auto& child : stmt->list)
-            reserve(child);
+        if (!stmt) return;
+        stmt->forEachBinding([&](const Variable& value) {
+            auto& scope = !fn && scopes.empty() ? module.globals : scopes.back();
+            auto& id = value.name;
+            if (!scope.emplace(id.text, nullptr).second) fail(id, "duplicate binding '" + id.text + "'");
+        });
     }
     void declare(Variable& var, Ty type) {
         if (type == &unit) fail(var.name, "variable cannot have type void");

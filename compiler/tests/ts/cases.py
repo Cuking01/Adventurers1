@@ -77,6 +77,7 @@ def cases():
         Case(tests / 'paths.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'maybeview.ts', [], [42, 42, 42], budget=500000, stack=large),
         Case(tests / 'recheck.ts', [], [42, 42, 42], budget=500000, stack=large),
+        Case(tests / 'declarations.ts', [], [42, 43, 44], budget=500000, stack=large, words=4096),
         Case(tests / 'iteration.ts', [], [42, 42, 42], budget=500000, stack=large, words=4096),
         Case(tests / 'iterator-map.ts', [], [42, 42, 42], budget=500000, stack=large, words=4096),
         Case(tests / 'iterator-exit.ts', [], [42, 42], budget=1500000, stack=large, words=1900),

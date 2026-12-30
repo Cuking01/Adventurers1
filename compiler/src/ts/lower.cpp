@@ -345,6 +345,10 @@ void Emitter::emitStatement(const S& s) {
         release(mark);
         break;
     }
+    case Stmt::declarationList:
+        for (auto& item : s->list)
+            statement(item);
+        break;
     case Stmt::declaration:
         bind(*s->var.binding, completed(s->var.value));
         for (auto& item : s->list)
@@ -414,13 +418,16 @@ void Emitter::emitStatement(const S& s) {
         statement(s->init);
         auto head = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
         std::vector<Binding*> counters;
-        auto collect = [&](auto&& self, const S& declaration) -> void {
-            if (auto b = declaration->var.binding; b->boxed()) counters.push_back(b);
-            for (auto& item : declaration->list)
-                self(self, item);
+        if (s->init)
+            s->init->forEachBinding([&](const Variable& value) {
+                if (value.binding->boxed()) counters.push_back(value.binding);
+            });
+        auto nextIteration = [&] {
+            for (auto counter : counters)
+                replaceBox(*counter, load(binding(*counter)));
         };
-        if (s->init && s->init->form == Stmt::declaration) collect(collect, s->init);
-        auto step = s->step || !counters.empty() ? f.addBlock() : head;
+        if (s->capturedInInitializer) nextIteration();
+        auto step = !s->steps.empty() || !counters.empty() ? f.addBlock() : head;
         if (s->cleanup) iterators.push_back(s->cleanup);
         controls.emplace(s.get(), Target{roots, exit, step, iterators.size()});
         jump(s->form == Stmt::do_ ? body : head);
@@ -437,9 +444,9 @@ void Emitter::emitStatement(const S& s) {
             block = step;
             // Each iteration of a captured let gets its own lexical binding,
             // including the increment expression of the next iteration.
-            for (auto counter : counters)
-                replaceBox(*counter, load(binding(*counter)));
-            if (s->step) completed(s->step);
+            nextIteration();
+            for (auto& update : s->steps)
+                completed(update);
             jump(head);
         }
         block = exit;
@@ -516,7 +523,8 @@ class Reachability {
         if (loop) ++loops;
         scan(stmt->var.value);
         scan(stmt->expr);
-        scan(stmt->step);
+        for (auto& update : stmt->steps)
+            scan(update);
         scan(stmt->cleanup);
         scan(stmt->init);
         scan(stmt->body);

@@ -312,6 +312,10 @@ bool Checker::checkStatement(const S& s) {
         scopes.pop_back();
         return returns;
     }
+    case Stmt::declarationList:
+        for (auto& item : s->list)
+            statement(item);
+        break;
     case Stmt::declaration: {
         auto& var = s->var;
         Ty t = var.annotation ? program.resolve(module, var.annotation) : nullptr;
@@ -377,6 +381,12 @@ bool Checker::checkStatement(const S& s) {
         scopes.emplace_back();
         reserve(s->init);
         statement(s->init);
+        // Only a closure created by the initializer can observe the
+        // distinction between that scope and the first loop iteration.
+        if (s->init)
+            s->init->forEachBinding([&](const Variable& value) {
+                if (!value.immutable && value.binding->captured) s->capturedInInitializer = true;
+            });
         // A loop header has a second predecessor through its back edge.
         // Facts about mutable bindings from before the loop do not hold there.
         std::erase_if(flow, [](const auto& item) { return !item.first.immutable(); });
@@ -387,9 +397,10 @@ bool Checker::checkStatement(const S& s) {
         nested(s->body);
         // Neither a for-update nor a do-while condition has run on first
         // entry. A continue can also skip assignments late in the body.
-        if (s->step || s->form == Stmt::do_) {
+        if (!s->steps.empty() || s->form == Stmt::do_) {
             std::erase_if(flow, [](const auto& item) { return !item.first.immutable(); });
-            if (s->step) expr(s->step);
+            for (auto& step : s->steps)
+                expr(step);
             if (s->form == Stmt::do_) condition(s->expr);
         }
         scopes.pop_back();

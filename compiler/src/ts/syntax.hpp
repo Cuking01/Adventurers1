@@ -220,6 +220,7 @@ enum class Stmt {
     empty,
     block,
     declaration,
+    declarationList,
     expression,
     if_,
     while_,
@@ -234,18 +235,30 @@ enum class Stmt {
 struct Statement {
     Stmt form;
     Token token;
-    E expr, step, cleanup;
+    E expr, cleanup;
+    std::vector<E> steps;
     Variable var;
     S init, body, alternate;
     std::vector<S> list;
     enum Temporary { ordinary, pattern, savedDefault } temporary = ordinary;
     bool fieldInitializer{};
     bool forOfWrapper{};
+    bool capturedInInitializer{};
     std::vector<Token> labels;
     Token destination{};
     const Statement* target{};
     bool loop() const { return form == Stmt::for_ || form == Stmt::while_ || form == Stmt::do_; }
     bool control() const { return loop() || form == Stmt::switch_ || !labels.empty(); }
+    // A declaration list shares the enclosing lexical scope. A binding
+    // pattern in any item also owns its hidden and extracted declarations.
+    template <class F> void forEachBinding(F&& visit) {
+        if (form == Stmt::declaration)
+            visit(var);
+        else if (form != Stmt::declarationList)
+            return;
+        for (auto& item : list)
+            item->forEachBinding(visit);
+    }
     Statement(Stmt form, const Token& at) : form(form), token(at) {}
 };
 
