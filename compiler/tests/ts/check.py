@@ -876,7 +876,7 @@ def specialized_loops():
         keep = False
         for line in invoke('-O0', '--emit-ir', path):
             if line.startswith('f') and ' -> ' in line:
-                keep = line.split()[1].split('$view')[0] == name
+                keep = line.split()[1].split('$view#')[0] == name
                 if keep:
                     result.append(0)
             elif keep and 'call.indirect' in line:
@@ -931,6 +931,15 @@ def specialized_loops():
             ('return run(new A())+run(new B())+run(new A());', '26', [0, 0])):
         expect(header + 'function main(){' + body + '}', expected)
         assert copies('test.ts') == dispatch, body
+
+    # '$' is legal in an entry name. Keep generated labels distinct in IR
+    # as well as preserving the user's entry in the linked program.
+    expect(header + """
+        function main(){return run(new A())+run(new B());}
+        function run$view9(){return 42;}
+    """, '42', '--entry', 'run$view9')
+    assert copies('test.ts') == [0, 0]
+    assert copies('test.ts', 'run$view9') == [0]
 
     # A captured, reassigned formal cannot be pinned to the incoming class.
     expect(types + """

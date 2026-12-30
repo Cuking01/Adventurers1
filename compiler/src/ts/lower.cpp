@@ -663,7 +663,8 @@ void specialize(Reachability& reachable, ir::Module& module, std::vector<Body>& 
                 if (bodies.size() - original >= Reachability::maxCopies) continue;
                 auto second = Id(bodies.size());
                 auto copy = module.functions[id];
-                copy.name += "$view" + std::to_string(second);
+                // '$' is legal in a source identifier. Reserve '#' for generated labels.
+                copy.name += "$view#" + std::to_string(second);
                 module.functions.push_back(std::move(copy));
                 bodies.push_back({fn, binding, types.second});
                 for (auto call : uses.calls)
