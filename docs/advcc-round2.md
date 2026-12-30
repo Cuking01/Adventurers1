@@ -284,6 +284,11 @@ Android ARM64 的 2041 例固定语料三档返回值一致。相对 167f467 的
 - 实际调用或取址可产生带模板实参的重定位，未使用的声明不产生链接依赖。显式特化可先声明再定义。修复调用方推导 auto 对象返回类型时错误保留函数体，以及定义方因没有本地调用而丢弃显式特化的问题。保留 ADVO 0.0.7。
 - compiler/tests/object_test.cpp、compiler/tests/diagnostics_test.cpp 和 compiler/tests/archive.py 在 Linux 开发构建通过。另以一个提供实现、两个经不同入口调用的翻译单元运行 128 次连续决策。compiler/tests/link_differential.py 的 templates 组在 GCC 13 和 Clang 18 开启 UBSan 后，与 advcc 三档优化、单文件、分文件、读回 .o 和 ADVM 的结果一致。三档依次为 53、24、12 条静态指令。首次实例化前声明特化的顺序及跨单元定义的一致性仍需程序员保证。
 
+### 模板参数包后面的推导
+
+- 让包长与后续形参分开存储。支持转发引用、数组长度、模板模板形参、继承类型和同一组参数配不同回调，保留包后默认值和前置声明改名的处理。修正默认实参后接展开函数参数包时的误报。
+- Linux 增量构建通过对象与诊断单测。compiler/tests/differential.py --suite packs 的 30 例均通过三档优化和 GCC 13、Clang 18 的 UBSan 对照，含 8 例脚本头文件对照。跨单元另验证相同参数包、不同可调用对象的反序显式实例化。
+
 ### 命名空间结构化绑定
 
 筛查剩余用例后，加入 cpp1z/decomp13.C、cpp1z/decomp58.C 两个正例和 cpp1z/decomp26.C 一个反例。Linux 原型与 GCC 13、Clang 18 的原样编译组增至 39 份。最初的 55 份中还有 7 份共同接受的正例、6 份共同拒绝的反例和 3 份两端有分歧，仍单列。

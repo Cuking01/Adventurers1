@@ -343,9 +343,6 @@ void Parser::templateFormals(Pattern& decl, const std::map<std::string, std::str
             }
             if (invented) constrainParameter(decl, std::move(restriction));
             if (formal.empty()) fail(peek(), "empty template function parameter");
-            for (const auto& param : decl.afterPack)
-                if (std::ranges::find(formal, param.name.text, &Token::text) != formal.end())
-                    fail(param.name, "deduction of parameters after a pack is not supported");
             if ((decl.parameterPack || enclosingPack) && defaulted)
                 fail(peek(), "a parameter pack cannot have a default");
             // The enclosing class's pack is already fixed. Expand only the
@@ -366,8 +363,7 @@ void Parser::templateFormals(Pattern& decl, const std::map<std::string, std::str
     }
     if (!decl.deductionTarget.empty() ||
         (!unit.lambdaTemplates.empty() && &unit.lambdaTemplates.back() == &decl))
-        for (const auto& param : decl.afterPack)
-            if (param.fallback.empty()) fail(param.name, "template parameter after a pack requires a default");
+        decl.checkAfterPack();
 }
 
 void Parser::templateBody(const Token& start, bool record) {
@@ -825,7 +821,7 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
         auto args = deduceFunction(unit, primary, *explicitArgs, actual);
         if (!args) continue;
         try {
-            auto bound = bindings(unit, primary, *args, true);
+            auto bound = bindings(unit, primary, args->arguments, true, args->afterPack);
             bound.name = "$match" + std::to_string(unit.uniqueName++);
             Parser probe(unit, primary.tokens);
             probe.substituting = true;
@@ -855,11 +851,14 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     if (instantiateOnly) {
         // Reuse the same signature and body that a call or an address
         // expression would select, including any earlier specialization.
-        auto& cached = instantiate(unit, primary, match->binding.arguments);
+        auto& cached =
+            instantiateDeduced(unit, primary, {match->binding.arguments, match->binding.afterPack}, false);
         if (!cached.function) fail(start, "incomplete function template instantiation");
         return requestInstantiation(*cached.function, start, declaration);
     }
-    auto prior = std::ranges::find(primary.instances, match->binding.arguments, &Instance::arguments);
+    auto prior = std::ranges::find_if(primary.instances, [&](const auto& item) {
+        return item.arguments == match->binding.arguments && item.afterPack == match->binding.afterPack;
+    });
     if (prior != primary.instances.end()) {
         auto fn = prior->function;
         if (!fn || fn->templateUse != TemplateUse::specialization || fn->body || fn->flags.deleted)
@@ -923,7 +922,7 @@ void Parser::bindParameters(const TemplateEnvironment& decl, const Instance& arg
 }
 
 Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<TemplateArgument>& arguments,
-                          bool substituting) {
+                          bool substituting, std::span<const TemplateArgument> afterPack) {
     Instance item{{}, source.name.text + "$" + std::to_string(unit.instanceCount)};
     const auto slots = std::max(source.fixed(), arguments.size());
     for (std::size_t i = 0; i < slots + source.afterPack.size(); ++i) {
@@ -938,6 +937,8 @@ Instance Parser::bindings(Unit& unit, const Pattern& source, const std::vector<T
         TemplateArgument arg;
         if (i < arguments.size() && arguments[i].bound()) {
             arg = arguments[i];
+        } else if (trailing && i - slots < afterPack.size() && afterPack[i - slots].bound()) {
+            arg = afterPack[i - slots];
         } else {
             if (param.fallback.empty()) rejectOperand(substituting, param.name, "missing template argument");
             Parser defaults(unit, param.fallback);
@@ -996,14 +997,22 @@ void Unit::requireSignature(const Function& fn) {
 
 Instance& Parser::instantiate(Unit& unit, Pattern& decl, std::vector<TemplateArgument> arguments,
                               bool substituting, bool deferRecord) {
+    return instantiateDeduced(unit, decl, {std::move(arguments), {}}, substituting, deferRecord);
+}
+
+Instance& Parser::instantiateDeduced(Unit& unit, Pattern& decl, FunctionArguments args, bool substituting,
+                                     bool deferRecord) {
+    auto& arguments = args.arguments;
     if (!decl.variadic() && arguments.size() > decl.fixed())
         rejectOperand(substituting, decl.name, "too many template arguments");
     if (decl.variadic() && arguments.size() > decl.fixed() + maxPackSize)
         fail(decl.name, "parameter pack size limit exceeded");
     TemplateDepth guard(unit, decl.name);
 
-    auto item = bindings(unit, decl, arguments, substituting);
-    auto cached = std::ranges::find(decl.instances, item.arguments, &Instance::arguments);
+    auto item = bindings(unit, decl, arguments, substituting, args.afterPack);
+    auto cached = std::ranges::find_if(decl.instances, [&](const auto& prior) {
+        return prior.arguments == item.arguments && prior.afterPack == item.afterPack;
+    });
     if (cached != decl.instances.end()) {
         if (cached->rejected) {
             if (substituting) throw SubstitutionFailure(decl.name.location, "invalid dependent type");

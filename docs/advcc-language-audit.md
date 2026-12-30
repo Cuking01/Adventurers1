@@ -8,7 +8,7 @@
 |---|---|---|
 | 位域、空成员 | 原来只有普通字段和空基类优化。新增位域打包、读改写、初始化、常量求值及空成员地址冲突检测 | docs/advcc-bit-fields.md |
 | 函数签名模板 | 原来无法从 R(A...) 直接推导返回和形参。补足函数、函数指针、函数引用、内层成员模板展开外层包 | compiler/tests/corpus/packs/member_thunk.cpp |
-| 包后默认形参 | 函数模板可在参数包之后按顺序绑定带默认值的形参，检测依赖整组实参的 SFINAE 条件 | compiler/tests/corpus/packs/tail_sfinae.cpp |
+| 包后形参 | 函数模板可在模板参数包之后推导类型、数组长度和模板名，补入默认值并检查依赖整组实参的 SFINAE 条件 | compiler/tests/corpus/packs/tail_deduction.cpp、compiler/tests/corpus/packs/tail_sfinae.cpp |
 | 类内别名推导 | 构造函数的隐式指引在具体类内读取私有和依赖类型别名。直接引用类模板形参的别名也参与推导。候选指引仅在解析形参需要时实例化结果的类定义 | compiler/tests/corpus/ctad/class_alias.cpp、compiler/tests/corpus/ctad/unused_candidate.cpp |
 | 模板模板形参 | 替换时实参数量与传入的类模板或别名模板不匹配，会移除相应候选。类体中的错误仍正常报告 | compiler/tests/corpus/template_template/arity_substitution.cpp |
 | 带声明符的类定义 | 命名类定义后可以接变量、数组、指针和类成员的声明，复用常规声明列表的解析 | compiler/tests/corpus/objects/record_variables.cpp |

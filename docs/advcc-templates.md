@@ -24,7 +24,7 @@ int main() {
 
 模板定义保留词法作用域和令牌，选定类型或数值后重新解析并缓存实例。每个包元素对应一个内部类型别名、常量或形参名，包括引用折叠后的完整类型。展开时优先处理内层展开所属的名字。折叠按指定结合顺序生成普通二元表达式树，沿用已有短路、重载及常量求值逻辑。相关实现位于 compiler/src/cpp/templates.cpp、compiler/src/cpp/deduction.cpp 和 compiler/src/cpp/packs.cpp。
 
-每组形参最多一个参数包。函数形参包、类模板和别名模板的参数包仍须位于末尾。函数模板允许在模板参数包之后声明带默认实参的形参。例如下面的 R 在确定 Args 后推导，SFINAE 条件可以检查整组参数。
+每组形参最多一个参数包。函数形参包、类模板和别名模板的参数包仍须位于末尾。函数模板允许在模板参数包之后声明能从调用中推导或带默认实参的形参。例如下面的 R 在确定 Args 后推导，SFINAE 条件可以检查整组参数。
 
 ```cpp
 #include <type_traits>
@@ -35,7 +35,16 @@ R construct(Args&&... args) {
 }
 ```
 
-调用者显式给出的剩余模板实参仍属于包。编译器先绑定包，再按声明顺序求出后面的默认实参。后者允许出现在返回类型、默认值和函数体中，暂不支持由函数形参反推。验证见 compiler/tests/corpus/packs/tail_defaults.cpp、compiler/tests/corpus/packs/tail_sfinae.cpp 和 compiler/tests/corpus/packs/tail_redeclare.cpp。
+调用者显式给出的剩余模板实参仍属于包。下例中可以写 apply<int>(f, 2)，int 进入 Args，F 从 f 单独推导。每个包后形参的多次推导结果必须一致，未推导到的部分按声明顺序计算默认值。包长变化不会挪动已推导的 F。不同回调类型使用独立的模板实例、静态局部变量和外部链接名称。
+
+```cpp
+template<class... Args, class F>
+auto apply(F&& f, Args... args) {
+    return static_cast<F&&>(f)(args...);
+}
+```
+
+函数普通参数的默认值后可以跟展开的函数参数包。带默认值的模板形参也会参与推导，调用时推导出的类型优先。验证见 compiler/tests/corpus/packs/tail_deduction.cpp、compiler/tests/corpus/packs/tail_identity.cpp、compiler/tests/corpus/packs/tail_defaults.cpp、compiler/tests/corpus/packs/tail_sfinae.cpp 和 compiler/tests/corpus/packs/tail_redeclare.cpp。
 
 同一模式里同时展开的包必须等长。模板模板形参和对应推导见 docs/advcc-template-template.md。尚未覆盖完整的重载偏序和任意表达式的 SFINAE。多个可行的类偏特化可能报告歧义。C 式省略号函数不受支持。
 

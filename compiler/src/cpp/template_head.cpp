@@ -117,6 +117,18 @@ bool TemplateParameter::sameKind(const TemplateParameter& other) const {
     return !head || std::ranges::equal(*head, *other.head, &TemplateParameter::sameKind);
 }
 
+bool Pattern::mentions(const TemplateParameter& param) const {
+    return std::ranges::any_of(formals, [&](const auto& formal) {
+        return std::ranges::find(formal, param.name.text, &Token::text) != formal.end();
+    });
+}
+
+void Pattern::checkAfterPack() const {
+    for (const auto& param : afterPack)
+        if (param.fallback.empty() && !mentions(param))
+            fail(param.name, "template parameter after a pack requires a default or a deducible argument");
+}
+
 bool TemplateParameter::accepts(const TemplateArgument& arg) const {
     if (head || arg.primary) return head && arg.primary && compatible(*head, arg.primary->parameters);
     return arg.type && bool(valueType) == arg.value.has_value();
@@ -523,8 +535,7 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
         return;
     }
     if (outOfClass) fail(decl.name, "no matching member function template declaration");
-    for (const auto& param : decl.afterPack)
-        if (param.fallback.empty()) fail(param.name, "template parameter after a pack requires a default");
+    decl.checkAfterPack();
     group.push_back(std::move(decl));
     auto& saved = group.back();
     if (!saved.owner) {

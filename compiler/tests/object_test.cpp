@@ -114,6 +114,16 @@ void externalTemplates() {
     check(object(specialized + "int decide(){return A<int>().score(f(20));}"),
           object(specialized + "template<> int f<int>(int n){return n+1;}"
                                "template<> int A<int>::score(int n){return n+n;}"));
+    const std::string tail = R"(
+        template<class... A, class F> int apply(F fn, A... xs) { return fn(xs...); }
+        struct Sum { int operator()(int x, int y) const {return x+y;} };
+        struct Mul { int operator()(int x, int y) const {return x*y;} };
+        extern template int apply<int, int>(Sum, int, int);
+        extern template int apply<int, int>(Mul, int, int);
+    )";
+    check(object(tail + "int decide(){return apply(Sum{},5,7) + apply(Mul{},5,6);}"),
+          object(tail + "template int apply<int, int>(Mul, int, int);"
+                        "template int apply<int, int>(Sum, int, int);"));
     auto unused = object(header + "int decide(){return 42;}");
     CHECK(std::ranges::none_of(unused.symbols, [](auto& s) { return s.imported; }));
 }

@@ -206,9 +206,13 @@ class InterfaceType {
             append(unit.types.plain(p));
         return key + ")";
     }
-    std::string specialization(const std::string& name, const Instance& item) {
-        key = name;
+    std::string specialization(const Pattern& pattern, const Instance& item) {
+        key = pattern.name.text;
         arguments(item.arguments);
+        // Defaults determined solely by the pack already have a stable
+        // spelling. A deduced tail can vary independently of that pack.
+        if (std::ranges::any_of(pattern.afterPack, [&](const auto& p) { return pattern.mentions(p); }))
+            arguments(item.afterPack);
         return std::move(key);
     }
     bool internal() const { return local; }
@@ -222,7 +226,7 @@ std::string externalName(Unit& unit, const Token& token, const Pattern* pattern 
         for (const auto& item : pattern->instances) {
             if (item.name != name) continue;
             InterfaceType key(unit, token);
-            name = key.specialization(pattern->name.text, item);
+            name = key.specialization(*pattern, item);
             if (key.internal()) return {};
             break;
         }

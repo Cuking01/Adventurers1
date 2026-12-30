@@ -510,8 +510,12 @@ std::vector<Variable> Parser::parameters() {
     }
     do {
         if (!args.empty() && at("this")) fail(peek(), "explicit object parameter must be first");
-        if (!expand(PackUse::parameter, [&](Parser& item) { args.push_back(item.parameter()); }))
-            args.push_back(parameter());
+        auto expanded = [&](Parser& item) {
+            auto arg = item.parameter();
+            arg.expandedParameter = true;
+            args.push_back(std::move(arg));
+        };
+        if (!expand(PackUse::parameter, expanded)) args.push_back(parameter());
     } while (eat(","));
     expect(")");
     return args;

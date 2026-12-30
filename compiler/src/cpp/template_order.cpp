@@ -44,8 +44,9 @@ class Reader {
             result.name += "::";
             result.name += tokens[pos++];
         }
-        for (std::size_t i = 0; i < pattern.parameters.size(); ++i) {
-            auto& param = pattern.parameters[i];
+        const auto before = pattern.parameters.size();
+        for (std::size_t i = 0; i < before + pattern.afterPack.size(); ++i) {
+            auto& param = i < before ? pattern.parameters[i] : pattern.afterPack[i - before];
             if (param.name.text != result.name) continue;
             result.parameter = true;
             if (positional) result.name = "$" + std::to_string(i);

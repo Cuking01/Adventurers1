@@ -335,6 +335,7 @@ struct Variable {
     LocalBinding* local{};
     BitField bits{};
     bool dependent = true;
+    bool expandedParameter{}; // may follow a parameter with a default argument
 };
 
 enum class Stmt {
@@ -593,8 +594,8 @@ struct Instance {
     Function* function{};
     bool rejected{};  // cached failure of a dependent signature or alias
     bool satisfied{}; // value of a completed concept-id
-    // Defaulted function-template arguments following a pack cannot
-    // be supplied explicitly. They do not affect instance identity.
+    // A parameter following a pack can be deduced or defaulted but
+    // cannot consume any of the explicitly written pack arguments.
     std::vector<TemplateArgument> afterPack{};
 };
 // Function templates can participate in overload resolution even when
@@ -655,6 +656,8 @@ struct Pattern : TemplateEnvironment {
     Constraints constraints;
     std::vector<Token> tokens;
     std::vector<std::vector<Token>> formals;
+    bool mentions(const TemplateParameter& param) const;
+    void checkAfterPack() const;
     std::deque<Instance> instances;
     std::vector<ClassSpecialization> specializations;
     std::size_t required{};

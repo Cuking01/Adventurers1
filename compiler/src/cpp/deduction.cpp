@@ -58,6 +58,9 @@ struct Parser::Deduction {
     std::vector<TemplateArgument> bindings;
     std::size_t explicitCount;
     std::size_t packIndex{};
+    // A later argument can establish or extend the pack. Keep trailing
+    // deductions in separate slots so resizing it cannot overwrite them.
+    std::vector<TemplateArgument> afterPack = std::vector<TemplateArgument>(decl.afterPack.size());
     std::size_t slot(std::size_t i) const { return decl.parameters[i].pack ? i + packIndex : i; }
 
     // A pack may be deduced by a trailing function parameter or inside
@@ -73,18 +76,23 @@ struct Parser::Deduction {
     }
 
     bool bind(const std::string& name, TemplateArgument value) {
+        auto set = [&](const TemplateParameter& param, TemplateArgument& arg) {
+            if (!param.accepts(value)) return false;
+            if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
+            if (arg.bound()) return arg == value;
+            arg = value;
+            return true;
+        };
         for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
             const auto& param = decl.parameters[i];
             if (param.name.text != name) continue;
             auto index = slot(i);
             if (index >= bindings.size()) return false;
             if (index < explicitCount) return true; // allow ordinary conversions after explicit substitution
-            if (!param.accepts(value)) return false;
-            if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
-            if (bindings[index].bound()) return bindings[index] == value;
-            bindings[index] = value;
-            return true;
+            return set(param, bindings[index]);
         }
+        for (std::size_t i = 0; i < decl.afterPack.size(); ++i)
+            if (decl.afterPack[i].name.text == name) return set(decl.afterPack[i], afterPack[i]);
         return true; // a concrete type is checked later by normal overload resolution
     }
 
@@ -285,6 +293,8 @@ struct Parser::Deduction {
                 dependent |= slot(i) >= explicitCount && std::ranges::any_of(pattern, [&](auto& token) {
                                  return token.text == decl.parameters[i].name.text;
                              });
+            for (const auto& param : decl.afterPack)
+                dependent |= std::ranges::find(pattern, param.name.text, &Token::text) != pattern.end();
             if (!dependent) return true;
         }
         if (auto matched = signature(pattern, actual, top)) return *matched;
@@ -427,9 +437,14 @@ struct Parser::Deduction {
                     return token.text == decl.parameters[i].name.text;
                 }))
                 return true; // a non-deduced context depends on another argument
+        for (std::size_t i = 0; i < afterPack.size(); ++i)
+            if (!afterPack[i].bound() &&
+                std::ranges::find(id, decl.afterPack[i].name.text, &Token::text) != id.end())
+                return true;
         Parser parser(unit, {decl.name});
         parser.substituting = true;
         Instance values{bindings, "$base" + std::to_string(unit.uniqueName++)};
+        values.afterPack = afterPack;
         parser.bindParameters(decl, values);
         try {
             auto substituted = parser.substitute(id, packIndex);
@@ -442,6 +457,7 @@ struct Parser::Deduction {
     bool withBases(const std::string& head, const std::vector<Tokens>& nested, Ty actual, Tokens id) {
         auto selected = [&](Deduction& result) {
             bindings = std::move(result.bindings);
+            afterPack = std::move(result.afterPack);
             extent = result.extent;
             return true;
         };
@@ -488,10 +504,11 @@ struct Parser::Deduction {
         // bound by an enclosing class. Deduce the primary independently
         // from the arguments, preserving the identity of explicitly
         // supplied alias templates.
-        auto param = std::ranges::find_if(decl.parameters,
-                                          [&](const auto& p) { return p.head && p.name.text == head; });
-        if (param != decl.parameters.end()) {
-            auto index = slot(std::size_t(param - decl.parameters.begin()));
+        auto matches = [&](const auto& p) { return p.head && p.name.text == head; };
+        auto param = std::ranges::find_if(decl.parameters, matches);
+        if (param != decl.parameters.end() || std::ranges::any_of(decl.afterPack, matches)) {
+            auto index = param == decl.parameters.end() ? explicitCount
+                                                        : slot(std::size_t(param - decl.parameters.begin()));
             if (index < explicitCount && bindings[index].primary)
                 head = bindings[index].primary->name.text;
             else {
@@ -590,7 +607,7 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
     return bindings;
 }
 
-std::optional<std::vector<TemplateArgument>>
+std::optional<Parser::FunctionArguments>
 Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
                        const std::vector<ArgumentType>& actual) {
     auto fixed = pattern.formals.size() - pattern.parameterPack;
@@ -610,8 +627,10 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
     }
     for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
         ok = deduce.bindings[i].bound() || !pattern.parameter(i).fallback.empty();
+    for (std::size_t i = 0; ok && i < deduce.afterPack.size(); ++i)
+        ok = deduce.afterPack[i].bound() || !pattern.afterPack[i].fallback.empty();
     if (!ok) return std::nullopt;
-    return std::move(deduce.bindings);
+    return FunctionArguments{std::move(deduce.bindings), std::move(deduce.afterPack)};
 }
 
 std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
@@ -624,7 +643,7 @@ std::vector<Function*> Parser::specialize(Unit& unit, const Token& name,
         auto bindings = deduceFunction(unit, pattern, arguments, actual);
         if (!bindings) continue;
         try {
-            auto& instance = instantiate(unit, pattern, std::move(*bindings), true);
+            auto& instance = instantiateDeduced(unit, pattern, std::move(*bindings), true);
             if (!instance.function) fail(name, "recursive incomplete function template");
             matches.push_back(instance.function);
         } catch (const SubstitutionFailure&) {

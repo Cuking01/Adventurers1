@@ -99,7 +99,7 @@ void Translation::declare(Function& f) {
     }
     bool hasDefault = false;
     for (const auto& p : f.parameters) {
-        if (hasDefault && !p.init) fail(p.name, "missing trailing default argument");
+        if (hasDefault && !p.init && !p.expandedParameter) fail(p.name, "missing trailing default argument");
         hasDefault |= p.init != nullptr;
     }
     if (!symbol) symbol = &group.emplace_back(&f);

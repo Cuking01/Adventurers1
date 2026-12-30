@@ -1526,8 +1526,9 @@ constexpr Invalid cases[] = {
     {"template<class... A, class R> int f(A...){return 1;}int main(){}", "after a pack requires a default"},
     {"template<class... A, class R=int> int f();template<class... A, class R=int> int f(){return 1;}",
      "duplicate template parameter default"},
-    {"template<class... A, class U=int> int f(U x, A... a){return 1;}int main(){}",
-     "deduction of parameters after a pack is not supported"},
+    {"template<class... A, class U=int> int f(U x, U y, A... a){return 1;}"
+     "int main(){return f(1,2.0,3);}",
+     "no matching function"},
     {"class X{int value;};template<X P>struct Tag{};int main(){}", "require public non-mutable fields"},
     {"struct X{mutable int value;};template<X P>struct Tag{};int main(){}",
      "require public non-mutable fields"},

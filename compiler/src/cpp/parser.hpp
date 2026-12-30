@@ -108,11 +108,16 @@ class Parser {
     void explicitFunction(const Token& start, ExplicitForm form);
     void explicitInstantiation(const Token& start, bool declaration = false);
     struct Deduction;
-    static std::optional<std::vector<TemplateArgument>>
-    deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,
-                   const std::vector<ArgumentType>& actual);
+    struct FunctionArguments {
+        std::vector<TemplateArgument> arguments, afterPack;
+    };
+    static std::optional<FunctionArguments> deduceFunction(Unit& unit, const Pattern& pattern,
+                                                           const std::vector<TemplateArgument>& arguments,
+                                                           const std::vector<ArgumentType>& actual);
     static Instance bindings(Unit& unit, const Pattern& decl, const std::vector<TemplateArgument>& arguments,
-                             bool substituting = false);
+                             bool substituting = false, std::span<const TemplateArgument> afterPack = {});
+    static Instance& instantiateDeduced(Unit& unit, Pattern& decl, FunctionArguments args, bool substituting,
+                                        bool deferRecord = false);
     bool guideStart() const;
     void guideDeclaration(Pattern guide);
     void instantiateGuide();
