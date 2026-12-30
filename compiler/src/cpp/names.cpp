@@ -806,9 +806,15 @@ Ty Parser::alias(bool local, Access typeAccess) {
         if (!local && unit.classTemplates.contains(space + alias.text))
             fail(alias, "conflicting class template declaration");
         auto& table = local ? names.back().aliases : unit.aliases;
-        auto [it, inserted] = table.emplace(local ? alias.text : space + alias.text, target);
-        if (!inserted && it->second != target) fail(alias, "type alias redefinition");
-        if (!local && enclosingClass()) unit.typeMembers[it->first] = {enclosingClass(), typeAccess};
+        auto key = local ? alias.text : space + alias.text;
+        auto [it, inserted] = table.emplace(key, target);
+        if (!inserted && it->second != target) {
+            // Two equivalent typedefs may contain different unevaluated
+            // queries. Resolve only when identity is actually required.
+            auto previous = resolveDeclaredType(it->second, alias);
+            if (previous != resolveDeclaredType(target, alias)) fail(alias, "type alias redefinition");
+        }
+        if (!local && enclosingClass()) unit.typeMembers[key] = {enclosingClass(), typeAccess};
         // Non-dependent aliases must be valid even if nobody uses them.
         // Like static_assert, check after declarations are available. Do
         // not turn a discarded or speculative substitution into a hard error.

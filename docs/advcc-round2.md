@@ -289,6 +289,11 @@ Android ARM64 的 2041 例固定语料三档返回值一致。相对 167f467 的
 - 让包长与后续形参分开存储。支持转发引用、数组长度、模板模板形参、继承类型和同一组参数配不同回调，保留包后默认值和前置声明改名的处理。修正默认实参后接展开函数参数包时的误报。
 - Linux 增量构建通过对象与诊断单测。compiler/tests/differential.py --suite packs 的 30 例均通过三档优化和 GCC 13、Clang 18 的 UBSan 对照，含 8 例脚本头文件对照。跨单元另验证相同参数包、不同可调用对象的反序显式实例化。
 
+### 从数值实参推导类型
+
+- GCC 14.2 的 nontype-auto 组暴露两类问题。偏特化会把数值参数的类型当作未使用，函数也可能因此错过正确重载，甚至绕开已删除的重载。修正从模板实参和数组长度推导类型的规则，允许该类型位于参数包之后。延迟处理依赖前序数值参数的 decltype，并在重复声明类型别名时比较解析后的类型。
+- compiler/tests/corpus/function_templates/bound_type.cpp 和 compiler/tests/corpus/function_templates/value_types.cpp 在 GCC 13、Clang 18 开启 UBSan 时均与三档 advcc 一致，另作脚本头文件对照。Linux 增量构建通过对象与诊断单测。外部原样用例和设备测试另计。
+
 ### 命名空间结构化绑定
 
 筛查剩余用例后，加入 cpp1z/decomp13.C、cpp1z/decomp58.C 两个正例和 cpp1z/decomp26.C 一个反例。Linux 原型与 GCC 13、Clang 18 的原样编译组增至 39 份。最初的 55 份中还有 7 份共同接受的正例、6 份共同拒绝的反例和 3 份两端有分歧，仍单列。

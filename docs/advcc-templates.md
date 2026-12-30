@@ -64,7 +64,9 @@ python3 compiler/tests/operator_differential.py --advcc build/advcc/advcc --cxx 
 
 ## 依赖前序类型的数值参数
 
-支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 可以是允许的整型、枚举、函数指针、成员指针或结构化类。显式实参和推导结果均按 T 转换，再查找已缓存的特化。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
+支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 可以是允许的整型、枚举、函数指针、成员指针或结构化类。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。
+
+用 `Queue<N>` 匹配 `template<unsigned> struct Queue` 的实例时，N 的值和它的类型 unsigned 一起参与推导。若其他位置把同一个 T 推成 int，这个候选便不匹配。数组长度的处理不同，`int (&)[N]` 先给出 N，只有其他位置都没确定 T 时才推为 size_t。两条规则都适用于函数模板及类模板偏特化。后面的数值形参也可以用 `decltype(N)` 指明与前一个实参相同的类型。
 
 utility 中的 std::integer_sequence 和 std::index_sequence 使用这些规则。make_integer_sequence、make_index_sequence 递归生成前半段，再复制并平移得到后半段，奇数长度再补最后一个下标。这样 256 项也能在模板深度限制内生成。index_sequence_for 以给定类型数为长度。
 

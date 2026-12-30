@@ -40,6 +40,16 @@ bool keyword(std::string_view s) {
 std::vector<Token> Parser::dependentValueType(const Pattern& decl) {
     if (decl.parameters.empty() || (at("typename") && peek(2).text != "::" && peek(2).text != "<")) return {};
     auto start = pos;
+    // A later non-type parameter may use decltype(I) even when I
+    // itself has an auto type that is only known during substitution.
+    if (at("decltype") && peek(1).text == "(" && peek(3).text == ")" &&
+        std::ranges::any_of(decl.parameters,
+                            [&](const auto& p) { return p.valueType && p.name.text == peek(2).text; })) {
+        pos += 4;
+        std::vector<Token> result(tokens.begin() + start, tokens.begin() + pos);
+        result.push_back({TokenKind::end, {}, peek().location});
+        return result;
+    }
     // Retain the whole M C::* type until both earlier template
     // parameters have been bound, including a concrete M such as int.
     if (peek().kind == TokenKind::identifier && peek(1).kind == TokenKind::identifier &&

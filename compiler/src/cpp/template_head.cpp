@@ -124,9 +124,14 @@ bool Pattern::mentions(const TemplateParameter& param) const {
 }
 
 void Pattern::checkAfterPack() const {
-    for (const auto& param : afterPack)
-        if (param.fallback.empty() && !mentions(param))
+    for (std::size_t i = 0; i < afterPack.size(); ++i) {
+        const auto& param = afterPack[i];
+        if (param.fallback.empty() && !mentions(param) &&
+            std::ranges::none_of(afterPack, [&](const auto& value) {
+                return value.typeParameter == parameters.size() + i && mentions(value);
+            }))
             fail(param.name, "template parameter after a pack requires a default or a deducible argument");
+    }
 }
 
 bool TemplateParameter::accepts(const TemplateArgument& arg) const {
@@ -813,8 +818,8 @@ void Parser::classTemplate(Pattern decl, const Token& start, bool explicitSpecia
         for (std::size_t i = 0; i < decl.parameters.size(); ++i) {
             const auto& param = decl.parameters[i];
             if (!param.fallback.empty()) fail(param.name, "default argument in partial specialization");
-            if (std::ranges::none_of(decl.formals, [&](const auto& arg) {
-                    return std::ranges::find(arg, param.name.text, &Token::text) != arg.end();
+            if (!decl.mentions(param) && std::ranges::none_of(decl.parameters, [&](const auto& value) {
+                    return value.typeParameter == i && decl.mentions(value);
                 }))
                 fail(param.name, "unused partial specialization parameter");
             primaryPattern = primaryPattern && decl.formals[i].size() == 1 &&

@@ -75,9 +75,41 @@ struct Parser::Deduction {
         return true;
     }
 
-    bool bind(const std::string& name, TemplateArgument value) {
+    TemplateArgument& typeArgument(std::size_t index) {
+        const auto before = decl.parameters.size();
+        return index < before ? bindings[index] : afterPack[index - before];
+    }
+
+    // For "class T, T N", a template-id supplies both N and its
+    // declared type. An array extent supplies the value first. Only
+    // infer size_t if every other occurrence left T undeduced.
+    bool completeBounds() {
+        auto finish = [&](const TemplateParameter& param, TemplateArgument& value) {
+            if (!param.typeParameter || !value.bound()) return true;
+            auto& type = typeArgument(*param.typeParameter);
+            if (!type.bound()) type = {unit.types.natural};
+            if (type.type != value.type && !type.type->integral()) return false;
+            value.type = type.type;
+            return true;
+        };
+        for (std::size_t i = explicitCount; i < bindings.size(); ++i)
+            if (!finish(decl.parameter(i), bindings[i])) return false;
+        for (std::size_t i = 0; i < afterPack.size(); ++i)
+            if (!finish(decl.afterPack[i], afterPack[i])) return false;
+        return true;
+    }
+
+    bool bind(const std::string& name, TemplateArgument value, bool arrayBound = false) {
         auto set = [&](const TemplateParameter& param, TemplateArgument& arg) {
             if (!param.accepts(value)) return false;
+            if (param.typeParameter) {
+                auto& type = typeArgument(*param.typeParameter);
+                if (!arrayBound) {
+                    if (type.bound() && type.type != value.type) return false;
+                    type = {value.type};
+                }
+                if (arg.bound()) return arg.value == value.value;
+            }
             if (value.value && param.valueType->tag != Tag::Auto) value.type = param.valueType;
             if (arg.bound()) return arg == value;
             arg = value;
@@ -181,7 +213,7 @@ struct Parser::Deduction {
     bool listArray(Tokens element, Tokens bounds, const ArgumentType& actual) {
         if (!actual.elements || actual.elements->empty()) return true;
         if (bounds.size() < 3 || bounds[0].text != "[" || bounds[2].text != "]") return true;
-        if (!bind(bounds[1].text, {unit.types.natural, actual.elements->size()})) return false;
+        if (!bind(bounds[1].text, {unit.types.natural, actual.elements->size()}, true)) return false;
         bounds = bounds.subspan(3);
         for (const auto& item : *actual.elements) {
             if (bounds.empty()) {
@@ -397,7 +429,7 @@ struct Parser::Deduction {
                 ++i;
             } else if (op == "[" && i + 2 < pattern.size() && pattern[i + 2].text == "]") {
                 if (actual->tag != Tag::Array || !actual->count) return false;
-                if (!bind(pattern[i + 1].text, {t.natural, actual->count})) return false;
+                if (!bind(pattern[i + 1].text, {t.natural, actual->count}, true)) return false;
                 actual = actual->sub;
                 i += 2;
             }
@@ -565,7 +597,8 @@ std::optional<Instance> Parser::partialMatch(Unit& unit, const Pattern& pattern,
         } else if (!deduce.match(formal, arg.type, false, false))
             return std::nullopt;
     }
-    if (std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.bound(); }))
+    if (!deduce.completeBounds() ||
+        std::ranges::any_of(deduce.bindings, [](const auto& arg) { return !arg.bound(); }))
         return std::nullopt;
     Instance bindings{std::move(deduce.bindings), args.name + "$partial"};
     for (std::size_t i = 0; i < args.arguments.size(); ++i) {
@@ -625,6 +658,7 @@ Parser::deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<Tem
         if (i >= fixed) deduce.packIndex = i - fixed;
         ok = deduce.argument(pattern.formals[std::min(i, fixed)], actual[i]);
     }
+    if (ok) ok = deduce.completeBounds();
     for (std::size_t i = 0; ok && i < deduce.bindings.size(); ++i)
         ok = deduce.bindings[i].bound() || !pattern.parameter(i).fallback.empty();
     for (std::size_t i = 0; ok && i < deduce.afterPack.size(); ++i)
