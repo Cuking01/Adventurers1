@@ -148,11 +148,11 @@ ctest --test-dir build/core --output-on-failure
 
 ### 独立脚本工具链
 
-advcc 可以单独构建。下例用模拟宿主运行一支有状态的队伍，实际游戏仍使用内置战术。构建和验证见 docs/advcc.md。宿主接入示例见 docs/advcc-host.md。
+advcc 编译 C++ 风格脚本，advtsc 编译 TypeScript 风格脚本。两者可独立于游戏构建，生成同一台 VM 能执行的 ADVM 映像。下例用模拟宿主运行一支有状态的队伍，实际游戏仍使用内置战术。构建和验证见 docs/advcc.md，宿主接入示例见 docs/advcc-host.md。
 
 ```sh
 cmake -S compiler -B build/advcc -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/advcc --target advcc advcc_host
+cmake --build build/advcc --target advcc advcc_host advtsc
 ./build/advcc/advcc_host
 ```
 
@@ -163,6 +163,13 @@ cmake --build build/advcc --target advcc advcc_host
 ./build/advcc/advcc --run --arg 17 --repeat 4 build/advcc/lineup.advm
 ```
 
+TS 示例让英雄和城门共用一个受伤接口。在同一实例内执行三次，剩余生命值合计依次为 141、132、123。重新加载映像会从初始状态开始。语言差异和回收器选择见 docs/advtsc.md。
+
+```sh
+./build/advcc/advtsc -O2 -lgc16 --run --repeat 3 -o build/advcc/combat.advm compiler/examples/ts/combat.ts
+./build/advcc/advtsc --run --repeat 3 build/advcc/combat.advm
+```
+
 ## 项目地图
 
 | 目录 | 职责 |
@@ -170,7 +177,7 @@ cmake --build build/advcc --target advcc advcc_host
 | [core](core) | 纯 C++ 规则，包括技能点、阵型和无窗口战斗 |
 | [simulator](simulator) | 命令行入口、测试英雄和内置战术 |
 | [vm](vm) | 确定性战术虚拟机和装载校验 |
-| [compiler](compiler) | advcc 前端、脚本库、优化器、后端和宿主运行时 |
+| [compiler](compiler) | advcc 和 advtsc 前端、脚本库、优化器、后端和宿主运行时 |
 | [client](client) | raylib 窗口、输入和绘制 |
 | [tests](tests) | 无窗口规则测试 |
 | [docs/design.md](docs/design.md) | 构筑、行动调度、战术信息与待定问题 |

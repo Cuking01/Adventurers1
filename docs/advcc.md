@@ -2,6 +2,8 @@
 
 本仓库的独立脚本工具链。语言取舍见 [C++ 风格前端](cpp-script.md)，目标机见 [策略 VM](strategy-vm.md)。清单中的保留项是目标，下面只记录已交付部分。
 
+第二轮的 C++ 语言和库覆盖范围分别见 docs/advcc-language-audit.md 和 docs/advcc-stdlib-audit.md。TypeScript 风格前端及托管运行时见 docs/advtsc.md。跨平台差分、回归复现与性能数据见 docs/advcc-round2.md。
+
 ## 独立构建
 
 需要 CMake 3.24 及 C++23 工具链。独立构建不初始化游戏和 raylib，根工程可用 ADVENTURERS_COMPILER 关闭编译器。
@@ -23,8 +25,17 @@ build/advcc/advcc --run --arg 5 --repeat 3 build/advcc/lineup.advm
 
 若要从 C++ 接入，可以先构建 compiler/examples/embedded。对每个翻译单元调用一次 `compileObject`，将返回的对象按顺序交给 `link`。单文件可用 `compile`。两条路径共用 `buildImage`、`Instance::initialize` 和 `Instance::run`。各文件共享同一地址空间，内部链接只控制名字可见性。
 
+TS 的编译入口是一个根模块，依赖由 import 引入。以下命令复用同一份对象，分别链接紧凑版和宽地址版回收器。两次执行均输出 141、132、123。
+
+```sh
+build/advcc/advtsc -c compiler/examples/ts/combat.ts -o build/advcc/combat.o
+build/advcc/advtsc -O2 -lgc16 --run --repeat 3 -o build/advcc/combat16.advm build/advcc/combat.o
+build/advcc/advtsc -O2 -lgc32 --run --repeat 3 -o build/advcc/combat32.advm build/advcc/combat.o
+```
+
 ### 使用边界
 
+- 两个前端各自生成完整程序。暂不支持在同一个程序中混合链接用户 C++ 和 TS 对象。当前 ADVO 版本为 0.0.7，升级后需要重新生成旧版脚本对象及包含这些对象的归档。旧版 VM 缺少扩展指令时会拒绝声明相关能力的新映像。
 - C++23 是构建工具链的宿主要求。脚本采用以 C++17 为基础的方言，支持部分后续标准特性。整数、指针和寻址按 VM 单元定义，不能假定本机布局。支持 typeid 与跨单元类型标识，见 docs/advcc-rtti.md。异常、虚继承和 dynamic_cast 未提供。模板查找、代换和常量求值仍有限制。
 - compiler/stdlib 提供按需引入的脚本头。`<new>` 默认只声明分配接口，使用内置堆分配器时在最后链接 `-lnew`。容量计入实例数据空间。
 - 记录可回放的程序时，应保存实际执行的 ADVM、运行参数及宿主版本。源码重新编译、改变优化档或重新排列模块都可能改变指令预算。编译器与运行时分开发布时可单独链接 `advcc::runtime`。
