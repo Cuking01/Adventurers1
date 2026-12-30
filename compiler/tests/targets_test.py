@@ -3,14 +3,17 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import re
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import cpp_diagnostics
 import float_differential as fp
@@ -142,6 +145,23 @@ class TargetTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cost comparison"):
             self.check(["licm", "host"], keep=False)
         self.assertEqual(self.calls, ["advcc_licm_test"])
+
+    def test_wine_does_not_wait_for_service_pipes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, WINE=sys.executable):
+            tmp = Path(directory)
+            # A Wine service can keep either handle open after the tested
+            # process exits. Check the handles without starting a daemon.
+            (tmp / "probe.exe").write_text(
+                "import os, stat, sys\n"
+                "assert all(stat.S_ISREG(os.fstat(fd).st_mode) for fd in (1, 2))\n"
+                "os.write(1, b'42\\r\\n')\n"
+                "os.write(2, b'cost 5\\r\\n')\n"
+                "sys.exit(int(sys.argv[1]))\n")
+            run = runner["windows"](tmp, ["probe"], tmp, None)
+            self.assertEqual(run("probe", "0"), "42\n")
+            self.assertEqual(run("probe", "0", stats=True), "42\ncost 5\n")
+            with self.assertRaisesRegex(RuntimeError, r"(?s)exited 3.*42.*cost 5"):
+                run("probe", "3")
 
     def test_independent_units_then_cli(self):
         with self.assertRaisesRegex(RuntimeError, "tablet failed 3 suites: licm, memory, cli"):

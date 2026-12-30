@@ -99,13 +99,21 @@ void integralRounds() {
         if (mode == towardZero) return std::bit_cast<Word>(std::trunc(x));
         if (mode == down) return std::bit_cast<Word>(std::floor(x));
         if (mode == up) return std::bit_cast<Word>(std::ceil(x));
-        if (mode == nearestUp && x < 0 && x - std::trunc(x) == -0.5)
-            return std::bit_cast<Word>(std::trunc(x));
-        return std::bit_cast<Word>(std::round(x));
+        // Some native round() implementations turn the immediate predecessor
+        // of 0.5 into 1. Compare the exact fractional part before adding.
+        const double whole = std::trunc(x);
+        const double fraction = std::abs(x - whole);
+        const bool grow = fraction > 0.5 || (fraction == 0.5 && (mode == nearestAway || x > 0));
+        return std::bit_cast<Word>(grow ? whole + std::copysign(1.0, x) : whole);
     };
     for (Rounding mode : {towardZero, down, up, nearestAway, nearestUp}) {
         const Index control = Index(mode);
         Machine machine(make({{FRINT, a, a, {}, {}, control}, RET}));
+        if (mode == nearestAway || mode == nearestUp) {
+            constexpr Word belowHalf = fp(0x1.fffffffffffffp-2).value;
+            CHECK(reference(belowHalf, mode) == 0);
+            CHECK(reference(belowHalf | high, mode) == high);
+        }
         auto check = [&](Word bits) {
             for (Word input : {bits, bits | high}) {
                 const auto expected = reference(input, mode);

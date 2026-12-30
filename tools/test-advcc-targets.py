@@ -77,9 +77,19 @@ CASES = {
 Invoke = Callable[..., str]
 
 
-def run(*command, timeout=90, stats=False, **kwargs) -> str:
-    result = subprocess.run(command, text=True, errors="replace", capture_output=True,
-                            timeout=timeout, **kwargs)
+def run(*command, timeout=90, stats=False, file_capture=False, **kwargs) -> str:
+    if file_capture:
+        # A persistent Wine server can leave services.exe holding the first
+        # program's stderr open. Wait for the program, not EOF on its pipes.
+        with (tempfile.TemporaryFile("w+", errors="replace") as out,
+              tempfile.TemporaryFile("w+", errors="replace") as err):
+            result = subprocess.run(command, stdout=out, stderr=err, timeout=timeout, **kwargs)
+            out.seek(0)
+            err.seek(0)
+            result.stdout, result.stderr = out.read(), err.read()
+    else:
+        result = subprocess.run(command, text=True, errors="replace", capture_output=True,
+                                timeout=timeout, **kwargs)
     if result.returncode:
         # A tablet batch can print thousands of successful cases before a
         # failure. The failing file and optimization level are on stderr.
@@ -127,7 +137,8 @@ def windows(build: Path, names: list[str], tmp: Path, tools: Path | None) -> Inv
         wine = os.getenv("WINE") or shutil.which("wine64") or "wine"
 
     def invoke(name, *args, stats=False, timeout=90):
-        return run(wine, paths[name], *args, env=env, cwd=tmp, stats=stats, timeout=timeout)
+        return run(wine, paths[name], *args, env=env, cwd=tmp, stats=stats, timeout=timeout,
+                   file_capture=True)
 
     return invoke
 
