@@ -41,6 +41,7 @@ SOURCES = {
     "cpp1z/class-deduction20.C": "4c3793075541a3775aca6a86e9bf882add89a78ab43a627c9b044bee20ce96c6",
     "cpp1z/class-deduction23.C": "f4ea385dff3f918b536457414ee5460722e346ae15c8fd4f5093abf860284d6b",
     "cpp1z/class-deduction24.C": "64d12f92b8cb64c5590031afb9a016f00800ccf2dd6c34ff6a1f827d344d6364",
+    "cpp1z/class-deduction25.C": "948592409202ffd158d8c08eb4a0d51ae816078d88b3ca480a2d9f3c4ac9dc3f",
     "cpp1z/class-deduction26.C": "82ee32397dd6a355c32d3c5417602e10b4a60899c8d54353152f1a62d9f40381",
     "cpp1z/class-deduction27.C": "ce02ffb499dd36d99977e740099565f45773d21f3b88fa27aebb94b0b08ec720",
     "cpp1z/class-deduction28.C": "1418b3775f7dc2af62259d5b0132a10bfaa137e8123fe00ee54205614f75bbcf",
@@ -98,6 +99,7 @@ SOURCES = {
     "cpp1z/nontype-auto3.C": "fdb503eae9402dcff8699cdec484d1e025eebe5e4050d818ee5fc33b8850d11b",
     "cpp1z/nontype-auto4.C": "3d28e8ec1ccc4e13f66bbcacc71ab92fae821c5151eade492ef6e0c84fb5e72d",
     "cpp1z/nontype-auto6.C": "6564c2c8c6b789af44fe4d6d1497cfdb7409b3a220e7390654d9db32fae51e17",
+    "cpp1z/nontype-auto7.C": "5727d78a132c468fea67e2b0fcf355c070a9c6c9aa0c2cf0ed86ca9f0c2f8ad2",
     "cpp1z/nontype-auto8.C": "66b5f076763c1136cf29a6f3dcd3c3d95ee526508bcb027e0ac24a7c6a165cbb",
     "cpp1z/nontype-auto9.C": "997fc0d33dd0f30b32a99c6c0cd4ccfb6b489ed85b3f2078243d23df7b8e38e9",
 }

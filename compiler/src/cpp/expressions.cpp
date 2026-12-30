@@ -404,7 +404,9 @@ E Parser::primary() {
             }
             return member;
         }
-        if (type->tag == Tag::Record && eat("::")) {
+        if (at("::") && type->tag != Tag::Record && type->tag != Tag::Enum)
+            rejectOperand(substituting, peek(), "expected a class or enum before '::'");
+        if (eat("::")) {
             bool templateKeyword = eat("template");
             Ty conversion{};
             auto member = qualifiedName(&templateKeyword, &conversion);

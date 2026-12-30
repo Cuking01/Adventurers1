@@ -301,6 +301,11 @@ Android ARM64 的 2041 例固定语料三档返回值一致。相对 167f467 的
 - 对 gcc/testsuite/g++.dg/cpp1z 中 class-deduction1 至 32、class-deduction-access1 至 3、nontype-auto1 至 16 的原文分别检查。原来只有 23 份正例在三方都能编译。这次新增固定 30 份正例和 10 份反例，仅提交路径、摘要和判定。GCC 13、Clang 18 和 Linux 上的 advcc 完整清单各通过 81 项，运行入口见 docs/advcc-targets.md。
 - 另列 11 份。class-deduction32 的 initializer_list 推导在 GCC 和 Clang 间有差异。class-deduction8、21、22 在 advcc 中先遇到 C 风格省略号、short 或别名限制。7 份正例仍有差异，涉及依赖模板头、指引的默认实参、C 风格变参、指针与引用非类型参数和变量模板的直接初始化。暂不把它们计入通过数。
 
+### 默认实参的替换失败与变量模板
+
+- 从上面的 7 份正例中继续复查 class-deduction25.C 和 nontype-auto7.C。别名代入后若数值类型不能作为成员名的限定符，直接在当前候选的替换阶段报告失败。可以通过枚举别名查找枚举值。变量模板补上花括号、明确的表达式直接初始化、泛型 Lambda 及默认零初始化。
+- compiler/tests/corpus/function_templates/value_defaults.cpp 和 compiler/tests/corpus/function_templates/variable_init.cpp 在 GCC 13、Clang 18 开启 UBSan 时分别返回 122、34，与三档 advcc 相同。新增 3 条拒绝诊断。原样编译清单增至 83 份。此前的 11 个差异剩 9 个。
+
 ### 命名空间结构化绑定
 
 筛查剩余用例后，加入 cpp1z/decomp13.C、cpp1z/decomp58.C 两个正例和 cpp1z/decomp26.C 一个反例。Linux 原型与 GCC 13、Clang 18 的原样编译组增至 39 份。最初的 55 份中还有 7 份共同接受的正例、6 份共同拒绝的反例和 3 份两端有分歧，仍单列。

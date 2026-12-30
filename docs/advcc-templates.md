@@ -62,6 +62,12 @@ auto apply(F&& f, Args... args) {
 python3 compiler/tests/operator_differential.py --advcc build/advcc/advcc --cxx g++ --cxx clang++-18
 ```
 
+## 变量模板初始化
+
+可以省略普通零初始化变量的初始化器，也可以使用等号、花括号，或用圆括号包住字面量、非类型参数和 Lambda 等表达式。仍可能是函数声明的圆括号形式按函数模板解析，有歧义时可用花括号。不同实参组合各有自己的静态存储。见 compiler/tests/corpus/function_templates/variable_init.cpp。
+
+在模板默认实参里通过别名查找成员，例如 `Plain<T>::points`，若代入后类型为 int，这个候选会因替换失败退出重载选择。枚举可以经别名查找枚举项。见 compiler/tests/corpus/function_templates/value_defaults.cpp。
+
 ## 依赖前序类型的数值参数
 
 支持 `template<class T, T N>` 和 `template<class T, T... Values>`。T 可以是允许的整型、枚举、函数指针、成员指针或结构化类。通过直接以类模板实例为右侧的别名，可以推导重排过的形参和末尾参数包。

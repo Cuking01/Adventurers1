@@ -539,15 +539,32 @@ void Parser::templateDeclaration(Record* owner, Access visibility, bool abbrevia
             return explicitFunction(start, explicitOwner ? ExplicitForm::nestedSpecialization
                                                          : ExplicitForm::specialization);
         }
+        // In the absence of an unambiguous initializer, retain the
+        // usual function interpretation of parenthesized declarations.
+        auto variableStart = [&] {
+            if (pos <= first || tokens[pos - 1].kind != TokenKind::identifier) return false;
+            if (at("=") || at("{") || at(";")) return true;
+            if (!at("(")) return false;
+            const auto& next = peek(1);
+            if (next.kind == TokenKind::number || next.kind == TokenKind::character ||
+                next.kind == TokenKind::string || (next.text == "[" && peek(2).text != "[") ||
+                next.text == "true" || next.text == "false" || next.text == "nullptr" || next.text == "{" ||
+                next.text == "+" || next.text == "-" || next.text == "!" || next.text == "~")
+                return true;
+            return std::ranges::any_of(decl.parameters, [&](const auto& param) {
+                return param.valueType && param.name.text == next.text;
+            });
+        };
         TemplateNesting prefix;
-        while (!prefix.at(0) || (!at("(") && !at("operator"))) {
-            if (prefix.at(0) && at("=") && pos > first && tokens[pos - 1].kind == TokenKind::identifier) {
+        for (;;) {
+            if (prefix.at(0) && variableStart()) {
                 if (owner && std::none_of(tokens.begin() + first, tokens.begin() + pos,
                                           [](auto& token) { return token.text == "static"; }))
                     fail(start, "member variable template requires static");
                 decl.name = tokens[pos - 1];
                 return valueTemplate(std::move(decl), first);
             }
+            if (prefix.at(0) && (at("(") || at("operator"))) break;
             if (at("decltype") || (at("explicit") && peek(1).text == "(")) {
                 take();
                 skipParentheses();
