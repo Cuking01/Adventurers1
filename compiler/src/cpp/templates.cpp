@@ -7,11 +7,13 @@
 
 namespace advcc::cpp {
 namespace {
-void requestInstantiation(Function& fn, const Token& start) {
+void requestInstantiation(Function& fn, const Token& start, bool declaration) {
     if (fn.templateUse == TemplateUse::specialization || fn.flags.deleted || fn.flags.defaulted) return;
     if (fn.templateUse == TemplateUse::explicitInstantiation) fail(start, "duplicate explicit instantiation");
     if (fn.flags.immediate) fail(start, "cannot explicitly instantiate a consteval function");
-    fn.templateUse = TemplateUse::explicitInstantiation;
+    if (declaration && ((fn.flags.internal && !fn.owner) || fn.name.text.contains("$anonymous")))
+        fail(start, "extern template requires external linkage");
+    fn.templateUse = declaration ? TemplateUse::externalInstantiation : TemplateUse::explicitInstantiation;
 }
 
 struct TemplateDepth {
@@ -699,10 +701,10 @@ Token Parser::specializationName() {
     return member;
 }
 
-void Parser::explicitInstantiation(const Token& start) {
+void Parser::explicitInstantiation(const Token& start, bool declaration) {
     const bool isUnion = at("union");
     if (!eat("struct") && !eat("class") && !eat("union"))
-        return explicitFunction(start, ExplicitForm::instantiation);
+        return explicitFunction(start, declaration ? ExplicitForm::declaration : ExplicitForm::instantiation);
     auto name = specializationName();
     auto primary = findClassTemplate(name);
     if (!primary || !primary->record || !at("<")) fail(name, "expected a class template specialization");
@@ -715,18 +717,19 @@ void Parser::explicitInstantiation(const Token& start) {
     auto& record = unit.record(type);
     if (record.origin == Record::Origin::specialization) return;
     if (record.explicitInstantiation) fail(name, "duplicate explicit instantiation");
-    record.explicitInstantiation = true;
+    record.explicitInstantiation = !declaration;
     // Only the definitions available here participate. Member templates
     // have their own argument lists and are requested independently.
     for (auto fn : record.methods)
-        if (fn->body && !fn->flags.immediate) requestInstantiation(*fn, start);
+        if (fn->body && !fn->flags.immediate) requestInstantiation(*fn, start, declaration);
 }
 
 // Keep the declaration (and any pointers to it, including virtual slots)
 // intact. A deferred primary body has not been instantiated yet, so the
 // specialization can replace it without asking it to type-check.
 void Parser::specializeMember(Function& member, Decl d, Flags spec) {
-    if (member.templateUse != TemplateUse::ordinary)
+    if (member.templateUse != TemplateUse::ordinary &&
+        (member.templateUse != TemplateUse::specialization || member.body || member.flags.deleted))
         fail(d.name, "duplicate member specialization or specialization after instantiation");
     if (member.body) {
         auto pending = unit.pendingBodies.find(member.body);
@@ -736,18 +739,19 @@ void Parser::specializeMember(Function& member, Decl d, Flags spec) {
         member.body = nullptr;
     }
     member.name.location = d.name.location;
+    // An explicit specialization does not inherit implicit inline from
+    // the definition of the primary member inside its class.
+    if (member.templateUse == TemplateUse::ordinary) member.flags.inlined = false;
     member.templateUse = TemplateUse::specialization;
     member.flags.deleted = false;
-    if (!function(std::move(d), spec, &unit.record(member.owner))) {
-        if (!member.flags.deleted) fail(member.name, "member specialization requires a definition");
-        expect(";");
-    }
+    if (!function(std::move(d), spec, &unit.record(member.owner))) expect(";");
 }
 
 // Match a definition to the signature of its primary. Do not instantiate
 // the primary body here: it need not make sense for the specialized type.
 void Parser::explicitFunction(const Token& start, ExplicitForm form) {
-    const bool instantiateOnly = form == ExplicitForm::instantiation;
+    const bool declaration = form == ExplicitForm::declaration;
+    const bool instantiateOnly = form == ExplicitForm::instantiation || declaration;
     const bool explicitOwner = form == ExplicitForm::nestedSpecialization;
     auto spec = flags();
     if (instantiateOnly) {
@@ -804,7 +808,7 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
             if (auto fn =
                     memberDeclaration(unit.declaration(owner), decl, Special::ordinary, constant, ref)) {
                 if (fn->type->sub != type) fail(decl.name, "conflicting function return type");
-                if (instantiateOnly) return requestInstantiation(*fn, start);
+                if (instantiateOnly) return requestInstantiation(*fn, start, declaration);
                 return specializeMember(*fn, std::move(decl), spec);
             }
         }
@@ -853,14 +857,20 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
         // expression would select, including any earlier specialization.
         auto& cached = instantiate(unit, primary, match->binding.arguments);
         if (!cached.function) fail(start, "incomplete function template instantiation");
-        return requestInstantiation(*cached.function, start);
+        return requestInstantiation(*cached.function, start, declaration);
     }
-    for (auto& old : primary.instances)
-        if (old.arguments == match->binding.arguments)
+    auto prior = std::ranges::find(primary.instances, match->binding.arguments, &Instance::arguments);
+    if (prior != primary.instances.end()) {
+        auto fn = prior->function;
+        if (!fn || fn->templateUse != TemplateUse::specialization || fn->body || fn->flags.deleted)
             fail(decl.name, "duplicate function specialization or specialization after instantiation");
-    if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
-    auto& item = primary.instances.emplace_back(std::move(match->binding));
-    item.name = primary.name.text + "$" + std::to_string(unit.instanceCount++);
+    } else {
+        if (unit.instanceCount >= 4096) fail(decl.name, "template instance limit exceeded");
+        primary.instances.emplace_back(std::move(match->binding));
+        prior = std::prev(primary.instances.end());
+        prior->name = primary.name.text + "$" + std::to_string(unit.instanceCount++);
+    }
+    auto& item = *prior;
     for (std::size_t i = 0; i < decl.parameters.size(); ++i)
         decl.parameters[i].init = match->parameters[i].init;
     spec.internal = match->spec.internal;
@@ -870,10 +880,7 @@ void Parser::explicitFunction(const Token& start, ExplicitForm form) {
     // Use the ordinary definition path, including parameter scope, deleted
     // overloads and deferred generation, then cache it under the primary.
     auto previous = std::exchange(instance, &item);
-    if (!function(std::move(decl), spec, owner ? &unit.record(owner) : nullptr)) {
-        if (!item.function->flags.deleted) fail(start, "function specialization requires a definition");
-        expect(";");
-    }
+    if (!function(std::move(decl), spec, owner ? &unit.record(owner) : nullptr)) expect(";");
     instance = previous;
     item.function->origin = &primary;
     item.function->templateUse = TemplateUse::specialization;

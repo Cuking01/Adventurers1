@@ -376,9 +376,18 @@ void Translation::finishObject(Object& object) {
     for (const auto& [name, group] : functions) {
         for (const auto& fn : group) {
             const auto& f = *fn.syntax;
-            if (fn.system || fn.id == none || (f.flags.internal && !f.owner) || privateName(name)) continue;
+            if (fn.system || fn.id == none) continue;
+            if ((f.flags.internal && !f.owner) || privateName(name)) {
+                if (!f.emitsBody() && (f.origin || f.templateUse == TemplateUse::externalInstantiation))
+                    fail(f.name, "missing definition for a translation-unit-local specialization");
+                continue;
+            }
             auto identity = externalName(unit, f.name, f.origin);
-            if (identity.empty()) continue;
+            if (identity.empty()) {
+                if (!f.emitsBody())
+                    fail(f.name, "missing definition for a translation-unit-local specialization");
+                continue;
+            }
             InterfaceType args(unit, f.name), abi(unit, f.name);
             auto overload = args.overload(f.type);
             if (f.method()) overload += "@method";
@@ -389,10 +398,14 @@ void Translation::finishObject(Object& object) {
             if (f.restriction)
                 for (const auto& t : f.restriction->spelling)
                     overload += " " + t.text;
-            if (args.internal() && f.body) continue;
+            if (args.internal()) {
+                if (!f.emitsBody())
+                    fail(f.name, "missing definition for a function with a local parameter type");
+                continue;
+            }
             bool merge = f.flags.inlined || f.flags.constant || f.flags.defaulted || f.inherited ||
-                         (f.templateInstance && f.templateUse != TemplateUse::specialization) ||
-                         (f.owner && unit.declaration(f.owner).templatedBody());
+                         (f.templateUse != TemplateUse::specialization &&
+                          (f.templateInstance || (f.owner && unit.declaration(f.owner).templatedBody())));
             // Inline copies share function-local statics, including the
             // initialization guard. Ordinals distinguish shadowed names.
             if (auto it = localStorage.find(&f); merge && it != localStorage.end()) {
@@ -403,7 +416,7 @@ void Translation::finishObject(Object& object) {
                          range.address, range.cells, "local-storage", false, true});
             }
             object.symbols.push_back({std::move(identity), SymbolKind::function, fn.id, 0,
-                                      abi.signature(f.type), !f.body, merge, std::move(overload)});
+                                      abi.signature(f.type), !f.emitsBody(), merge, std::move(overload)});
         }
     }
     for (const auto& [name, data] : globals) {

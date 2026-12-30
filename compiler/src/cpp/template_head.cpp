@@ -507,7 +507,8 @@ void Parser::functionTemplate(Pattern decl, bool outOfClass, const TemplateEnvir
         const auto count = primary.instances.size();
         for (std::size_t i = 0; i < count; ++i) {
             auto& item = primary.instances[i];
-            if (item.rejected || !item.function || item.function->body || item.function->flags.deleted)
+            if (item.rejected || !item.function || item.function->body || item.function->flags.deleted ||
+                item.function->templateUse == TemplateUse::specialization)
                 continue;
             Parser replay(unit, primary.tokens);
             replay.pattern = &primary;

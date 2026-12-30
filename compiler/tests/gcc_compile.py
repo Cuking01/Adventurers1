@@ -50,8 +50,10 @@ SOURCES = {
     "cpp1z/fold12.C": "20d488f503f2da4785505d20ed13727bb878b29b52161aaf0684bce8c4efd4a9",
     "cpp1z/fold2.C": "d3701766f0db03e8df273933d7b84e286f8760fd4f760562976693b390504b4f",
     "cpp1z/fold4.C": "c7470e61f1af5158e1706fccd353d66dffe0ce72f5365f5bc37a28339d7e2c20",
+    "cpp1z/fold3.C": "0985897bb184755cb02e783330f4145f53bbe63f56ac34a8247a3957236c8357",
     "cpp1z/fold5.C": "1de0badff5f11969d5b1d1118264389934f4734664e00917aa1e94f34913ff89",
     "cpp1z/fold7.C": "ce6b19acee5b26dc1a2a6504b93e0ec448173610edc3f161868205cf85e7fdcd",
+    "cpp1z/fold8.C": "06d60075be87fc523707ea8b1bacb7a487d35e165bb270ef6be1abc84e958104",
     "cpp1z/fold9.C": "08865b6c756c0caf4139713d5be402e62714329290230c4da094c629b82cf620",
     "cpp1z/lambda-this1.C": "8e259741cab64500c387e49e15aa78406e652945ffc4596afb696cd596cdcd54",
     "cpp1z/lambda-this3.C": "b05b8d0b8dac0a993547bddf24d82f116884910b2ea1f8882786524b553b139c",
@@ -75,6 +77,7 @@ ERRORS = {
     "cpp1z/decomp16.C": ((10,), 10, "invalid condition declaration"),
     "cpp1z/decomp26.C": ((6,), 6, "expected an array or record for structured binding"),
     "cpp1z/elide7.C": ((14,), 14, "deleted function"),
+    "cpp1z/fold3.C": ((10, 12), 12, "empty unary fold has no identity"),
     "cpp1z/fold12.C": ((7,), 7, "missing fold operand"),
     "cpp1z/lambda-this1.C": ((8,), 8, "duplicate lambda capture"),
 }

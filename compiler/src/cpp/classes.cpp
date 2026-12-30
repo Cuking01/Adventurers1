@@ -940,14 +940,22 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
         prior->parameters = std::move(d.parameters);
         prior->flags.inlined |= spec.inlined;
         prior->flags.attributes = unit.merge(prior->flags.attributes, spec.attributes);
-        if (at(";")) fail(d.name, "out-of-class declaration requires a definition");
+        if (at(";") && prior->templateUse != TemplateUse::specialization)
+            fail(d.name, "out-of-class declaration requires a definition");
     } else {
         std::vector<Ty> signature;
         for (const auto& param : d.parameters)
             signature.push_back(param.type);
         auto type = types.function(result, std::move(signature));
-        if (pattern && !pattern->record && instance && instance->function) {
+        if (instance && instance->function &&
+            ((pattern && !pattern->record) ||
+             instance->function->templateUse == TemplateUse::specialization)) {
             prior = instance->function;
+            if (prior->templateUse == TemplateUse::specialization) {
+                if (prior->flags.constant != spec.constant || prior->flags.immediate != spec.immediate)
+                    fail(d.name, "inconsistent constexpr specifier");
+                spec.inlined |= prior->flags.inlined;
+            }
             if (prior->type != type || prior->refQualifier != ref || prior->body || prior->flags.deleted)
                 fail(d.name, "conflicting function template definition");
             prior->name = d.name;

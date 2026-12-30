@@ -14,6 +14,18 @@ void addParameters(ir::Function& f, Ty type) {
         f.parameter(0, wordType(param));
 }
 
+ir::Function prototype(const Function& f) {
+    auto result = f.type->sub;
+    ir::Function fn(f.name.text, result->object() || result->undeduced() ? ir::Type::unit : wordType(result));
+    addParameters(fn, f.type);
+    if (!f.emitsBody()) {
+        // The linker replaces this placeholder before optimization. Its
+        // argument/result shape is checked by the normal IR verifier too.
+        fn.blocks[0].end = {ir::End::trap, fn.constant(0, 1)};
+    }
+    return fn;
+}
+
 } // namespace
 
 void Translation::declare(Function& f) {
@@ -106,8 +118,12 @@ void Translation::declare(Function& f) {
         return;
     }
     bool classMember = f.owner && !unit.record(f.owner).primary.empty() && f.virtualSlot == none;
-    const bool requested = f.templateUse == TemplateUse::explicitInstantiation;
-    if (requested && !f.body) fail(f.name, "explicit instantiation requires a function definition");
+    // A full specialization is a definition in its own right, even if
+    // this file has no call to it. A forward declaration stays lazy.
+    const bool requested =
+        f.templateUse == TemplateUse::explicitInstantiation || f.templateUse == TemplateUse::specialization;
+    if (f.templateUse == TemplateUse::explicitInstantiation && !f.body)
+        fail(f.name, "explicit instantiation requires a function definition");
     // A defaulted move may be implicitly deleted because of a subobject.
     // Only generate its body if overload resolution actually selected it.
     bool defaultedMove = f.flags.defaulted && f.method() && f.virtualSlot == none &&
@@ -132,17 +148,8 @@ void Translation::schedule(Callable& symbol) {
     auto& m = result.module;
     auto& f = *symbol.syntax;
     symbol.id = Id(m.functions.size());
-    auto& fn = m.functions.emplace_back(f.name.text, f.type->sub->object() || f.type->sub->undeduced()
-                                                         ? ir::Type::unit
-                                                         : wordType(f.type->sub));
-    addParameters(fn, f.type);
-    if (f.body)
-        work.push_back(symbol);
-    else {
-        // The linker replaces this placeholder before optimization. Its
-        // argument/result shape is checked by the normal IR verifier too.
-        fn.blocks[0].end = {ir::End::trap, fn.constant(0, 1)};
-    }
+    m.functions.push_back(prototype(f));
+    if (f.emitsBody()) work.push_back(symbol);
 }
 
 // Overload candidates can be well-formed declarations whose bodies would
@@ -153,9 +160,8 @@ Callable Translation::require(Callable symbol) {
     if (symbol.id != none || fn.flags.immediate) return symbol;
     // A prototype is an overload candidate only. Create a relocation
     // placeholder when an evaluated call or address actually needs it.
-    if (!fn.body &&
-        (fn.flags.pure || fn.flags.deleted || fn.flags.constant || (fn.flags.internal && !fn.owner) ||
-         fn.name.text.contains("$anonymous") || (fn.templateInstance && !fn.owner)))
+    if (!fn.body && (fn.flags.pure || fn.flags.deleted || fn.flags.constant ||
+                     (fn.flags.internal && !fn.owner) || fn.name.text.contains("$anonymous")))
         return symbol;
     for (auto& canonical : functions.at(fn.name.text)) {
         if (canonical.syntax != &fn) continue;
@@ -903,6 +909,10 @@ ir::Function Generator::body(Function& fun) {
         else
             f.blocks[block].end = {ir::End::trap, constant(0, t.integer)};
     }
+    // An extern instantiation with deduced return type may still
+    // require this pass. Export only its now-complete calling convention,
+    // including the hidden destination for an object result.
+    if (!fun.emitsBody()) return prototype(fun);
     finishWarnings();
     prologue();
     return std::move(f);

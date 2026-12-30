@@ -104,9 +104,9 @@ class Parser {
     void constrainParameter(Pattern& decl, std::vector<Token> prefix);
     std::vector<Token> dependentValueType(const Pattern& decl);
     Token specializationName();
-    enum class ExplicitForm { specialization, nestedSpecialization, instantiation };
+    enum class ExplicitForm { specialization, nestedSpecialization, instantiation, declaration };
     void explicitFunction(const Token& start, ExplicitForm form);
-    void explicitInstantiation(const Token& start);
+    void explicitInstantiation(const Token& start, bool declaration = false);
     struct Deduction;
     static std::optional<std::vector<TemplateArgument>>
     deduceFunction(Unit& unit, const Pattern& pattern, const std::vector<TemplateArgument>& arguments,

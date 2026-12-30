@@ -201,9 +201,9 @@ template<> int score<int>(int x) { return x + 20; }
 
 普通成员本身没有模板参数时，只用一层模板头，例如 `template<> int Score<int>::read(int n) const`。这会保留原声明的访问级别、默认实参、静态属性和虚函数槽，替换尚未实例化的函数体。常量求值或显式实例化已经要求原定义时，再提供特化会报错。当前要求 constexpr 限定与原声明一致，不支持用此形式特化构造、析构或转换函数。样例见 compiler/tests/corpus/member_specialization。
 
-本方言要求直接提供特化的定义或 = delete。已经实例化的参数组合不能再次特化。由于运行期函数体在翻译单元解析后才生成，延迟到代码生成的调用不会触发完整的 C++ 声明次序诊断。请将特化放在第一次使用之前。部分特化仍限于类模板。样例位于 compiler/tests/corpus/function_specialization。
+可以在头文件里声明函数特化，在一个实现文件里定义它。单独声明不会展开主模板的函数体。非 inline 的特化按强定义链接，包括类模板普通成员的特化。已经实例化的参数组合不能再次特化。由于运行期函数体在翻译单元解析后才生成，延迟到代码生成的调用不会触发完整的 C++ 声明次序诊断。请将特化放在第一次使用之前。部分特化仍限于类模板。样例位于 compiler/tests/corpus/function_specialization。
 
-## 显式实例化定义
+## 显式实例化声明和定义
 
 可以在模块里主动指定需要检查并生成的函数模板实例。即使当前策略从未调用它，也会检查函数定义和语义。常用形式如下。
 
@@ -218,7 +218,20 @@ template int Policy<int>::score<double>(double) const;
 
 可写 `template struct Slot<int>;` 或 `template class Team<int>::Slot<double>;` 请求一份类模板实例。编译器检查此处已定义的非模板成员函数，包括构造、析构和私有成员。默认生成、已删除、仅声明及 consteval 成员不额外生成函数体。成员函数模板需要另给实参。普通成员也可以单独写成 `template int Slot<int>::read(int) const;`，此时不会强制展开其他成员。请避免重复请求整类和其中同一份成员。暂不支持单独对构造、析构或静态数据成员写显式实例化。
 
-各脚本模块仍独立生成和链接代码。显式实例化不会新增导出符号，也不改变优化器清除未用函数的规则。暂不支持 `extern template` 引用其他模块中的实例，也不支持对 consteval 函数提出代码生成请求。验证见 compiler/tests/corpus/explicit_instantiation。
+若多个翻译单元使用同一个实例，可以在头文件中写显式实例化声明，把定义集中到一个实现文件里。
+
+```cpp
+// policy.hpp
+template<int N> int score(int n) { return n + N; }
+extern template int score<2>(int);
+
+// policy.cpp 在包含上面的头文件后提供定义
+template int score<2>(int);
+```
+
+在调用方，实际调用或保存函数地址才会形成外部引用。实现方的 .o 可以直接链接，也可打入 .a 按需取出。声明可重复，也能在同一文件中再给出显式实例化定义。外部声明不适用于内部链接的函数。调用方若需要推导 auto 返回类型或做常量求值，仍须能看到相应定义。
+
+`extern template struct Slot<int>;` 覆盖此处已定义的普通成员函数。编译器仍保留类布局以及需要参与重载选择的声明。成员函数模板另行指定。此机制不控制静态数据成员的实例化，也不支持请求生成 consteval 函数。链接后优化仍可删除不可达函数。验证见 compiler/tests/corpus/explicit_instantiation、compiler/tests/object_test.cpp 和 compiler/tests/link_differential.py。
 
 ## 依赖类型的替换失败
 
@@ -316,7 +329,7 @@ template<class U> U step(U x, U n) { return x + n; }
 int main() { return advance(2, 3) + step(4); }
 ```
 
-模板参数名和常见形参名可在定义中改变，函数默认实参留在首次声明中。重新声明不能添加或重复函数默认实参。支持相互递归、在主模板定义前显式特化、常见尾置返回类型和简写模板。复杂依赖表达式按参数改名后的记号比对，未覆盖完整的等价判断和普通函数模板的跨命名空间定义。声明和定义应处于同一个翻译单元，常用做法是将实现放在头文件里。内存链接器接收已实例化的普通函数。
+模板参数名和常见形参名可在定义中改变，函数默认实参留在首次声明中。重新声明不能添加或重复函数默认实参。支持相互递归、在主模板定义前显式特化、常见尾置返回类型和简写模板。复杂依赖表达式按参数改名后的记号比对，未覆盖完整的等价判断和普通函数模板的跨命名空间定义。如果只有函数模板声明，另一个翻译单元需要提供对应的实例或已声明的显式特化。常规的隐式实例化仍建议把定义放在头文件里。
 
 ## 类外成员函数模板定义
 

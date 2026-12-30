@@ -1,6 +1,7 @@
 #include "advcc/link.hpp"
 #include "advcc/runtime.hpp"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <map>
@@ -46,6 +47,75 @@ Object variant(Object o, std::string prefix, const std::map<std::string, std::st
             s.name = prefix + "::" + s.name;
     }
     return o;
+}
+
+void externalTemplates() {
+    auto check = [](const Object& client, const Object& impl) {
+        const std::array only{client};
+        const std::array plan{client, impl}, reverse{impl, client};
+        const std::array libraries{Archive{{{"templates.o", impl}}, "templates.a"}};
+        rejects([&] { advcc::link(only); }, "undefined reference");
+        for (unsigned level : {0u, 1u, 2u}) {
+            auto run = [level](const auto& units, std::span<const Archive> libs = {}) {
+                Instance vm(buildImage(advcc::link(units, {"decide", level}, libs), level != 0));
+                CHECK(vm.initialize() && vm.run({}) && vm.result() == 42);
+            };
+            run(plan);
+            run(reverse);
+            run(only, libraries);
+        }
+    };
+    auto caller = object(R"(
+        template<class T> T inc(T);
+        int inc(int);
+        template<int N> int add(int);
+        int (*p)(int) = &inc<int>;
+        int decide(){return p(add<2>(39));}
+    )");
+    auto source = object(R"(
+        template<class T> T inc(T n){return n + 1;}
+        template<int N> int add(int n){return n + N;}
+        template unsigned inc<unsigned>(unsigned);
+        template int add<5>(int);
+        template int inc<int>(int);
+        template int add<2>(int);
+    )");
+    check(caller, source);
+    auto wrong = object("int inc(int n){return n+1;} int add(int n){return n+2;}");
+    rejects([&] { advcc::link(std::array{caller, wrong}); }, "undefined reference");
+
+    const std::string header = R"(
+        template<class T> struct Score { int apply(T n) const {return n+1;} };
+        template<class T> int twice(T n){return n+n;}
+        extern template struct Score<int>;
+        extern template int twice<int>(int);
+    )";
+    check(object(header + "int decide(){Score<int> s;return twice(s.apply(20));}"),
+          object(header + "template struct Score<int>; template int twice<int>(int);"));
+    const std::string autoResult = R"(
+        struct Pair { int a, b; };
+        template<class T> auto pair(T x){return Pair{x, x+1};}
+        extern template auto pair<int>(int);
+    )";
+    check(object(autoResult + "int decide(){return pair(41).b;}"),
+          object(autoResult + "template auto pair<int>(int);"));
+    // The imported prototype does not require the primary body to
+    // type-check for the selected specialization in the caller.
+    auto imported = object("template<class T> int f(T x){return x.missing();}"
+                           "extern template int f(int);int decide(){return f(42);}");
+    CHECK(std::ranges::any_of(imported.symbols, [](auto& s) { return s.imported; }));
+    const std::string specialized = R"(
+        template<class T> int f(T);
+        template<> int f(int);
+        template<class T> int f(T t){return t.missing();}
+        template<class T> struct A { int score(T t){return t.missing();} };
+        template<> int A<int>::score(int);
+    )";
+    check(object(specialized + "int decide(){return A<int>().score(f(20));}"),
+          object(specialized + "template<> int f<int>(int n){return n+1;}"
+                               "template<> int A<int>::score(int n){return n+n;}"));
+    auto unused = object(header + "int decide(){return 42;}");
+    CHECK(std::ranges::none_of(unused.symbols, [](auto& s) { return s.imported; }));
 }
 
 void roundObject() {
@@ -939,6 +1009,7 @@ void initializationPhases() {
 } // namespace
 
 int main() {
+    externalTemplates();
 
     permutationObject();
     roundObject();

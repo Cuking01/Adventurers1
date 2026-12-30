@@ -381,7 +381,7 @@ enum class Special { ordinary, constructor, destructor, conversion };
 inline std::size_t memberSeparator(std::string_view name) {
     return name.rfind("::", name.find("operator "));
 }
-enum class TemplateUse { ordinary, specialization, explicitInstantiation };
+enum class TemplateUse { ordinary, specialization, externalInstantiation, explicitInstantiation };
 struct Function {
     Token name;
     Ty type; // function type
@@ -402,6 +402,9 @@ struct Function {
     // Independent of overload ranking. A class template's non-template
     // member can be requested explicitly too.
     TemplateUse templateUse{};
+    // Keep the declaration and parsed definition available for overload
+    // resolution and constant evaluation even when another unit emits it.
+    bool emitsBody() const { return body && templateUse != TemplateUse::externalInstantiation; }
     // A constructor inherited via using has a distinct receiver and the
     // base constructor's original parameters, access and explicitness.
     Function* inherited{};

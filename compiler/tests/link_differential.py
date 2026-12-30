@@ -44,6 +44,44 @@ def combine_sources(root: Path, files: list[str]) -> list[str]:
     return files
 
 
+def template_sources(root: Path) -> list[str]:
+    # Each caller sees a definition for tick and a prototype for advance.
+    # Only one translation unit provides both instantiations. Its private
+    # counter and the function pointer must agree across all three units.
+    root.mkdir()
+    (root / "policy.hpp").write_text("""\
+#pragma once
+using U = unsigned long long;
+template<class T> T advance(T);
+template<int I> U tick(U n) {
+    static U step;
+    return advance(n + ++step + I);
+}
+extern template U tick<3>(U);
+U peer(U);
+""")
+    (root / "caller.cpp").write_text("""\
+#include "policy.hpp"
+constexpr auto callback = &tick<3>;
+U decide() {
+    static U turn;
+    U x = callback(++turn);
+    return peer(x) * 131 + advance(turn);
+}
+""")
+    (root / "peer.cpp").write_text("""\
+#include "policy.hpp"
+U peer(U x) { return tick<3>(x); }
+""")
+    (root / "provider.cpp").write_text("""\
+#include "policy.hpp"
+template<class V> V advance(V n) { return n * 3 + 1; }
+template U advance<U>(U);
+template U tick<3>(U);
+""")
+    return combine_sources(root, ["caller.cpp", "peer.cpp", "provider.cpp"])
+
+
 def lineup_sources(root: Path) -> list[str]:
     shutil.copytree(EXAMPLES / "lineup", root)
     # Rotate through all 32 masks in Gray code order. Each transition changes
@@ -262,7 +300,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as temp:
         for name, prepare in (("team", team_sources), ("lineup", lineup_sources),
                               ("ring", ring_sources), ("rescue", rescue_sources),
-                              ("salvo", salvo_sources)):
+                              ("templates", template_sources), ("salvo", salvo_sources)):
             root = Path(temp) / name
             compare(args.advcc, compilers, root, prepare(root))
             if name == "salvo":

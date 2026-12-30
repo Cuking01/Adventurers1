@@ -302,6 +302,13 @@ def test(cc, ar):
     tpl = 'template<int I> int inc(){static int n; return ++n;}'
     pair(tpl+'int f(); int decide(){return inc<1>()*10+f();}',
          tpl+'int f(){inc<2>(); return inc<1>();}', '12 34')
+    pair('template<class T>T shift(T); int decide(){return shift(40);}',
+         'template<class U>U shift(U n){return n+2;} template int shift(int);', '42 42')
+    pair('template<class T>T shift(T); int decide(){return shift(40);}',
+         'int shift(int n){return n+2;}', error='undefined')
+    shared = 'template<int I> int id(){static int n;return ++n+I;}'
+    pair(shared+'extern template int id<10>(); int f(); int decide(){return id<10>()*100+f();}',
+         shared+'template int id<10>(); int f(){return id<10>();}', '1112 1314')
     pair('int decide(){auto p=new int(4);int x=*p;delete p;return x;}',
          'int cell; void* operator new(unsigned n){return &cell;} void operator delete(void* p){}', '4 4')
     pair('int f(); int decide(){return f();}', 'int f(bool b){return b;}', error='undefined')
