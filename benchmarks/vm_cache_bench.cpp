@@ -21,7 +21,7 @@ constexpr Index words = 8192;
 constexpr int pairs = 12;
 constexpr int rounds = 9;
 
-enum class Pattern { sequential, chase, gather, jumps, combined };
+enum class Pattern { sequential, chase, gather, jumps, combined, integerMix, arithmeticMix };
 struct Case {
     const char* name;
     Pattern pattern;
@@ -35,11 +35,34 @@ struct Case {
     Index steps() const { return 4 + passes() * (width() * blocks + 2); }
 };
 
+// Exercise dispatch and instruction cache pressure without adding data
+// cache misses. The wider mix includes divisions, conversions and floats.
+// Keep the opcode set usable on VMs predating the bit-field extensions.
+I arithmetic(std::mt19937& gen, bool wide) {
+    constexpr auto r = local(0), x = imm(0x3fe0000000000000ULL), y = imm(7);
+    static constexpr I operations[]{
+        {MOV, r, x}, {ADD, r, r, y}, {SUB, r, r, y}, {MUL, r, r, y}, {NEG, r, r},
+        {AND, r, r, y}, {OR, r, r, x}, {XOR, r, r, y}, {NOT, r, r}, {SHL, r, r, y},
+        {SHR, r, r, y}, {SAR, r, r, y}, {SEL, r, r, x, y}, {IMAD, r, r, y, x},
+        {IADD3, r, r, x, y}, {LOP3, r, x, r, y, 0x96},
+        {SDIV, r, r, y}, {UDIV, r, r, y}, {SREM, r, r, y}, {UREM, r, r, y},
+        {CMOV, r, r, x}, {SLT, r, r, y}, {ULT, r, r, x}, {SLE, r, r, x}, {ULE, r, r, y},
+        {EQ, r, r, x}, {NE, r, r, y}, {SMIN, r, r, x}, {SMAX, r, r, y},
+        {UMIN, r, r, x}, {UMAX, r, r, y}, {FADD, r, r, x}, {FSUB, r, r, x},
+        {FMUL, r, r, x}, {FDIV, r, r, x}, {FMAD, r, r, x, x}, {I2F, r, r}, {U2F, r, r},
+        {FEQ, r, r, x}, {FLT, r, r, x}, {FLE, r, r, x}, {FMIN, r, r, x}, {FMAX, r, r, x},
+        {FSQRT, r, r}, {FABS, r, r}, {FNEG, r, r}
+    };
+    static_assert(std::size(operations) == 46 && operations[15].op == LOP3);
+    return operations[gen() % (wide ? std::size(operations) : 16)];
+}
+
 // Each VM has a separate 64 KiB data array. All randomness is generated
-// before timing. Slots 0 and 1 hold the chase pointer and loop counter.
+// before timing. Slot 0 holds the pointer or accumulator, slot 1 the counter.
 Program make(const Case& test, unsigned seed) {
     std::mt19937 gen(seed);
     Program p{{}, {{0, 2}}, {}, 0, compound};
+    if (test.pattern == Pattern::arithmeticMix) p.extensions |= numeric | squareRoot;
     p.globals.resize(words - globalBase - 2);
     const bool chase = test.pattern == Pattern::sequential || test.pattern == Pattern::chase;
     const bool jumps = test.pattern == Pattern::jumps || test.pattern == Pattern::combined;
@@ -75,6 +98,8 @@ Program make(const Case& test, unsigned seed) {
         auto pc = order[i];
         if (chase)
             p.code[pc] = {MOV, local(0), indirect(0)};
+        else if (test.pattern == Pattern::integerMix || test.pattern == Pattern::arithmeticMix)
+            p.code[pc] = arithmetic(gen, test.pattern == Pattern::arithmeticMix);
         else if (test.pattern != Pattern::jumps)
             p.code[pc++] = {IADD3, ptr(), ptr(), ptr(), ptr()};
         if (jumps) p.code[pc] = I::jump(i + 1 == test.blocks ? tail : order[i + 1]);
@@ -134,6 +159,8 @@ int main(int argc, char** argv) {
         measure({"ordered JMP", jumps, body, 1, false, once});
         measure({"shuffled JMP", jumps, body, 1, true, once});
         measure({"4 indirect + random JMP", combined, body / 2, 1, true, once});
+        measure({"16 common opcodes", integerMix, body, 1, true, once});
+        measure({"46 varied opcodes", arithmeticMix, body, 1, true, once});
     }
     if (argc == 2 && std::string_view(argv[1]) == "--limit-only") return 0;
 
