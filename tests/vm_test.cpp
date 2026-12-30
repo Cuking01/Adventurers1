@@ -350,6 +350,49 @@ void addressing() {
     }
 }
 
+// Check all 4 * 5^3 operand combinations in a nonzero call frame. Every
+// destination can alias any number of inputs. Indirect local addressing
+// reaches the very last cell, while the absolute operands name globals.
+void mixedAddressing() {
+    constexpr Index frame = globalBase + 3, last = frame + 4;
+    struct Choice {
+        Operand operand;
+        Index address;
+        Word value;
+    };
+    constexpr Choice choices[]{
+        {local(0), frame + 2, 11},
+        {indirect(1), last, 13},
+        {absolute(globalBase), globalBase, 17},
+        {indirectAbsolute(globalBase + 1), globalBase + 2, 19},
+        {imm(23), 0, 23},
+    };
+    for (const auto& dest : choices) {
+        if (!dest.address) continue;
+        for (const auto& x : choices)
+            for (const auto& y : choices)
+                for (const auto& z : choices) {
+                    const I op{IMAD, dest.operand, x.operand, y.operand, z.operand};
+                    Program p{{I::call(1, 2), RET, op, RET},
+                              {{0, 5}, {2, 2}},
+                              {17, globalBase + 2, 19},
+                              0,
+                              compound};
+                    Machine vm(std::move(p), {.words = last + 1, .budget = 4});
+                    auto input = vm.entryFrame();
+                    input[2] = 11;
+                    input[3] = last;
+                    input[4] = 13;
+                    auto before = vm.memory();
+                    std::vector<Word> expected(before.begin(), before.end());
+                    expected[dest.address] = x.value * y.value + z.value;
+                    const auto result = vm.execute();
+                    CHECK(result && result.remaining == 0);
+                    CHECK(std::ranges::equal(vm.memory(), expected));
+                }
+    }
+}
+
 void calls() {
     Program p{
         {{MOV, d, imm(10)}, {MOV, local(4), imm(20)}, I::call(1, 2), {MOV, a, c}, RET, {ADD, a, b, c}, RET},
@@ -637,6 +680,7 @@ int main() {
     fills();
     indexedMemoryAccess();
     addressing();
+    mixedAddressing();
     calls();
     indirectControl();
     decisions();
