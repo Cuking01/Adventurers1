@@ -146,6 +146,10 @@ ctest --test-dir build/core --output-on-failure
 ./build/core/simulator --seed 1
 ```
 
+### 战斗脚本
+
+模拟器支持通过 --red-script 和 --blue-script 分别加载两个团队的 ADVM 映像，任一方可使用原生策略。编译、仲裁与日志示例见 docs/battle-sdk.md。
+
 ### 独立脚本工具链
 
 advcc 编译 C++ 风格脚本，advtsc 编译 TypeScript 风格脚本。两者可独立于游戏构建，生成同一台 VM 能执行的 ADVM 映像。下例用模拟宿主运行一支有状态的队伍，实际游戏仍使用内置战术。构建和验证见 docs/advcc.md，宿主接入示例见 docs/advcc-host.md。

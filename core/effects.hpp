@@ -4,8 +4,8 @@
 #include "trigger.hpp"
 #include <array>
 #include <initializer_list>
-#include <list>
 #include <optional>
+#include <ranges>
 
 namespace adventure {
 
@@ -93,6 +93,7 @@ struct Buff {
     std::vector<Adjustment> adjustments{};
     BuffId id = 0;
     std::optional<SkillAdjustment> cost{};
+    UnitId owner{}; // Assigned on insertion, even for copies of an existing effect.
 };
 
 enum class EffectChange { applied, expired, purged, consumed, stealthBroken, death };
@@ -102,50 +103,86 @@ struct EffectEvent {
     bool boundary; // First application or last removal of this kind on this owner.
 };
 
-// Owner is implicit. Pointers are valid only until the instance is removed.
+// One shared table per battle. Never recycle a handle, even when the pool
+// immediately reuses the underlying storage. Slot zero is always invalid.
+class BuffIndex {
+    friend class Effects;
+    std::pmr::vector<Buff*> slots_;
+public:
+    explicit BuffIndex(std::pmr::memory_resource* pool) : slots_(1, nullptr, pool) {}
+    BuffIndex(const BuffIndex&) = delete;
+    BuffIndex& operator=(const BuffIndex&) = delete;
+    const Buff* find(BuffId id) const {
+        return id < slots_.size() ? slots_[id] : nullptr;
+    }
+};
+
+// Owns stable pool objects, ordered by application. A view is only valid
+// until the next mutation. Buff pointers survive growth, not removal.
 class Effects {
 public:
-    explicit Effects(std::pmr::memory_resource* pool, const Tick& clock)
-        : changed(pool), entries_(pool), clock_(clock) {}
-    Effects(std::pmr::memory_resource*, const Tick&&) = delete;
+    Effects(BuffIndex& index, UnitId owner, const Tick& clock)
+        : changed(index.slots_.get_allocator().resource()), index_(index), owner_(owner),
+          entries_(index.slots_.get_allocator()), clock_(clock) {}
+    Effects(BuffIndex&, UnitId, const Tick&&) = delete;
+    Effects(const Effects&) = delete;
+    Effects& operator=(const Effects&) = delete;
+    ~Effects() {
+        for (auto* buff : entries_) destroy(buff);
+    }
     // Already committed. Instance data is valid only during the notification.
     Trigger<const EffectEvent> changed;
-    BuffId latestId() const { return sequence_; }
+    BuffId latestId() const { return latest_; }
     const Buff* find(BuffId id) const {
-        for (const auto& b : entries_) if (b.id == id) return &b;
-        return nullptr;
+        const auto* buff = index_.find(id);
+        return buff && buff->owner == owner_ ? buff : nullptr;
     }
-    const auto& all() const { return entries_; }
+    auto all() const {
+        return entries_ | std::views::transform([](const Buff* buff) -> const Buff& { return *buff; });
+    }
     bool has(Kind kind) const {
-        return std::ranges::any_of(entries_, [=](const Buff& b) { return b.kind == kind; });
+        return std::ranges::any_of(all(), [=](const Buff& b) { return b.kind == kind; });
     }
     const Buff* find(Kind kind, UnitId source) const {
-        for (const auto& b : entries_) if (b.kind == kind && b.source == source) return &b;
+        for (const auto& b : all()) if (b.kind == kind && b.source == source) return &b;
         return nullptr;
     }
     Buff* find(Kind kind, UnitId source) {
-        for (auto& b : entries_) if (b.kind == kind && b.source == source) return &b;
+        for (auto* b : entries_) if (b->kind == kind && b->source == source) return b;
         return nullptr;
     }
     BuffId add(Buff b) {
         if (closed_ || b.expires <= clock_) return 0;
         if ((b.kind == Kind::stun || b.kind == Kind::silence || b.kind == Kind::blind ||
              b.kind == Kind::wound) && has(Kind::unstoppable)) return 0;
-        const auto id = b.id = ++sequence_;
         const bool first = !changed.empty() && !has(b.kind);
-        entries_.push_back(std::move(b));
+        auto& slots = index_.slots_;
+        const auto id = b.id = slots.size();
+        b.owner = owner_;
+        slots.push_back(nullptr);
+        try {
+            slots.back() = entries_.get_allocator().new_object<Buff>(std::move(b));
+            entries_.push_back(slots.back());
+        } catch (...) {
+            if (slots.back()) destroy(slots.back());
+            slots.pop_back();
+            throw;
+        }
+        latest_ = id;
         if (!changed.empty()) {
             // A nested listener may remove the new instance before dispatch returns.
-            const Buff snapshot = entries_.back();
+            const Buff snapshot = *entries_.back();
             changed.emit({snapshot, EffectChange::applied, first});
         }
         return id;
     }
     bool remove(BuffId id, EffectChange why = EffectChange::consumed) {
-        auto it = std::ranges::find(entries_, id, &Buff::id);
-        if (it == entries_.end()) return false;
-        Buff removed = std::move(*it);
+        auto it = std::ranges::lower_bound(entries_, id, {}, &Buff::id);
+        if (it == entries_.end() || (*it)->id != id) return false;
+        auto* instance = *it;
+        Buff removed = std::move(*instance);
         entries_.erase(it);
+        destroy(instance);
         if (!changed.empty()) changed.emit({removed, why, !has(removed.kind)});
         return true;
     }
@@ -168,26 +205,38 @@ public:
     }
     double healingFactor() const {
         double wound = 0;
-        for (const auto& b : entries_)
+        for (const auto& b : all())
             if (b.kind == Kind::wound) wound = std::max(wound, b.intensity);
         return std::max(0., 1 - wound);
     }
 
 private:
+    void destroy(Buff* buff) {
+        index_.slots_[buff->id] = nullptr;
+        entries_.get_allocator().delete_object(buff);
+    }
     template<class Match>
     std::size_t removeMatching(Match match, EffectChange why) {
-        if (changed.empty()) return entries_.remove_if(match);
+        if (changed.empty()) {
+            return std::erase_if(entries_, [&](Buff* b) {
+                if (!match(*b)) return false;
+                destroy(b);
+                return true;
+            });
+        }
         // Never keep an iterator across callbacks. Newly added effects are not in this batch.
         std::pmr::vector<BuffId> ids(entries_.get_allocator().resource());
-        for (const auto& b : entries_) if (match(b)) ids.push_back(b.id);
+        for (const auto& b : all()) if (match(b)) ids.push_back(b.id);
         std::size_t count = 0;
         for (auto id : ids) count += remove(id, why);
         return count;
     }
-    std::pmr::list<Buff> entries_;
+    BuffIndex& index_;
+    UnitId owner_;
+    std::pmr::vector<Buff*> entries_;
     const Tick& clock_;
     bool closed_ = false;
-    BuffId sequence_ = 0;
+    BuffId latest_ = 0;
 };
 
 } // namespace adventure

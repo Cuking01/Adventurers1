@@ -1,4 +1,5 @@
 #include "training.hpp"
+#include <climits>
 #include <cmath>
 #include <iostream>
 
@@ -424,6 +425,66 @@ void queries() {
     CHECK(h.stat(Stat::attack) == 22 && h.stat(Stat::agility) == 30);
 }
 
+void buffIndex() {
+    Battle game({mage()}, {mage()}, redFirst);
+    auto& left = game.hero(a).effects;
+    auto& right = game.hero(b).effects;
+    CHECK(!game.buff(0) && !game.buff(~BuffId{}));
+    const auto id = left.add({Kind::chill, b, 5});
+    const auto* original = game.buff(id);
+    CHECK(original && original->owner == a && original->source == b);
+    const auto other = right.add(*original);
+    CHECK(other > id && game.buff(other)->owner == b);
+    CHECK(!right.find(id) && !right.remove(id) && !left.find(other));
+    CHECK(left.latestId() == id && right.latestId() == other);
+
+    // Grow both arrays; neither a refresh nor compaction invalidates survivors.
+    for (int n = 0; n < 100; ++n) {
+        left.add({Kind::stun, b, n + 1});
+        right.add({Kind::wound, a, 100});
+    }
+    auto* chill = left.find(Kind::chill, b);
+    CHECK(chill == original);
+    ++chill->stacks;
+    chill->expires = 50;
+    left.expire(40);
+    CHECK(game.buff(id) == original && original->stacks == 2);
+    CHECK(left.all().size() == 61 && !game.buff(other + 1));
+    CHECK(right.purge(Sign::negative, Strength::strong) == 101);
+    CHECK(!game.buff(other) && !game.buff(right.latestId()));
+    BuffId last = 0;
+    for (const auto& buff : left.all()) {
+        CHECK(buff.id > last && game.buff(buff.id) == &buff && left.find(buff.id) == &buff);
+        last = buff.id;
+    }
+    CHECK(left.remove(id) && !game.buff(id));
+    const auto fresh = left.add({Kind::chill, b, 55});
+    CHECK(fresh > last && !game.buff(id));
+    left.clearOnDeath();
+    CHECK(!game.buff(fresh) && !game.buff(last) && left.all().empty());
+
+    // A nested removal can release the pool slot and create another object
+    // before subsequent listeners observe the original application snapshot.
+    BuffId replacement = 0;
+    right.changed.add([&](const EffectEvent& e) {
+        CHECK(e.instance.owner == b);
+        if (e.change == EffectChange::applied) {
+            CHECK(game.buff(e.instance.id));
+            if (e.instance.kind == Kind::stun) CHECK(right.remove(e.instance.id));
+        } else {
+            CHECK(!game.buff(e.instance.id));
+            replacement = right.add({Kind::stealth, b, 100});
+        }
+    });
+    right.changed.add([&](const EffectEvent& e) {
+        if (e.change == EffectChange::applied && e.instance.kind == Kind::stun)
+            CHECK(!game.buff(e.instance.id) && game.buff(replacement));
+    });
+    const auto transient = right.add({Kind::stun, a, 90});
+    CHECK(!game.buff(transient) && replacement > transient && right.latestId() == replacement);
+    CHECK(right.all().size() == 1 && game.buff(replacement)->kind == Kind::stealth);
+}
+
 void effectLifetime() {
     Battle game({mage()}, {mage()}, redFirst);
     auto& effects = game.hero(a).effects;
@@ -557,6 +618,45 @@ void combo() {
     catch (const std::runtime_error& e) { CHECK(std::string_view(e.what()) == "damage depth exceeded"); }
 }
 
+void streams() {
+    // Checked against libsodium crypto_stream_chacha20_xor_ic on zero input.
+    RandomStream zero(0);
+    for (auto word : {0x903df1a0ade0b876ULL, 0x28bd8653e56a5d40ULL,
+                      0x1aed8da0b819d2bdULL, 0xc70d778bccef36a8ULL,
+                      0x8d4857517c5941daULL, 0x374ad8b83fe02477ULL,
+                      0x1ca11815f4b8436aULL, 0x8665eeb269b687c3ULL})
+        CHECK(zero() == word);
+    const auto key = Seed::parse("0x1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100");
+    CHECK(Seed::parse(key.str()) == key);
+    RandomStream high(key, 0x8877665544332211ULL, 0xffffffff);
+    CHECK(high() == 0x668ced3a5907fc70ULL);
+    for (int i = 1; i < 8; ++i) high();
+    CHECK(high() == 0x153410143a3cbdb8ULL);
+    RandomStream last(key, 0, UINT64_MAX);
+    for (int i = 0; i < 8; ++i) last();
+    try { last(); CHECK(false); } catch (const std::overflow_error&) {}
+
+    auto seed = Seed::parse("18446744073709551615");
+    CHECK(seed == Seed(UINT64_MAX));
+    CHECK(++seed == Seed::parse("0x10000000000000000"));
+    for (auto bad : {"", "-1", "0x", "1a", "18446744073709551616",
+                     "0x10000000000000000000000000000000000000000000000000000000000000000"})
+        try { Seed::parse(bad); CHECK(false); } catch (const std::invalid_argument&) {}
+    auto fresh = Seed::generate();
+    CHECK(Seed::parse(fresh.str()) == fresh);
+
+    Battle game({guard()}, {mage()}, {.seed = 0, .first = Side::red});
+    auto red = game.scriptRandom(Side::red);
+    auto blue = game.scriptRandom(Side::blue);
+    CHECK(red() == 0xfb7815c6d6df3fefULL);
+    for (int i = 0; i < 500; ++i) red();
+    CHECK(blue() == 0x72702844b7b9c5d0ULL);
+    CHECK(!game.chance(0));
+    CHECK(game.randomInt(INT_MIN, INT_MAX) == 769702006);
+    CHECK(game.randomInt(-2, 6) == 0);
+    CHECK(game.chance(.5) && !game.chance(.5));
+}
+
 void simulate() {
     for (unsigned seed = 1; seed <= 32; ++seed) {
         Battle one({guard()}, {mage()}, {.seed = seed});
@@ -584,10 +684,12 @@ int main() {
         damage();
         castRules();
         queries();
+        buffIndex();
         effectLifetime();
         damageBuild();
         deaths();
         combo();
+        streams();
         simulate();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

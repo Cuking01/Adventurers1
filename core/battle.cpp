@@ -15,7 +15,7 @@ std::string displayNumber(double value) {
 
 Hero::Hero(HeroContext ctx)
     : battle_(ctx.battle), id(ctx.id), spec(ctx.config), hp(spec.maxHp), mp(spec.initialMp), ap(spec.initialAp),
-      effects(ctx.pool, ctx.battle.tick_), usedSkill(ctx.pool), beforeDamage(ctx.pool),
+      effects(ctx.battle.buffs_, id, ctx.battle.tick_), usedSkill(ctx.pool), beforeDamage(ctx.pool),
       beforeDeath(ctx.pool), died(ctx.pool), damaged(ctx.pool), dealt(ctx.pool), buildDamage(ctx.pool),
       lastCast(spec.skills.size()) {
     if (!(hp >= epsilon && mp >= 0 && mp <= spec.maxMp && ap >= 0 && ap <= spec.maxAp))
@@ -86,7 +86,7 @@ Battle::Battle(const std::vector<HeroSpec>& red, const std::vector<HeroSpec>& bl
             ++t.line.size;
         }
     }
-    if (recording()) log(Style::info, "种子 " + std::to_string(options.seed) +
+    if (recording()) log(Style::info, "种子 " + options.seed.str() +
                         (first_ == Side::red ? "，红方先手" : "，蓝方先手"));
     for (auto& t : teams_)
         for (int i = 0; i < t.line.size; ++i) t.at(i).initialize();
@@ -94,12 +94,17 @@ Battle::Battle(const std::vector<HeroSpec>& red, const std::vector<HeroSpec>& bl
 
 bool Battle::chance(double probability) {
     // Preserve the combat stream: every positive chance consumes one draw.
-    return probability > 0 && random_() / 4294967296. < probability;
+    return probability > 0 && static_cast<double>(random_() >> 11) * 0x1p-53 < probability;
 }
 
 int Battle::randomInt(int low, int high) {
     if (low > high) throw std::invalid_argument("empty random range");
-    return std::uniform_int_distribution<int>(low, high)(random_);
+    // Discard the short prefix so the accepted range is divisible by width.
+    const std::uint64_t width = std::int64_t(high) - low + 1;
+    const auto threshold = (std::uint64_t{0} - width) % width;
+    std::uint64_t roll;
+    do { roll = random_(); } while (roll < threshold);
+    return static_cast<int>(low + static_cast<std::int64_t>(roll % width));
 }
 
 std::string Battle::label(UnitId id) const {
@@ -108,6 +113,28 @@ std::string Battle::label(UnitId id) const {
 
 void Battle::log(Style style, std::string text) {
     if (recording()) report_.push_back({tick_, style, std::move(text)});
+}
+
+bool Battle::canTarget(const Action& a) const {
+    if (!alive(a.actor)) return false;
+    const auto& h = hero(a.actor);
+    auto skill = std::ranges::find(h.spec.skills, a.skill, &Skill::id);
+    if (skill == h.spec.skills.end() || !skill->accepts(a.extra)) return false;
+    return targetError(a, skill->target, h.rulesFor(a, skill->rules)).empty();
+}
+
+std::string_view Battle::targetError(const Action& a, Target kind, CastRules rules) const {
+    if (kind == Target::none) {
+        if (!std::holds_alternative<std::monostate>(a.aim)) return "无需指定目标";
+    } else if (kind == Target::tile) {
+        auto tile = std::get_if<Tile>(&a.aim);
+        if (!tile || tile->side != opposite(a.actor.side) || !team(tile->side).line.contains(tile->slot))
+            return "位置无效";
+    } else {
+        auto target = std::get_if<UnitId>(&a.aim);
+        if (!target || !canTarget(a.actor, *target, rules.ignoreTaunt)) return "目标不可选";
+    }
+    return {};
 }
 
 bool Battle::canTarget(UnitId actor, UnitId target, bool ignoreTaunt) const {
@@ -156,7 +183,9 @@ SkillCost Hero::evaluateCost(const Action& a, const Skill& skill, std::vector<Bu
 
 SkillCost Hero::cost(const Action& a) const {
     if (a.actor != id) throw std::invalid_argument("wrong skill owner");
-    return evaluateCost(a, spec.skills[skillIndex(a.skill)], nullptr);
+    const auto& skill = spec.skills[skillIndex(a.skill)];
+    if (!skill.accepts(a.extra)) throw std::invalid_argument("invalid skill parameters");
+    return evaluateCost(a, skill, nullptr);
 }
 
 double Hero::remainingAt(std::size_t index) const {
@@ -177,43 +206,37 @@ double Hero::reduceCooldown(SkillId skill, double seconds) {
 }
 
 std::string_view Battle::rejection(Side side, const Action& a) const {
-    return validate(side, a, nullptr);
+    return validate(side, a, nullptr).message;
 }
 
-std::string_view Battle::validate(Side side, const Action& a, CastPlan* plan) const {
-    if (a.actor.side != side || !alive(a.actor)) return "行动者无效";
+Battle::Check Battle::validate(Side side, const Action& a, CastPlan* plan) const {
+    if (a.actor.side != side || !alive(a.actor)) return {CastFailure::actor, "行动者无效"};
     const auto& h = hero(a.actor);
     const auto& skills = h.spec.skills;
     auto skill = std::ranges::find(skills, a.skill, &Skill::id);
-    if (skill == skills.end()) return "未知技能";
+    if (skill == skills.end()) return {CastFailure::skill, "未知技能"};
+    if (!skill->accepts(a.extra)) return {CastFailure::special, "技能参数无效"};
     const auto rules = h.rulesFor(a, skill->rules);
-    if (!rules.ignoreStun && h.effects.has(Kind::stun)) return "眩晕";
-    if (!rules.ignoreBlind && skill->basic && h.effects.has(Kind::blind)) return "致盲";
-    if (!rules.ignoreSilence && !skill->basic && h.effects.has(Kind::silence)) return "沉默";
-    if (h.remainingAt(skill - skills.begin()) > 0) return "冷却中";
+    if (!rules.ignoreStun && h.effects.has(Kind::stun)) return {CastFailure::stun, "眩晕"};
+    if (!rules.ignoreBlind && skill->basic && h.effects.has(Kind::blind)) return {CastFailure::blind, "致盲"};
+    if (!rules.ignoreSilence && !skill->basic && h.effects.has(Kind::silence)) return {CastFailure::silence, "沉默"};
+    if (h.remainingAt(skill - skills.begin()) > 0) return {CastFailure::cooldown, "冷却中"};
     const auto cost = h.evaluateCost(a, *skill, plan ? &plan->consume : nullptr);
-    if (h.ap + epsilon < cost.ap || h.mp + epsilon < cost.mp) return "资源不足";
-    if (skill->target == Target::none) {
-        if (!std::holds_alternative<std::monostate>(a.aim)) return "无需指定目标";
-    } else if (skill->target == Target::tile) {
-        auto tile = std::get_if<Tile>(&a.aim);
-        if (!tile || tile->side != opposite(side) || !team(tile->side).line.contains(tile->slot))
-            return "位置无效";
-    } else {
-        auto target = std::get_if<UnitId>(&a.aim);
-        if (!target || !canTarget(a.actor, *target, rules.ignoreTaunt)) return "目标不可选";
-    }
+    if (h.ap + epsilon < cost.ap || h.mp + epsilon < cost.mp) return {CastFailure::resources, "资源不足"};
+    if (auto reason = targetError(a, skill->target, rules); !reason.empty())
+        return {CastFailure::aim, reason};
     if (plan) {
         plan->index = skill - skills.begin();
         plan->cost = cost;
         plan->rules = rules;
     }
-    return h.extraCheck(a);
+    if (auto reason = h.extraCheck(a); !reason.empty()) return {CastFailure::special, reason};
+    return {};
 }
 
 void Battle::act(Side side, const Action& a) {
     CastPlan plan;
-    if (auto reason = validate(side, a, &plan); !reason.empty()) {
+    if (auto reason = validate(side, a, &plan).message; !reason.empty()) {
         if (recording()) log(Style::warning, (side == Side::red ? "红方行动失败，" : "蓝方行动失败，")
                               + std::string(reason));
         return;

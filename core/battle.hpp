@@ -3,11 +3,12 @@
 #include "effects.hpp"
 #include "formation.hpp"
 #include "pool.hpp"
+#include "random.hpp"
 #include "trigger.hpp"
 #include <concepts>
 #include <memory>
-#include <random>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -20,7 +21,16 @@ class Battle;
 struct Tile { Side side; int slot; };
 enum class Target { enemy, tile, none };
 using Aim = std::variant<UnitId, Tile, std::monostate>;
-struct Action { UnitId actor; SkillId skill; Aim aim; };
+enum class CastFailure : unsigned {
+    none, actor, skill, stun, blind, silence, cooldown, resources, aim, special
+};
+struct Action {
+    UnitId actor;
+    SkillId skill;
+    Aim aim;
+    // Opaque scalar parameters owned by the action, never addresses into script memory.
+    std::vector<std::uint64_t> extra{};
+};
 using Strategy = std::function<std::optional<Action>(const Battle&, Side)>;
 
 struct CastRules {
@@ -39,6 +49,11 @@ struct Skill {
     int rank = 0;
     double initialCooldown = 0;
     CastRules rules{};
+    // Check shape and value ranges before any callbacks can interpret the payload.
+    bool (*acceptExtra)(std::span<const std::uint64_t>) = nullptr;
+    bool accepts(std::span<const std::uint64_t> words) const {
+        return acceptExtra ? acceptExtra(words) : words.empty();
+    }
 };
 struct HeroConfig {
     unsigned type;
@@ -203,7 +218,7 @@ enum class Style { info, action, damage, death, warning };
 std::string displayNumber(double value);
 struct Line { Tick tick; Style style; std::string text; };
 struct Options {
-    std::uint32_t seed = 1;
+    Seed seed = 1;
     std::optional<Side> first{};
     bool record = true;
     Tick limit = 100 * tickRate;
@@ -218,13 +233,16 @@ class Battle {
         CastRules rules{};
         std::vector<BuffId> consume;
     };
-    std::string_view validate(Side, const Action&, CastPlan*) const;
+    struct Check { CastFailure failure{}; std::string_view message{}; };
+    Check validate(Side, const Action&, CastPlan*) const;
+    std::string_view targetError(const Action&, Target, CastRules) const;
     DamageResult resolve(Damage& hit);
     BattlePool pool_; // Destroyed last, after all pmr clients.
     Tick tick_ = 0;
+    BuffIndex buffs_{&pool_};
     std::array<Team, 2> teams_;
     Options options_;
-    std::mt19937 random_;
+    RandomStream random_;
     Side first_;
     Outcome outcome_ = Outcome::running;
     bool stepping_ = false;
@@ -250,11 +268,16 @@ public:
     // Only for committed game logic, never for previews or validation.
     bool chance(double probability);
     int randomInt(int low, int high); // Inclusive.
+    // Construct once per script instance. Starts at block zero.
+    RandomStream scriptRandom(Side side) const {
+        return RandomStream(options_.seed, side == Side::red ? 1 : 2);
+    }
     Tick tick() const { return tick_; }
     double seconds() const { return static_cast<double>(tick_) / tickRate; }
     Side active() const { return tick_ % 2 ? opposite(first_) : first_; }
     Outcome outcome() const { return outcome_; }
     const Team& team(Side side) const { return teams_.at(static_cast<unsigned>(side)); }
+    const Buff* buff(BuffId id) const { return buffs_.find(id); }
     bool alive(UnitId id) const { return team(id.side).line.alive(id.slot); }
     const Hero& hero(UnitId id) const { return team(id.side).at(id.slot); }
     Hero& hero(UnitId id) { return teams_.at(static_cast<unsigned>(id.side)).at(id.slot); }
@@ -263,9 +286,13 @@ public:
     void log(Style style, std::string text);
     bool recording() const { return options_.record; }
     const auto& report() const { return report_; }
+    Tick limit() const { return options_.limit; }
+    Side first() const { return first_; }
+    bool canTarget(const Action&) const;
     bool canTarget(UnitId actor, UnitId target, bool ignoreTaunt = false) const;
     std::vector<UnitId> area(Tile first, int width) const;
     // Empty means legal. The scheduler repeats this check after strategy selection.
+    CastFailure failure(const Action& a) const { return validate(a.actor.side, a, nullptr).failure; }
     std::string_view rejection(Side side, const Action& action) const;
     double restoreAp(UnitId id, double amount);
     double restoreMp(UnitId id, double amount);

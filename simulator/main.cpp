@@ -1,4 +1,8 @@
 #include "training.hpp"
+#ifdef ADVENTURERS_SCRIPT_HOST
+#include "script_player.hpp"
+#include "script_log.hpp"
+#endif
 #include "legacy.hpp"
 #include "sunshine.hpp"
 #include "mixed.hpp"
@@ -37,11 +41,55 @@ unsigned number(std::string_view text) {
     return value;
 }
 
+#ifdef ADVENTURERS_SCRIPT_HOST
+advcc::Image loadScript(const char* path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) throw std::runtime_error(std::string("无法读取脚本 ") + path);
+    auto image = advcc::readImage(stream);
+    if (!image.arguments.empty()) throw std::invalid_argument("战斗脚本入口不能有参数");
+    return image;
+}
+
+Outcome runPlayers(Battle& battle, const Strategy& native,
+                   const std::optional<advcc::Image>& red, const std::optional<advcc::Image>& blue,
+                   bool debug) {
+    std::optional<ScriptPlayer> a, b;
+    auto bind = [&](auto& player, Side side, const auto& image) -> ScriptTeam {
+        if (image) {
+            player.emplace(battle, side, *image, vm::Options{}, debug ? 65536 : 0);
+            return player->callbacks();
+        }
+        return {[](const Battle&, Side) { return vm::Result{}; },
+                [&](const Battle& state, Side s) { return ScriptDecision{{}, native(state, s)}; }};
+    };
+    auto result = runScripts(battle, bind(a, Side::red, red), bind(b, Side::blue, blue));
+    if (result.forfeit) {
+        auto& f = *result.forfeit;
+        std::cerr << (f.loser == Side::red ? "红" : "蓝") << "方脚本故障判负 tick=" << f.tick
+                  << " pc=" << f.failure.pc << " fault=" << int(f.failure.fault) << '\n';
+    }
+    if (debug) {
+        for (const auto* player : {&a, &b}) {
+            if (!*player) continue;
+            for (const auto& entry : (*player)->log())
+                std::cerr << (entry.viewer == Side::red ? "[red " : "[blue ") << entry.tick << "] "
+                          << formatScriptLog(entry) << '\n';
+        }
+    }
+    return result.outcome;
+}
+#endif
+
 int simulate(int argc, char** argv) {
     Options options;
+#ifdef ADVENTURERS_SCRIPT_HOST
+    std::optional<advcc::Image> redScript, blueScript;
+    bool debug = false;
+#endif
     std::string path;
     bool color = false, historical = false, swap = false;
     bool mixedMatch = false, explicitSize = false;
+    bool randomSeed = false;
     bool conditionalReserve = false, heroOption = false;
     std::optional<std::string> sunshineRanks;
     bool copperOption = false, iceOption = false;
@@ -59,6 +107,11 @@ int simulate(int argc, char** argv) {
         if (arg == "--mixed") mixedMatch = true;
         else if (arg == "--sunshine" && i+1 < argc) sunshineRanks = argv[++i];
         else if (arg == "--reserve-if-usable") conditionalReserve = true;
+#ifdef ADVENTURERS_SCRIPT_HOST
+        else if (arg == "--red-script" && i+1 < argc) redScript = loadScript(argv[++i]);
+        else if (arg == "--blue-script" && i+1 < argc) blueScript = loadScript(argv[++i]);
+        else if (arg == "--script-log") debug = true;
+#endif
         else if (arg == "--color") color = true;
         else if (arg == "--legacy") historical = true;
         else if (arg == "--swap") swap = true;
@@ -72,13 +125,20 @@ int simulate(int argc, char** argv) {
             else if (first == "blue") options.first = Side::blue;
             else throw std::invalid_argument("先手须为 red 或 blue");
         }
-        else if (arg == "--seed" && i+1 < argc) options.seed = number(argv[++i]);
+        else if (arg == "--seed" && i+1 < argc) {
+            std::string_view seed = argv[++i];
+            randomSeed = seed == "random";
+            if (!randomSeed) options.seed = Seed::parse(seed);
+        }
         else if (arg == "--report" && i+1 < argc) path = argv[++i];
         else if (arg == "--runs" && i+1 < argc) runs = number(argv[++i]);
         else {
             std::cout << "simulator [--mixed | --legacy | --sunshine 10002] [--reserve-if-usable] [--size 1..5] "
                          "[--copper 00012] [--ice 00012] [--config FILE] [--swap] [--first red|blue] "
-                         "[--color] [--seed N] [--report FILE | --runs N]\n";
+#ifdef ADVENTURERS_SCRIPT_HOST
+                         "[--red-script FILE] [--blue-script FILE] [--script-log] "
+#endif
+                         "[--color] [--seed N|0xHEX|random] [--report FILE | --runs N]\n";
             return arg == "--help" ? 0 : 2;
         }
     }
@@ -131,6 +191,7 @@ int simulate(int argc, char** argv) {
     if (swap) std::swap(red, blue);
     std::uint64_t totalTicks = 0;
     for (unsigned i = 0; i < runs; ++i, ++options.seed) {
+        if (randomSeed) options.seed = Seed::generate();
         try {
             Battle b(red, blue, options);
             if (sunshineRanks && options.record)
@@ -142,7 +203,11 @@ int simulate(int argc, char** argv) {
                       (swap ? "蓝方王者铜 " : "红方王者铜 ") + copperRanks +
                       (swap ? "，红方冰棍 " : "，蓝方冰棍 ") + iceRanks +
                       (conditionalReserve ? "，仅在人数和 MP 足够时预留 AP" : "，旧版预留 AP 策略"));
-            auto result = b.run(strategy, strategy);
+            auto result =
+#ifdef ADVENTURERS_SCRIPT_HOST
+                redScript || blueScript ? runPlayers(b, strategy, redScript, blueScript, debug) :
+#endif
+                b.run(strategy, strategy);
             totalTicks += b.tick();
             ++results[static_cast<unsigned>(result)];
             if (!options.record) continue;
@@ -154,7 +219,7 @@ int simulate(int argc, char** argv) {
                 file.close();
             }
         } catch (...) {
-            std::cerr << "出错时种子为 " << options.seed << '\n';
+            std::cerr << "出错时种子为 " << options.seed.str() << '\n';
             throw;
         }
     }
