@@ -74,7 +74,7 @@ python3 -B compiler/tests/ts/differential.py build/advcc/advtsc
 
 - 支持 public 字段、readonly、构造参数属性、字段初值、this、单继承、implements、override 和 super。派生类显式构造函数首句必须是 super(...)，省略构造函数时转发基类参数。标量字段默认零值，非空对象字段必须有初始化或在构造函数顶层明确写入。构造过程回调或全局初始化提前读取非空引用会触发 TRAP 18。
 - 类引用占一个 VM 单元。派生类保留基类的字段偏移和方法槽。类到接口使用结构化匹配，接口中的方法槽映射到实际虚表，不复制对象。super、已知新建实例和没有派生覆盖的方法使用直接调用，其余经 VM 间接调用。方法参数与返回值允许后文列出的安全变型，类到类赋值只允许沿继承链向上转换。
-- 后续已加入 private 和 getter，暂无 protected、静态成员、setter、抽象类、装饰器和方法重载。
+- 后续已加入 private、protected 和 getter，暂无静态成员、setter、抽象类、装饰器和方法重载。
 
 ## 2026-12-29　字符串和数值库
 
@@ -441,3 +441,16 @@ with 的相对下标向零截断，负数从尾部计数，NaN 取零。越界�
 Map 的普通 [key, value] 解构可以直接从当前行读两个字段。若接收整个键值对、有默认值或嵌套模式，先构造独立元组，避免默认值中的代码修改正在读取的行。Array.from 先求值集合与回调，再以当前 size 预分配结果。已访问的元素个数单独计数，删除造成的空洞不会占用输出下标。
 
 compiler/tests/ts/corpus/test262/iterator.ts 记录了六个上游输入的改编。compiler/tests/ts/iteration.ts、iterator-map.ts、iterator-exit.ts、iterator-sequence.ts 分别覆盖短路退出和快照、回调实参及返回接口、受限堆中的循环清理和可重复的随机编辑。后者的状态在同一 VM 实例中持续更新。
+
+## 2026-12-30　类成员的访问权限
+
+字段、构造形参属性、方法、getter 和构造函数支持 public、protected、private。派生类可通过自身或后代类型的接收者访问基类的 protected 成员。通过基类类型或兄弟类型的普通变量访问会报错。super 按词法上下文检查，嵌套箭头函数保留外围类的访问资格。同一个泛型类的不同类型实参不会创建新的权限边界。
+
+方法覆盖可以放宽访问权限。private 方法不允许被覆盖。隐式构造函数沿用基类构造函数的权限，private 构造函数禁止派生。只有公共成员参与结构化接口、keyof、映射类型和对象展开。所有访问检查都在前端进行，运行时对象无需额外字段。
+
+compiler/examples/ts/access.ts 演示派生类开放方法、受保护 getter 和带回收的闭包。compiler/tests/ts/visibility.py 枚举声明位置、接收者类型、覆盖、super 和构造权限。在检测到 tsc 时由 advtsc_visibility 运行，也可单独在主机或平板复核。
+
+~~~bash
+python3 -B compiler/tests/ts/visibility.py --advtsc build/advcc/advtsc
+python3 -B compiler/tests/ts/visibility.py --android-dir build/android/arm64-v8a
+~~~

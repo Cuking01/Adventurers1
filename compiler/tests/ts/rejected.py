@@ -14,6 +14,21 @@ SYNTAX = {
 }
 
 TYPES = {
+    'protected_external': ('class A{protected n=1;} function f(){return new A().n;}', 'protected member'),
+    'protected_base': ('class A{protected n=1;} class B extends A{f(a:A){return a.n;}}',
+                       'protected member'),
+    'protected_sibling': ('class A{protected f(){return 1;}} class B extends A{} '
+                          'class C extends A{read(b:B){return b.f();}}', 'protected member'),
+    'protected_getter': ('class A{protected get n(){return 1;}} function f(a:A){return a.n;}',
+                         'protected member'),
+    'protected_override': ('class A{f(){return 1;}} class B extends A{protected override f(){return 2;}}',
+                           'override signature mismatch'),
+    'protected_shape': ('interface X{f():number;} class A{protected f(){return 1;}} '
+                        'function test(a:A):X{return a;}', 'cannot assign'),
+    'protected_constructor': ('class A{protected constructor(){}} class B extends A{} '
+                              'function f(){return new B();}', 'protected member'),
+    'private_constructor': ('class A{private constructor(){}} class B extends A{}', 'private constructor'),
+    'private_subclass': ('class A{private n=1;} class B extends A{f(){return this.n;}}', 'private member'),
     'iterator_counter': ('function f(m: Map<number,number>){return m.iterating;}', 'private member'),
     'iterator_open': ('function f(m: Set<number>){return __tsOpenSet(m);}', 'unknown function'),
     'iterator_callback': ('function f(s: Set<number>){return Array.from(s,(x:string)=>x.length);}',

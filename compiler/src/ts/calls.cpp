@@ -400,7 +400,7 @@ Ty Checker::invoke(Expression& e) {
         auto index = type->method(callee->token.text);
         if (index != none) {
             auto method = type->methods[index];
-            if (method->restricted) visible(method->owner, callee->token);
+            visible(method->visibility, method->owner, e.direct ? nullptr : type, callee->token);
             if (method->getter) return indirect(e);
             e.method = index;
             return arguments(e, *type->methods[index], 1);

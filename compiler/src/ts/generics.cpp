@@ -94,7 +94,7 @@ class Substitution {
         if (!owner) f.name.text += suffix(args, f.name);
         f.constructor = source.constructor;
         f.override_ = source.override_;
-        f.restricted = source.restricted;
+        f.visibility = source.visibility;
         f.getter = source.getter;
         f.lambda = source.lambda;
         f.ordinary = source.ordinary;

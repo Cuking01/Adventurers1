@@ -31,7 +31,9 @@ struct Field {
     bool immutable;
     Id offset;
     bool optional{};
-    Record* restricted{};
+    Visibility visibility{};
+    Record* owner{};
+    bool restricted() const { return visibility != Visibility::public_; }
     Id ordinal{};
 };
 

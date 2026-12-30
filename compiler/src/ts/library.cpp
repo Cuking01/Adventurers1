@@ -205,7 +205,7 @@ Ty Checker::arrayFrom(Expression& e) {
             item = item ? program.combine(item, type, e.token) : type;
     };
     if (sized) {
-        visible(length->restricted, input->token);
+        visible(length->visibility, length->owner, source, input->token);
         // Array-like objects have no computed numeric properties in this
         // language. Array.from({length:n}, (_, i) => ...) gets undefined.
         include(&undefinedType);

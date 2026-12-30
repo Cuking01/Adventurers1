@@ -171,7 +171,7 @@ bool literal(const E& expr) {
 bool discriminant(Ty type, std::string_view key) {
     return type->tag == Tag::sum && std::ranges::all_of(type->arms, [&](Ty part) {
                auto field = part->find(key);
-               return field && !field->restricted && field->type->tag == Tag::literal;
+               return field && !field->restricted() && field->type->tag == Tag::literal;
            });
 }
 
@@ -236,6 +236,32 @@ Ty parseNumber(Expression& expr, Ty hint, bool negative = false) {
 }
 
 } // namespace
+void Checker::visible(Visibility access, Record* owner, Ty receiver, const Token& at) const {
+    if (access == Visibility::public_) return;
+    // The embedded collection helpers share access within their own
+    // module. No source module can import those private helpers.
+    if (module.library && owner->module == &module) return;
+    auto origin = [](Record* r) { return r->origin ? r->origin : r; };
+    auto derives = [&](Ty type, Record* from) {
+        for (; type; type = type->base)
+            if (type->declaration && origin(type->declaration) == origin(from)) return true;
+        return false;
+    };
+    for (auto checker = this; checker; checker = checker->enclosing) {
+        auto scope = checker->fn ? checker->fn->owner : nullptr;
+        if (!scope) continue;
+        if (origin(scope) == origin(owner)) return;
+        // A subclass may use a protected member through its own type or
+        // a descendant, never through a sibling or a base-typed variable.
+        // super and constructor references do not have such a receiver.
+        if (access == Visibility::protected_ && derives(scope->type, owner) &&
+            (!receiver || derives(receiver, scope)))
+            return;
+    }
+    auto prefix = access == Visibility::private_ ? "private member of '" : "protected member of '";
+    fail(at, prefix + owner->name.text + "'");
+}
+
 Ty Checker::arithmetic(Expression& e, std::string_view op, Ty lhs, Ty rhs) {
     if (lhs->missing || rhs->missing) {
         if (!(op == "==" || op == "!=" || op == "===" || op == "!=="))
@@ -287,7 +313,7 @@ Ty Checker::inspect(const E& e, Ty hint, Test mode) {
         return definite(key.declared());
     };
     auto tagged = [&](const E& receiver, const E& member) -> Ty {
-        if (member->field && member->field->restricted) return nullptr;
+        if (member->field && member->field->restricted()) return nullptr;
         auto type = storage(receiver);
         return type && discriminant(type, member->token.text) ? type : nullptr;
     };
@@ -318,12 +344,12 @@ Ty Checker::inspect(const E& e, Ty hint, Test mode) {
     // receiver layout. Keep the original field as the flow key. Do not
     // redirect a getter, a private field or a field needing conversion.
     auto shared = [&](const E& receiver, const E& member) {
-        if (member->form != Form::member || !member->field || member->field->restricted) return;
+        if (member->form != Form::member || !member->field || member->field->restricted()) return;
         auto base = storage(receiver);
         if (!base || base == definite(receiver->type)) return;
         auto matches = [&](Ty part) {
             auto field = part->find(member->token.text);
-            return field && !field->restricted && field->type == member->field->type;
+            return field && !field->restricted() && field->type == member->field->type;
         };
         auto common = base->tag == Tag::sum ? std::ranges::all_of(base->arms, matches) : matches(base);
         if (!common) return;
@@ -489,7 +515,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         auto type = base ? superReceiver(args[0]) : expr(args[0]);
         if (auto i = type->method(op); i != none && type->methods[i]->getter) {
             auto getter = type->methods[i];
-            if (getter->restricted) visible(getter->owner, e.token);
+            visible(getter->visibility, getter->owner, base ? nullptr : type, e.token);
             auto receiver = std::make_shared<Expression>(e);
             e.form = Form::call;
             e.method = i;
@@ -513,7 +539,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         if (type->tag == Tag::sum) {
             for (auto part : type->arms) {
                 auto field = part->find(op);
-                if (field) visible(field->restricted, e.token);
+                if (field) visible(field->visibility, field->owner, part, e.token);
                 if (!field || (e.field && e.field->type != field->type))
                     fail(e.token, "no property '" + op + "' common to all alternatives");
                 if (!e.field || field->immutable) e.field = field;
@@ -523,7 +549,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         }
         e.field = type->find(op);
         if (!e.field) fail(e.token, "no property '" + op + "' on '" + type->name + "'");
-        visible(e.field->restricted, e.token);
+        visible(e.field->visibility, e.field->owner, type, e.token);
         if (auto ref = access(e)) return current(ref);
         return e.field->type;
     }
@@ -578,6 +604,7 @@ Ty Checker::infer(Expression& e, Ty hint) {
         } else
             t = program.resolve(module, e.annotation);
         if (t->tag == Tag::record && t->declaration) {
+            visible(t->declaration->constructor->visibility, t->declaration, nullptr, e.token);
             arguments(e, *t->declaration->constructor, 0);
             return t;
         }

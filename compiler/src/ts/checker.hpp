@@ -13,15 +13,7 @@ class Checker {
     bool initializingField{};
     std::size_t depth;
     Checker* enclosing;
-    void visible(Record* owner, const Token& at) const {
-        if (!owner) return;
-        // The embedded collection helpers share access within their own
-        // module. No source module can import those private helpers.
-        if (module.library && owner->module == &module) return;
-        for (auto checker = this; checker; checker = checker->enclosing)
-            if (checker->fn && checker->fn->owner == owner) return;
-        fail(at, "private member of '" + owner->name.text + "'");
-    }
+    void visible(Visibility access, Record* owner, Ty receiver, const Token& at) const;
     // A narrowing belongs to one resolved lexical binding and its chain
     // of concrete storage fields. Getters and computed keys have no
     // stable storage identity and never enter this map.

@@ -78,7 +78,7 @@ Ty Checker::object(Expression& e, Ty hint) {
             if (type->tag != Tag::record && type->tag != Tag::shape)
                 fail(key, "object spread requires an object or interface");
             for (auto& field : type->fields)
-                if (!field.restricted && std::ranges::find(e.excluded, field.name) == e.excluded.end())
+                if (!field.restricted() && std::ranges::find(e.excluded, field.name) == e.excluded.end())
                     put(field.name, field.type, i, field.optional);
             continue;
         }

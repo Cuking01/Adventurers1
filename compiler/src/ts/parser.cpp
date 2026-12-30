@@ -67,6 +67,19 @@ class Parser {
         noteName(peek().text);
         return take();
     }
+    Visibility memberVisibility() {
+        // A keyword followed by a colon or opening parenthesis can be
+        // the property name itself (e.g. protected(): number).
+        if (at("private") || at("protected") || at("public")) {
+            auto kind = tokens[pos + 1].kind;
+            if (kind == TokenKind::identifier || kind == TokenKind::string) {
+                if (accept("private")) return Visibility::private_;
+                if (accept("protected")) return Visibility::protected_;
+                take();
+            }
+        }
+        return Visibility::public_;
+    }
     Token property() {
         if (peek().kind != TokenKind::string) return name();
         auto key = take();
@@ -342,8 +355,7 @@ void Parser::record(bool exported, bool shape, Token id) {
     require("{");
     while (!accept("}")) {
         if (accept(";")) continue;
-        bool restricted = !shape && accept("private");
-        if (!shape && !restricted) accept("public");
+        auto visibility = shape ? Visibility::public_ : memberVisibility();
         bool override_ = !shape && accept("override");
         bool readonly = accept("readonly");
         bool getter = at("get") && tokens[pos + 1].kind == TokenKind::identifier && accept("get");
@@ -356,10 +368,10 @@ void Parser::record(bool exported, bool shape, Token id) {
             fn.pattern = !active.empty();
             fn.owner = &r;
             fn.override_ = override_;
-            fn.restricted = restricted;
+            fn.visibility = visibility;
             fn.getter = getter;
             if (!shape && id.text == "constructor") {
-                if (r.constructor || override_ || restricted || getter) fail(id, "invalid constructor");
+                if (r.constructor || override_ || getter) fail(id, "invalid constructor");
                 r.constructor = &fn;
                 fn.constructor = true;
             } else {
@@ -387,7 +399,7 @@ void Parser::record(bool exported, bool shape, Token id) {
             fail(id, "duplicate field");
         r.fields.push_back({id, std::move(t), init, readonly});
         r.fields.back().optional = optional;
-        r.fields.back().restricted = restricted;
+        r.fields.back().visibility = visibility;
         if (!shape || !accept(",")) endStatement();
     }
     if (!shape) constructor(r);
@@ -408,15 +420,15 @@ void Parser::parameters(Function& fn) {
     bool optionalSeen = false;
     if (!at(")")) {
         do {
-            bool promoted = fn.constructor && accept("public");
-            bool restricted = fn.constructor && !promoted && accept("private");
+            auto start = pos;
+            auto visibility = fn.constructor ? memberVisibility() : Visibility::public_;
+            bool promoted = pos != start;
             bool readonly = fn.constructor && accept("readonly");
             bool rest = accept("...");
-            if (rest && (promoted || readonly || restricted))
-                fail(peek(), "rest parameter cannot be a property");
+            if (rest && (promoted || readonly)) fail(peek(), "rest parameter cannot be a property");
             S unpack;
             if (at("[") || at("{")) {
-                if (promoted || restricted || readonly || (fn.owner && fn.owner->isInterface))
+                if (promoted || readonly || (fn.owner && fn.owner->isInterface))
                     fail(peek(), "parameter binding pattern requires a plain implementation parameter");
                 unpack = std::make_shared<Statement>(Stmt::declaration, peek());
             }
@@ -454,11 +466,11 @@ void Parser::parameters(Function& fn) {
             fn.params.push_back({id, std::move(type), nullptr});
             fn.params.back().optional = optional;
             fn.params.back().rest = rest;
-            if (promoted || readonly || restricted) {
+            if (promoted || readonly) {
                 auto member = fn.params.back();
                 member.promoted = true;
                 member.immutable = readonly;
-                member.restricted = restricted;
+                member.visibility = visibility;
                 member.value = node(Form::name, id);
                 fn.owner->fields.push_back(std::move(member));
             }

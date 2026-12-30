@@ -192,6 +192,9 @@ struct Expression {
         : form(form), token(std::move(token)), args(std::move(args)) {}
 };
 
+// Ordered so that an override may widen access but cannot narrow it.
+enum class Visibility : unsigned char { public_, protected_, private_ };
+
 struct Variable {
     Token name{};
     TypeName annotation;
@@ -200,7 +203,7 @@ struct Variable {
     Binding* binding{};
     Ty declared{};
     bool optional{};
-    bool restricted{};
+    Visibility visibility{};
     S setup{};
     bool rest{};
     bool promoted{};
@@ -265,7 +268,9 @@ struct Function {
     bool lambda{};
     bool ordinary{}; // function expression, without lexical this
     bool pattern{}, specialized{}, signatureReady{};
-    bool restricted{}, getter{}, discardResult{};
+    Visibility visibility{};
+    bool restricted() const { return visibility != Visibility::public_; }
+    bool getter{}, discardResult{};
     Parameters generics;
     std::vector<std::pair<Types, Function*>> instances;
     Id callable = none;

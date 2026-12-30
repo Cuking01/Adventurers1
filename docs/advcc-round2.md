@@ -374,6 +374,12 @@ fbcd727 的 Android 工具从 0xAD00 开始运行 1024 个二进制浮点策略�
 
 64 个旧程序中只有 collections 和 from 的映像变化，逐次费用都未增加。早期版本用 TS 泛型函数实现 Array.from 的映射，gc16 下 from 的 O2 费用从 3436 增至 3525。改用现有立即回调路径和按 size 预分配后降至 3261，静态指令从基线的 1249 条增至 1309 条。collections 在直接解构时省去中间键值对，O2 费用 4057 → 3450。gc32 下两例分别为 3664 → 3471 和 4255 → 3588。
 
+### 类成员访问
+
+用同一套 ARM64 后端，只更换 TS 前端，跑 70 个程序的 420 个映像、125 个拒绝样例、两套 GC 压力与限制测试。63fde8f 的 414 个已有映像逐项比较，ADVO、ADVM 摘要、结果和费用均未改变。新增 access.ts 用 tsc 5.9.3 严格检查并经 Node 连续执行三次，结果均为 42，和六份 VM 映像一致。
+
+compiler/tests/ts/visibility.py 另生成 177 个独立模块，按预期判定 97 个通过、80 个拒绝。严格 tsc 及平板上的 advtsc 均匹配。访问检查不改变 GC 布局、接口表或调用约定。
+
 ## 宿主集成
 
 advcc 组件提供基础 CMake 包。向同一安装前缀添加 advtsc 后可使用 advcc::ts 和 advcc::advtsc。Linux 通过 advcc_installed 和 advtsc_installed 两项 CTest。在移动过且含空格的目录中，从宿主编译并连续执行 TS 策略，紧凑和宽地址 GC 均返回 11、22、33。另验过补装前后 find_package 对必须和可选组件的识别。复现命令见 docs/advcc-host.md。交叉构建通过 ADVCC_HOST_TOOLS 提供本机编译器和归档器。

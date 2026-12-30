@@ -138,9 +138,9 @@ Ty Program::utility(Module& module, const TypeName& name) {
     ready(source);
     if (op == "$keyof") {
         for (auto& field : source->fields)
-            if (!field.restricted) add(stringLiteral(quotedKey(field.name, at)));
+            if (!field.restricted()) add(stringLiteral(quotedKey(field.name, at)));
         for (auto method : source->methods)
-            if (!method->restricted) add(stringLiteral(quotedKey(method->name.text, at)));
+            if (!method->restricted()) add(stringLiteral(quotedKey(method->name.text, at)));
         return requireResult(result);
     }
     std::vector<std::string> keys;
@@ -148,7 +148,7 @@ Ty Program::utility(Module& module, const TypeName& name) {
     if (op == "Pick" || op == "$index") {
         for (auto& key : keys) {
             auto field = source->find(key);
-            if (!field || field->restricted) fail(at, "no public data property '" + key + "'");
+            if (!field || field->restricted()) fail(at, "no public data property '" + key + "'");
             if (op == "$index") add(field->type);
         }
         if (op == "$index") return requireResult(result);
@@ -157,11 +157,11 @@ Ty Program::utility(Module& module, const TypeName& name) {
         return !project || (std::ranges::find(keys, key) != keys.end()) == (op == "Pick");
     };
     for (auto method : source->methods)
-        if (!method->restricted && selected(method->name.text))
+        if (!method->restricted() && selected(method->name.text))
             fail(at, "mapped types currently select data fields only");
     std::vector<Field> fields;
     for (auto field : source->fields) {
-        if (field.restricted || !selected(field.name)) continue;
+        if (field.restricted() || !selected(field.name)) continue;
         if (op == "Readonly") field.immutable = true;
         if (op == "Partial") {
             field.type = optional(field.type, hasUndefined);

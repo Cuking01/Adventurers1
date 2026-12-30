@@ -32,6 +32,7 @@ def cases():
         Case(examples / 'defaults.ts', [], [42, 42, 42]),
         Case(examples / 'inheritance.ts', [], [66, 66, 66]),
         Case(examples / 'dispatch.ts', [], [42, 42, 42], stack=debug),
+        Case(examples / 'access.ts', [], [42, 42, 42], stack=debug),
         Case(examples / 'variance.ts', [], [42, 42, 42], stack=debug),
         Case(examples / 'classguard.ts', [], [42, 42, 42]),
         Case(examples / 'labels.ts', [], [49, 49]),

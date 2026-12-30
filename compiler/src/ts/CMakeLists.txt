@@ -35,6 +35,11 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/ts/check.py" $<TARGET_FILE:advtsc> --advcc $<TARGET_FILE:advcc>)
         find_program(ADVTS_TSC NAMES tsc)
         find_program(ADVTS_NODE NAMES node)
+        if(ADVTS_TSC)
+            add_test(NAME advtsc_visibility COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/ts/visibility.py"
+                --advtsc $<TARGET_FILE:advtsc> --tsc "${ADVTS_TSC}")
+        endif()
         if(ADVTS_TSC AND ADVTS_NODE)
             add_test(NAME advtsc_differential COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/ts/differential.py"

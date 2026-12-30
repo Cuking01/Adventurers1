@@ -60,7 +60,7 @@ bool directlyAssignable(Ty from, Ty to) {
 }
 
 bool matching(const Function& implementation, const Function& expected) {
-    if (implementation.getter != expected.getter || implementation.restricted != expected.restricted ||
+    if (implementation.getter != expected.getter || implementation.visibility > expected.visibility ||
         implementation.variadic() != expected.variadic() || implementation.minimum() > expected.minimum() ||
         !directlyAssignable(implementation.result, expected.result))
         return false;
@@ -99,7 +99,7 @@ bool compatible(Ty src, Ty dest) {
     for (auto& expected : dest->fields) {
         auto actual = src->find(expected.name);
         // An alias through a writable field can store as well as read.
-        if (!actual || actual->restricted) return false;
+        if (!actual || actual->restricted()) return false;
         if (expected.immutable) {
             if (!directlyAssignable(actual->type, expected.type)) return false;
         } else if (actual->immutable || actual->type != expected.type)
@@ -337,11 +337,16 @@ void Program::declare(Record& record, unsigned depth) {
         if (shape ? parent->tag != Tag::shape : (!parent->declaration || parent->declaration->isInterface))
             fail(base.name, "incompatible base type");
         if (parent->declaration) declare(*parent->declaration, depth + 1);
-        if (!shape) type.base = parent;
+        if (!shape) {
+            type.base = parent;
+            if (parent->declaration->constructor->visibility == Visibility::private_)
+                fail(base.name, "cannot extend a class with a private constructor");
+        }
         if (record.inheritConstructor) {
             // Forward resolved types verbatim. The base class's module may
             // not export all of the type names in its constructor signature.
             auto& target = *record.constructor;
+            target.visibility = parent->declaration->constructor->visibility;
             for (const auto& parameter : parent->declaration->constructor->params) {
                 auto name = target.name;
                 name.text = "$super#" + std::to_string(target.params.size());
@@ -375,7 +380,7 @@ void Program::declare(Record& record, unsigned depth) {
         }
         if (!t || t == &unit) fail(var.name, "field requires a type");
         if (var.optional) t = optional(t, hasUndefined);
-        add(var.name, {var.name.text, t, var.immutable, 0, var.optional, var.restricted ? &record : nullptr});
+        add(var.name, {var.name.text, t, var.immutable, 0, var.optional, var.visibility, &record});
     }
     for (auto method : record.methods) {
         if (type.find(method->name.text)) fail(method->name, "member name already used");
@@ -384,7 +389,8 @@ void Program::declare(Record& record, unsigned depth) {
             if (method->override_) fail(method->name, "no method to override");
             type.methods.push_back(method);
         } else {
-            if (type.methods[slot]->restricted) fail(method->name, "cannot override a private method");
+            if (type.methods[slot]->visibility == Visibility::private_)
+                fail(method->name, "cannot override a private method");
             type.methods[slot]->overridden = true;
             type.methods[slot] = method;
         }
