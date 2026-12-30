@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -228,6 +229,23 @@ struct SystemCall {
     std::function<Word(std::span<Word>)> invoke;
 };
 
+// Stateless handlers can be registered once for many machines. The first
+// argument is the host context supplied to the individual Machine.
+struct SharedCall {
+    Word (*cost)(const void*, std::span<const Word>) = nullptr;
+    Word (*invoke)(void*, std::span<Word>) = nullptr;
+};
+
+class CallTable {
+  public:
+    // Validate once, including sparse tables. An empty slot is unregistered.
+    explicit CallTable(std::vector<SharedCall> calls);
+
+  private:
+    friend class Machine;
+    const std::vector<SharedCall> calls_;
+};
+
 // Called only after validating the global region.
 inline Index stackCapacity(const Program& program, const Options& options) {
     Index available = options.words - globalBase - Index(program.globals.size());
@@ -265,6 +283,8 @@ class Machine {
   public:
     // Throws invalid_argument for malformed programs, unsupported features or invalid bindings.
     explicit Machine(Program program, Options options = {}, std::vector<SystemCall> calls = {});
+    // Owns a reference to the table. The host keeps context alive for all calls.
+    Machine(Program program, Options options, std::shared_ptr<const CallTable> table, void* context);
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
 
@@ -284,6 +304,8 @@ class Machine {
     Program program_;
     Options options_;
     std::vector<SystemCall> calls_;
+    std::shared_ptr<const CallTable> table_;
+    void* context_ = nullptr;
     std::vector<Word> memory_;
     Index stackEnd_{};
     std::optional<Result> failure_;

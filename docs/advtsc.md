@@ -487,3 +487,16 @@ compiler/tests/ts/declarations.ts 和 compiler/tests/ts/declarations-state.ts �
 - 观察到函数作为值使用、通过接口传入未知类、同一形参有三种以上静态类、子类可能覆盖目标方法时，对应调用继续走常规路径。
 - 对超过 512 个可达语句和表达式节点的程序，暂时关闭这项优化。生成第二个版本时，函数体与待解析的目标方法还要各自不超过 48 个节点、只返回单格非托管值或 void，并且没有直接构造对象或数组、创建闭包或显式调用 GC。限制用于约束代码体积。三档优化共用同一份 ADVO，新增副本有时会让低优化档的映像变大。尤其在自定义较低静态指令上限时，仍要检查最终映像的大小。
 - compiler/tests/ts/volley.ts 比较两种受击实现。compiler/tests/ts/specialize.ts 检查参数求值期间替换全局对象、双格返回值、别名写入、闭包和小堆回收。compiler/tests/ts/check.py 同时检查回退条件、额外副本上限，以及直接编译和先生成对象再链接的映像是否逐字节一致。
+
+## 2026-12-31　宿主调用和单元位转换
+
+`__builtin_sys(id: u64, data: u64[]): u64` 依次求值调用编号、缓冲区，随后将当前后备块中的前 `data.length` 个单元交给宿主。返回值是状态码，缓冲区原地读写，别名可见。允许空数组。只接受可写的 u64 数组，数组句柄、长度、容量、未用空间和 GC 元数据均不在传递范围内。宿主只能在回调期间使用该视图。调用按带副作用的 SYS 处理，未知编号会触发 VM 故障，独立命令行运行器不自动注册游戏接口。
+
+`__bits(x: number): u64` 与 `__float(x: u64): number` 保留一个单元的全部位，包括负零和 NaN 载荷。需要数值转换时仍用 `u64(x)` 或 `number(x)`。直接调用内建函数无需导入，同名的局部绑定和模块函数优先。整数常量和数组字面量可通过形参上下文推断类型。
+
+compiler/tests/ts/system.cpp 用两种 GC 库和三档优化检查动态编号、扩容与回收、空数组、别名写回及故障。compiler/tests/ts/check.py 覆盖位转换与静态拒绝用例。
+
+```sh
+cmake --build build/advcc --target advcc_ts_system_test
+ctest --test-dir build/advcc -R '^(advcc_ts_system|advtsc_cli)$' --output-on-failure
+```

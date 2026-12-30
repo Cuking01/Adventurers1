@@ -195,6 +195,13 @@ Machine::Machine(Program program, Options options, std::vector<SystemCall> calls
     std::copy(program_.globals.begin(), program_.globals.end(), memory_.begin() + globalBase);
 }
 
+Machine::Machine(Program program, Options options, std::shared_ptr<const CallTable> table, void* context)
+    : Machine(std::move(program), options) {
+    if (!table) throw std::invalid_argument("missing system call table");
+    table_ = std::move(table);
+    context_ = context;
+}
+
 std::span<Word> Machine::entryFrame() {
     return std::span(memory_).subspan(base(), program_.functions[program_.entry].slots);
 }
@@ -363,15 +370,21 @@ Result Machine::invoke(Index function, Index budget) {
                 // change memory, including an indirect destination pointer.
                 const Word dest = address(ins.mode(0), v[0]);
                 const Word number = read(1), start = read(2), count = read(3);
-                if (number >= calls_.size() || !calls_[number].invoke) throw Fault::system;
+                const SharedCall* shared = nullptr;
+                if (table_) {
+                    const auto& calls = table_->calls_;
+                    if (number >= calls.size() || !calls[number].invoke) throw Fault::system;
+                    shared = &calls[number];
+                } else if (number >= calls_.size() || !calls_[number].invoke) {
+                    throw Fault::system;
+                }
                 if ((!start && count) || start > options_.words || count > options_.words - start)
                     throw Fault::address;
                 auto buffer = std::span(memory_).subspan(start, count);
-                const auto& sys = calls_[number];
                 Word fee;
                 try {
                     detail::Environment guard;
-                    fee = sys.cost(buffer);
+                    fee = shared ? shared->cost(context_, buffer) : calls_[number].cost(buffer);
                 } catch (...) {
                     throw Fault::host;
                 }
@@ -380,7 +393,7 @@ Result Machine::invoke(Index function, Index budget) {
                 remaining -= Index(fee);
                 try {
                     detail::Environment guard;
-                    data[dest] = sys.invoke(buffer);
+                    data[dest] = shared ? shared->invoke(context_, buffer) : calls_[number].invoke(buffer);
                 } catch (RejectCall) {
                     throw Fault::system;
                 } catch (...) {

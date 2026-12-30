@@ -84,6 +84,8 @@ enum class Form {
 
 enum class Builtin {
     none,
+    system,
+    bitCast,
     collect,
     canonicalKey,
     arrayLength,

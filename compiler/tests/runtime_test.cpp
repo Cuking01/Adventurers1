@@ -79,6 +79,39 @@ void checkBindings() {
     badImage([](Image& i) { i.arguments.resize(6, Type::i64); });
 }
 
+void sharedBindings() {
+    struct State {
+        Word fee, delta, count = 0;
+    };
+    vm::SharedCall handler{
+        [](const void* context, std::span<const Word>) { return static_cast<const State*>(context)->fee; },
+        [](void* context, std::span<Word> data) {
+            auto& state = *static_cast<State*>(context);
+            ++state.count;
+            return data[0] + state.delta;
+        }};
+    auto table = std::make_shared<const vm::CallTable>(std::vector{handler});
+    State x{2, 1}, y{4, 10};
+    auto image = script();
+    reject([&] { Instance missing(image, {}, nullptr, &x); });
+    auto bad = image;
+    bad.program.entry = 10;
+    reject([&] { Instance invalid(bad, {}, table, &x); });
+
+    Instance first(image, {.budget = 8}, table, &x);
+    Instance second(image, {.budget = 8}, table, &y);
+    table.reset(); // Each instance keeps a reference.
+    CHECK(first.initialize().remaining == 3 && second.initialize().remaining == 1);
+    CHECK(x.count == 1 && y.count == 1);
+    std::array<Word, 2> args{5, 7};
+    CHECK(second.run(args).remaining == 0 && second.result() == 72);
+    CHECK(first.run(args).remaining == 2 && first.result() == 54);
+    x.fee = 8;
+    CHECK(first.run(args).fault == vm::Fault::budget);
+    CHECK(second.run(args) && second.result() == 73);
+    CHECK(x.count == 2 && y.count == 3);
+}
+
 void calls() {
     auto img = script();
     auto callback = increment();
@@ -134,6 +167,7 @@ void initialization() {
 
 int main() {
     checkBindings();
+    sharedBindings();
     calls();
     initialization();
 }

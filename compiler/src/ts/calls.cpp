@@ -438,6 +438,22 @@ Ty Checker::invoke(Expression& e) {
         return result;
     }
     if (lookup(token)) return indirect(e);
+    if (token.text == "__builtin_sys" && !module.names.contains(token.text)) {
+        if (e.args.size() != 3 || hasSpread(e)) fail(token, "expected __builtin_sys(id, data)");
+        if (expr(e.args[1], &u64) != &u64) fail(e.args[1]->token, "SYS id must be u64");
+        auto words = program.arrayOf(&u64);
+        if (expr(e.args[2], words) != words) fail(e.args[2]->token, "SYS buffer must be mutable u64[]");
+        e.builtin = Builtin::system;
+        return &u64;
+    }
+    if ((token.text == "__bits" || token.text == "__float") && !module.names.contains(token.text)) {
+        if (e.args.size() != 2 || hasSpread(e)) fail(token, "expected one bit-cast argument");
+        auto input = token.text == "__bits" ? &number : &u64;
+        if (expr(e.args[1], input) != input)
+            fail(e.args[1]->token, "bit-cast input must be " + input->name);
+        e.builtin = Builtin::bitCast;
+        return input == &number ? &u64 : &number;
+    }
     if (module.library && token.text == "__tsCanonicalKey") {
         if (e.args.size() != 2) fail(token, "expected one collection key");
         e.builtin = Builtin::canonicalKey;

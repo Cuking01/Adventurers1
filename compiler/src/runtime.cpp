@@ -15,7 +15,7 @@ bool valid(ir::Type result, const std::vector<ir::Type>& args) {
                        [](auto type) { return type > ir::Type::unit && type <= ir::Type::mask; });
 }
 
-vm::Machine makeMachine(Image& image, vm::Options options, std::vector<Binding>& bindings) {
+vm::Program checkedProgram(Image& image) {
     auto& p = image.program;
     if (p.entry >= p.functions.size() || !valid(image.result, image.arguments) ||
         image.arguments.size() + (image.result != ir::Type::unit) > p.functions[p.entry].slots)
@@ -24,7 +24,7 @@ vm::Machine makeMachine(Image& image, vm::Options options, std::vector<Binding>&
         (image.initializer >= p.functions.size() ||
          (image.initializer == p.entry && (!image.arguments.empty() || image.result != ir::Type::unit))))
         throw std::invalid_argument("invalid initializer");
-    return vm::Machine(std::move(p), options, std::move(bindings));
+    return std::move(p);
 }
 
 struct Active {
@@ -37,7 +37,13 @@ struct Active {
 
 Instance::Instance(Image image, vm::Options options, std::vector<Binding> bindings)
     : initializer_(image.initializer), budget_(options.budget), arguments_(image.arguments.size()),
-      hasResult_(image.result != ir::Type::unit), machine_(makeMachine(image, options, bindings)) {}
+      hasResult_(image.result != ir::Type::unit),
+      machine_(checkedProgram(image), options, std::move(bindings)) {}
+
+Instance::Instance(Image image, vm::Options options, std::shared_ptr<const vm::CallTable> table, void* context)
+    : initializer_(image.initializer), budget_(options.budget), arguments_(image.arguments.size()),
+      hasResult_(image.result != ir::Type::unit),
+      machine_(checkedProgram(image), options, std::move(table), context) {}
 
 vm::Result Instance::initialize(std::optional<ir::Index> budget) {
     if (machine_.failure()) return *machine_.failure();

@@ -29,6 +29,12 @@ install(EXPORT advtscTargets NAMESPACE advcc:: FILE advtsc-targets.cmake
 install(FILES "${collections}" DESTINATION share/advcc/lib/ts COMPONENT advtsc)
 install(DIRECTORY ../../examples/ts DESTINATION share/advcc/examples COMPONENT advtsc)
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+    add_executable(advcc_ts_system_test ../../tests/ts/system.cpp)
+    target_link_libraries(advcc_ts_system_test PRIVATE advcc_ts advcc_runtime)
+    advcc_target(advcc_ts_system_test)
+    add_dependencies(advcc_ts_system_test advtsc)
+    add_test(NAME advcc_ts_system COMMAND advcc_ts_system_test
+        "$<TARGET_FILE_DIR:advtsc>/lib/libgc16.a" "$<TARGET_FILE_DIR:advtsc>/lib/libgc32.a")
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME advtsc_cli COMMAND "${Python3_EXECUTABLE}" -B

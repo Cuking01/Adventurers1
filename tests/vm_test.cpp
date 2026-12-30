@@ -530,6 +530,53 @@ void decisions() {
     CHECK(alias.execute() && alias.entryFrame()[1] == 17);
 }
 
+void sharedCalls() {
+    struct Host {
+        Word fee = 2, calls = 0;
+    } state;
+    const SharedCall handler{
+        [](const void* p, std::span<const Word> data) -> Word {
+            if (data[0] == 2) throw 42;
+            return static_cast<const Host*>(p)->fee;
+        },
+        [](void* p, std::span<Word> data) -> Word {
+            if (data[0] == 3) throw RejectCall{};
+            if (data[0] == 4) throw 42;
+            data[0] = data[1] = 99;
+            return ++static_cast<Host*>(p)->calls;
+        }};
+    for (auto bad : {SharedCall{handler.cost, nullptr}, SharedCall{nullptr, handler.invoke}}) {
+        try {
+            CallTable malformed(std::vector{bad});
+            CHECK(false);
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    std::vector<SharedCall> calls(0x2813);
+    calls.back() = handler;
+    auto table = std::make_shared<const CallTable>(std::move(calls));
+    auto program = make({I::sys(indirect(0), d, c, imm(2)), RET});
+    auto run = [&](Word number, Word input, Word buffer = globalBase + 1) {
+        Machine machine(program, {.budget = 3}, table, &state);
+        auto f = machine.entryFrame();
+        f[0] = globalBase + 2;
+        f[1] = input;
+        f[2] = buffer;
+        f[3] = number;
+        auto result = machine.execute();
+        if (result) CHECK(result.remaining == 0 && f[1] == 99 && f[2] == state.calls);
+        return result.fault;
+    };
+    CHECK(run(0x2812, 1) == Fault::none);
+    CHECK(run(0, 1) == Fault::system && run(0x2813, 1) == Fault::system);
+    CHECK(run(ones, 1) == Fault::system && run(0x2812, 1, 8191) == Fault::address);
+    CHECK(run(0x2812, 2) == Fault::host);
+    CHECK(run(0x2812, 3) == Fault::system);
+    CHECK(run(0x2812, 4) == Fault::host);
+    state.fee = 0;
+    CHECK(run(0x2812, 1) == Fault::host && state.calls == 1);
+}
+
 void layout() {
     static_assert(Version{0x81, 0x23, 0x4567}.packed() == 0x81234567u);
     static_assert(Version::unpack(0x81234567u) == Version{0x81, 0x23, 0x4567});
@@ -684,6 +731,7 @@ int main() {
     calls();
     indirectControl();
     decisions();
+    sharedCalls();
     layout();
     std::cout << "VM checks passed\n";
 }

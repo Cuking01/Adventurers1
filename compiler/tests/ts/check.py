@@ -34,6 +34,26 @@ def reject(source, error):
     invoke('bad.ts', error=error)
 
 
+def host_intrinsics():
+    expect("""
+        function main() {
+            const nan: u64 = 0x7ff800000000beef;
+            if (__bits(__float(nan)) !== nan) return 0;
+            if (__bits(-0) !== 0x8000000000000000) return 0;
+            if (__float(__bits(-0.25)) !== -0.25) return 0;
+            return 42;
+        }
+    """, "42")
+    for kind in ('number[]', 'i64[]', 'string[]', '(u64 | null)[]', 'readonly u64[]',
+                 'ReadonlyArray<u64>', 'u64[] | null', '[u64, u64]'):
+        reject('function f(buf: ' + kind + ') { __builtin_sys(0, buf); }', 'mutable u64[]')
+    reject('function f(id: number) { __builtin_sys(id, []); }', 'SYS id must be u64')
+    reject('function f() { __builtin_sys(0, [], 3); }', 'expected __builtin_sys')
+    reject('function f(n: u64) { __bits(n); }', 'bit-cast input must be number')
+    reject('function f(n: number) { __float(n); }', 'bit-cast input must be u64')
+    reject('function f() { __float(); }', 'one bit-cast argument')
+
+
 def syntax_boundaries():
     for group in (SYNTAX, TYPES):
         for source, expected in group.values():
@@ -1927,6 +1947,7 @@ if __name__ == '__main__':
     compiler = args.compiler.resolve()
     with tempfile.TemporaryDirectory(prefix='advtsc-') as tmp:
         directory = Path(tmp)
+        host_intrinsics()
         scalar_cases()
         projection_guards()
         syntax_boundaries()

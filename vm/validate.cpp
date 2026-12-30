@@ -1,7 +1,18 @@
 #include "opcodes.hpp"
 #include <string>
+#include <utility>
 
 namespace adventure::vm {
+namespace {
+void validateCalls(const auto& calls) {
+    for (const auto& sys : calls)
+        if (bool(sys.invoke) != bool(sys.cost)) throw std::invalid_argument("invalid system call");
+}
+} // namespace
+
+CallTable::CallTable(std::vector<SharedCall> calls) : calls_(std::move(calls)) {
+    validateCalls(calls_);
+}
 
 void validate(const Program& p, const Options& options, std::span<const SystemCall> calls) {
     using enum Op;
@@ -16,8 +27,7 @@ void validate(const Program& p, const Options& options, std::span<const SystemCa
     const auto capacity = stackCapacity(p, options);
     if (Word(capacity) + globalBase + p.globals.size() > options.words)
         throw std::invalid_argument("stack exceeds VM memory");
-    for (const auto& sys : calls)
-        if (bool(sys.invoke) != bool(sys.cost)) throw std::invalid_argument("invalid system call");
+    validateCalls(calls);
 
     for (std::size_t f = 0; f < functions.size(); ++f) {
         const auto [start, slots] = functions[f];

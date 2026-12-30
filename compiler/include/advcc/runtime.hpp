@@ -2,6 +2,7 @@
 
 #include "advcc/image.hpp"
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -17,6 +18,9 @@ enum class Phase { idle, initialization, decision };
 class Instance {
   public:
     explicit Instance(Image image, adventure::vm::Options options = {}, std::vector<Binding> bindings = {});
+    // Shared registry, independent non-owning host context for this script.
+    Instance(Image image, adventure::vm::Options options,
+             std::shared_ptr<const adventure::vm::CallTable> table, void* context);
 
     // Idempotent. Any execution fault is permanent and blocks later runs.
     [[nodiscard]] adventure::vm::Result initialize(std::optional<ir::Index> budget = {});

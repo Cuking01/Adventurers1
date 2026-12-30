@@ -55,3 +55,26 @@ static_assert(sizeof(Queue) == 1);
 各编译单元应使用同一份类型声明。对象接口记录成员单元偏移、位偏移、宽度和空成员属性，链接时可识别总大小相同但打包不同的声明。改变布局后重新生成相应的 .o 和 .a。
 
 compiler/tests/corpus/modern 下的 bit_field 和 no_unique 系列覆盖与原生编译器可比较的行为。compiler/tests/archive.py 另外检查脚本单元大小、跨编译单元传值、布局冲突和动态选择位域。compiler/tests/diagnostics_test.cpp 检查非法声明及引用。
+
+## 优化待办：合并同一单元的连续位域写入
+
+低优先级，不阻塞 UnitId 接入。将下例保存为 build/unit-id.cpp，运行 `build/advcc/advcc -O2 -S build/unit-id.cpp`。SYS 只用于让整个单元可观察，无需运行或注册该编号。
+
+```cpp
+struct UnitId {
+    unsigned slot      : 4  = 0;
+    unsigned reserved0 : 28 = 0;
+    unsigned side      : 1  = 0;
+    unsigned reserved1 : 31 = 0;
+};
+static_assert(sizeof(UnitId) == 1);
+
+unsigned decide() {
+    UnitId u{};
+    return __builtin_sys(1, &u, 1);
+}
+```
+
+- a014514 的 O2 在 SYS 前生成四条 AND。四个掩码按位与后为零，目标是单条 MOV 写零。统计不含 LEA、SYS 和 RET。另测全常量初始化、初始化后覆盖字段和运行时传入槽位与阵营。
+- 可从前端合成整单元初值，或在 IR 合并连续掩码和位插入。部分覆盖必须保留其余位，重叠写入以最后一次为准，保留表达式求值、副作用和中间可观察的读写。
+- 验收时在 compiler/tests/codegen.py 增加回归，对照 O0、O1、O2 的结果。复测红黑树及 gc16、gc32 的静态指令数与执行费用，按实测记录收益。

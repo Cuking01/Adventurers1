@@ -356,6 +356,17 @@ Value Emitter::construct(const Expression& e) {
 Value Emitter::call(const Expression& e) {
     if (immediateCallback(e.builtin) == 1) return arrayMethod(e);
     switch (e.builtin) {
+    case Builtin::system: {
+        // Evaluate arguments in order before reading the current backing block.
+        // Only live scalar elements are exposed, never array or GC metadata.
+        auto id = expr(e.args[1]).id;
+        auto array = expr(e.args[2]).id;
+        auto count = read(array, Cell::u64);
+        auto data = read(offset(array, 2), Cell::pointer);
+        return {&u64, f.emit(block, {Kind::system, Cell::u64, 0, {id, data, count}})};
+    }
+    case Builtin::bitCast:
+        return {e.type, compute(Op::MOV, e.type->abi, {expr(e.args[1]).id})};
     case Builtin::arrayAt:
     case Builtin::arrayShift:
     case Builtin::arrayUnshift:
