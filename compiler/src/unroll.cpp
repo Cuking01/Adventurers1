@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <optional>
 #include <utility>
 
 namespace advcc::ir {
@@ -62,9 +63,44 @@ bool evaluate(const Function& out, Node& n) {
     return true;
 }
 
+struct SimpleLoop {
+    Id header, body, exit;
+};
+
+// A unique entry, test, body and exit let both transformations count
+// precisely how many times the lowered backward edge can be taken.
+std::optional<SimpleLoop> simpleLoop(const Function& f) {
+    const auto& entry = f.blocks[0].end;
+    if (entry.kind != End::jump) return {};
+    Id header = entry.yes.block;
+    const auto& guard = f.blocks[header].end;
+    if (guard.kind != End::branch) return {};
+    Id body = guard.yes.block, exit = guard.no.block;
+    if (f.blocks[body].end.kind == End::ret) std::swap(body, exit);
+    const auto& back = f.blocks[body].end;
+    if (!body || back.kind != End::jump || back.yes.block != header || f.blocks[exit].end.kind != End::ret)
+        return {};
+    return SimpleLoop{header, body, exit};
+}
+
+// In this particular layout the first test was skipped. Every instruction
+// runs once, and only the interval ending in the backward branch repeats.
+// Do not guess a cost when there are any extra edges.
+std::size_t budget(const adventure::vm::Program& p, unsigned trips) {
+    std::size_t cycle = 0;
+    for (std::size_t pc = 0; pc < p.code.size(); ++pc) {
+        const auto& i = p.code[pc];
+        if (i.op == Op::JMP || (i.op == Op::RET && pc + 1 != p.code.size())) return 0;
+        if (!adventure::vm::isConditionalJump(i.op)) continue;
+        if (cycle || i.extra >= pc) return 0;
+        cycle = pc + 1 - i.extra;
+    }
+    return cycle ? p.code.size() + cycle * (trips - 1) : 0;
+}
+
 // Record one exact execution path. Never branch on loads, addresses or
 // arguments. Nine visits allow a final exit test for an eight-trip loop.
-bool trace(const Function& f, Function& out) {
+bool trace(const Function& f, Function& out, unsigned& trips) {
     std::vector<Id> values(f.nodes.size(), none), args;
     std::vector<unsigned> visits(f.blocks.size());
     for (Id p : f.blocks[0].parameters)
@@ -85,6 +121,7 @@ bool trace(const Function& f, Function& out) {
         const auto& t = block.end;
         if (t.kind == End::ret) {
             out.ret(0, t.value == none ? none : values[t.value]);
+            if (auto loop = simpleLoop(f)) trips = visits[loop->body];
             return repeated;
         }
         const auto* edge = &t.yes;
@@ -143,19 +180,18 @@ bool unroll(Function& f, const std::vector<Word>& globals) {
     auto& g = trial.functions.emplace_back(f.name, f.result);
     g.locals = f.locals;
     g.scalars = f.scalars;
-    if (!trace(f, g) || !scalarize(g) || !initialized(g) || !promote(g) || g.locals) return false;
+    unsigned trips = 0;
+    if (!trace(f, g, trips) || !scalarize(g) || !initialized(g) || !promote(g) || g.locals) return false;
     std::vector<PassReport> scratch;
     simplify(trial, scratch);
-    auto cost = [&](const Function& fn) {
-        const auto p = lowered(fn, globals);
-        return std::pair{p.code.size(), p.functions[0].slots};
-    };
-    const auto [code, slots] = cost(g);
-    const auto [oldCode, oldSlots] = cost(f);
-    // Skipping the first loop test can make a compact counted loop tie
-    // the straight-line form. Keep the latter if it needs a smaller
-    // frame. Neither resource may grow and one must strictly decrease.
-    if (code > oldCode || slots > oldSlots || (code == oldCode && slots == oldSlots)) return false;
+    const auto old = lowered(f, globals), next = lowered(g, globals);
+    const auto code = next.code.size(), oldCode = old.code.size();
+    const auto slots = next.functions[0].slots, oldSlots = old.functions[0].slots;
+    if (slots > oldSlots || (slots == oldSlots && code >= oldCode)) return false;
+    // A fused indexed access can save one static instruction but still
+    // repeat several times. Allow at most that one instruction when
+    // scalarization shrinks the frame and at least halves execution cost.
+    if (code > oldCode && (code != oldCode + 1 || trips < 2 || budget(old, trips) < 2 * code)) return false;
     f = std::move(g);
     return true;
 }
@@ -170,14 +206,13 @@ struct Counted {
 
 Counted counted(const Function& f) {
     const auto& entry = f.blocks[0].end;
-    if (f.locals || f.nodes.size() > 512 || f.blocks.size() > 32 || entry.kind != End::jump) return {};
-    Id header = entry.yes.block;
+    if (f.locals || f.nodes.size() > 512 || f.blocks.size() > 32) return {};
+    auto loop = simpleLoop(f);
+    if (!loop) return {};
+    const auto [header, body, exit] = *loop;
     const auto& h = f.blocks[header];
-    if (h.end.kind != End::branch || h.parameters.size() < 3) return {};
-    Id body = h.end.yes.block, exit = h.end.no.block;
-    if (f.blocks[body].end.kind == End::ret) std::swap(body, exit);
+    if (h.parameters.size() < 3) return {};
     const auto& back = f.blocks[body].end;
-    if (back.kind != End::jump || back.yes.block != header || f.blocks[exit].end.kind != End::ret) return {};
     for (Id b : {Id{0}, header, body, exit}) {
         for (Id id : f.blocks[b].code) {
             const auto& n = f.nodes[id];
@@ -215,21 +250,6 @@ Counted counted(const Function& f) {
         if (bool(*test) != (body == h.end.yes.block)) return {header, body, n};
     }
     return {};
-}
-
-// In this particular layout the first test was skipped. Every instruction
-// runs once, and only the interval ending in the backward branch repeats.
-// Do not guess a cost when there are any extra edges.
-std::size_t budget(const adventure::vm::Program& p, unsigned trips) {
-    std::size_t cycle = 0;
-    for (std::size_t pc = 0; pc < p.code.size(); ++pc) {
-        const auto& i = p.code[pc];
-        if (i.op == Op::JMP || (i.op == Op::RET && pc + 1 != p.code.size())) return 0;
-        if (!adventure::vm::isConditionalJump(i.op)) continue;
-        if (cycle || i.extra >= pc) return 0;
-        cycle = pc + 1 - i.extra;
-    }
-    return cycle ? p.code.size() + cycle * (trips - 1) : 0;
 }
 
 bool pairIterations(Function& f, Counted loop) {

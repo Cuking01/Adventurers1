@@ -171,6 +171,10 @@ def probes() -> list[Probe]:
     # second can place the loop exit between a continue and the latch.
     # Cost bounds cover the executed paths without prescribing slot IDs.
     corpus = Path(__file__).with_name("corpus")
+    # One extra instruction avoids the five-trip aliasing loop. An
+    # indexed load in the shorter version must not suppress unrolling.
+    probe((corpus / "local_loops/state.cpp").read_text(encoding="utf-8"),
+          "XOR", 30, [((), 31101, 836)])
     probe((corpus / "local_loops/countdown.cpp").read_text(encoding="utf-8"),
           "IMAD XOR", 18, [((), 27760, 1900)])
     probe((corpus / "control/branches.cpp").read_text(encoding="utf-8"),
