@@ -68,7 +68,23 @@ struct Place {
     bool checkRead = false;
 };
 
-struct Layouts {
+struct LayoutFacts {
+    // A managed object can originate only in this module graph. Keep the
+    // common facts of *every* compatible allocation, including subclasses.
+    struct Summary {
+        Ty exact{};
+        std::vector<Id> offsets;
+        std::vector<Function*> methods;
+        Id stride{};
+    };
+    std::map<Ty, Summary> summaries;
+    std::set<Ty> origins;
+    const Summary& summary(Ty view);
+    Function* method(Ty view, Id slot, Ty source = nullptr);
+};
+
+struct Layouts : LayoutFacts {
+    std::map<const Expression*, Id> redirects;
     Object& object;
     Runtime runtime;
     Id globalRoots = 0;
@@ -80,26 +96,16 @@ struct Layouts {
     std::vector<Ty> concrete;
     std::map<Ty, Id> vtables;
     std::set<std::string> dynamicMethods;
-    // A managed object can originate only in this module graph. Keep the
-    // common facts of *every* compatible allocation, including subclasses.
-    struct Summary {
-        Ty exact{};
-        std::vector<Id> offsets;
-        std::vector<Function*> methods;
-        Id stride{};
-    };
-    std::map<Ty, Summary> summaries;
     struct LoopUses {
         std::set<Id> fields;
         std::set<Id> methods;
     };
     std::map<const Binding*, LoopUses> loopUses;
-    std::set<Ty> origins;
     std::vector<Record*> classTests;
     Id classWords() const { return Id((classTests.size() + 63) / 64); }
-    const Summary& summary(Ty view);
     Id vtable(Ty src);
-    explicit Layouts(Object& object) : object(object), runtime(object) {}
+    Layouts(Object& object, LayoutFacts facts)
+        : LayoutFacts(std::move(facts)), object(object), runtime(object) {}
     Id descriptor(Ty type, bool array);
     std::pair<Id, Id> closureDescriptor(const Function& fn);
     std::vector<Ty> tags;
@@ -127,7 +133,10 @@ class Emitter {
     Function* owner{};
     Id environment = none;
     Value placeholder{&unit, none};
+    const Binding* specializedBinding{};
+    Ty specializedClass{};
     struct StableView {
+        Ty source{};
         Value receiver{&unit, none};
         std::map<Id, Id> fields;
         std::map<Id, Id> targets;
@@ -240,7 +249,7 @@ class Emitter {
   public:
     Emitter(Layouts& layouts, Id id, Ty result)
         : layouts(layouts), f(layouts.object.module.functions[id]), result(result) {}
-    Id emit(Function& fn);
+    Id emit(Function& fn, const Binding* binding, Ty source);
     Id initialize(const Program& program);
     void frame(Id slots, Id globals, bool canCollect);
 };

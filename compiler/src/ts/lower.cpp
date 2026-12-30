@@ -3,7 +3,9 @@
 #include <bit>
 
 namespace advcc::ts {
-Id Emitter::emit(Function& fn) {
+Id Emitter::emit(Function& fn, const Binding* binding, Ty source) {
+    specializedBinding = binding;
+    specializedClass = source;
     owner = &fn;
     auto params = f.blocks[0].parameters;
     Id i = 0;
@@ -479,6 +481,7 @@ class Reachability {
     std::map<std::string, std::vector<Function*>> methods;
     Function* owner{};
     unsigned loops{};
+    bool heapEffect{};
     const Binding* stable(const E& receiver) const {
         auto b = receiver->binding;
         if (!loops || receiver->form != Form::name || !b || b->owner != owner || b->global || b->written ||
@@ -492,6 +495,12 @@ class Reachability {
     }
     void scan(const E& e, bool immediate = false) {
         if (!e) return;
+        ++nodes;
+        // This is a cost hint only. sealFrames derives the actual collection
+        // graph after all specialized and fallback calls have been emitted.
+        if (e->form == Form::array || e->form == Form::object || e->form == Form::construct ||
+            e->form == Form::closure || e->builtin == Builtin::collect)
+            heapEffect = true;
         if (e->classTest && std::ranges::find(classTests, e->classTest) == classTests.end())
             classTests.push_back(e->classTest);
         // Include every mutable array type that can flow to a readonly view.
@@ -499,10 +508,18 @@ class Reachability {
         if (e->type &&
             ((e->type->tag == Tag::array && !e->type->readOnly) ||
              (e->type->tag == Tag::record && (e->form == Form::object || e->form == Form::construct))))
-            origins.insert(e->type);
+            facts.origins.insert(e->type);
         if (e->field && e->form == Form::member && e->args[0]->type->tag == Tag::shape)
             if (auto b = stable(e->args[0])) loopUses[b].fields.insert(storageField(*e)->offset);
         if (e->callee) {
+            if (nodes <= maxProgramNodes && !e->callee->owner && !e->callee->lambda) {
+                auto& use = users[e->callee];
+                if (e->form == Form::call && e->builtin == Builtin::none &&
+                    e->args.size() == e->callee->params.size() + 1)
+                    use.calls.push_back(e.get());
+                else
+                    use.escapes = true; // Including an immediate named callback.
+            }
             if (virtualCall(*e)) {
                 if (auto b = stable(e->args[0]->args[0])) loopUses[b].methods.insert(e->method);
                 auto& name = e->callee->name.text;
@@ -519,6 +536,7 @@ class Reachability {
     }
     void scan(const S& stmt) {
         if (!stmt) return;
+        ++nodes;
         bool loop = stmt->form == Stmt::while_ || stmt->form == Stmt::for_ || stmt->form == Stmt::do_;
         if (loop) ++loops;
         scan(stmt->var.value);
@@ -537,7 +555,15 @@ class Reachability {
   public:
     std::set<Function*> live, namedValues;
     std::set<std::string> dynamic;
-    std::set<Ty> origins;
+    LayoutFacts facts;
+    static constexpr std::size_t maxProgramNodes = 512, maxBody = 48, maxCopies = 2;
+    struct Uses {
+        std::vector<const Expression*> calls;
+        bool escapes{};
+        bool cheap{};
+    };
+    std::map<Function*, Uses> users;
+    std::size_t nodes{};
     std::map<const Binding*, Layouts::LoopUses> loopUses;
     std::vector<Record*> classTests;
     explicit Reachability(Program& program) {
@@ -556,12 +582,98 @@ class Reachability {
             auto fn = pending.front();
             pending.pop_front();
             owner = fn;
+            auto before = nodes;
+            heapEffect = false;
             for (auto& parameter : fn->params)
                 scan(parameter.setup);
             scan(fn->body);
+            if (nodes <= maxProgramNodes)
+                users[fn].cheap =
+                    !heapEffect && nodes - before <= maxBody && !fn->result->managed() && !fn->result->pair();
         }
     }
 };
+
+struct Body {
+    Function* fn;
+    const Binding* parameter{};
+    Ty source{};
+};
+
+struct Receivers {
+    Ty first{}, second{};
+};
+
+// Layouts agree for fields inherited from a class, but virtual overrides
+// still need a single target across its reachable subclasses. A call
+// through an interface or a third class rules out this parameter.
+Receivers receivers(Reachability& reachable, const Reachability::Uses& uses, std::size_t index, Ty view,
+                    const std::set<Id>& methods) {
+    Receivers result;
+    auto& facts = reachable.facts;
+    bool cheap = uses.cheap;
+    for (auto call : uses.calls) {
+        auto source = call->args[index + 1]->type;
+        if (!source || source->tag != Tag::record || !source->declaration) return {};
+        if (source == result.first || source == result.second) continue;
+        if (result.second || !compatible(source, view)) return {};
+        bool useful = false;
+        for (auto slot : methods) {
+            if (facts.method(view, slot)) continue;
+            auto target = facts.method(view, slot, source);
+            if (!target || target->id == none) return {};
+            useful = true;
+            cheap = cheap && reachable.users.at(target).cheap;
+        }
+        if (!useful) return {};
+        if (!result.first)
+            result.first = source;
+        else if (cheap)
+            result.second = source;
+        else
+            return {};
+    }
+    return result;
+}
+
+// A managed formal cannot be a host entry. All calls must be visible
+// and direct. The first version reuses the ordinary slot. Any escape,
+// including an immediate callback, leaves the function untouched.
+// Both versions keep the same ABI, activation roots and object identity.
+void specialize(Reachability& reachable, ir::Module& module, std::vector<Body>& bodies,
+                std::map<const Expression*, Id>& redirects) {
+    // ADVO is shared by all optimization levels. Keep ample room in
+    // unoptimized programs and never generate a cross product of formals.
+    if (reachable.nodes > Reachability::maxProgramNodes) return;
+    auto original = Id(bodies.size());
+    for (Id id = 0; id < original; ++id) {
+        auto fn = bodies[id].fn;
+        if (fn->owner || fn->lambda) continue;
+        auto& uses = reachable.users.at(fn);
+        if (uses.escapes || uses.calls.empty()) continue;
+        for (std::size_t i = 0; i < fn->params.size(); ++i) {
+            auto& param = fn->params[i];
+            auto binding = param.binding;
+            if (binding->type->tag != Tag::shape || param.setup || binding->written) continue;
+            auto use = reachable.loopUses.find(binding);
+            if (use == reachable.loopUses.end() || use->second.methods.empty()) continue;
+            auto types = receivers(reachable, uses, i, binding->type, use->second.methods);
+            if (!types.first) continue;
+            if (types.second) {
+                if (bodies.size() - original >= Reachability::maxCopies) continue;
+                auto second = Id(bodies.size());
+                auto copy = module.functions[id];
+                copy.name += "$view" + std::to_string(second);
+                module.functions.push_back(std::move(copy));
+                bodies.push_back({fn, binding, types.second});
+                for (auto call : uses.calls)
+                    if (call->args[i + 1]->type == types.second) redirects.emplace(call, second);
+            }
+            bodies[id] = {fn, binding, types.first};
+            break;
+        }
+    }
+}
 
 // At this point every direct application call has its final module index.
 // Runtime imports are above that range, and indirect calls have no static
@@ -618,12 +730,14 @@ Object lower(Program& program) {
         if (!b.type->managed()) b.slot = cell();
         if (b.type->pair()) b.extra = cell();
     }
+    std::vector<Body> bodies;
     bool initialized = false;
     for (auto* module : program.initialization) {
         initialized |= !module->statements.empty();
         for (auto& fn : module->functions) {
             if (!reachable.live.contains(&fn)) continue;
             fn.id = Id(m.functions.size());
+            bodies.push_back({&fn});
             auto label = fn.owner ? fn.owner->name.text + "." + fn.name.text : fn.name.text;
             auto& f = m.functions.emplace_back(label, fn.result->abi);
             if (fn.result->pair()) f.parameter(0, Cell::pointer);
@@ -638,6 +752,8 @@ Object lower(Program& program) {
                 out.symbols.push_back({fn.name.text, SymbolKind::function, fn.id, 0, "$advts.v1"});
         }
     }
+    std::map<const Expression*, Id> redirects;
+    specialize(reachable, m, bodies, redirects);
     // A forwarding module can be the root even if the implementation
     // belongs to a dependency. ADVO allows one symbol per function, so
     // only additional entry names need a thin scalar forwarding wrapper.
@@ -666,8 +782,8 @@ Object lower(Program& program) {
         out.initializers.push_back({Id(m.functions.size())});
         m.functions.emplace_back("$ts.init");
     }
-    Layouts layouts(out);
-    layouts.origins = std::move(reachable.origins);
+    Layouts layouts(out, std::move(reachable.facts));
+    layouts.redirects = std::move(redirects);
     layouts.loopUses = std::move(reachable.loopUses);
     layouts.classTests = std::move(reachable.classTests);
     layouts.dynamicMethods = std::move(reachable.dynamic);
@@ -677,9 +793,10 @@ Object lower(Program& program) {
         auto init = out.initializers.front().function;
         slots[init] = Emitter(layouts, init, &unit).initialize(program);
     }
-    for (auto* module : program.initialization)
-        for (auto& fn : module->functions)
-            if (fn.id != none) slots[fn.id] = Emitter(layouts, fn.id, fn.result).emit(fn);
+    for (Id id = 0; id < bodies.size(); ++id) {
+        auto& body = bodies[id];
+        slots[id] = Emitter(layouts, id, body.fn->result).emit(*body.fn, body.parameter, body.source);
+    }
     sealFrames(layouts, slots);
     layouts.finish();
     return out;

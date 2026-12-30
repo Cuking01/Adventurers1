@@ -2,7 +2,7 @@
 
 namespace advcc::ts {
 
-const Layouts::Summary& Layouts::summary(Ty view) {
+const LayoutFacts::Summary& LayoutFacts::summary(Ty view) {
     auto [it, fresh] = summaries.try_emplace(view);
     auto& out = it->second;
     if (!fresh) return out;
@@ -37,6 +37,15 @@ const Layouts::Summary& Layouts::summary(Ty view) {
         first = false;
     }
     return out;
+}
+
+Function* LayoutFacts::method(Ty view, Id slot, Ty source) {
+    auto target = summary(view).methods[slot];
+    if (target || !source) return target;
+    // A statically known class argument may still hold an overriding
+    // subclass. Resolve the implementation across all reachable subclasses.
+    auto index = source->method(view->methods[slot]->name.text);
+    return index == none ? nullptr : summary(source).methods[index];
 }
 
 Id Layouts::string(const std::vector<Word>& text) {

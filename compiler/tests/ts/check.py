@@ -869,6 +869,110 @@ def callbacks():
     reject('function main() { const f = (n:number) => n; f(); }', 'wrong number')
 
 
+def specialized_loops():
+    def copies(path, name='run'):
+        # Inspect the checked, unoptimized bodies, independent of inlining.
+        result = []
+        keep = False
+        for line in invoke('-O0', '--emit-ir', path):
+            if line.startswith('f') and ' -> ' in line:
+                keep = line.split()[1].split('$view')[0] == name
+                if keep:
+                    result.append(0)
+            elif keep and 'call.indirect' in line:
+                result[-1] += 1
+        return result
+
+    fixture = ROOT / 'tests/ts/volley.ts'
+    assert copies(fixture, 'volley') == [0, 0]
+    # No extra copy for a single origin, even with a heap-allocated closure
+    # and collection in the resolved class implementation.
+    stress = ROOT / 'tests/ts/specialize.ts'
+    assert copies(stress, 'volley') == [0]
+    assert copies(stress, 'fire') == [0]
+    for source, answer, flags in (
+            (fixture, '943895', []),
+            (stress, '42', ['--words', '2000', '--stack-words', '1536', '--budget', '500000'])):
+        objects = []
+        for level in LEVELS:
+            invoke(level, '-c', source, '-o', 'views.o')
+            objects.append((directory / 'views.o').read_bytes())
+        assert objects[0] == objects[1] == objects[2]
+        for level in LEVELS:
+            for gc in ('-lgc16', '-lgc32'):
+                args = (level, gc, *flags, '--run', '--repeat', '3')
+                assert invoke(*args, source, '-o', 'src.advm') == [answer] * 3
+                assert invoke(*args, 'views.o', '-o', 'obj.advm') == [answer] * 3
+                assert (directory / 'src.advm').read_bytes() == (directory / 'obj.advm').read_bytes()
+
+    types = """
+        interface Unit { hp:number; hit():number; }
+        class A { hp=1; hit(){return 2;} }
+        class B { pad=90; hp=10; hit(){return 3;} }
+        class C extends A { override hit(){return 5;} }
+        class D { hp=30; hit(){return 4;} }
+        function asBase(x:A):A{return x;}
+        function hide(x:Unit):Unit{return x;}
+    """
+    loop = """
+        function run(x:Unit){
+            for(let i=0;i<2;++i)x.hp+=x.hit();
+            return x.hp;
+        }
+    """
+    header = types + loop
+    for body, expected, dispatch in (
+            ('return run(new A())+run(hide(new B()));', '21', [1]),
+            ('const f=run;return run(new A())+f(new B());', '21', [1]),
+            ('const a:Unit[]=[new B()];return run(new A())+a.map(run)[0];', '21', [1]),
+            ('return run(new A())+run(asBase(new C()));', '16', [1]),
+            ('return run(new A())+run(new B())+run(new D());', '59', [1]),
+            ('return run(asBase(new C()))+run(new B());', '27', [0, 0]),
+            ('return run(new A())+run(new B())+run(new A());', '26', [0, 0])):
+        expect(header + 'function main(){' + body + '}', expected)
+        assert copies('test.ts') == dispatch, body
+
+    # A captured, reassigned formal cannot be pinned to the incoming class.
+    expect(types + """
+        function run(x:Unit){
+            const swap=()=>{x=new B();};
+            for(let i=0;i<2;++i){
+                if(i===1)swap();
+                x.hp+=x.hit();
+                gc.collect();
+            }
+            return x.hp;
+        }
+        function main(){return run(new A());}
+    """, '13')
+    assert copies('test.ts') == [2]  # swap callback and virtual call
+
+    # Both module initialization and an ordinary body call a shared helper.
+    (directory / 'worker.ts').write_text('interface Unit{hp:number;hit():number;}\nexport ' +
+                                         loop.strip(), encoding='utf-8')
+    expect(types + """
+        import {run} from './worker';
+        const result=run(new A());
+        function main(){return result+run(new B());}
+    """, '21')
+    assert copies('test.ts') == [0, 0]
+
+    # No extra version for an expensive loop. Multiple eligible functions
+    # share one module cap, even when each admits only two receiver classes.
+    expect(types + loop.replace('return x.hp;', 'gc.collect();return x.hp;') +
+           'function main(){return run(new A())+run(new B());}', '21')
+    assert copies('test.ts') == [1]
+    repeated = ''.join(loop.replace('run', f'run{i}') for i in range(3))
+    calls = '+'.join(f'run{i}(new A())+run{i}(new B())' for i in range(3))
+    expect(types + repeated + 'function main(){return ' + calls + ';}', '63')
+    assert [copies('test.ts', f'run{i}') for i in range(3)] == [[0, 0], [0, 0], [1]]
+
+    # Even one more version can take an O0 image above the static limit.
+    expect(header + 'function main(){' + 'gc.collect();' * 150 +
+           'return run(new A())+run(new B());}', '21', '--budget', '2000000')
+    assert copies('test.ts') == [1]
+
+
 def readonly_arrays():
     example = ROOT / 'examples/ts/invariant.ts'
     for level in LEVELS:
@@ -1830,6 +1934,7 @@ if __name__ == '__main__':
         switches()
         union_types()
         optional_values()
+        specialized_loops()
         readonly_arrays()
         text_math()
         managed_cases(args.advcc.resolve() if args.advcc else None)

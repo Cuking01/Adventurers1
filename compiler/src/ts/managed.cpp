@@ -142,10 +142,14 @@ void Emitter::bind(Binding& b, Value value) {
         // never the mutable field contents, across loop iterations and calls.
         auto& view = stable[&b];
         view.receiver = value = adapt(value, b.type);
-        for (auto slot : use->second.fields)
-            view.fields[slot] = fieldAddress(value, b.type->fields[slot]);
+        if (specializedBinding == &b) view.source = specializedClass;
+        for (auto slot : use->second.fields) {
+            auto& member = b.type->fields[slot];
+            view.fields[slot] = view.source ? offset(value.id, view.source->find(member.name)->offset)
+                                            : fieldAddress(value, member);
+        }
         for (auto slot : use->second.methods)
-            if (!layouts.summary(b.type).methods[slot]) view.targets[slot] = methodTarget(value, slot);
+            if (!layouts.method(b.type, slot, view.source)) view.targets[slot] = methodTarget(value, slot);
     }
     store(binding(b), value);
 }
@@ -419,7 +423,7 @@ Value Emitter::call(const Expression& e) {
         auto view = stableView(self);
         auto receiver = view ? view->receiver : expr(self);
         if (dynamic) {
-            if (auto actual = layouts.summary(receiver.type).methods[e.method]) {
+            if (auto actual = layouts.method(receiver.type, e.method, view ? view->source : nullptr)) {
                 target = actual;
                 dynamic = false;
             }
@@ -445,7 +449,9 @@ Value Emitter::call(const Expression& e) {
                 e.type->pair() ? constant(0, Cell::pointer) : none};
     }
     auto kind = dynamic ? Kind::callIndirect : Kind::call;
-    auto result = f.emit(block, {kind, e.type->abi, dynamic ? 0 : target->id, std::move(inputs)});
+    Id id = dynamic ? 0 : target->id;
+    if (auto it = layouts.redirects.find(&e); it != layouts.redirects.end()) id = it->second;
+    auto result = f.emit(block, {kind, e.type->abi, id, std::move(inputs)});
     return {e.type, result, second == none ? none : read(second, Cell::pointer)};
 }
 } // namespace advcc::ts
