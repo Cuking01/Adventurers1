@@ -77,8 +77,8 @@ void Emitter::frame(Id slots, Id globals, bool canCollect) {
 void Emitter::guard(Id valid, Word code) {
     Id good = f.addBlock(), bad = f.addBlock();
     f.branch(block, valid, {good}, {bad});
-    // Only the successful arm can continue. Other branches and joins
-    // automatically start a fresh chain because their block ID differs.
+    // Only the successful arm can continue. A different block ID starts
+    // a fresh chain unless the emitter carries a known predecessor state.
     if (arrayAccess.block == block) arrayAccess.block = good;
     block = bad;
     f.blocks[block].end = {ir::End::trap, constant(code)};

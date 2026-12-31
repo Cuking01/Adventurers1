@@ -403,20 +403,35 @@ void Emitter::emitStatement(const S& s) {
     }
     case Stmt::if_: {
         auto condition = truth(completed(s->expr));
+        // Each arm has exactly one incoming edge. Its array metadata can
+        // come from the condition, never from code in the sibling arm.
+        // Validate against intervening nodes before saving either state.
+        auto snapshot = [&] {
+            return block != none && currentArray() ? arrayAccess : ArrayAccess{};
+        };
+        auto enter = [&](Id target, ArrayAccess state) {
+            block = target;
+            arrayAccess = state;
+            arrayAccess.block = target;
+            arrayAccess.next = f.nodes.size();
+        };
+        const auto incoming = snapshot();
         auto yes = f.addBlock(), no = f.addBlock();
         f.branch(block, condition, {yes}, {no});
-        block = yes;
+        enter(yes, incoming);
         scoped(s->body);
         auto tail = block;
-        block = no;
+        const auto afterYes = snapshot();
+        enter(no, incoming);
         scoped(s->alternate);
         if (block == none)
-            block = tail;
+            enter(tail, afterYes);
         else if (tail != none) {
             auto end = f.addBlock();
             jump(end);
             f.jump(tail, end);
             block = end;
+            arrayAccess = {};
         }
         break;
     }
