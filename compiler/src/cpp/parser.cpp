@@ -900,7 +900,19 @@ void Parser::run() {
     checkNamespaces();
 }
 
-void parse(Unit& unit, std::vector<Token> tokens) {
-    Parser(unit, std::move(tokens)).run();
+static std::vector<Token> parserTokens(Unit& unit, std::vector<advcc::Token> input) {
+    std::vector<Token> tokens;
+    tokens.reserve(input.size());
+    std::string_view file;
+    for (auto& token : input) {
+        auto& at = token.location;
+        if (file != at.file) file = *unit.sourceNames.emplace(std::move(at.file)).first;
+        tokens.push_back({token.kind, std::move(token.text), {file, at.line, at.column}});
+    }
+    return tokens;
+}
+
+void parse(Unit& unit, std::vector<advcc::Token> tokens) {
+    Parser(unit, parserTokens(unit, std::move(tokens))).run();
 }
 } // namespace advcc::cpp

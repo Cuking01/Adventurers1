@@ -1801,6 +1801,31 @@ void checkWarnings(CompileOptions options) {
         throw std::runtime_error("unknown attribute not reported");
 }
 
+void checkSourceNames(CompileOptions options) {
+    // An include resolver can return a temporary. The deferred template
+    // body must keep both that file name and the subsequent #line mapping.
+    constexpr auto header = "temporary/headers/target-selection-helpers.hpp";
+    constexpr auto mapped = "generated/strategy/selection-expression.cpp";
+    options.include = [=](auto, auto, bool) -> std::optional<Source> {
+        return Source{header, R"cpp([[nodiscard]] int lookup(){return 1;}
+template<class T> T select(T item){
+    lookup();
+#line 65 "generated/strategy/selection-expression.cpp"
+    lookup();
+    return item;
+})cpp"};
+    };
+    std::vector<Warning> warnings;
+    options.onWarning = [&](const Warning& w) { warnings.push_back(w); };
+    (void)compile({"main.cpp", "#include <helpers>\nint main(){return select(42);}"}, options);
+    if (warnings.size() != 2 || warnings[0].location.file != header || warnings[0].location.line != 3 ||
+        warnings[1].location.file != mapped || warnings[1].location.line != 65)
+        throw std::runtime_error("deferred warning lost its file name");
+    reject(options, {"#line 92 \"generated/strategy/selection-expression.cpp\"\n"
+                     "int main(){return 5_invalid.suffix;}",
+                     "invalid user-defined literal suffix", 92, mapped});
+}
+
 int main() {
     for (auto level : {0u, 1u, 2u}) {
         CompileOptions options;
@@ -1812,6 +1837,7 @@ int main() {
             return std::nullopt;
         };
         checkWarnings(options);
+        checkSourceNames(options);
         for (const auto& test : badJumps)
             reject(options, test);
         for (const auto& test : cases)

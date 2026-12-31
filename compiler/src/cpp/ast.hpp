@@ -1,6 +1,7 @@
 #pragma once
 
 #include "advcc/compile.hpp"
+#include "../parser_token.hpp"
 
 #include <compare>
 #include <deque>
@@ -12,6 +13,7 @@
 #include <unordered_map>
 
 namespace advcc::cpp {
+using Token = detail::ParserToken;
 using ir::Id;
 using ir::Index;
 using ir::none;
@@ -723,6 +725,7 @@ struct ConstantObject {
 enum class LiteralKind { integer, floating, character, string, raw, digits };
 
 struct Unit {
+    std::set<std::string> sourceNames;
     Types types;
     const CompileOptions* options{};
     // Constant evaluation can run before IR translation starts.
@@ -832,7 +835,7 @@ struct Unit {
         return &statements.back();
     }
 
-    Index cells(Ty type, const Location& where);
+    Index cells(Ty type, const detail::SourcePosition& where);
     std::optional<Base> base(Ty derived, Ty target);
     std::optional<Base> base(Ty derived, Ty target) const;
     Ty memberClass(Ty member) const { return records.at(member->name).type; }
@@ -875,7 +878,7 @@ Literal evaluateConstant(Unit& unit, E expr, Ty context = nullptr, const Functio
 ConstantObject evaluateStaticImage(Unit& unit, Variable variable, const Function* active, Ty context);
 void prepareConstantObject(Unit& unit, Variable& variable);
 void prepareConstantDeclaration(Unit& unit, Variable& variable, Ty context);
-void parse(Unit& unit, std::vector<Token> tokens);
+void parse(Unit& unit, std::vector<advcc::Token> tokens);
 Compilation generate(Unit& unit, const CompileOptions& options);
 
 } // namespace advcc::cpp

@@ -1,4 +1,5 @@
 #include "advcc/source.hpp"
+#include "parser_token.hpp"
 
 namespace advcc {
 namespace {
@@ -65,8 +66,8 @@ Scalar escaped(std::string_view& text, const Location& where) {
     return checked(value, where);
 }
 
-void decode(const Token& token, auto emit) {
-    const auto& where = token.location;
+void decode(const auto& token, auto emit) {
+    const Location& where = token.location;
     const bool character = token.kind == TokenKind::character;
     if (!character && token.kind != TokenKind::string)
         throw Error(where, "expected a character or string literal");
@@ -125,9 +126,7 @@ void append(std::string& text, Scalar value) {
     }
 }
 
-} // namespace
-
-std::string_view literalSuffix(const Token& token) {
+std::string_view suffixOf(const auto& token) {
     std::string_view text = token.text;
     if (token.kind == TokenKind::number) {
         auto start = text.find('_');
@@ -144,11 +143,18 @@ std::string_view literalSuffix(const Token& token) {
     return text.substr(close + 1);
 }
 
-std::vector<std::uint64_t> decodeLiteral(const Token& token) {
+std::vector<std::uint64_t> decoded(const auto& token) {
     std::vector<std::uint64_t> result;
     decode(token, [&](Scalar value) { result.push_back(value); });
     return result;
 }
+} // namespace
+
+std::string_view literalSuffix(const Token& token) { return suffixOf(token); }
+std::vector<std::uint64_t> decodeLiteral(const Token& token) { return decoded(token); }
+
+std::string_view detail::literalSuffix(const ParserToken& token) { return suffixOf(token); }
+std::vector<std::uint64_t> detail::decodeLiteral(const ParserToken& token) { return decoded(token); }
 
 void concatenateStrings(std::vector<Token>& tokens) {
     std::size_t output = 0;
