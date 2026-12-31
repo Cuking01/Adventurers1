@@ -232,7 +232,13 @@ Result Machine::invoke(Index function, Index budget) {
     Index frame = base();
     Index remaining = budget;
 #ifdef ADV_VM_TRACE
-    auto* trace = Trace::current;
+    // A host callback may run a separate machine with unrelated code and
+    // function indices. Do not attribute its instructions to this image.
+    struct RestoreTrace {
+        Trace* observer;
+        ~RestoreTrace() { Trace::current = observer; }
+    } restoreTrace{std::exchange(Trace::current, nullptr)};
+    auto* trace = restoreTrace.observer;
     if (trace) trace->enter(function, 1, functions[function].slots);
 #endif
     Word trapCode = 0;

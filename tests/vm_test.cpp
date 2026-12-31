@@ -1,4 +1,7 @@
 #include "opcodes.hpp"
+#ifdef ADV_VM_TRACE
+#include "trace.hpp"
+#endif
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -530,6 +533,29 @@ void decisions() {
     CHECK(alias.execute() && alias.entryFrame()[1] == 17);
 }
 
+#ifdef ADV_VM_TRACE
+void nestedTrace() {
+    struct Observer : Trace {
+        unsigned entries = 0, steps = 0, start = 0, end = 0;
+        void enter(Index, Index, Index) override { ++entries; }
+        void step(Index) override { ++steps; }
+        void beforeSystem(Word, Word, std::span<const Word>) override { ++start; }
+        void afterSystem(Word, std::span<const Word>) override { ++end; }
+    } spy;
+    Machine inner(make({{MOV, a, imm(0)}, {ADD, a, a, imm(1)}, RET}));
+    Machine outer(make({I::sys(a, imm(0), imm(0), imm(0)), RET}), {},
+                  {{[&](auto) { return inner.execute() ? 1 : 0; },
+                    [&](auto) { return inner.execute() ? 7 : 0; }}});
+    Trace::current = &spy;
+    CHECK(outer.execute() && outer.entryFrame()[0] == 7);
+    CHECK(Trace::current == &spy && spy.entries == 1 && spy.steps == 2 && spy.start == 1 && spy.end == 1);
+    Machine fail(make({{TRAP, imm(9)}}));
+    CHECK(fail.execute().fault == Fault::trap && Trace::current == &spy);
+    CHECK(spy.entries == 2 && spy.steps == 3);
+    Trace::current = nullptr;
+}
+#endif
+
 void sharedCalls() {
     struct Host {
         Word fee = 2, calls = 0;
@@ -731,6 +757,9 @@ int main() {
     calls();
     indirectControl();
     decisions();
+#ifdef ADV_VM_TRACE
+    nestedTrace();
+#endif
     sharedCalls();
     layout();
     std::cout << "VM checks passed\n";

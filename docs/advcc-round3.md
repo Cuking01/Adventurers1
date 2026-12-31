@@ -80,3 +80,14 @@ afbeda2 把 read 中先判等、再判不等的可选参数检查按进入分支
 - 只有 sweep 能产生可重用的空洞或让堆顶回退。在开始回收时取曾经扫描过的最大堆顶，替代每次分配后的比较与更新。连续的小规模回收不会让更早的脏数据漏过清零。
 - 再利用小块时直接清零实际申请的 1～4 格。尝试仅优化 1 格时三人样本反而多出 26,610 条，大小超过 1 的对象每次仍需额外判断。较大块继续只清理旧范围内的内容。根帧单独写入头两个槽，其余循环处理，不要求新运行库符号。
 - compiler/tests/ts/gc.cpp 增加 frontier，验证隔多次回收仍需清零的尾部、零长度请求、根帧边界及紧邻哨兵。与原有四组一起在三档和两种回收器下各连续运行两次，共 60 次返回值符合预期。
+
+## 成对计时
+
+普通构建的 strategy_bench 可以对同一基准程序交替加载新旧映像。先使用诊断构建检查 SYS 轨迹。计时时先分别完整运行一批，比较普通构建的行动与状态，再进行只计时的轮次。示例中的设备号和核心号按实际设备替换。指定核心只改变本次平板测试进程的亲和性。
+
+```sh
+python3 tools/strategy-bench.py --images build/study-next --time-against build/study-first --out build/study-timing --runner build/study-time/strategy_bench --repeat 24 --timing-rounds 7
+python3 tools/strategy-bench.py --images build/study-next --time-against build/study-first --out build/study-arm-time --runner build/study-android/strategy_bench --android "$ANDROID_SERIAL" --android-cpu 7 --repeat 24 --timing-rounds 7
+```
+
+每轮 4 个独立进程，奇数轮按旧新新旧，偶数轮按新旧旧新。每个进程重新开局 --repeat 次。原始数据顺序保存在 .timing 中。输出展示每次调用平均耗时在各进程中的中位数，以及按轮配对后总耗时降幅的中位数。统计和计时不可混用。诊断模式的观察器只跟踪当前 VM 调用，在计费或 SYS 实现中执行另一个实例时不采集其指令。tests/vm_test.cpp 覆盖嵌套执行和故障返回。

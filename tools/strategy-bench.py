@@ -11,6 +11,7 @@ import itertools
 from pathlib import Path
 import re
 import shlex
+from statistics import median
 import subprocess
 import time
 
@@ -77,13 +78,22 @@ def compile_image(args, case, lang, level, gc, target):
     target.with_suffix(".compile").write_text(stats, encoding="utf-8")
 
 
+def schedule(rounds):
+    for i in range(rounds):
+        yield from ("ABBA" if i % 2 == 0 else "BAAB")
+
+
 @contextlib.contextmanager
 def runner(args):
     if not args.android:
-        def local(case, image, events, flags):
+        def local(case, image, events, flags, before=None):
+            def command(path):
+                return [args.runner, case, path, "--skills", ROOT / "core/heroes/skills.txt"]
+            if before:
+                return "".join(subprocess.check_output([*command(before if tag == "A" else image), *flags],
+                                                       text=True) for tag in schedule(args.timing_rounds))
             return subprocess.check_output(
-                [args.runner, case, image, "--skills", ROOT / "core/heroes/skills.txt",
-                 "--events", events, *flags], text=True)
+                [*command(image), "--events", events, *flags], text=True)
         yield local
         return
 
@@ -98,9 +108,17 @@ def runner(args):
         adb("push", "-Z", str(ROOT / "core/heroes/skills.txt"), directory + "/skills.txt")
         adb("shell", f"chmod 700 {directory}/bench")
 
-        def device(case, image, events, flags):
+        def device(case, image, events, flags, before=None):
+            affinity = [] if args.android_cpu is None else ["taskset", f"{1 << args.android_cpu:x}"]
             adb("push", "-Z", str(image), directory + "/image")
-            cmd = shlex.join(["./bench", case, "image", "--events", "events", *flags])
+            if before:
+                # Keep both images resident. No transfers, event output or
+                # host-side scheduling in between the timed processes.
+                adb("push", "-Z", str(before), directory + "/before")
+                cmds = [shlex.join([*affinity, "./bench", case, "before" if tag == "A" else "image", *flags])
+                        for tag in schedule(args.timing_rounds)]
+                return adb("shell", "-T", "cd " + directory + " && " + " && ".join(cmds))
+            cmd = shlex.join([*affinity, "./bench", case, "image", "--events", "events", *flags])
             report = adb("shell", "-T", "cd " + directory + " && " + cmd)
             adb("pull", "-Z", directory + "/events", str(events))
             return report
@@ -157,6 +175,34 @@ def compare(reference, current, mode):
                 tick = "action list"
 
 
+def compare_time(args, play, scenario, image, events_file, flags):
+    before = args.time_against / image.name
+    original = events_file.with_suffix(".before")
+    play(scenario, before, original, flags)
+    compare(original, events_file, "exact")
+    raw = play(scenario, image, None, flags, before)
+    events_file.with_suffix(".timing").write_text(raw, encoding="utf-8")
+    order = list(schedule(args.timing_rounds))
+    for phase in ("init_ns", "decision_ns"):
+        samples = [list(map(int, row.split()[1:])) for row in raw.splitlines() if row.startswith(phase + " ")]
+        if len(samples) != len(order) or len({row[0] for row in samples}) != 1:
+            raise RuntimeError("missing or inconsistent timing samples")
+        # Compare equal-work totals inside each four-process round first.
+        # Alternate the first image between rounds to reduce warmup bias.
+        improvements = []
+        for i in range(0, len(order), 4):
+            pair = list(zip(order[i:i + 4], samples[i:i + 4]))
+            old = sum(row[1] for tag, row in pair if tag == "A")
+            new = sum(row[1] for tag, row in pair if tag == "B")
+            if old:
+                improvements.append(100 * (1 - new / old))
+        times = [median(row[1] / row[0] for tag, row in zip(order, samples) if tag == label)
+                 for label in "AB"]
+        change = f"{median(improvements):.2f}%" if improvements else "unmeasurable"
+        print(events_file.stem, phase, "mean", round(times[0]), "->", round(times[1]),
+              "median paired reduction", change, flush=True)
+
+
 def measure(args, play, case, image, seed, first, prior):
     stem = f"{image.stem}-{seed}-{first}" + ("-long" if args.endurance else "")
     events_file = args.out / (stem + ".events")
@@ -188,6 +234,10 @@ def measure(args, play, case, image, seed, first, prior):
     samples, total, median, p95, peak = stats["decision_cost"]
     insns = stats.get("decision_instructions", ["-", "-"])[1]
     print(stem, stats["size"][0], samples, total, median, p95, peak, insns, flush=True)
+    if args.time_against:
+        if "decision_ns" not in stats:
+            raise RuntimeError("--time-against requires a runner built without ADVENTURERS_VM_TRACE")
+        compare_time(args, play, scenario, image, events_file, flags)
 
 
 def main():
@@ -199,6 +249,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--headers", type=Path, default=ROOT / "compiler/stdlib")
     parser.add_argument("--reference", type=Path, help="compare with a prior run using the same trace mode")
+    parser.add_argument("--time-against", type=Path, help="alternate with prior images using an untraced runner")
+    parser.add_argument("--timing-rounds", type=int, default=7, help="four processes per paired round")
     parser.add_argument("--case", choices=CASES, nargs="+", default=["ice", "three", "five"])
     parser.add_argument("--lang", choices=["cpp", "ts"], nargs="+", default=["cpp", "ts"])
     parser.add_argument("--level", choices=[0, 1, 2], type=int, nargs="+", default=[2])
@@ -212,14 +264,21 @@ def main():
     parser.add_argument("--pc", action="store_true")
     parser.add_argument("--endurance", action="store_true", help="high HP for long-running duels")
     parser.add_argument("--android", help="run on the selected ADB device")
+    parser.add_argument("--android-cpu", type=int, help="pin only the device benchmark process to one core")
     args = parser.parse_args()
-    for name in ("bin", "images", "runner", "headers", "out"):
+    for name in ("bin", "images", "runner", "headers", "out", "time_against"):
         if path := getattr(args, name):
             setattr(args, name, path.resolve())
     if any(v is not None and v < 1 for v in (args.repeat, args.words, args.budget)):
         parser.error("repeat, words and budget must be positive")
     if args.reference and args.reference.resolve() == args.out:
         parser.error("keep the reference directory separate")
+    if args.time_against and args.time_against in (args.out, args.images):
+        parser.error("keep the old images separate from the new images and output")
+    if not 1 <= args.timing_rounds <= 32:
+        parser.error("expected 1..32 paired timing rounds")
+    if args.android_cpu is not None and (not args.android or not 0 <= args.android_cpu < 64):
+        parser.error("--android-cpu requires --android and a CPU number in 0..63")
     if not any(sources(c, l) for c in args.case for l in args.lang):
         parser.error("no fixtures for the requested cases and languages")
     args.out.mkdir(parents=True, exist_ok=True)
