@@ -68,6 +68,26 @@ def check_report(directory):
         raise AssertionError(result)
 
 
+def check_gc_override(bin_dir, runner, directory):
+    archives = directory / "alternate runtime"
+    archives.mkdir()
+    name = "libgc32.a"
+    (archives / name).write_bytes((Path(bin_dir) / "lib" / name).read_bytes())
+    out = directory / "replay"
+    command = [sys.executable, "-B", ROOT / "tools/strategy-bench.py", "--bin", bin_dir,
+               "--runner", runner, "--out", out, "--reference", directory, "--case", "ice",
+               "--lang", "ts", "--gc-dir", archives, "--gc", "32"]
+    # Validate the entire selection before compiling anything. The default
+    # libgc16.a in the compiler directory would otherwise mask the omission.
+    result = subprocess.run([*command, "16"], capture_output=True, text=True)
+    if result.returncode != 2 or "libgc16.a" not in result.stderr or out.exists():
+        raise AssertionError(result)
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
+    image = "ice-ts-O2-gc32.advm"
+    if (out / image).read_bytes() != (directory / image).read_bytes():
+        raise AssertionError("relocating the same GC archive changed the image")
+
+
 def main():
     bin_dir, runner = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,6 +99,7 @@ def main():
                         *LIMITS, "mixed", "copper", "multi", "--gc", "16", "32",
                         "--level", "0", "2", "--default-stack"], check=True)
         check_report(Path(tmp))
+        check_gc_override(bin_dir, runner, Path(tmp))
         for case, (count, cpp, ts) in LIMITS.items():
             check(runner, Path(tmp), case, f"{case}-cpp-O2", count, cpp)
             check(runner, Path(tmp), case, f"{case}-ts-O2-gc16", count, ts)

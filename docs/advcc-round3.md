@@ -89,7 +89,7 @@ cmake --build build/study-time --target strategy_bench
 python3 tools/strategy-bench.py --images build/study-next --runner build/study-time/strategy_bench --out build/study-time/results --repeat 10
 ```
 
-- --headers 指向与被测编译器匹配的脚本标准库。复测旧版要保留两种编译器、归档库和头文件快照。SDK、样本和技能配置应在两次运行间固定。--images 复用既有映像，将编译耗时移出执行比较。编译记录包含生成反汇编和映像文件的时间，受限速影响的墙钟不用于结论。
+- --headers 选择 C++ 脚本头文件，--gc-dir 选择 TS 回收器归档目录，均可独立于 --bin 设定。显式指定 --gc-dir 时先检查所选布局的库是否齐全，避免缺少某个库时误用安装目录的版本。复测旧版要保留两种编译器、归档库和头文件快照。SDK、样本和技能配置应在两次运行间固定。--images 复用既有映像，将编译耗时移出执行比较。编译记录包含生成反汇编和映像文件的时间，受限速影响的墙钟不用于结论。
 - --report 直接读已保存的 .stats。配合 --reference 时，先核对两边的 .events、调用次数、对局长度和结果，再列出变化百分比，负值表示下降。无需设备、编译器或 VM。--hot N 列出本次追踪中执行指令数最多的 N 个函数、最常执行的 N 种指令和最常调用的 N 个 SYS。热点含初始化，函数只统计自身耗用的指令。费用和指令数按所有对局合计，分位数以单次调用为单位。
 - --case ice copper sunshine mixed three five basic multi arbitration 覆盖全部样本。basic 仅有 C++，arbitration 仅有 TS。multi 和 arbitration 固定红方先行动一次，分别检测可变长参数和仲裁。其余可叠加 --seed 1 7 --first red blue。种子允许十进制 64 位和带 0x 的十六进制 256 位。--endurance 提高双方生命上限，保留原有行动规则。
 - --level 0 1 2 --gc 16 32 --budget 1000000 可比较编译档位与两套回收器的语义。仅基准脚本对 -O0 显式声明 1536 格栈，--default-stack 可复测原边界。未指定 --budget 时仍按 VM 默认值执行。常规 -O2 测量一律使用原资源限制。
@@ -349,3 +349,41 @@ python3 compiler/tests/ts/predicate_matrix.py build/linux/compiler/advtsc --seed
 | Clang 18 | 2,090 | 934 |
 
 两套原生编译器的可用功能有差异。GCC 13 不支持这组显式对象形参用例，Clang 18 在当前系统头文件下缺少 expected 和部分别名模板推导能力。每个用例至少有一个原生参照。前期保存的报告早于两个 optional 用例，差分工具按缺项拒绝了它们。用包含全部新用例的平板报告重跑，结果 2,119 / 2,119。其余生成程序另外按前述四批做原生对照。
+
+## 分开测量编译器和脚本库
+
+06:29　平板上复测 6b73471 和 c0d01ca。保持当前 SDK、基准、种子、运行器和英雄配置不动，先替换编译器，再替换 C++ 脚本头或 TS 回收器归档。冰棍、王者铜、阳光加冰、三人、五人和 mixed 各自用 C++、TS gc16 和 TS gc32 跑 -O2，共 18 组。三个阶段的行动及逐次 SYS 输入、输出均相同，SYS 附加费用合计也一致。Linux 用 --headers 和 --gc-dir 重做中间组，18 份映像、统计和轨迹均与平板逐字节一致。下表为其中六组的决策指令累计数。最后一列是按这个切换顺序计算的贡献，包含库写法与优化器之间的相互影响。
+
+| 样本 | 基线 | 只换编译器 | 再换库 | 第一步占节省指令的比例 |
+|---|---:|---:|---:|---:|
+| 冰棍 C++ | 32,193 | 21,170 | 20,100 | 91.2% |
+| 三人 C++ | 528,190 | 374,079 | 349,060 | 86.0% |
+| 五人 C++ | 810,520 | 601,220 | 573,018 | 88.1% |
+| 冰棍 TS gc16 | 77,649 | 57,237 | 45,277 | 63.1% |
+| 三人 TS gc16 | 1,446,829 | 1,056,942 | 790,479 | 59.4% |
+| 五人 TS gc16 | 2,496,981 | 1,940,202 | 1,393,756 | 50.5% |
+
+以下假设旧版本编译器、头和归档分别放在 build/old、build/old/stdlib 和 build/old/lib。三个目录都保留原有的相对文件结构。--reference 先核对同语言的轨迹。两版本的对象和运行库协议在本轮兼容，跨版本复查前应确认这一点。
+
+```sh
+runner=build/study-trace/strategy_bench
+bin=build/study-trace/compiler
+python3 tools/strategy-bench.py --runner "$runner" --bin build/old --headers build/old/stdlib --gc 16 32 --out build/before
+python3 tools/strategy-bench.py --runner "$runner" --bin "$bin" --headers build/old/stdlib --gc-dir build/old/lib --gc 16 32 --reference build/before --out build/only-compiler
+python3 tools/strategy-bench.py --runner "$runner" --bin "$bin" --gc 16 32 --reference build/only-compiler --out build/after
+```
+
+### TS 语料的覆盖面与代价
+
+平板上还用 6b73471 的工具脚本和原有 75 个 TS 程序做了同样的三组对照。每种布局、每个优化档一共调用 204 次入口。用 compiler/bench/corpus_costs.py 的 --baseline、--common、--allow-support-changes 按相同源码与运行参数取交集，剔除本轮新增的 3 个程序。后两组中每个程序的 ADVO 完全相同，三组每次调用的结果一致。
+
+| 布局与档位 | 基线决策费 | 只换编译器 | 再换库 | 基线到最终的静态指令总数 | 单次调用变便宜 / 变贵 |
+|---|---:|---:|---:|---:|---:|
+| gc16 -O0 | 14,691,728 | 14,322,522 | 13,338,961 | 175,387 → 179,738 | 198 / 0 |
+| gc16 -O1 | 5,945,786 | 5,919,727 | 5,610,558 | 87,013 → 89,359 | 194 / 2 |
+| gc16 -O2 | 3,272,978 | 3,199,445 | 2,884,547 | 58,160 → 58,635 | 196 / 0 |
+| gc32 -O0 | 14,782,712 | 14,410,193 | 13,359,617 | 175,460 → 179,811 | 198 / 0 |
+| gc32 -O1 | 6,075,548 | 6,049,489 | 5,719,310 | 88,765 → 91,257 | 194 / 2 |
+| gc32 -O2 | 3,375,889 | 3,354,499 | 3,036,157 | 59,300 → 60,609 | 196 / 0 |
+
+只换编译器、保留旧库时，-O2 的 gc16 和 gc32 分别有 83、100 次调用费用增加。换上对应的新库后，两者都没有单次费用回退，总决策费分别下降 11.87%、10.06%。代价是小程序也可能带入更多分配和清扫代码，静态指令总数分别增加 0.82%、2.21%。-O1 的 escape 和 ts/dispatch 都会在首轮显式回收，两种布局的首轮费用均上升，整段合计均下降。发放工具链时宜把编译器和配套运行库一起更新。

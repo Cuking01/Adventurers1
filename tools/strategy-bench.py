@@ -54,7 +54,8 @@ def sources(case, lang):
 
 def compile_image(args, case, lang, level, gc, target):
     cc = args.bin / ("advcc" if lang == "cpp" else "advtsc")
-    cmd = [cc, f"-O{level}", "-L", args.bin / "lib"]
+    archives = args.gc_dir if lang == "ts" and args.gc_dir else args.bin / "lib"
+    cmd = [cc, f"-O{level}", "-L", archives]
     if lang == "cpp":
         cmd += ["-Isdk", "-nostdinc++", "-I", args.headers]
     else:
@@ -319,6 +320,7 @@ def main():
     parser.add_argument("--runner", type=Path, help="strategy_bench executable")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--headers", type=Path, default=ROOT / "compiler/stdlib")
+    parser.add_argument("--gc-dir", type=Path, help="use the selected libgc16.a or libgc32.a from this directory")
     parser.add_argument("--reference", type=Path, help="compare with a prior run using the same trace mode")
     parser.add_argument("--time-against", type=Path, help="alternate with prior images using an untraced runner")
     parser.add_argument("--timing-rounds", type=int, default=7, help="four processes per paired round")
@@ -345,9 +347,19 @@ def main():
         parser.error("--bin and --images require --runner and --out")
     if args.hot is not None and (not args.report or args.hot < 1):
         parser.error("--hot requires --report and a positive count")
-    for name in ("bin", "images", "runner", "headers", "out", "time_against"):
+    for name in ("bin", "images", "runner", "headers", "gc_dir", "out", "time_against"):
         if path := getattr(args, name):
             setattr(args, name, path.resolve())
+    if args.gc_dir:
+        if not args.bin:
+            parser.error("--gc-dir requires --bin")
+        # advtsc also searches its installed runtime. A missing archive
+        # must not turn an explicit comparison into a run with that default.
+        if "ts" in args.lang and any(sources(c, "ts") for c in args.case):
+            for gc in args.gc:
+                archive = args.gc_dir / f"libgc{gc}.a"
+                if not archive.is_file():
+                    parser.error(f"missing GC archive: {archive}")
     if any(v is not None and v < 1 for v in (args.repeat, args.words, args.budget)):
         parser.error("repeat, words and budget must be positive")
     if args.reference and args.reference.resolve() == args.out:
