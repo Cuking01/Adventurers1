@@ -11,7 +11,7 @@ constexpr Word all = ~Word(0);
 constexpr Word sign = Word(1) << 63;
 
 bool integer(Type type) {
-    return type == Type::i64 || type == Type::u64 || type == Type::mask;
+    return type == Type::i64 || type == Type::u64 || type == Type::mask || type == Type::pointer;
 }
 
 bool comparison(const Node& n) {
@@ -53,6 +53,11 @@ struct Fact {
         if ((one & zero) || u.lo > u.hi || s.lo > s.hi) *this = {};
     }
 };
+
+// Zero is never addressable. An admitted direct cell, or an indirect
+// address on the normal continuation of a load/store, also fits Index.
+// No such assumption applies to an arbitrary pointer-typed word.
+constexpr Bounds addresses{1, Word(~Index{}) - 1};
 
 Fact compare(Op op, const Fact& a, const Fact& b) {
     using enum Op;
@@ -243,6 +248,12 @@ struct Analysis {
         using enum Op;
         if (!integer(n.type)) return {};
         if (n.kind == Kind::constant) return Fact::literal(n.data);
+        if (n.kind == Kind::local || n.kind == Kind::global) {
+            Fact address;
+            address.u = addresses;
+            address.tighten();
+            return address;
+        }
         if (n.kind != Kind::compute) return {};
         for (Id id : n.inputs)
             if (!integer(f.nodes[id].type)) return {};
@@ -431,6 +442,14 @@ struct Analysis {
             auto& block = f.blocks[b];
             for (Id id : block.code) {
                 Node& n = f.nodes[id];
+                if (n.kind == Kind::load || n.kind == Kind::store) {
+                    Id ptr = n.inputs[0];
+                    auto address = facts[ptr];
+                    if (!address.u.lo || address.u.hi > addresses.hi) {
+                        address.u.intersect(addresses);
+                        restrictValue(ptr, address);
+                    }
+                }
                 facts[id] = infer(n);
                 if (comparison(n) && facts[id].exact()) {
                     n = {Kind::constant, n.type, facts[id].u.lo};

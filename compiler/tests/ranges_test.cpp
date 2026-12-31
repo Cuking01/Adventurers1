@@ -222,6 +222,41 @@ void rawValues() {
     CHECK(execute(floating, sign) == 1);
 }
 
+void addressChecks() {
+    // Pointer type alone promises nothing. Only the edge that actually
+    // accessed the cell can skip the subsequent zero check.
+    for (bool load : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("validated cell", Type::u64);
+        auto flag = f.parameter(0, Type::u64), p = f.parameter(0, Type::pointer);
+        auto access = f.addBlock(), skip = f.addBlock(), yes = f.addBlock(), no = f.addBlock();
+        auto zero = f.constant(0, 0, Type::pointer);
+        f.branch(0, flag, {access}, {skip});
+        if (load) f.emit(access, {Kind::load, Type::u64, 0, {p}});
+        else f.emit(access, {Kind::store, Type::unit, 0, {p, flag}});
+        for (Id b : {access, skip})
+            f.branch(b, f.compute(b, Op::NE, Type::mask, {p, zero}), {yes}, {no});
+        f.ret(yes, f.constant(yes, 7, Type::u64));
+        f.ret(no, f.constant(no, 9, Type::u64));
+        auto before = lower(m);
+        CHECK(simplifyRanges(f));
+        CHECK(f.blocks[access].end.kind == End::jump && f.blocks[access].end.yes.block == yes);
+        CHECK(f.blocks[skip].end.kind == End::branch);
+        auto after = finish(m);
+        for (Word addr : {Word{0}, Word{1}, Word{1} << 32, all}) {
+            for (Word perform : {0, 1}) {
+                vm::Machine a(before), b(after);
+                a.entryFrame()[1] = b.entryFrame()[1] = perform;
+                a.entryFrame()[2] = b.entryFrame()[2] = addr;
+                auto first = a.execute(), second = b.execute();
+                CHECK(first.fault == second.fault);
+                if (perform && addr != 1) CHECK(second.fault == vm::Fault::address);
+                else CHECK(second && a.entryFrame()[0] == b.entryFrame()[0]);
+            }
+        }
+    }
+}
+
 void effects() {
     // Proving a comparison must not remove faults from evaluating its operand.
     for (bool pointer : {false, true}) {
@@ -392,6 +427,7 @@ void differential() {
 } // namespace
 
 int main() {
+    addressChecks();
     fixedTrips();
     bounded();
     thresholds();
