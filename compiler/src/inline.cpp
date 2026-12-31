@@ -1,8 +1,11 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
 #include "closed.hpp"
+#include "opcodes.hpp"
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <utility>
 
 namespace advcc::ir {
@@ -239,6 +242,7 @@ struct Body {
     bool leaf = true;
     bool recursive = false;
     bool eligible = false;
+    bool conditional = false;
     std::size_t instructions = 0;
     std::size_t work = 0;
     std::size_t returns = 0;
@@ -354,9 +358,9 @@ bool privateStorage(const Function& f, const Body& body) {
     return true;
 }
 
-void summarize(const Function& f, Body& body) {
+void summarize(const Function& f, Body& body, bool late = false) {
     if (body.recursive || !body.references || f.locals > 32) return;
-    const auto limit = body.references == 1 && !f.locals ? wrapperBody : smallBody;
+    const auto limit = (body.references == 1 || late) && !f.locals ? wrapperBody : smallBody;
     if (body.instructions > limit) return;
     for (Id b : body.order) {
         const auto& block = f.blocks[b];
@@ -376,20 +380,91 @@ void summarize(const Function& f, Body& body) {
     body.eligible = body.returns && body.work <= 128 && privateStorage(f, body);
 }
 
+// A literal size or tag can select one short path through an otherwise
+// expensive helper. Estimate only. The clone keeps all blocks, checks and
+// effects until the ordinary simplifier proves which ones it can remove.
+bool shortPath(const Function& caller, const Node& site, const Function& f, std::size_t limit) {
+    constexpr std::size_t maxNodes = 256, maxBlocks = 16;
+    if (f.nodes.size() > maxNodes || f.blocks.size() > maxNodes) return false;
+    std::array<std::optional<Word>, maxNodes> values;
+    std::array<Index, maxNodes> frameExtent{};
+    bool local = false, literal = false;
+    const auto& args = f.blocks.front().parameters;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto& n = caller.nodes[site.inputs[i]];
+        if (n.kind == Kind::local) {
+            frameExtent[args[i]] = caller.locals - Index(n.data);
+            local = true;
+        }
+        if (n.kind == Kind::constant) {
+            values[args[i]] = n.data;
+            literal = true;
+        }
+    }
+    if (!local || !literal) return false;
+    std::array<bool, maxNodes> visited{};
+    std::size_t cost = 0;
+    Id b = 0;
+    for (std::size_t step = 0; step < maxBlocks; ++step) {
+        if (visited[b]) return false;
+        visited[b] = true;
+        const auto& block = f.blocks[b];
+        for (Id id : block.code) {
+            const auto& n = f.nodes[id];
+            if (n.kind == Kind::constant) {
+                values[id] = n.data;
+                continue;
+            }
+            if (n.kind == Kind::global || n.kind == Kind::function) continue;
+            if (n.kind == Kind::compute && n.inputs.size() == 2) {
+                using enum Op;
+                Id x = n.inputs[0], y = n.inputs[1];
+                if (values[x] && values[y] &&
+                    (n.op == EQ || n.op == NE || n.op == ULT || n.op == ULE || n.op == SLT || n.op == SLE)) {
+                    values[id] = adventure::vm::evaluate(n.op, *values[x], *values[y]);
+                    continue;
+                }
+                // Fixed addresses in the caller's frame need no ADD.
+                if (n.op == ADD && n.type == Type::pointer && values[y] && *values[y] < frameExtent[x])
+                    continue;
+            }
+            if (++cost > limit) return false;
+        }
+        const auto& end = block.end;
+        if (end.kind == End::ret) return true;
+        if (end.kind != End::branch && end.kind != End::jump) return false;
+        if (end.kind == End::branch && !values[end.value]) return false;
+        const auto& edge = end.kind == End::jump || *values[end.value] ? end.yes : end.no;
+        b = edge.block;
+        if (visited[b]) return false;
+        const auto& params = f.blocks[b].parameters;
+        for (std::size_t i = 0; i < params.size(); ++i)
+            values[params[i]] = values[edge.arguments[i]];
+    }
+    return false;
+}
+
 struct Budget {
     std::size_t growth;
     std::size_t work;
     Index locals = 64;
 
-    bool select(const Node& site, const Function& callee, const Body& body, Budget& module, bool leafOnly,
-                bool indirect) {
-        if (!body.eligible || body.work > work || body.work > module.work || callee.locals > locals)
+    bool select(const Function& caller, const Node& site, const Function& callee, const Body& body,
+                Budget& module, bool leafOnly, bool indirect) {
+        if ((!body.eligible && !body.conditional) || body.work > work || body.work > module.work ||
+            callee.locals > locals)
             return false;
         // A call saves argument moves, CALL/RET and (usually) a result move.
         // Permit larger bodies for a single use, where pruning the original
         // function later can recover almost the full cost.
         const auto overhead = site.inputs.size() + 2 + (callee.result != Type::unit);
-        const auto extra = body.instructions > overhead ? body.instructions - overhead : 0;
+        auto extra = body.instructions > overhead ? body.instructions - overhead : 0;
+        if (!body.eligible) {
+            // Reserve the maximum predicted growth. Both work limits still
+            // pay for the entire body, including untaken arms.
+            if (!shortPath(caller, site, callee, overhead + 3)) return false;
+            extra = 3;
+        }
         // A function table keeps the original body even for a single
         // call. Limit newly exposed sites to the call cost, excluding
         // immediates. Allow one receiver adjustment, or three operations
@@ -572,8 +647,9 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
                         sites || (!resolved.empty() && id < resolved[i].size() && resolved[i][id]);
                     const auto& callee = m.functions[target];
                     const auto& body = bodies[target];
-                    if ((wrapper || body.instructions <= smallBody) && callee.locals <= none - f.locals &&
-                        budget.select(n, callee, body, module, closed != nullptr, indirect)) {
+                    if ((wrapper || body.conditional || body.instructions <= smallBody) &&
+                        callee.locals <= none - f.locals &&
+                        budget.select(f, n, callee, body, module, closed != nullptr, indirect)) {
                         current = clone.expand(f, current, id, callee, body);
                         changed = true;
                         continue;
@@ -591,7 +667,7 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
             const char* pass = leafCallers ? "leaf-inline" : closed ? "callback-inline" : "inline";
             reports.push_back({f.name, pass, before, info.instructions});
         }
-        summarize(f, info);
+        summarize(f, info, leafCallers != nullptr);
         if (leafCallers) {
             // Count parameter moves, CALL/RET and a possible result move.
             // Constants can usually be encoded as VM operands. A SYS stays
@@ -607,6 +683,7 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
                                     return kind == Kind::load || kind == Kind::store;
                                 });
             const auto allowance = access ? 3u : 0u;
+            info.conditional = info.eligible && !info.callSites && !f.locals && info.order.size() > 1;
             info.eligible &= info.leaf && !f.locals && info.order.size() <= 4 &&
                              info.instructions <= overhead + info.immediates + allowance;
         }

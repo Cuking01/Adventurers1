@@ -175,6 +175,48 @@ void voidAndTrap() {
     check(clean(m));
 }
 
+void literalPath() {
+    Module m;
+    auto& f = m.functions.emplace_back("tags", u64);
+    f.locals = 8;
+    auto tag = f.parameter(0, u64);
+    auto frame = f.emit(0, {Kind::local, pointer});
+    auto invoke = [&](Id size) {
+        f.emit(0, {Kind::call, unit, 1, {frame, size}});
+        return f.emit(0, {Kind::load, u64, 0, {frame}});
+    };
+    Id a = invoke(f.constant(0, 1, u64));
+    Id b = invoke(tag);
+    Id c = invoke(f.constant(0, 9, u64));
+    f.ret(0, f.compute(0, Op::IADD3, u64, {a, b, c}));
+
+    // The small case is cheaper than a call. The large one and the
+    // unknown path should still share the body.
+    auto& g = m.functions.emplace_back("initialize", unit);
+    auto dest = g.parameter(0, pointer), n = g.parameter(0, u64);
+    auto small = g.addBlock(), large = g.addBlock();
+    auto two = g.constant(0, 2, u64);
+    g.branch(0, g.compute(0, Op::ULE, mask, {n, two}), {small}, {large});
+    g.emit(small, {Kind::store, unit, 0, {dest, n}});
+    g.ret(small);
+    for (Word i = 0; i < 8; ++i) {
+        auto offset = g.constant(large, i, u64);
+        auto cell = g.compute(large, Op::ADD, pointer, {dest, offset});
+        auto value = g.compute(large, Op::SUB, u64, {offset, n});
+        g.emit(large, {Kind::store, unit, 0, {cell, value}});
+    }
+    g.ret(large);
+    auto before = lower(m, false);
+    auto reports = optimize(m, 2);
+    CHECK(ran(reports, "leaf-inline") && count(m.functions[0]) == 2);
+    auto after = lower(m);
+    for (Word i : {0u, 1u, 2u, 3u, 9u}) {
+        const Word expected = 1 + (i <= 2 ? i : -i) - 9;
+        CHECK(run(before, i) == expected);
+        CHECK(run(after, i) == expected);
+    }
+}
+
 void constructAfterFolding() {
     // A one-word copy inside an initializer becomes a straight line only
     // after folding its loop. A possibly aliasing source still observes the
@@ -840,6 +882,7 @@ int main() {
     adjacentCalls();
     nestedCalls();
     voidAndTrap();
+    literalPath();
     constructAfterFolding();
     smallAfterFolding();
     indirect();
