@@ -1,6 +1,6 @@
 #include "advcc/link.hpp"
 #include "mixed.hpp"
-#include "training.hpp"
+#include "parameter_guard.hpp"
 #include "script_player.hpp"
 #include <fstream>
 #include <iostream>
@@ -140,23 +140,8 @@ void slots(unsigned level) {
           same(record.decisions[2], Action{{Side::red, 0}, 0x1102, UnitId{Side::blue, 1}}), "slot lifecycle");
 }
 
-struct ParameterHero final : Hero {
-    explicit ParameterHero(HeroContext c) : Hero(c) {}
-    void adjustCost(const Action& action, CostModifiers& cost) const override {
-        cost.ap.add = action.extra.at(0);
-    }
-    void cast(const Action& action) override {
-        battle().restoreMp(id, action.extra.at(4));
-    }
-};
-
 void parameters(const advcc::Image& image) {
-    auto spec = training::guard();
-    spec.create = makeHero<ParameterHero>;
-    spec.skills[1].acceptExtra = [](std::span<const std::uint64_t> words) {
-        return words.size() >= 5 && words.size() <= 12 && words.front() < 10 && words.back() <= 50;
-    };
-    spec.initialMp = 0;
+    auto spec = training::parameterGuard();
     const Options options{.first = Side::red, .limit = 1};
     Battle battle({spec}, {spec}, options);
     ScriptPlayer red(battle, Side::red, image), blue(battle, Side::blue, image);

@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Compile and play fixed strategy fixtures. Compare events, not log formatting.
+
+Use separate output directories for each revision. A traced runner also records
+the exact SYS wire traffic. --android takes a serial and an ARM64 --runner.
+"""
+
+import argparse
+import contextlib
+import itertools
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = ("ice", "copper", "sunshine", "three", "five", "mixed", "multi", "arbitration", "basic")
+
+
+def sources(case, lang):
+    if case in ("three", "five"):
+        names = [case]
+        if lang == "cpp":
+            names.extend(("targets", "copper", "ice", "sunshine"))
+        return [f"benchmarks/strategies/{s}.{lang}" for s in names]
+    if case in ("copper", "ice", "sunshine"):
+        if lang == "cpp":
+            return ["tests/ice_template.cpp", f"sdk/templates/{case}.cpp", "sdk/templates/arbiter.cpp"]
+        return [f"tests/{case}_template.ts"]
+    if case == "multi":
+        return ["tests/multi_action.adv.cpp" if lang == "cpp" else "tests/multi_action.ts"]
+    if case == "arbitration":
+        return ["tests/arbitration.ts"] if lang == "ts" else []
+    if case == "basic":
+        return ["sdk/examples/team.cpp"] if lang == "cpp" else []
+    return [f"sdk/examples/{case}.{lang}"]
+
+
+def compile_image(args, case, lang, level, gc, target):
+    cc = args.bin / ("advcc" if lang == "cpp" else "advtsc")
+    cmd = [cc, f"-O{level}", "-L", args.bin / "lib"]
+    if lang == "cpp":
+        cmd += ["-Isdk", "-nostdinc++", "-I", args.headers]
+    else:
+        cmd.append(f"-lgc{gc}")
+        if level == 0 and not args.default_stack:
+            # Unoptimized managed code can exceed the default 512-cell stack.
+            cmd += ["--stack-words", "1024"]
+    cmd += [*sources(case, lang), "-o", target, "-S"]
+    def cpu():
+        job = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return job.ru_utime + job.ru_stime
+
+    with target.with_suffix(".s").open("wb") as listing:
+        previous = cpu() if resource else None
+        start = time.monotonic_ns()
+        subprocess.run(cmd, cwd=ROOT, check=True, stdout=listing)
+        stats = f"compile_wall_ns {time.monotonic_ns() - start}\n"
+        if resource:
+            stats += f"compile_cpu_us {round((cpu() - previous) * 1e6)}\n"
+    target.with_suffix(".compile").write_text(stats, encoding="utf-8")
+
+
+@contextlib.contextmanager
+def runner(args):
+    if not args.android:
+        def local(case, image, events, flags):
+            return subprocess.check_output(
+                [args.runner, case, image, "--skills", ROOT / "core/heroes/skills.txt",
+                 "--events", events, *flags], text=True)
+        yield local
+        return
+
+    def adb(*cmd):
+        return subprocess.check_output(["adb", "-s", args.android, *cmd], text=True)
+
+    directory = adb("shell", "mktemp -d /data/local/tmp/adv-study-XXXXXXXX").strip()
+    if not re.fullmatch(r"/data/local/tmp/adv-study-[a-zA-Z0-9]+", directory):
+        raise RuntimeError("unexpected temporary path")
+    try:
+        adb("push", "-Z", str(args.runner), directory + "/bench")
+        adb("push", "-Z", str(ROOT / "core/heroes/skills.txt"), directory + "/skills.txt")
+        adb("shell", f"chmod 700 {directory}/bench")
+
+        def device(case, image, events, flags):
+            adb("push", "-Z", str(image), directory + "/image")
+            cmd = shlex.join(["./bench", case, "image", "--events", "events", *flags])
+            report = adb("shell", "-T", "cd " + directory + " && " + cmd)
+            adb("pull", "-Z", directory + "/events", str(events))
+            return report
+        yield device
+    finally:
+        adb("shell", "rm", "-rf", directory)
+
+
+def logical_sys(line):
+    # Only for comparing the paired three/five fixtures. C++ passes short
+    # buffers; TS uses a shared three-cell scratch for scalar queries. Never
+    # ignore trailing skill parameters or a change in order, target or status.
+    before, after = line.split(" -> ")
+    _, op, *inputs = before.split()
+    status, *outputs = after.split()
+    n = int(op)
+    sizes = {
+        3: (1, 1), 0x101: (1, 1), 0x102: (1, 1), 0x103: (1, 1), 0x104: (1, 1), 0x107: (1, 1), 0x10a: (1, 6),
+        0x201: (2, 1), 0x203: (2, 3), 0x204: (len(inputs), 3),
+        0x302: (1, 1), 0x304: (2, 1), 0x305: (3, 1),
+        0x500: (len(inputs), 1), 0x504: (len(inputs), 0),
+        0x505: (1, 1), 0x507: (1, 0), 0x1103: (2, 1)
+    }
+    if n not in sizes:
+        return line
+    count, width = sizes[n]
+    return (op, inputs[:count], status, outputs[:width] if status == "0" else [])
+
+
+def events(path, mode):
+    with path.open(encoding="utf-8") as src:
+        for line in src:
+            if line.startswith("sys "):
+                if mode == "actions":
+                    continue
+                if mode == "semantic":
+                    yield logical_sys(line)
+                    continue
+            yield line.strip()
+
+
+def compare(reference, current, mode):
+    pairs = itertools.zip_longest(events(reference, mode), events(current, mode))
+    tick = "init"
+    for i, (expected, actual) in enumerate(pairs, 1):
+        if expected != actual:
+            raise RuntimeError(f"{reference.name} vs {current.name} ({mode}), event {i}, {tick}: "
+                               f"{expected!r} != {actual!r}")
+        if isinstance(actual, str) and actual.startswith("tick "):
+            tick = actual
+
+
+def measure(args, play, case, image, seed, first, prior):
+    stem = f"{image.stem}-{seed}-{first}" + ("-long" if args.endurance else "")
+    events_file = args.out / (stem + ".events")
+    flags = ["--seed", str(seed), "--first", first, "--repeat", str(args.repeat)]
+    for option in ("words", "budget"):
+        if value := getattr(args, option):
+            flags += ["--" + option, str(value)]
+    if args.pc:
+        flags.append("--pc")
+    if args.endurance:
+        flags.append("--endurance")
+    scenario = {"mixed": "three", "basic": "five"}.get(case, case)
+    report = play(scenario, image, events_file, flags)
+    (args.out / (stem + ".stats")).write_text(report, encoding="utf-8")
+    if args.reference:
+        compare(args.reference / events_file.name, events_file, "exact")
+    # Check both GC layouts and all optimization levels within the same
+    # language, then compare paired implementations independent of layout.
+    lang = image.stem.split("-")[1]
+    key = case, seed, first
+    if key + (lang,) in prior:
+        compare(prior[key + (lang,)], events_file, "exact")
+    prior[key + (lang,)] = events_file
+    if key in prior and prior[key][0] != lang:
+        mode = "semantic" if case in ("three", "five") else "actions"
+        compare(prior[key][1], events_file, mode)
+    prior.setdefault(key, (lang, events_file))
+    stats = {row[0]: row[1:] for line in report.splitlines() if (row := line.split())}
+    samples, total, median, p95, peak = stats["decision_cost"]
+    insns = stats.get("decision_instructions", ["-", "-"])[1]
+    print(stem, stats["size"][0], samples, total, median, p95, peak, insns, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bin", type=Path, help="directory containing advcc, advtsc and lib/")
+    source.add_argument("--images", type=Path, help="reuse the .advm files from a prior run")
+    parser.add_argument("--runner", type=Path, required=True, help="strategy_bench executable")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--headers", type=Path, default=ROOT / "compiler/stdlib")
+    parser.add_argument("--reference", type=Path, help="compare with a prior run using the same trace mode")
+    parser.add_argument("--case", choices=CASES, nargs="+", default=["ice", "three", "five"])
+    parser.add_argument("--lang", choices=["cpp", "ts"], nargs="+", default=["cpp", "ts"])
+    parser.add_argument("--level", choices=[0, 1, 2], type=int, nargs="+", default=[2])
+    parser.add_argument("--gc", choices=[16, 32], type=int, nargs="+", default=[16])
+    parser.add_argument("--seed", nargs="+", type=int, default=[1])
+    parser.add_argument("--first", choices=["red", "blue"], nargs="+", default=["red"])
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--budget", type=int, help="VM budget per invocation")
+    parser.add_argument("--words", type=int, help="VM memory size in cells")
+    parser.add_argument("--default-stack", action="store_true", help="also use default stack at TS -O0")
+    parser.add_argument("--pc", action="store_true")
+    parser.add_argument("--endurance", action="store_true", help="high HP for long-running duels")
+    parser.add_argument("--android", help="run on the selected ADB device")
+    args = parser.parse_args()
+    for name in ("bin", "images", "runner", "headers", "out"):
+        if path := getattr(args, name):
+            setattr(args, name, path.resolve())
+    if any(v is not None and v < 1 for v in (args.repeat, args.words, args.budget)):
+        parser.error("repeat, words and budget must be positive")
+    if args.reference and args.reference.resolve() == args.out:
+        parser.error("keep the reference directory separate")
+    args.out.mkdir(parents=True, exist_ok=True)
+    print("case static decisions total median p95 peak dynamic")
+    prior = {}
+    with runner(args) as play:
+        for case, lang, level in itertools.product(args.case, args.lang, args.level):
+            if not sources(case, lang):
+                continue
+            for gc in args.gc if lang == "ts" else [0]:
+                tag = f"{case}-{lang}-O{level}" + (f"-gc{gc}" if gc else "")
+                image = (args.images or args.out) / (tag + ".advm")
+                if args.bin:
+                    compile_image(args, case, lang, level, gc, image)
+                for seed, first in itertools.product(args.seed, args.first):
+                    measure(args, play, case, image, seed, first, prior)
+
+
+if __name__ == "__main__":
+    main()

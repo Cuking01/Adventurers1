@@ -1,5 +1,9 @@
 #include "opcodes.hpp"
 #include "floating.hpp"
+#ifdef ADV_VM_TRACE
+#include "trace.hpp"
+thread_local adventure::vm::Trace* adventure::vm::Trace::current = nullptr;
+#endif
 #include <algorithm>
 #include <type_traits>
 #include <utility>
@@ -227,6 +231,10 @@ Result Machine::invoke(Index function, Index budget) {
     Index pc = functions.at(function).entry;
     Index frame = base();
     Index remaining = budget;
+#ifdef ADV_VM_TRACE
+    auto* trace = Trace::current;
+    if (trace) trace->enter(function, 1, functions[function].slots);
+#endif
     Word trapCode = 0;
     auto* const data = memory_.data();
     const Word words = options_.words;
@@ -246,6 +254,9 @@ Result Machine::invoke(Index function, Index budget) {
             const auto& v = ins.value;
             const auto id = ins.extra;
             if (!remaining) throw Fault::budget;
+#ifdef ADV_VM_TRACE
+            if (trace) trace->step(pc);
+#endif
             if (ins.op != SYS) --remaining;
             // Validation proves direct accesses in each admitted frame.
             // For pointers and indexed addresses use a single unsigned
@@ -356,6 +367,9 @@ Result Machine::invoke(Index function, Index budget) {
                 function = callee;
                 frame = Index(next);
                 pc = fn.entry;
+#ifdef ADV_VM_TRACE
+                if (trace) trace->enter(function, Index(stack_.size()) + 1, frame - base() + fn.slots);
+#endif
                 break;
             }
             case RET:
@@ -393,7 +407,14 @@ Result Machine::invoke(Index function, Index budget) {
                 remaining -= Index(fee);
                 try {
                     detail::Environment guard;
-                    data[dest] = shared ? shared->invoke(context_, buffer) : calls_[number].invoke(buffer);
+#ifdef ADV_VM_TRACE
+                    if (trace) trace->beforeSystem(number, fee, buffer);
+#endif
+                    const auto result = shared ? shared->invoke(context_, buffer) : calls_[number].invoke(buffer);
+#ifdef ADV_VM_TRACE
+                    if (trace) trace->afterSystem(result, buffer);
+#endif
+                    data[dest] = result;
                 } catch (RejectCall) {
                     throw Fault::system;
                 } catch (...) {
