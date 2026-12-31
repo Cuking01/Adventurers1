@@ -217,8 +217,63 @@ def compare_time(args, play, scenario, image, events_file, flags):
               "median paired reduction", change, flush=True)
 
 
+def report_saved(args, stem):
+    """Compare counters only after checking the actual work in both recordings."""
+    def read(directory):
+        path = directory / (stem + ".stats")
+        rows = [line.split() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        values = {k: list(map(int, v)) for k, *v in rows if k not in {"pc", "function", "opcode", "sys"}}
+        for phase in ("init", "decision"):
+            if phase + "_instructions" in values:
+                cost, insns, extra = (values[phase + s] for s in ("_cost", "_instructions", "_sys_extra"))
+                if not (cost[0] == insns[0] == extra[0] and cost[1] == insns[1] + extra[1]):
+                    raise RuntimeError(f"inconsistent {phase} counters in {path}")
+        return values, rows
+
+    now, rows = read(args.report)
+    old = None
+    if args.reference:
+        name = stem + ".events"
+        compare(args.reference / name, args.report / name, "exact")
+        old, _ = read(args.reference)
+        if (("stack" in old) != ("stack" in now) or any(
+                old[k][0] != now[k][0] for k in ("init_cost", "decision_cost", "ticks", "outcome"))):
+            raise RuntimeError(f"trace mode or work differs for {stem}")
+
+    def value(key, index=0):
+        if key not in now:
+            return "-"
+        n = now[key][index]
+        if old is None:
+            return str(n)
+        b = old[key][index]
+        change = f"({(n - b) * 100 / b:+.1f}%)" if b and n != b else ""
+        return f"{b}->{n}{change}" if b != n else str(n)
+
+    print(stem, "decisions", now["decision_cost"][0], "static", value("size"),
+          "stack", value("stack"), "init", value("init_cost", 1))
+    print("  cost", value("decision_cost", 1), "instructions", value("decision_instructions", 1),
+          "SYS extra", value("decision_sys_extra", 1), "median", value("decision_cost", 2),
+          "p95", value("decision_cost", 3), "peak", value("decision_cost", 4))
+    if args.hot:
+        if "stack" not in now:
+            raise RuntimeError("--hot requires an ADVENTURERS_VM_TRACE recording")
+        # Preserve IDs. Different overloads can have the same printed name.
+        functions = [r for r in rows if r[0] == "function" and int(r[4])]
+        for row in sorted(functions, key=lambda r: -int(r[4]))[:args.hot]:
+            print("  f" + row[1], " ".join(row[5:]), "calls", row[3], "instructions", row[4])
+        for kind in ("opcode", "sys"):
+            counts = [r for r in rows if r[0] == kind and int(r[2])]
+            top = sorted(counts, key=lambda r: -int(r[2]))[:args.hot]
+            if top:
+                print(" ", kind, *(f"{r[1]}={r[2]}" for r in top))
+
+
 def measure(args, play, case, image, seed, first, prior):
     stem = f"{image.stem}-{seed}-{first}" + ("-long" if args.endurance else "")
+    if args.report:
+        report_saved(args, stem)
+        return
     events_file = args.out / (stem + ".events")
     flags = ["--seed", str(seed), "--first", first, "--repeat", str(args.repeat)]
     for option in ("words", "budget"):
@@ -259,8 +314,10 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--bin", type=Path, help="directory containing advcc, advtsc and lib/")
     source.add_argument("--images", type=Path, help="reuse the .advm files from a prior run")
-    parser.add_argument("--runner", type=Path, required=True, help="strategy_bench executable")
-    parser.add_argument("--out", type=Path, required=True)
+    source.add_argument("--report", type=Path, help="inspect saved .stats without running the VM")
+    parser.add_argument("--hot", type=int, help="show the top N functions, opcodes and SYS IDs in --report")
+    parser.add_argument("--runner", type=Path, help="strategy_bench executable")
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--headers", type=Path, default=ROOT / "compiler/stdlib")
     parser.add_argument("--reference", type=Path, help="compare with a prior run using the same trace mode")
     parser.add_argument("--time-against", type=Path, help="alternate with prior images using an untraced runner")
@@ -280,6 +337,14 @@ def main():
     parser.add_argument("--android", help="run on the selected ADB device")
     parser.add_argument("--android-cpu", type=int, help="pin only the device benchmark process to one core")
     args = parser.parse_args()
+    if args.report:
+        if any((args.runner, args.out, args.android, args.time_against, args.pc, args.default_stack,
+                args.words is not None, args.budget is not None, args.repeat != 1)):
+            parser.error("--report cannot be combined with execution options")
+    elif not args.out or not args.runner:
+        parser.error("--bin and --images require --runner and --out")
+    if args.hot is not None and (not args.report or args.hot < 1):
+        parser.error("--hot requires --report and a positive count")
     for name in ("bin", "images", "runner", "headers", "out", "time_against"):
         if path := getattr(args, name):
             setattr(args, name, path.resolve())
@@ -295,16 +360,17 @@ def main():
         parser.error("--android-cpu requires --android and a CPU number in 0..63")
     if not any(sources(c, l) for c in args.case for l in args.lang):
         parser.error("no fixtures for the requested cases and languages")
-    args.out.mkdir(parents=True, exist_ok=True)
-    print("case static decisions total median p95 peak dynamic")
+    if not args.report:
+        args.out.mkdir(parents=True, exist_ok=True)
+        print("case static decisions total median p95 peak dynamic")
     prior = {}
-    with runner(args) as play:
+    with (contextlib.nullcontext() if args.report else runner(args)) as play:
         for case, lang, level in itertools.product(args.case, args.lang, args.level):
             if not sources(case, lang):
                 continue
             for gc in args.gc if lang == "ts" else [0]:
                 tag = f"{case}-{lang}-O{level}" + (f"-gc{gc}" if gc else "")
-                image = (args.images or args.out) / (tag + ".advm")
+                image = (args.images or args.out or args.report) / (tag + ".advm")
                 if args.bin:
                     compile_image(args, case, lang, level, gc, image)
                 for seed, first in itertools.product(args.seed, args.first):

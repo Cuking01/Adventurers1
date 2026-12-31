@@ -47,6 +47,27 @@ def check(runner, directory, case, tag, count, limit):
         raise AssertionError(f"{tag}: expected budget fault at {peak - 1}: {result.stderr}")
 
 
+def check_report(directory):
+    # Reuse the real counters. The offline path must need neither a compiler
+    # nor a runner, and must reject changed work before comparing its costs.
+    ref = directory / "reference"
+    ref.mkdir()
+    stem = "ice-cpp-O2-1-red"
+    stats, events = (directory / (stem + suffix) for suffix in (".stats", ".events"))
+    (ref / stats.name).write_bytes(stats.read_bytes())
+    (ref / events.name).write_bytes(events.read_bytes())
+    command = [sys.executable, "-B", ROOT / "tools/strategy-bench.py", "--case", "ice",
+               "--lang", "cpp", "--report", directory, "--reference", ref, "--hot", "2"]
+    output = subprocess.check_output(command, text=True)
+    if (output.count(" calls ") != 2 or "opcode " not in output or "SYS extra" not in output
+            or "->" in output):
+        raise AssertionError(output)
+    (ref / events.name).write_text("init 0\nend 0\n", encoding="utf-8")
+    result = subprocess.run(command, text=True, capture_output=True)
+    if not result.returncode or "event 2" not in result.stderr:
+        raise AssertionError(result)
+
+
 def main():
     bin_dir, runner = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
@@ -57,6 +78,7 @@ def main():
                         "--bin", bin_dir, "--runner", runner, "--out", tmp, "--case",
                         *LIMITS, "mixed", "copper", "multi", "--gc", "16", "32",
                         "--level", "0", "2", "--default-stack"], check=True)
+        check_report(Path(tmp))
         for case, (count, cpp, ts) in LIMITS.items():
             check(runner, Path(tmp), case, f"{case}-cpp-O2", count, cpp)
             check(runner, Path(tmp), case, f"{case}-ts-O2-gc16", count, ts)

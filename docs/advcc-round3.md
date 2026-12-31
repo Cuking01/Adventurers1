@@ -18,12 +18,14 @@ cmake -S . -B build/study-trace -G Ninja -DCMAKE_BUILD_TYPE=Release -DADVENTURER
 cmake --build build/study-trace --target strategy_bench advcc advtsc advar
 python3 tools/strategy-bench.py --bin build/study-trace/compiler --runner build/study-trace/strategy_bench --out build/study-first --pc
 python3 tools/strategy-bench.py --bin build/study-trace/compiler --runner build/study-trace/strategy_bench --out build/study-next --pc --reference build/study-first
+python3 tools/strategy-bench.py --report build/study-next --reference build/study-first --hot 5
 cmake -S . -B build/study-time -G Ninja -DCMAKE_BUILD_TYPE=Release -DADVENTURERS_CLIENT=OFF
 cmake --build build/study-time --target strategy_bench
 python3 tools/strategy-bench.py --images build/study-next --runner build/study-time/strategy_bench --out build/study-time/results --repeat 10
 ```
 
 - --headers 指向与被测编译器匹配的脚本标准库。复测旧版要保留两种编译器、归档库和头文件快照。SDK、样本和技能配置应在两次运行间固定。--images 复用既有映像，将编译耗时移出执行比较。编译记录包含生成反汇编和映像文件的时间，受限速影响的墙钟不用于结论。
+- --report 直接读已保存的 .stats。配合 --reference 时，先核对两边的 .events、调用次数、对局长度和结果，再列出变化百分比，负值表示下降。无需设备、编译器或 VM。--hot N 列出本次追踪中执行指令数最多的 N 个函数、最常执行的 N 种指令和最常调用的 N 个 SYS。热点含初始化，函数只统计自身耗用的指令。费用和指令数按所有对局合计，分位数以单次调用为单位。
 - --case ice copper sunshine mixed three five basic multi arbitration 覆盖全部样本。basic 仅有 C++，arbitration 仅有 TS。multi 和 arbitration 固定红方先行动一次，分别检测可变长参数和仲裁。其余可叠加 --seed 1 7 --first red blue。种子允许十进制 64 位和带 0x 的十六进制 256 位。--endurance 提高双方生命上限，保留原有行动规则。
 - --level 0 1 2 --gc 16 32 --budget 1000000 可比较编译档位与两套回收器的语义。仅基准脚本对 -O0 显式声明 1536 格栈，--default-stack 可复测原边界。未指定 --budget 时仍按 VM 默认值执行。常规 -O2 测量一律使用原资源限制。
 - .events 保留每次 SYS 编号、全部输入输出单元及状态，含失败与缓冲区尾部。同行为对比包括双方行动、额外参数、空行动、最终各单位 HP/MP/AP 的位模式和胜负。同语言跨优化级别、GC 或修订版逐行检查。跨语言的三人及五人样本以协议有效字段比较 SYS，其他跨语言样本只比对行为。不同诊断模式的 .events 不能直接互比。脚本遇到首处差异即停止，打印两侧内容与所在位置。
