@@ -183,22 +183,6 @@ unsigned* takeHole(unsigned need, unsigned* descriptor) {
     return p;
 }
 
-unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
-    unsigned need = header + payload;
-    unsigned* p = freeList ? takeHole(need, descriptor) : nullptr;
-    if (!p) {
-        // The trailing free space has no header or list entry.
-        p = top;
-        unsigned available = word(end) - word(p);
-        if (available < need) return nullptr;
-        unsigned extra = header == 2 && available - need == 1 ? 1u : 0u;
-        need += extra;
-        top = p + need;
-        create(p, need, descriptor, nullptr, extra * padded);
-    }
-    return p + header;
-}
-
 // Keep the bulk loop's temporaries out of the allocation search frame.
 // In unoptimized code the two frames together can exhaust a small VM stack.
 void clearLarge(unsigned* value, unsigned payload) {
@@ -261,12 +245,31 @@ unsigned __ts_collect() {
 unsigned* __ts_allocate(unsigned n, unsigned* descriptor) {
     if (n == 0) n = 1;
     if (n > maxField - header) __adv_trap(2);
-    auto value = tryAllocate(n, descriptor);
-    if (!value) {
+    unsigned need = header + n;
+    unsigned* p;
+    bool collected = false;
+    for (;;) {
+        if (freeList) {
+            p = takeHole(need, descriptor);
+            if (p) break;
+        }
+        // The trailing free space has no header or list entry.
+        p = top;
+        unsigned available = word(end) - word(p);
+        if (available >= need) {
+            unsigned extra = header == 2 && available - need == 1 ? 1u : 0u;
+            need += extra;
+            top = p + need;
+            create(p, need, descriptor, nullptr, extra * padded);
+            break;
+        }
+        // Sweep can change both the interior holes and the frontier.
+        // Retry the whole search once, keeping the common path in this frame.
+        if (collected) __adv_trap(2);
         __ts_collect();
-        value = tryAllocate(n, descriptor);
-        if (!value) __adv_trap(2);
+        collected = true;
     }
+    auto value = p + header;
     // The VM clears new memory. Only cells below a previous sweep's
     // frontier can contain an old payload or header.
     if (value < highWater) {

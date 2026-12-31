@@ -522,7 +522,8 @@ def managed_cases(advcc):
             if advcc:
                 program = Path(__file__).with_name('gc.cpp')
                 for entry, words in (('decide', '1024'), ('chain', '4096'), ('fragments', '1024'),
-                                     ('recycled', '1024'), ('frontier', '1024'), ('span', '1024')):
+                                     ('recycled', '1024'), ('frontier', '1024'), ('span', '1024'),
+                                     ('retry', '1024')):
                     run = subprocess.run([advcc, level, '--run', '--words', words, '--budget', '3000000',
                                           '--entry', entry, '--repeat', '2', '-L', compiler.parent / 'lib',
                                           program, lib], capture_output=True, text=True, timeout=30)

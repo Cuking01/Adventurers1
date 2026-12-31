@@ -102,6 +102,33 @@ int fragments() {
     return 42;
 }
 
+// The free list has only a small hole and the heap has no unused tail.
+// Retrying must search the newly coalesced list after one collection.
+int retry() {
+    __ts_allocate(1, nullptr);
+    unsigned header = __ts_collect() - 1;
+    unsigned words = *reinterpret_cast<unsigned*>(8) - *reinterpret_cast<unsigned*>(7);
+    unsigned frame[3];
+    __ts_push(frame, 1);
+    auto small = __ts_allocate(3, nullptr);
+    auto middle = __ts_allocate(5, nullptr);
+    frame[2] = reinterpret_cast<unsigned>(middle);
+    auto guard = __ts_allocate(words - 3 * header - 8, nullptr);
+    roots[2] = reinterpret_cast<unsigned>(guard);
+    small[0] = middle[4] = guard[0] = 77;
+    if (__ts_collect() != header + 3) return -1;
+    frame[2] = 0;
+    auto joined = __ts_allocate(header + 8, nullptr);
+    if (joined != small || guard[0] != 77) return -2;
+    for (unsigned i = 0; i < header + 8; ++i)
+        if (joined[i]) return -3;
+    if (__ts_collect() != 2 * header + 8 || guard[0] != 77) return -4;
+    roots[2] = 0;
+    if (__ts_collect() != words - 2 * header - 8) return -5;
+    __ts_pop();
+    return 42;
+}
+
 // Reuse dirty holes of every size near the clearing loop's block boundaries.
 // A one-cell remainder is a free header on gc16 and padding on gc32. Its
 // stale contents must never keep another allocation alive.
