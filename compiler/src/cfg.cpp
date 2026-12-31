@@ -1,4 +1,5 @@
 #include "advcc/optimize.hpp"
+#include "predicate.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -30,9 +31,20 @@ void refreshOrder(Function& f, std::vector<Id>& previous) {
 bool comparisonOnly(const Function& f, const Block& block) {
     if (block.code.size() != 1 || block.code.front() != block.end.value) return false;
     const auto& test = f.nodes[block.end.value];
-    using enum Op;
-    return test.kind == Kind::compute && (test.op == EQ || test.op == NE || test.op == ULT ||
-                                          test.op == ULE || test.op == SLT || test.op == SLE);
+    return test.kind == Kind::compute && inverseComparison(test.op) != Op::NOP;
+}
+
+// The preceding branch may have proved this comparison on one edge, even
+// when neither operand is a constant. Match SSA values after parallel copies.
+std::optional<bool> compareAfter(const Node& branch, bool taken, Op op, Id x, Id y) {
+    if (branch.kind != Kind::compute || (branch.op != op && branch.op != inverseComparison(op)))
+        return {};
+    const bool same = branch.inputs[0] == x && branch.inputs[1] == y;
+    const bool reversed = branch.inputs[0] == y && branch.inputs[1] == x;
+    if (op == Op::EQ || op == Op::NE) {
+        if (!same && !reversed) return {};
+    } else if (branch.op == op ? !same : !reversed) return {};
+    return taken == (branch.op == op);
 }
 
 // On one incoming edge, a rejected candidate can have a known score of
@@ -158,8 +170,10 @@ bool bypassForwarders(Function& f, std::vector<Id>& order) {
                     continue;
             } else {
                 const auto& cmp = f.nodes[next.value];
-                const auto result =
-                    compareOnEdge(f, cmp.op, resolve(*e, cmp.inputs[0]), resolve(*e, cmp.inputs[1]));
+                const auto x = resolve(*e, cmp.inputs[0]), y = resolve(*e, cmp.inputs[1]);
+                auto result = compareOnEdge(f, cmp.op, x, y);
+                if (!result && end.kind == End::branch)
+                    result = compareAfter(f.nodes[end.value], e == &end.yes, cmp.op, x, y);
                 if (!result) continue;
                 taken = *result;
             }

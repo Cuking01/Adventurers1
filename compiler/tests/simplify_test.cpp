@@ -35,6 +35,26 @@ void simplifyChecked(Module& m) {
     verify(m);
 }
 
+void comparisonComplements() {
+    using enum Op;
+    constexpr Word values[]{0, 1, ~Word{}, Word{1} << 63, 0x7ff8000000000001ULL};
+    for (auto op : {EQ, NE, ULT, ULE, SLT, SLE, FEQ, FLT, FLE}) {
+        Module m;
+        auto& f = m.functions.emplace_back("negated mask", Type::mask);
+        auto x = f.parameter(0, Type::u64), y = f.parameter(0, Type::u64);
+        auto comparison = f.compute(0, op, Type::mask, {x, y});
+        f.ret(0, f.compute(0, NOT, Type::mask, {comparison}));
+        auto original = lower(m, false);
+        simplifyChecked(m);
+        auto expectNot = op == FEQ || op == FLT || op == FLE;
+        CHECK((f.nodes[f.blocks[0].end.value].op == NOT) == expectNot);
+        auto after = lower(m);
+        for (Word a : values)
+            for (Word b : values)
+                CHECK(run(after, {a, b}) == run(original, {a, b}));
+    }
+}
+
 void rawConversions() {
     using enum Type;
     constexpr Word values[]{0, 1, 2, ~Word{0}, Word{1} << 63, 0x7ff0000000000001ULL};
@@ -355,6 +375,7 @@ void differential() {
 } // namespace
 
 int main() {
+    comparisonComplements();
     rawConversions();
     constantEdges();
     loopFacts();

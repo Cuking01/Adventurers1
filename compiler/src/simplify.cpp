@@ -296,6 +296,14 @@ Id algebra(const Module& m, Function& f, Id id) {
     }
     if ((n.op == NOT || n.op == NEG || n.op == FNEG) && f.nodes[x].op == n.op)
         return use(f.nodes[x].inputs[0]);
+    if (n.op == NOT && f.nodes[x].kind == Kind::compute) {
+        if (auto inverse = inverseComparison(f.nodes[x].op); inverse != NOP) {
+            n.op = inverse;
+            args = f.nodes[x].inputs;
+            if (inverse != EQ && inverse != NE) std::swap(args[0], args[1]);
+            return id;
+        }
+    }
     if (n.op == SEL) {
         if (constant(x)) return use(args[f.nodes[x].data ? 1 : 2]);
         if (codeAddress(f, x).symbol != none) return use(args[1]);

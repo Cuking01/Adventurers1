@@ -291,6 +291,49 @@ void edgeComparisons() {
     }
 }
 
+void relatedComparisons() {
+    using enum Op;
+    // The second test gets its operands through block parameters. Inverse
+    // inequalities exchange operands. Mixing signedness or ignoring unordered
+    // floating-point pairs is never justified by such an edge.
+    struct Case {
+        Op first, second;
+        bool swap;
+        int relation; // 1 same, -1 inverse, 0 unknown
+    };
+    constexpr Case cases[]{{EQ, NE, false, -1}, {NE, EQ, true, -1}, {NE, NE, true, 1},
+                           {ULT, ULE, true, -1}, {SLE, SLT, true, -1}, {SLT, SLT, false, 1},
+                           {ULT, ULE, false, 0}, {SLT, ULE, true, 0}, {SLT, SLT, true, 0},
+                           {FLT, FLE, true, 0}, {FEQ, NE, true, 0}};
+    constexpr Word values[]{0, 1, ~Word{}, Word{1} << 63, 0x7ff8000000000001ULL};
+    for (auto [first, second, swap, relation] : cases) {
+        for (bool positive : {false, true}) {
+            Module m;
+            auto& f = m.functions.emplace_back("dependent guards", Type::i64);
+            auto x = f.parameter(0, Type::i64), y = f.parameter(0, Type::i64);
+            auto guard = f.addBlock(), yes = f.addBlock(), no = f.addBlock(), skip = f.addBlock();
+            Edge via{guard, {x, y}}, other{skip};
+            auto a = f.compute(0, first, Type::mask, {x, y});
+            f.branch(0, a, positive ? via : other, positive ? other : via);
+            auto p = f.parameter(guard, Type::i64), q = f.parameter(guard, Type::i64);
+            if (swap) std::swap(p, q);
+            auto b = f.compute(guard, second, Type::mask, {p, q});
+            f.branch(guard, b, {yes, {q}}, {no, {p}});
+            f.ret(yes, f.parameter(yes, Type::i64));
+            f.ret(no, f.parameter(no, Type::i64));
+            f.ret(skip, f.constant(skip, 5));
+            auto before = lower(m, false);
+            CHECK(simplifyCFG(f) == (relation != 0));
+            verify(m);
+            CHECK(CFG(f).order.size() == (relation ? 3 : 5));
+            auto after = lower(m);
+            for (auto left : values)
+                for (auto right : values)
+                    CHECK(run(before, {left, right}) == run(after, {left, right}));
+        }
+    }
+}
+
 void retainedTests() {
     for (int reason = 0; reason < 5; ++reason) {
         Module m;
@@ -573,6 +616,7 @@ int main() {
     branchArguments();
     partialShortcut();
     edgeComparisons();
+    relatedComparisons();
     retainedTests();
     mergedParameterInSuccessor();
     valueChoices();
