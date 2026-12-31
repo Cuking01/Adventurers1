@@ -97,6 +97,23 @@ void simpleTernaries() {
     CHECK(run(p, {39}) == 39);
 }
 
+void reusedCondition() {
+    Module m;
+    auto& f = m.functions.emplace_back("reuse comparison", Type::u64);
+    auto x = f.parameter(0, Type::u64), a = f.parameter(0, Type::u64), b = f.parameter(0, Type::u64);
+    auto equal = f.compute(0, Op::EQ, Type::mask, {x, f.constant(0, 0, Type::u64)});
+    auto pick = f.compute(0, Op::SEL, Type::u64, {equal, a, b});
+    f.ret(0, f.compute(0, Op::ADD, Type::u64, {equal, pick}));
+    auto before = lower(m, false);
+    auto reports = optimize(m, 1);
+    CHECK(std::ranges::any_of(reports, [](const auto& r) { return r.pass == "gvn"; }));
+    CHECK(f.nodes[pick].inputs == std::vector<Id>({x, b, a}));
+    auto after = lower(m);
+    for (auto v : {Word{}, ~Word{}, Word{1} << 63})
+        CHECK(run(before, {v, 12, 38}) == run(after, {v, 12, 38}));
+    CHECK(optimize(m, 1).empty());
+}
+
 void rawConversions() {
     using enum Type;
     constexpr Word values[]{0, 1, 2, ~Word{0}, Word{1} << 63, 0x7ff0000000000001ULL};
@@ -417,6 +434,7 @@ void differential() {
 } // namespace
 
 int main() {
+    reusedCondition();
     simpleTernaries();
     comparisonComplements();
     rawConversions();

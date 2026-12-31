@@ -121,6 +121,10 @@ int main() {
     CHECK(cfg.dominates(1, 5) && !cfg.dominates(2, 5));
     CHECK(!cfg.dominates(6, 6) && cfg.position[6] == none);
     CHECK(dump(m).find("ADD %1 %0") != std::string::npos);
+    // A dead block may retain a terminator referring to an old SSA value.
+    auto dead = m;
+    dead.functions.front().ret(6, 0);
+    CHECK(dump(dead).find("b6():\n  unreachable") != std::string::npos);
     auto bad = [&](auto change) {
         auto copy = m;
         change(copy.functions.front());

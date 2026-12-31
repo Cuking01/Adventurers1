@@ -527,8 +527,13 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
                 v = replace[v];
             if (n.kind == Kind::compute) {
                 auto op = n.op;
+                const Id condition = op == Op::SEL ? n.inputs[0] : none;
                 replace[id] = algebra(m, f, id);
-                if (n.kind == Kind::constant || n.op != op) changed = true;
+                // A direct nonzero test can change SEL's inputs without
+                // deleting its comparison, which may have other users.
+                if (n.kind == Kind::constant || n.op != op ||
+                    (op == Op::SEL && condition != n.inputs[0]))
+                    changed = true;
             }
             const bool reusable = n.kind == Kind::constant || n.kind == Kind::compute ||
                                   n.kind == Kind::global || n.kind == Kind::local || n.kind == Kind::function;

@@ -123,6 +123,13 @@ def probes() -> list[Probe]:
         }""", "", 20, [((seed, 61, 4095), (seed & ~mask) | (2047 << 14) | 29, 20),
                        ((2**64 - 1, 0, 0), (2**64 - 1) ^ mask, 20)])
 
+    # A literal directly in the loop header can also supply the stride.
+    probe("""unsigned decide(unsigned addr) {
+        auto p = reinterpret_cast<unsigned*>(addr);
+        for (unsigned i = 0; i < 1u; ++i) ++p[i];
+        return *p;
+    }""", "", 4, [((4000,), 1, 4)])
+
     # The two independently formed addresses may name the same cell.
     probe("int row[8]; int decide(int i,int j,int v){row[i]=v;return row[j];}",
           "STX LDX", 3, [((0, 0, 42), 42, 3), ((0, 7, 42), 0, 3), ((7, 7, -6), -6, 3)])

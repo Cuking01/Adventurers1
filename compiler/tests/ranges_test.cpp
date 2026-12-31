@@ -166,12 +166,14 @@ void fixedTrips() {
         auto& f = m.functions.emplace_back("fixed copy", Type::u64);
         auto h = f.addBlock(), b = f.addBlock(), done = f.addBlock(), skip = f.addBlock();
         auto ptr = f.parameter(0, Type::pointer), initial = f.constant(0, start, Type::u64);
-        auto bound = f.constant(0, limit, Type::u64), one = f.constant(0, 1, Type::u64);
+        auto one = f.constant(0, 1, Type::u64);
+        auto p = f.parameter(h, Type::u64);
+        // An inline literal may share a definition with the increment.
+        auto bound = f.constant(positive ? h : 0, limit, Type::u64);
         auto cell = f.emit(0, {Kind::local, Type::pointer, f.locals++});
         f.emit(0, {Kind::store, Type::unit, 0, {cell, one}});
         f.branch(0, ptr, {h, {initial}}, {skip});
         f.ret(skip, one);
-        auto p = f.parameter(h, Type::u64);
         auto test = f.compute(h, op, Type::mask, {p, bound});
         auto guard = positive ? f.compute(h, NEG, Type::u64, {test}) : test;
         f.branch(h, guard, {positive ? b : done}, {positive ? done : b});
@@ -179,7 +181,7 @@ void fixedTrips() {
         auto old = f.emit(b, {Kind::load, Type::u64, 0, {cell}});
         auto value = f.compute(b, IADD3, Type::u64, {old, p, input});
         f.emit(b, {Kind::store, Type::unit, 0, {cell, value}});
-        f.jump(b, h, {f.compute(b, step, Type::u64, {p, one})});
+        f.jump(b, h, {f.compute(b, step, Type::u64, {p, limit == 1 ? bound : one})});
         auto result = f.emit(done, {Kind::load, Type::u64, 0, {cell}});
         f.ret(done, f.compute(done, IADD3, Type::u64, {result, p, test}));
         auto before = lower(m);

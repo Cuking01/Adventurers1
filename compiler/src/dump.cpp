@@ -1,4 +1,5 @@
 #include "advcc/ir.hpp"
+#include "advcc/analysis.hpp"
 
 #include "opcodes.hpp"
 
@@ -82,9 +83,16 @@ std::string dump(const Module& module) {
     for (Id i = 0; i < module.functions.size(); ++i) {
         const auto& f = module.functions[i];
         out << "f" << i << " " << f.name << " -> " << typeName(f.result) << ", locals " << f.locals << "\n";
+        const CFG cfg(f);
         for (Id b = 0; b < f.blocks.size(); ++b) {
             const auto& block = f.blocks[b];
             out << "b" << b << "(";
+            // Optimizations only maintain SSA uses in reachable blocks.
+            // Keep dead block numbers without printing stale definitions.
+            if (cfg.position[b] == none) {
+                out << "):\n  unreachable\n";
+                continue;
+            }
             for (std::size_t j = 0; j < block.parameters.size(); ++j) {
                 const Id id = block.parameters[j];
                 out << (j == 0 ? "%" : ", %") << id << ":" << typeName(f.nodes.at(id).type);

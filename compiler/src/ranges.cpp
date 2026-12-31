@@ -189,13 +189,15 @@ bool singleTrip(Function& f, const CFG& cfg, Id header, bool positive) {
     auto& end = h.end;
     const auto& pred = cfg.predecessors[header];
     if (end.kind != End::branch || pred.size() != 2 || h.parameters.size() != 1 ||
-        h.code.empty() || h.code.size() > 2 || h.code.back() != end.value ||
-        !comparison(f.nodes[h.code.front()]))
+        h.code.empty() || h.code.back() != end.value)
         return false;
-    if (h.code.size() == 2) {
+    auto first = std::ranges::find_if(h.code, [&](Id id) { return f.nodes[id].kind != Kind::constant; });
+    if (first == h.code.end() || h.code.end() - first > 2 || !comparison(f.nodes[*first])) return false;
+    const Id testId = *first;
+    if (h.code.end() - first == 2) {
         // A source-level bool is often normalized to 0/1 before branching.
         const auto& guard = f.nodes[end.value];
-        if ((guard.op != Op::NEG && guard.op != Op::MOV) || guard.inputs[0] != h.code.front())
+        if ((guard.op != Op::NEG && guard.op != Op::MOV) || guard.inputs[0] != testId)
             return false;
     }
     const Id body = (positive ? end.yes : end.no).block;
@@ -209,7 +211,7 @@ bool singleTrip(Function& f, const CFG& cfg, Id header, bool positive) {
     const Id counter = h.parameters[0], start = entry.arguments[0];
     const Node& initial = f.nodes[start];
     const Node& step = f.nodes[b.end.yes.arguments[0]];
-    const Node& test = f.nodes[h.code.front()];
+    const Node& test = f.nodes[testId];
     if (initial.kind != Kind::constant || step.kind != Kind::compute ||
         (step.op != Op::ADD && step.op != Op::SUB))
         return false;
@@ -227,12 +229,16 @@ bool singleTrip(Function& f, const CFG& cfg, Id header, bool positive) {
         return false;
     for (Id id : b.code)
         for (Id input : f.nodes[id].inputs)
-            if (input == h.code.front() || input == end.value) return false;
+            if (input == testId || input == end.value) return false;
     for (Id id : b.code)
         std::replace(f.nodes[id].inputs.begin(), f.nodes[id].inputs.end(), counter, start);
     entry = {body};
     Edge exit = positive ? std::move(end.no) : std::move(end.yes);
     end = {End::jump, none, std::move(exit)};
+    // The body now dominates the final comparison and its old exit. Move
+    // literal bounds with it: the step or body can also use these SSA IDs.
+    b.code.insert(b.code.begin(), h.code.begin(), first);
+    h.code.erase(h.code.begin(), first);
     return true;
 }
 
