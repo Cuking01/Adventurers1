@@ -1,4 +1,5 @@
 #include "advcc/analysis.hpp"
+#include "closed.hpp"
 
 #include "opcodes.hpp"
 
@@ -137,8 +138,8 @@ struct Visit {
 
 // Return whether any block was encountered twice. The full CFG also
 // records the DFS parents and incoming edges for the dominator pass.
-bool discover(const Function& f, std::vector<Id>& order, std::vector<Id>& position,
-              std::vector<Visit>& stack, CFG* graph) {
+bool discover(const Function& f, std::vector<Id>& order, std::vector<Id>& position, std::vector<Visit>& stack,
+              CFG* graph) {
     if (f.blocks.empty()) invalid(f, "no entry block");
     nextId(f.blocks.size());
     // Use an explicit DFS stack so a long chain of generated blocks does not
@@ -220,8 +221,9 @@ namespace {
 bool validType(Type type) {
     return type >= Type::unit && type <= Type::mask;
 }
+} // namespace
 
-void verifyFunction(const Module& m, const Function& f) {
+void detail::verifyBody(const Module& m, const Function& f) {
     const CFG cfg(f);
     std::unordered_set<Index> scalarSet;
     for (Index offset : f.scalars)
@@ -347,13 +349,12 @@ void verifyFunction(const Module& m, const Function& f) {
         }
     }
 }
-} // namespace
 
 void verify(const Module& module) {
     if (module.entry >= module.functions.size()) throw std::invalid_argument("invalid IR entry");
     for (const auto& f : module.functions)
         if (f.blocks.empty() || !validType(f.result)) invalid(f, "invalid function signature");
     for (const auto& f : module.functions)
-        verifyFunction(module, f);
+        detail::verifyBody(module, f);
 }
 } // namespace advcc::ir

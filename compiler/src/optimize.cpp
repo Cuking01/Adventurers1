@@ -28,15 +28,18 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
         auto count = reports.size();
         each([&](Function& f) {
             auto n = size(f);
-            if (pass(f)) reports.push_back({f.name, name, n, size(f)});
+            if (!pass(f)) return;
+            reports.push_back({f.name, name, n, size(f)});
+            detail::verifyBody(m, f);
         });
-        if (count == reports.size()) return false;
-        verify(m);
-        return true;
+        return count != reports.size();
     };
     auto fold = [&] {
-        each([&](Function& f) { detail::simplifyFunction(m, f, reports); });
-        verify(m);
+        each([&](Function& f) {
+            const auto count = reports.size();
+            detail::simplifyFunction(m, f, reports);
+            if (count != reports.size()) detail::verifyBody(m, f);
+        });
     };
     auto cleanup = [&] {
         local("promote", promote);
@@ -84,15 +87,14 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
         }
         // Cleanup can remove the final escaping use of a local. Don't add
         // new block arguments this late, especially on loop backedges.
-        const auto before = reports.size();
         for (auto& f : m.functions) {
             if (f.scalars.empty()) continue;
             const auto n = size(f);
             if (!detail::promoteBlockLocals(f)) continue;
             reports.push_back({f.name, "promote-local", n, size(f)});
             detail::simplifyFunction(m, f, reports);
+            detail::verifyBody(m, f);
         }
-        if (reports.size() != before) verify(m);
         // Inlining helpers and threading return blocks can expose a tail position.
         detail::retryTailCalls(m, reports);
         unrollLocalLoops(m, reports);
@@ -101,7 +103,9 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
         if (local("fill", simplifyFills)) fold();
         combine(m, reports);
         verify(m);
-        local("licm", hoistInvariants);
+        if (local("licm", hoistInvariants)) verify(m);
+    } else {
+        verify(m);
     }
 }
 
