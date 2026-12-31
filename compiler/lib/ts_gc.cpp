@@ -15,7 +15,7 @@ unsigned* roots = nullptr;
 unsigned* heap = nullptr;
 unsigned* end = nullptr;
 unsigned* top = nullptr;       // first unallocated cell beyond the last live block or hole
-unsigned* highWater = nullptr; // largest top reached during this VM instance
+unsigned* highWater = nullptr; // largest top at the start of any sweep
 unsigned* freeList = nullptr;
 unsigned* pending = nullptr;
 
@@ -97,6 +97,10 @@ void trace() {
 }
 
 unsigned sweep() {
+    // Only sweep can create a reusable hole or lower top. Remember the
+    // whole old region here, including holes before the last live block.
+    // Later, shorter sweeps must not forget an older dirty suffix.
+    if (top > highWater) highWater = top;
     freeList = nullptr;
     unsigned reclaimed = 0;
     unsigned* tail = nullptr;
@@ -160,18 +164,27 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
     unsigned* p = freeList ? takeHole(need, descriptor) : nullptr;
     if (!p) {
         // The trailing free space has no header or list entry.
-        unsigned available = word(end) - word(top);
+        p = top;
+        unsigned available = word(end) - word(p);
         if (available < need) return nullptr;
         unsigned extra = header == 2 && available - need == 1 ? 1u : 0u;
         need += extra;
-        p = top;
-        top += need;
+        top = p + need;
         create(p, need, descriptor, nullptr, extra * padded);
     }
     unsigned* value = p + header;
-    // The VM clears memory on creation. Only the part below the highest
-    // address ever allocated can contain stale payload or header cells.
+    // The VM clears new memory. Only cells below a previous sweep's
+    // frontier can contain an old payload or header.
     if (value < highWater) {
+        // __ts_allocate normalizes an empty request to one cell. Small
+        // objects cost less to clear in full than to set up a bulk loop.
+        if (payload <= 4) {
+            value[0] = 0;
+            if (payload > 1) value[1] = 0;
+            if (payload > 2) value[2] = 0;
+            if (payload > 3) value[3] = 0;
+            return value;
+        }
         unsigned used = word(highWater) - word(value);
         if (used > payload) used = payload;
         // Clear only complete groups, then the final 0..7 cells. A hole
@@ -190,7 +203,6 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
         for (unsigned i = bulk; i < used; ++i)
             value[i] = 0;
     }
-    if (top > highWater) highWater = top;
     return value;
 }
 
@@ -210,8 +222,15 @@ unsigned initialized = setup();
 void __ts_push(unsigned* frame, unsigned count) {
     frame[0] = word(roots);
     frame[1] = count;
-    for (unsigned i = 0; i < count; ++i)
-        frame[2 + i] = 0;
+    // Short frames are common. Peel a pair without touching a slot
+    // outside the frame, including for zero or one root.
+    if (count >= 2) {
+        frame[2] = frame[3] = 0;
+        for (unsigned i = 2; i < count; ++i)
+            frame[2 + i] = 0;
+    } else if (count) {
+        frame[2] = 0;
+    }
     roots = frame;
 }
 

@@ -142,3 +142,36 @@ int recycled() {
     __ts_pop();
     return 42;
 }
+
+// A small sweep must not make the rest of a dirty suffix look unused again.
+// Include the empty-request ABI and root frames with no spare payload cell.
+int frontier() {
+    unsigned frame[9];
+    for (unsigned n = 0; n <= 6; ++n) {
+        for (unsigned i = 0; i != 9; ++i) frame[i] = 123;
+        __ts_push(frame, n);
+        if (frame[1] != n || frame[2 + n] != 123) return -1;
+        for (unsigned i = 0; i < n; ++i)
+            if (frame[2 + i]) return -2;
+        __ts_pop();
+    }
+    auto dirty = __ts_allocate(64, nullptr);
+    for (unsigned i = 0; i < 64; ++i) dirty[i] = 10 + i;
+    unsigned whole = __ts_collect();
+    if (whole != 65 && whole != 66) return -3;
+    for (unsigned n = 0; n <= 5; ++n) {
+        auto value = __ts_allocate(n, nullptr);
+        if (value != dirty) return -4;
+        unsigned count = n ? n : 1;
+        for (unsigned i = 0; i < count; ++i) {
+            if (value[i]) return -5;
+            value[i] = 123;
+        }
+        if (__ts_collect() != whole - 64 + count || __ts_collect()) return -6;
+    }
+    auto reused = __ts_allocate(65, nullptr);
+    for (unsigned i = 0; i < 65; ++i)
+        if (reused[i]) return -7;
+    __ts_collect();
+    return 42;
+}

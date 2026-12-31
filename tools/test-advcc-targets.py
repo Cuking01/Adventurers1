@@ -781,7 +781,7 @@ def device_typescript(build: Path, tmp: Path, checks: list[ManagedCheck], fixtur
                 for index in bounds["INVALID_INDICES"]:
                     reject(f"./advtsc --run bounds.advm --arg {index}", "code 17")
                 for entry, words in (("decide", 1024), ("chain", 4096), ("fragments", 1024),
-                                     ("recycled", 1024)):
+                                     ("recycled", 1024), ("frontier", 1024)):
                     expect(f"{entry} -O{level} gc{width}",
                            f"./advcc -O{level} --run --words {words} --budget 3000000 --entry {entry} "
                            f"--repeat 2 -L. gc.cpp -lgc{width}", [42, 42])
