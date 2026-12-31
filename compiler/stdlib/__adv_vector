@@ -49,7 +49,12 @@ struct __adv_vector_data {
     // per-element cleanup, regardless of how they were constructed.
     void truncate(size_t count) {
         if constexpr (is_trivially_destructible_v<T>) size_ = count;
-        else while (size_ > count) storage_.data()[--size_].~T();
+        else while (size_ > count) {
+            // Finish the size update before loading the data pointer so
+            // the latter can be used directly as an indexed operand.
+            --size_;
+            storage_.data()[size_].~T();
+        }
     }
     void release() {
         if constexpr (!Fixed) {

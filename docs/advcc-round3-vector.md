@@ -23,3 +23,9 @@ targets.cpp 对照动态与定长目标列表，再反复构建五个位置的�
 另抽取 compiler/tests/cli.py 的相关场景执行 46 项检查，覆盖自定义分配器、容量过大、固定容量溢出、越界、堆耗尽、释放后空间回收、可选值与错误结果的故障码。
 
 运行 `python3 compiler/bench/stdlib/costs.py build/linux/compiler/advcc --case vector --case inplace_vector --case fold --check-vector --check-fold` 可复测。对照旧实现只需用 `-I` 指定一个单独含旧 __adv_vector 的目录并省去 `--check-vector`。CTest 项 advcc_stdlib_costs 对清空操作留出 48 的上限，避免重新引入逐元素递减循环，同时保留分派与代码生成调整余量。
+
+## 复查非平凡析构
+
+后续全量对照发现两个小幅回退。range_algorithms/shuffle.cpp 动态费用多 7 点，range_algorithms/r_move.cpp 多 1 点。对照旧编译器、换编译器但沿用旧头文件、两者都换三组反汇编，定位到清理非平凡元素的循环。把长度递减写在下标里时，VM 先把数据指针读到临时槽，保存长度之后再寻址。先递减并写回长度，再读数据指针，能直接在 ADD 上使用间接寻址，语义也与 pop_back 相同。
+
+以 3402392 的 3,135 例为起点。这个调整在 -O2 下让 10 例的执行费用共减少 43，-O1 下 13 例共减少 89，两档均无费用增加。-O0 缺少局部化简，13 例共多花 89。三档结果一致，包含非平凡对象的销毁顺序和计数测试。
