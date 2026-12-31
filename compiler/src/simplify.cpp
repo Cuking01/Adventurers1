@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "closed.hpp"
 #include "predicate.hpp"
 #include "opcodes.hpp"
 
@@ -627,24 +628,27 @@ std::size_t size(const Function& fn) {
     return count(fn, CFG(fn));
 }
 
-void simplify(Module& m, std::vector<PassReport>& reports) {
-    for (auto& f : m.functions) {
-        CFG cfg(f);
-        auto run = [&](const char* name, auto pass) {
-            const auto before = count(f, cfg);
-            if (!pass()) return false;
-            cfg = CFG(f);
-            reports.push_back({f.name, name, before, count(f, cfg)});
-            return true;
-        };
-        // A constant branch can expose new identities, and vice versa. Bound
-        // iteration rather than insisting on a fixed point for generated code.
-        for (int round = 0; round < 4; ++round) {
-            bool changed = run("sccp", [&] { return Propagation(f, cfg).run(); });
-            changed |= run("gvn", [&] { return numberValues(m, f, cfg); });
-            changed |= run("dce", [&] { return eliminateDead(m, f, cfg); });
-            if (!changed) break;
-        }
+void detail::simplifyFunction(const Module& m, Function& f, std::vector<PassReport>& reports) {
+    CFG cfg(f);
+    auto run = [&](const char* name, auto pass) {
+        const auto before = count(f, cfg);
+        if (!pass()) return false;
+        cfg = CFG(f);
+        reports.push_back({f.name, name, before, count(f, cfg)});
+        return true;
+    };
+    // A constant branch can expose new identities, and vice versa. Bound
+    // iteration rather than insisting on a fixed point for generated code.
+    for (int round = 0; round < 4; ++round) {
+        bool changed = run("sccp", [&] { return Propagation(f, cfg).run(); });
+        changed |= run("gvn", [&] { return numberValues(m, f, cfg); });
+        changed |= run("dce", [&] { return eliminateDead(m, f, cfg); });
+        if (!changed) break;
     }
+}
+
+void simplify(Module& m, std::vector<PassReport>& reports) {
+    for (auto& f : m.functions)
+        detail::simplifyFunction(m, f, reports);
 }
 } // namespace advcc::ir

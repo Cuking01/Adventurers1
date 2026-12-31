@@ -236,6 +236,7 @@ struct Body {
     std::vector<Id> order; // reachable blocks, in reverse postorder
     std::size_t references = 0;
     std::size_t callSites = 0;
+    bool leaf = true;
     bool recursive = false;
     bool eligible = false;
     std::size_t instructions = 0;
@@ -261,6 +262,7 @@ std::vector<Id> bottomUp(const Module& m, std::vector<Body>& bodies) {
                 if (node.kind == Kind::function) ++bodies[node.data].references;
                 if (node.kind == Kind::call || node.kind == Kind::callIndirect || node.kind == Kind::system)
                     ++body.callSites;
+                if (node.kind == Kind::call || node.kind == Kind::callIndirect) body.leaf = false;
                 Id target;
                 if (node.kind == Kind::call) {
                     target = Id(node.data);
@@ -495,6 +497,7 @@ struct Clone {
 // rounds to the original per-function and whole-module expansion budgets.
 struct Inliner {
     Budget module{};
+    std::vector<Id>* leafCallers = nullptr;
     std::span<const Index> retained{};
     Sites resolved{};
     std::vector<Budget> budgets;
@@ -510,7 +513,12 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
         auto j = functionNumber(m.globals.at(i));
         if (j && j <= m.functions.size()) bodies[j - 1].retained = true;
     }
-    if (!sites) {
+    if (leafCallers) {
+        // Small bodies exposed by scalarization or range folding get a
+        // single, bounded opportunity. Never grow a caller's local area.
+        module = {256, 4096, 0};
+        budgets.assign(bodies.size(), Budget{32, 256, 0});
+    } else if (!sites) {
         std::size_t total = 0;
         for (const Body& body : bodies)
             total += body.instructions;
@@ -539,10 +547,10 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
         // larger caller frame from the temporary values of this callee.
         const bool wrapper = info.callSites == 1 && info.instructions <= 16 && !info.recursive;
         auto& budget = budgets[i];
-        if (!sites)
+        if (!sites && !leafCallers)
             budget = {std::clamp<std::size_t>(info.instructions / 2, wrapper ? wrapperGrowth : 32, 256),
                       std::clamp<std::size_t>(info.instructions * 3, 128, 1024)};
-        else if ((*sites)[i].empty()) {
+        else if (sites && (*sites)[i].empty()) {
             summarize(f, info);
             continue;
         }
@@ -579,9 +587,20 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
             auto before = info.instructions;
             info.instructions = size(f);
             info.order = CFG(f).order;
-            reports.push_back({f.name, closed ? "callback-inline" : "inline", before, info.instructions});
+            if (leafCallers) leafCallers->push_back(i);
+            const char* pass = leafCallers ? "leaf-inline" : closed ? "callback-inline" : "inline";
+            reports.push_back({f.name, pass, before, info.instructions});
         }
         summarize(f, info);
+        if (leafCallers) {
+            // Count parameter moves, CALL/RET and a possible result move.
+            // Constants can usually be encoded as VM operands. A SYS stays
+            // in place with its original buffer and effects. A direct or
+            // indirect callee disqualifies the body even after expansion.
+            const auto overhead = f.blocks[0].parameters.size() + 2 + (f.result != Type::unit);
+            info.eligible &= info.leaf && !f.locals && info.order.size() <= 4 &&
+                             info.instructions <= overhead + info.immediates;
+        }
     }
 }
 } // namespace
@@ -610,6 +629,17 @@ void detail::retryTailCalls(Module& m, std::vector<PassReport>& reports) {
         simplify(m, reports);
         verify(m);
     }
+}
+
+std::vector<Id> detail::inlineSmallLeaves(Module& m, std::vector<PassReport>& reports,
+                                          std::span<const Index> cells) {
+    if (m.functions.size() < 2) return {};
+    std::vector<Id> callers;
+    Inliner pass;
+    pass.leafCallers = &callers;
+    pass.retained = cells;
+    pass.run(m, reports);
+    return callers;
 }
 
 void inlineCalls(Module& m, std::vector<PassReport>& reports) {

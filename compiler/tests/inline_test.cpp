@@ -175,6 +175,61 @@ void voidAndTrap() {
     check(clean(m));
 }
 
+void smallAfterFolding() {
+    // Two uses keep the original counted copy above the normal inline
+    // limit. Once the loop goes away the helper is no larger than a call.
+    Module m;
+    m.globals = {0, 0};
+    auto& f = m.functions.emplace_back("twice", u64);
+    Id target = f.parameter(0, pointer);
+    Id data = f.emit(0, {Kind::global, pointer, 1});
+    Id code = f.constant(0, 0, u64);
+    Id a = f.emit(0, {Kind::call, u64, 1, {code, data, target}});
+    Id b = f.emit(0, {Kind::call, u64, 1, {code, data, target}});
+    f.ret(0, f.compute(0, Op::ADD, u64, {a, b}));
+
+    auto& g = m.functions.emplace_back("checked copy", u64);
+    Id number = g.parameter(0, u64), source = g.parameter(0, pointer), dest = g.parameter(0, pointer);
+    Id head = g.addBlock(), body = g.addBlock(), done = g.addBlock();
+    Id zero = g.constant(0, 0, u64), one = g.constant(0, 1, u64);
+    Id result = g.emit(0, {Kind::system, u64, 0, {number, source, one}});
+    g.branch(0, g.compute(0, Op::EQ, mask, {result, zero}), {head, {zero}}, {done});
+    Id i = g.parameter(head, u64);
+    Id test = g.compute(head, Op::ULT, mask, {i, one});
+    g.branch(head, g.compute(head, Op::NEG, u64, {test}), {body}, {done});
+    Id from = g.compute(body, Op::ADD, pointer, {source, i});
+    Id to = g.compute(body, Op::ADD, pointer, {dest, i});
+    Id value = g.emit(body, {Kind::load, u64, 0, {from}});
+    g.emit(body, {Kind::store, unit, 0, {to, value}});
+    g.jump(body, head, {g.compute(body, Op::ADD, u64, {i, one})});
+    g.ret(done, result);
+
+    auto before = lower(m, false);
+    auto reports = optimize(m, 2);
+    CHECK(ran(reports, "leaf-inline"));
+    CHECK(!count(m.functions[0]) && count(m.functions[0], Kind::system) == 2);
+    auto after = lower(m);
+    for (auto p : {&before, &after}) {
+        for (int mode = 0; mode < 3; ++mode) {
+            Word calls = 0;
+            vm::Machine machine(*p, {}, {probes::handler(1, 7, [&](auto in, auto out) {
+                                    CHECK(in[0] == calls);
+                                    in[0] = ++calls;
+                                    out[0] = mode == 1 || calls == 2;
+                                    return true;
+                                })});
+            machine.entryFrame()[1] = mode == 0 ? vm::globalBase + 1 : 0;
+            auto status = machine.execute();
+            if (mode == 2) {
+                CHECK(status.fault == vm::Fault::address && calls == 1);
+            } else {
+                CHECK(status && calls == 2 && machine.entryFrame()[0] == Word(1 + mode));
+                CHECK(machine.memory()[vm::globalBase + 1] == Word(1 - mode));
+            }
+        }
+    }
+}
+
 void indirect() {
     Module m;
     auto& f = m.functions.emplace_back("outer", i64);
@@ -732,6 +787,7 @@ int main() {
     adjacentCalls();
     nestedCalls();
     voidAndTrap();
+    smallAfterFolding();
     indirect();
     targetMerge();
     keepIndirect();

@@ -15,18 +15,27 @@ static void checkInput(const Module& m, unsigned level) {
 static void optimizePipeline(Module& m, unsigned level, std::span<const Index> cells,
                              std::vector<PassReport>& reports) {
     if (!level) return;
+    // After a late expansion only the modified callers need local cleanup.
+    std::span<const Id> subset;
+    auto each = [&](auto pass) {
+        if (subset.empty()) {
+            for (auto& f : m.functions) pass(f);
+        } else {
+            for (Id id : subset) pass(m.functions[id]);
+        }
+    };
     auto local = [&](const char* name, auto pass) {
         auto count = reports.size();
-        for (auto& f : m.functions) {
+        each([&](Function& f) {
             auto n = size(f);
             if (pass(f)) reports.push_back({f.name, name, n, size(f)});
-        }
+        });
         if (count == reports.size()) return false;
         verify(m);
         return true;
     };
     auto fold = [&] {
-        simplify(m, reports);
+        each([&](Function& f) { detail::simplifyFunction(m, f, reports); });
         verify(m);
     };
     auto cleanup = [&] {
@@ -48,21 +57,32 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
             cleanup();
             aggregates();
         }
-        local("cfg", simplifyCFG);
-        if (local("memory", simplifyMemory)) fold();
-        const bool ranged = local("ranges", simplifyRanges);
-        if (ranged) {
-            fold();
+        auto localCleanup = [&] {
             local("cfg", simplifyCFG);
+            if (local("memory", simplifyMemory)) fold();
+            const bool ranged = local("ranges", simplifyRanges);
+            if (ranged) {
+                fold();
+                local("cfg", simplifyCFG);
+            }
+            // A conditional lvalue or a one-iteration copy can now refer to
+            // fixed cells. Retry aggregate promotion once for both cases.
+            const bool selected = local("select", selectValues);
+            if (selected || ranged) {
+                const bool promoted = aggregates();
+                if (selected && !promoted) fold();
+            }
+        };
+        localCleanup();
+        if (auto changed = detail::inlineSmallLeaves(m, reports, cells); !changed.empty()) {
+            verify(m);
+            subset = changed;
+            cleanup();
+            aggregates();
+            localCleanup();
+            subset = {};
         }
-        // A conditional lvalue or a one-iteration copy can now refer to
-        // fixed cells. Retry aggregate promotion once for both cases.
-        const bool selected = local("select", selectValues);
-        if (selected || ranged) {
-            if (!aggregates() && selected) fold();
-        }
-        // Inlining helpers and threading return blocks can expose a
-        // tail position. Do not run a new round of inlining.
+        // Inlining helpers and threading return blocks can expose a tail position.
         detail::retryTailCalls(m, reports);
         unrollLocalLoops(m, reports);
         // Let full unrolling compare against the original loop first.
