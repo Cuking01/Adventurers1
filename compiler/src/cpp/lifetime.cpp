@@ -1,4 +1,5 @@
 #include "generator.hpp"
+#include "implicit_scope.hpp"
 #include "overload.hpp"
 #include "union_members.hpp"
 
@@ -151,6 +152,7 @@ void Generator::destroy(Value object, const Token& at) {
         name.text = rec.type->name + "::~" + rec.name.text;
         direct(name, {}, {rec.type, object.id, true});
     } else if (!rec.union_) {
+        ImplicitScope scope{active, staticContext, inDefaultMember, rec.type};
         for (auto it = rec.fields.rbegin(); it != rec.fields.rend(); ++it)
             if (needsDestruction(it->var.type)) destroy({it->var.type, offset(object.id, it->offset)}, at);
         for (auto it = rec.bases.rbegin(); it != rec.bases.rend(); ++it)

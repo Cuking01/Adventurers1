@@ -23,3 +23,11 @@ compiler/tests/corpus/optional 和 compiler/tests/corpus/expected 原有 41 个�
 - `expected` 支持结果之间、与值或 `unexpected` 之间的相等和不等比较，允许不同的值类型或错误类型。先检查分支，仅比较生效的一侧。两个成功的 void 结果相等。反向比较和不等使用现有运算符重写。
 - 新增 type_traits/trivial_destruction.cpp、expected/destruction.cpp 和 expected/equality.cpp。三档 advcc 输出均与 GCC 13 原生头、GCC 13 和 Clang 18 脚本头一致。传统编译器开启 UBSan。Clang 18 配套系统头没有启用原生 expected，类型特征用例另跑了 Clang 原生头。
 - expected/requirements.cpp 新增五个非法比较，加上类外默认析构被删除的情形，均与 GCC 的拒绝结果一致。另跑了三档可选值和查询结果的全部十二个脚本诊断。
+
+## 复查隐式析构
+
+生成派生类或聚合的隐式析构时，访问权限属于当前正在析构的类。过去直接内联展开，沿用了外层调用者的权限。外部函数销毁带有 protected 析构基类的派生对象可能报错，反过来，某个成员类型的自身方法也可能成功销毁一个本该被拒绝的聚合。现在隐式析构和隐式复制共用同一个作用域保护，进入子对象时逐层切换，退出后恢复。
+
+compiler/tests/corpus/destruction/access.cpp 覆盖基类、私有析构的友元成员、数组逆序清理和嵌套作用域。GCC 13、Clang 18 各用原生头和脚本头启用 UBSan，结果与 advcc 三档一致。compiler/tests/diagnostics_test.cpp 补充了调用者权限和退出作用域后权限都不能泄漏的反例。原有 lifetime、special_members、inheritance、destruction 四组 27 个用例三档输出与基线一致，`-O2` 总指令数和总费用不变。
+
+compiler/tests/corpus/expected/queries.cpp 用固定种子在四个查询槽之间做 96 次切换，覆盖空值、错误、值为零的成功结果、复制、重置、原位重建和反向比较。三档输出均为 776467，与前述 GCC 原生头和两种编译器的脚本头对照一致。

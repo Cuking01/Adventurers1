@@ -72,6 +72,12 @@ constexpr Invalid cases[] = {
      "struct Box{Key key;};int Key::run(){Box a{{3}},b{{4}};b=a;return b.key.n;}int main(){return "
      "Key::run();}",
      "inaccessible function"},
+    {"struct Key{private:~Key()=default;public:static int run();};struct Box{Key key;};"
+     "int Key::run(){Box box{{}};return 1;}int main(){return Key::run();}",
+     "inaccessible function"},
+    {"struct Key{friend struct Box;private:~Key()=default;};struct Box{Key key;};"
+     "int main(){{Box b;}Key bad;return 0;}",
+     "inaccessible function"},
     {"constexpr auto z{};int main(){return z;}", "direct auto initialization requires one expression"},
     {"constexpr auto z{{2}};int main(){return z;}", "direct auto initialization requires one expression"},
     {"int main(){auto z{1,2};return z;}", "direct auto initialization requires one expression"},
