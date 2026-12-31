@@ -31,3 +31,11 @@ compiler/tests/corpus/optional 和 compiler/tests/corpus/expected 原有 41 个�
 compiler/tests/corpus/destruction/access.cpp 覆盖基类、私有析构的友元成员、数组逆序清理和嵌套作用域。GCC 13、Clang 18 各用原生头和脚本头启用 UBSan，结果与 advcc 三档一致。compiler/tests/diagnostics_test.cpp 补充了调用者权限和退出作用域后权限都不能泄漏的反例。原有 lifetime、special_members、inheritance、destruction 四组 27 个用例三档输出与基线一致，`-O2` 总指令数和总费用不变。
 
 compiler/tests/corpus/expected/queries.cpp 用固定种子在四个查询槽之间做 96 次切换，覆盖空值、错误、值为零的成功结果、复制、重置、原位重建和反向比较。三档输出均为 776467，与前述 GCC 原生头和两种编译器的脚本头对照一致。
+
+## optional 的异构比较
+
+先前 optional<int>{3} 和 optional<double>{3.5} 相等，换一下左右操作数结果又不同。原来的同类型参数触发了隐式转换，先把 3.5 转成 3。现在按两个操作数各自的类型参与比较。比较表达式需要存在，结果需要能隐式转换到 bool。空值排在有值之前，两个有值的对象直接调用原比较，不通过取反推导浮点的大小关系。修正了用本库作为原生头文件时，常量空对象因未激活存储未初始化而被拒绝的问题。
+
+新增 compiler/tests/corpus/optional/comparison.cpp 和 compiler/tests/corpus/optional/comparison_constraints.cpp。覆盖左右方向、标量、nullopt、嵌套对象、NaN、空值短路和不可比较的载荷。GCC 13、Clang 18 的原生头和脚本头均开启 UBSan，两例各自返回 42，与 advcc 的三档执行一致。
+
+与 57810f3 的 3,133 个共同用例相比，变化只出现在 optional/scalars.cpp 和 optional/reverse.cpp。-O0 两例费用共增加 28，-O1 增加 17，-O2 前者从 91 降到 87，后者保持 65。72 个实战组合的映像、汇编和轨迹，以及三个库归档均逐字节一致。

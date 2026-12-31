@@ -32,6 +32,13 @@ T* __adv_place_list(Slot storage, initializer_list<U> items, Args&&... args) {
 }
 
 template<class T> struct __adv_is_optional : false_type {};
+// Deduce each operand independently. Converting a double to the integral
+// payload type before comparison would make optional<int>(3) equal to 3.5.
+template<class T>
+using __adv_opt_value = enable_if_t<!__adv_is_optional<T>::value && !is_same_v<T, nullopt_t>, const T&>;
+template<class R>
+using __adv_opt_comparison = enable_if_t<is_convertible_v<R, bool>, bool>;
+
 struct __adv_transform_t {};
 
 // Only payloads with non-trivial destruction need a cleanup. Keeping
@@ -107,7 +114,9 @@ class optional : private __adv_optional_base<T> {
 
 public:
     using value_type = T;
-    optional() = default;
+    // A user-provided constructor permits a const, disengaged optional
+    // without initializing the inactive storage.
+    optional() {}
     optional(nullopt_t) {}
     template<class U>
     optional(U&& value) {
@@ -260,16 +269,27 @@ public:
         }
     }
 
-    bool operator==(nullopt_t) const { return !engaged_; }
-    bool operator!=(nullopt_t) const { return engaged_; }
-    bool operator==(const optional& other) const {
-        return engaged_ == other.engaged_ && (!engaged_ || *ptr() == *other.ptr());
-    }
-    bool operator!=(const optional& other) const {
-        return engaged_ != other.engaged_ || (engaged_ && *ptr() != *other.ptr());
-    }
-    bool operator==(const T& value) const { return engaged_ && *ptr() == value; }
-    bool operator!=(const T& value) const { return !engaged_ || *ptr() != value; }
+    // Empty sorts before every present value. Use the requested operator
+    // on live payloads so that unordered numbers keep their usual behavior.
+#define __ADV_OPTIONAL_MEMBER(OP, EXPR)                                                     \
+    template<class U>                                                                       \
+    __adv_opt_comparison<decltype(declval<const T&>() OP declval<const U&>())>              \
+    operator OP(const optional<U>& rhs) const {                                             \
+        const bool right = rhs.has_value();                                                 \
+        if (!engaged_ || !right) return engaged_ OP right;                                  \
+        return *ptr() OP *rhs;                                                              \
+    }                                                                                       \
+    template<class U>                                                                       \
+    __adv_opt_comparison<decltype(declval<const T&>() OP declval<__adv_opt_value<U>>())>    \
+    operator OP(const U& rhs) const { return EXPR; }                                        \
+    bool operator OP(nullopt_t) const { return engaged_ OP false; }
+    __ADV_OPTIONAL_MEMBER(==,  engaged_ && bool(*ptr() == rhs))
+    __ADV_OPTIONAL_MEMBER(!=, !engaged_ || bool(*ptr() != rhs))
+    __ADV_OPTIONAL_MEMBER(<,  !engaged_ || bool(*ptr() < rhs))
+    __ADV_OPTIONAL_MEMBER(>,   engaged_ && bool(*ptr() > rhs))
+    __ADV_OPTIONAL_MEMBER(<=, !engaged_ || bool(*ptr() <= rhs))
+    __ADV_OPTIONAL_MEMBER(>=,  engaged_ && bool(*ptr() >= rhs))
+#undef __ADV_OPTIONAL_MEMBER
 
     // A tag alone must win over the single-value forwarding constructor.
     explicit optional(in_place_t) { emplace(); }
@@ -292,14 +312,20 @@ enable_if_t<!(is_move_constructible_v<T> && is_swappable_v<T>)> swap(optional<T>
 
 template<class T> struct __adv_is_optional<optional<T>> : true_type {};
 
-template<class T>
-bool operator==(nullopt_t, const optional<T>& x) { return !x.has_value(); }
-template<class T>
-bool operator!=(nullopt_t, const optional<T>& x) { return x.has_value(); }
-template<class T>
-bool operator==(const T& value, const optional<T>& x) { return x.has_value() && value == *x; }
-template<class T>
-bool operator!=(const T& value, const optional<T>& x) { return !x.has_value() || value != *x; }
+#define __ADV_OPTIONAL_REVERSE(OP, EXPR)                                                    \
+    template<class T, class U>                                                              \
+    __adv_opt_comparison<decltype(declval<__adv_opt_value<T>>() OP declval<const U&>())>    \
+    operator OP(const T& lhs, const optional<U>& rhs) { return EXPR; }                      \
+    template<class T> bool operator OP(nullopt_t, const optional<T>& rhs) {                 \
+        return false OP rhs.has_value();                                                    \
+    }
+__ADV_OPTIONAL_REVERSE(==,  rhs.has_value() && bool(lhs == *rhs))
+__ADV_OPTIONAL_REVERSE(!=, !rhs.has_value() || bool(lhs != *rhs))
+__ADV_OPTIONAL_REVERSE(<,   rhs.has_value() && bool(lhs < *rhs))
+__ADV_OPTIONAL_REVERSE(>,  !rhs.has_value() || bool(lhs > *rhs))
+__ADV_OPTIONAL_REVERSE(<=,  rhs.has_value() && bool(lhs <= *rhs))
+__ADV_OPTIONAL_REVERSE(>=, !rhs.has_value() || bool(lhs >= *rhs))
+#undef __ADV_OPTIONAL_REVERSE
 
 // make_optional(value) deduces the object type, including array decay.
 template<class T> struct __adv_optional_decay { using type = remove_cv_t<T>; };
