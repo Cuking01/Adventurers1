@@ -69,6 +69,11 @@ def container(args, image, opt, name):
         if want is not None and value != want:
             raise RuntimeError(f"{name}.{op} returned {value}, expected {want}")
         line(opt, name, op, count, cost, value)
+        if args.check_vector and opt == 2 and name in ("vector", "inplace_vector") and op == "clear":
+            # Include the phase dispatch and return. Leave room for codegen
+            # changes, but catch a decrement loop over all 32 integers.
+            if cost > 48:
+                raise RuntimeError(f"{name}.{op} used {cost}, limit 48")
     if values[10] < 0 or values[2] < values[10]:
         raise RuntimeError(f"inconsistent heap usage for {name}")
     if name in ("set", "map", "inplace_vector"):
@@ -170,6 +175,7 @@ def main():
     parser.add_argument("--check-fold", action="store_true", help="bound integer reduction overhead at O2")
     parser.add_argument("--check-links", action="store_true", help="check address field costs at O2")
     parser.add_argument("--check-sort", action="store_true", help="check long-range sorting costs at O2")
+    parser.add_argument("--check-vector", action="store_true", help="bound scalar vector clear costs at O2")
     args = parser.parse_args()
     print("opt\tcase\toperation\tcount\tcost\tcost_each\tresult\topcodes")
     with tempfile.TemporaryDirectory() as tmp:

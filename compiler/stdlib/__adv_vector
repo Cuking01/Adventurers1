@@ -6,6 +6,7 @@
 namespace std {
 template<class T, size_t N, bool Fixed>
 struct __adv_vector_storage {
+    static constexpr bool cleanup = !is_trivially_destructible_v<T>;
     static_assert(N <= 0xffffffffu / sizeof(T), "inplace_vector capacity exceeds VM address space");
 #ifdef __ADVCC__
     unsigned cells[sizeof(T) * N];
@@ -21,6 +22,7 @@ struct __adv_vector_storage {
 
 template<class T>
 struct __adv_vector_storage<T, 0, true> {
+    static constexpr bool cleanup = false;
     T* data() { return nullptr; }
     const T* data() const { return nullptr; }
     size_t capacity() const { return 0; }
@@ -28,6 +30,7 @@ struct __adv_vector_storage<T, 0, true> {
 
 template<class T>
 struct __adv_vector_storage<T, 0, false> {
+    static constexpr bool cleanup = true;
     T* ptr = nullptr;
     size_t limit = 0;
     T* data() { return ptr; }
@@ -38,17 +41,15 @@ struct __adv_vector_storage<T, 0, false> {
 // Only the first size_ slots contain live objects. The inline form must
 // never allocate or carry a pointer to its own storage across a move.
 template<class T, size_t N, bool Fixed>
-class __adv_vector {
-    static_assert(!is_const_v<T> && !is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
+struct __adv_vector_data {
     __adv_vector_storage<T, N, Fixed> storage_;
     size_t size_ = 0;
 
-    static T* allocate(size_t n) {
-        if (n == 0) return nullptr;
-        if (n > max_size()) std::__adv_sequence_fail(2);
-        void* raw = ::operator new(n * sizeof(T));
-        if (!raw) std::__adv_sequence_fail(2);
-        return static_cast<T*>(raw);
+    // Only shrink to a known prefix. Trivial payloads require no
+    // per-element cleanup, regardless of how they were constructed.
+    void truncate(size_t count) {
+        if constexpr (is_trivially_destructible_v<T>) size_ = count;
+        else while (size_ > count) storage_.data()[--size_].~T();
     }
     void release() {
         if constexpr (!Fixed) {
@@ -56,6 +57,38 @@ class __adv_vector {
             storage_.ptr = nullptr;
             storage_.limit = 0;
         }
+    }
+};
+
+template<class Data>
+struct __adv_vector_owner : Data {
+    ~__adv_vector_owner() {
+        this->truncate(0);
+        this->release();
+    }
+};
+
+// A dynamic vector owns its allocation even for scalar elements. Its
+// element type may still be incomplete at the declaration of the vector.
+template<class T, size_t N, bool Fixed>
+using __adv_vector_base = conditional_t<__adv_vector_storage<T, N, Fixed>::cleanup,
+    __adv_vector_owner<__adv_vector_data<T, N, Fixed>>, __adv_vector_data<T, N, Fixed>>;
+
+template<class T, size_t N, bool Fixed>
+class __adv_vector : private __adv_vector_base<T, N, Fixed> {
+    static_assert(!is_const_v<T> && !is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
+    using Base = __adv_vector_base<T, N, Fixed>;
+    using Base::storage_;
+    using Base::size_;
+    using Base::truncate;
+    using Base::release;
+
+    static T* allocate(size_t n) {
+        if (n == 0) return nullptr;
+        if (n > max_size()) std::__adv_sequence_fail(2);
+        void* raw = ::operator new(n * sizeof(T));
+        if (!raw) std::__adv_sequence_fail(2);
+        return static_cast<T*>(raw);
     }
     // Callers may already have constructed new elements after the prefix.
     void replace(T* fresh, size_t limit) {
@@ -93,7 +126,10 @@ class __adv_vector {
     }
     template<class... Args>
     void resize_impl(size_t n, Args&&... args) {
-        while (size_ > n) pop_back();
+        if (size_ > n) {
+            truncate(n);
+            return;
+        }
         if (n > capacity()) {
             if constexpr (Fixed) std::__adv_sequence_fail(2);
             else {
@@ -134,7 +170,6 @@ public:
     __adv_vector(I first, I last) { assign(first, last); }
     __adv_vector(const __adv_vector& other) { assign(other.begin(), other.end()); }
     __adv_vector(__adv_vector&& other) { take(other); }
-    ~__adv_vector() { clear(); release(); }
 
     __adv_vector& operator=(const __adv_vector& other) {
         if (this != &other) assign(other.begin(), other.end());
@@ -205,7 +240,7 @@ public:
         --size_;
         data()[size_].~T();
     }
-    void clear() { while (size_) pop_back(); }
+    void clear() { truncate(0); }
 
     template<class... Args>
     T& emplace_back(Args&&... args) {
@@ -343,11 +378,24 @@ public:
                 std::__adv_shift(data()[out], data()[i]);
                 ++out;
             }
-            while (size_ > out) pop_back();
+            truncate(out);
         }
         return iterator_at(index);
     }
     T* erase(const T* pos) { return erase(pos, pos + 1); }
+
+    template<class Predicate>
+    size_t __adv_erase_if(Predicate& pred) {
+        size_t out = 0;
+        for (size_t i = 0; i < size_; ++i) {
+            if (pred(data()[i])) continue;
+            if (out != i) std::__adv_shift(data()[out], data()[i]);
+            ++out;
+        }
+        size_t removed = size_ - out;
+        truncate(out);
+        return removed;
+    }
 
     void swap(__adv_vector& other) {
         if (this == &other) return;
@@ -414,15 +462,7 @@ bool operator>=(const __adv_vector<T,N,F>& a, const __adv_vector<T,N,F>& b) { re
 
 template<class T, size_t N, bool F, class Predicate>
 size_t erase_if(__adv_vector<T,N,F>& v, Predicate pred) {
-    size_t out = 0;
-    for (size_t i = 0; i < v.size(); ++i) {
-        if (pred(v[i])) continue;
-        if (out != i) std::__adv_shift(v[out], v[i]);
-        ++out;
-    }
-    size_t removed = v.size() - out;
-    while (v.size() > out) v.pop_back();
-    return removed;
+    return v.__adv_erase_if(pred);
 }
 template<class T, size_t N, bool F, class U>
 size_t erase(__adv_vector<T,N,F>& v, const U& value) {

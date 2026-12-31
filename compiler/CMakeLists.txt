@@ -242,6 +242,9 @@ if(BUILD_TESTING)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/compact_tree.py" --advcc $<TARGET_FILE:advcc> --advar $<TARGET_FILE:advar>)
             add_test(NAME advcc_codegen COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/codegen.py" --advcc $<TARGET_FILE:advcc>)
+            add_test(NAME advcc_stdlib_costs COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/bench/stdlib/costs.py" $<TARGET_FILE:advcc>
+                --case vector --case inplace_vector --case fold --check-vector --check-fold)
             add_test(NAME advcc_cli COMMAND "${Python3_EXECUTABLE}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli.py" --advcc $<TARGET_FILE:advcc>)
             add_test(NAME advcc_differential_runner COMMAND "${Python3_EXECUTABLE}" -B
