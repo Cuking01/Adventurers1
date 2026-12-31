@@ -189,7 +189,48 @@ bool bypassForwarders(Function& f, std::vector<Id>& order) {
     return threaded || removed != 0;
 }
 
-bool mergeChains(Function& f, const std::vector<Id>& order) {
+// A checked query often loads its result on one arm and then tests the
+// same status again at the join. The join parameters may be used directly
+// by the return blocks, which prevents ordinary forwarding. Redirect the
+// short arm only when its destination has no other entrances or exits.
+// Leave the other arm's computation (including any faulting load) intact.
+bool threadReturn(Function& f, Terminator& end, bool taken, std::vector<std::size_t>& incoming,
+                  std::vector<Id>& alias) {
+    auto& direct = taken ? end.yes : end.no;
+    Id join = direct.block, via = taken ? end.no.block : end.yes.block;
+    if (!join || !via || incoming[join] != 2 || incoming[via] != 1) return false;
+    auto& test = f.blocks[join];
+    const auto& path = f.blocks[via].end;
+    if (!test.code.empty() || test.end.kind != End::branch || test.end.value != end.value ||
+        path.kind != End::jump || path.yes.block != join)
+        return false;
+    auto& out = taken ? test.end.yes : test.end.no;
+    if (!out.block || incoming[out.block] != 1) return false;
+    auto& result = f.blocks[out.block];
+    if (result.end.kind != End::ret) return false;
+
+    // Resolve against the original incoming copies. The join still
+    // dominates every other use of its parameters.
+    for (std::size_t i = 0; i < test.parameters.size(); ++i)
+        alias[test.parameters[i]] = direct.arguments[i];
+    auto replace = [&](Id& id) {
+        if (id != none && alias[id] != none) id = alias[id];
+    };
+    for (Id& arg : out.arguments)
+        replace(arg);
+    for (Id id : result.code)
+        for (Id& input : f.nodes[id].inputs)
+            replace(input);
+    replace(result.end.value);
+    for (Id id : test.parameters)
+        alias[id] = none;
+    direct = std::move(out);
+    test.end = {End::jump, none, std::move(taken ? test.end.no : test.end.yes)};
+    --incoming[join];
+    return true;
+}
+
+bool mergeChains(Function& f, std::vector<Id>& order) {
     bool changed = false;
     std::vector<std::size_t> incoming(f.blocks.size());
     for (Id b : order) {
@@ -207,6 +248,17 @@ bool mergeChains(Function& f, const std::vector<Id>& order) {
     // A unique incoming jump dominates its destination. Flatten whole
     // chains from their heads, so no code vector is repeatedly prepended.
     std::vector<Id> alias(f.nodes.size(), none);
+    bool threaded = false;
+    for (Id b : order) {
+        auto& end = f.blocks[b].end;
+        if (end.kind == End::branch)
+            threaded |= threadReturn(f, end, true, incoming, alias) ||
+                        threadReturn(f, end, false, incoming, alias);
+    }
+    if (threaded) {
+        refreshOrder(f, order);
+        changed = true;
+    }
     auto resolve = [&](Id id) { return id != none && alias[id] != none ? alias[id] : id; };
     for (Id b : order) {
         auto& block = f.blocks[b];

@@ -66,6 +66,35 @@ void identicalArms() {
     CHECK(lower(m, false).code.size() < before);
 }
 
+void repeatedResultTest() {
+    for (bool directOnTrue : {true, false}) {
+        Module m;
+        auto& f = m.functions.emplace_back("checked result", Type::i64);
+        Id via = f.addBlock(), join = f.addBlock(), direct = f.addBlock(), other = f.addBlock();
+        Id condition = f.parameter(0, Type::i64), divisor = f.parameter(0, Type::i64);
+        Id four = f.constant(0, 4), seven = f.constant(0, 7);
+        auto branch = [&](Id b, Edge fast, Edge slow) {
+            if (!directOnTrue) std::swap(fast, slow);
+            f.branch(b, condition, fast, slow);
+        };
+        branch(0, {join, {four, seven}}, {via});
+        Id quotient = f.compute(via, Op::SDIV, Type::i64, {seven, divisor});
+        f.jump(via, join, {quotient, four});
+        Id first = f.parameter(join, Type::i64), second = f.parameter(join, Type::i64);
+        // The return block uses one parameter directly and the other via
+        // an edge, so bypassing just the repeated condition is insufficient.
+        branch(join, {direct, {second}}, {other});
+        Id copy = f.parameter(direct, Type::i64);
+        f.ret(direct, f.compute(direct, Op::SUB, Type::i64, {copy, first}));
+        f.ret(other, f.compute(other, Op::ADD, Type::i64, {first, second}));
+        compare(m, 3, [&](const auto& program) {
+            CHECK(run(program, {directOnTrue, 0}) == 3);
+            CHECK(run(program, {!directOnTrue, 1}) == 11);
+            run(program, {!directOnTrue, 0}, vm::Fault::divideByZero);
+        });
+    }
+}
+
 void distinctArms() {
     Module m;
     auto& f = m.functions.emplace_back("different copies", Type::i64);
@@ -607,6 +636,7 @@ void repeatedTests() {
 
 int main() {
     identicalArms();
+    repeatedResultTest();
     distinctArms();
     escapingParameter();
     loopAndBreak();
