@@ -50,16 +50,16 @@ def check(runner, directory, case, tag, count, limit):
 def main():
     bin_dir, runner = sys.argv[1:]
     with tempfile.TemporaryDirectory() as tmp:
+        # Exercise the unoptimized SDK and both collectors at the original
+        # stack and budget. Reusing temporary slots must leave all actions
+        # and observable system calls unchanged across optimization levels.
         subprocess.run([sys.executable, "-B", ROOT / "tools/strategy-bench.py",
-                        "--bin", bin_dir, "--runner", runner, "--out", tmp, "--case", *LIMITS], check=True)
+                        "--bin", bin_dir, "--runner", runner, "--out", tmp, "--case",
+                        *LIMITS, "mixed", "copper", "multi", "--gc", "16", "32",
+                        "--level", "0", "2", "--default-stack"], check=True)
         for case, (count, cpp, ts) in LIMITS.items():
             check(runner, Path(tmp), case, f"{case}-cpp-O2", count, cpp)
             check(runner, Path(tmp), case, f"{case}-ts-O2-gc16", count, ts)
-        # The unoptimized allocator and example SDK together used to
-        # exhaust the default stack even on the very first decision.
-        subprocess.run([sys.executable, "-B", ROOT / "tools/strategy-bench.py",
-                        "--bin", bin_dir, "--runner", runner, "--out", tmp, "--case", "mixed", "copper",
-                        "--lang", "ts", "--gc", "16", "32", "--level", "0", "--default-stack"], check=True)
 
 
 if __name__ == "__main__":

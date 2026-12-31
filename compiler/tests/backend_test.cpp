@@ -35,6 +35,11 @@ void scan() {
     // The dead block deliberately lacks a terminator.
     f.emit(f.addBlock(), {Kind::constant, Type::i64, 0});
     CHECK(lower(m, false).functions[0].slots >= 1000);
+    auto basic = lower(m, Lowering::compact);
+    CHECK(basic.functions[0].slots == 3);
+    vm::Machine unoptimized(basic, {.words = vm::globalBase + 3, .budget = 1002});
+    unoptimized.entryFrame()[1] = 42;
+    CHECK(unoptimized.execute() && unoptimized.entryFrame()[0] == 1042);
     const auto p = lower(m);
     CHECK(p.functions[0].slots <= 3);
     CHECK(p.extensions == 0 && p.code.size() == 1001);
@@ -50,7 +55,7 @@ void scan() {
     }
 }
 
-void carried(bool optimize) {
+void carried(Lowering mode) {
     Module m;
     auto& f = m.functions.emplace_back("invariant", Type::i64);
     const Id loop = f.addBlock(), body = f.addBlock(), exit = f.addBlock();
@@ -66,7 +71,7 @@ void carried(bool optimize) {
     const Id total = f.compute(body, Op::ADD, Type::i64, {sum, index});
     f.jump(body, loop, {next, total});
     f.ret(exit, sum);
-    vm::Machine machine(lower(m, optimize));
+    vm::Machine machine(lower(m, mode));
     for (Word i : {0, 1, 12, 77}) {
         machine.entryFrame()[1] = i;
         CHECK(machine.execute() && machine.entryFrame()[0] == 191 + 20 * i);
@@ -75,7 +80,7 @@ void carried(bool optimize) {
 
 // A self-edge permutes eight cells simultaneously. Both arms of a branch
 // carry arguments, including repeated sources and independent cycles.
-void permutations(bool optimize) {
+void permutations(Lowering mode) {
     std::mt19937 gen(34);
     for (int round = 0; round < 60; ++round) {
         std::array<unsigned, 8> permutation{1, 0, 3, 2, 5, 6, 7, 4};
@@ -106,7 +111,7 @@ void permutations(bool optimize) {
         }
         f.ret(out);
         m.globals.resize(8);
-        vm::Machine machine(lower(m, optimize));
+        vm::Machine machine(lower(m, mode));
         for (unsigned iterations : {0, 1, 2, 7}) {
             machine.entryFrame()[0] = iterations;
             CHECK(machine.execute());
@@ -120,7 +125,7 @@ void permutations(bool optimize) {
     }
 }
 
-void edgeChoice(bool optimize) {
+void edgeChoice(Lowering mode) {
     Module m;
     auto& f = m.functions.emplace_back("choice", Type::i64);
     const Id join = f.addBlock();
@@ -128,7 +133,7 @@ void edgeChoice(bool optimize) {
     const Id yes = f.constant(0, 123), no = f.constant(0, 456);
     f.branch(0, arg, {join, {yes}}, {join, {no}});
     f.ret(join, f.parameter(join, Type::i64));
-    vm::Machine machine(lower(m, optimize));
+    vm::Machine machine(lower(m, mode));
     for (Word x : {0, 1, 0}) {
         machine.entryFrame()[1] = x;
         CHECK(machine.execute() && machine.entryFrame()[0] == (x ? 123 : 456));
@@ -438,7 +443,7 @@ void rawMove() {
     }
 }
 
-void recursive(bool optimize) {
+void recursive(Lowering mode) {
     Module m;
     auto& f = m.functions.emplace_back("factorial", Type::i64);
     const Id recur = f.addBlock(), done = f.addBlock();
@@ -456,7 +461,7 @@ void recursive(bool optimize) {
     const Id second = invoke.emit(0, {Kind::call, Type::i64, 0, {arg}});
     invoke.ret(0, invoke.compute(0, Op::ADD, Type::i64, {first, second}));
     m.entry = 1;
-    const auto p = lower(m, optimize);
+    const auto p = lower(m, mode);
     CHECK(p.entry == 1);
     vm::Machine machine(p);
     machine.entryFrame()[1] = 7;
@@ -591,7 +596,7 @@ void wideLoop() {
     }
 }
 
-void memory(bool optimize) {
+void memory(Lowering mode) {
     Module m;
     m.globals = {9};
     auto& f = m.functions.emplace_back("pointers", Type::i64);
@@ -617,7 +622,7 @@ void memory(bool optimize) {
     g.emit(0, {Kind::store, Type::unit, 0, {ptr, inc}});
     g.ret(0);
     Word traced{};
-    vm::Machine machine(lower(m, optimize), {},
+    vm::Machine machine(lower(m, mode), {},
                         {
                             probes::handler(2, 5,
                                             [](auto a, auto b) {
@@ -740,7 +745,7 @@ void compareJumps() {
     }
 }
 
-void extensions(bool optimize) {
+void extensions(Lowering mode) {
     Module m;
     auto& f = m.functions.emplace_back("extensions", Type::i64);
     const auto fp = f.constant(0, std::bit_cast<Word>(-4.0), Type::f64);
@@ -750,27 +755,27 @@ void extensions(bool optimize) {
     const auto a = f.constant(0, 6);
     const auto bits = f.compute(0, Op::LOP3, Type::i64, {n, a, a}, 0xf0);
     f.ret(0, f.compute(0, Op::BFE, Type::i64, {bits}, vm::bitField(0, 2)));
-    const auto p = lower(m, optimize);
+    const auto p = lower(m, mode);
     CHECK(p.extensions == (vm::compound | vm::numeric | vm::squareRoot | vm::bitOps));
     vm::Machine machine(p);
     CHECK(machine.execute() && machine.entryFrame()[0] == 2);
 }
 
-void faults(bool optimize) {
+void faults(Lowering mode) {
     for (Word address : {Word(0), Word(1) << 32, ~Word(0)}) {
         Module m;
         auto& f = m.functions.emplace_back("bad_ptr");
         const auto ptr = f.constant(0, address, Type::pointer);
         f.emit(0, {Kind::store, Type::unit, 0, {ptr, f.constant(0, 17)}});
         f.ret(0);
-        vm::Machine machine(lower(m, optimize));
+        vm::Machine machine(lower(m, mode));
         CHECK(machine.execute().fault == vm::Fault::address);
     }
     Module m;
     auto& f = m.functions.emplace_back("halt");
     const auto code = f.constant(0, ~Word(0));
     f.blocks.front().end = {End::trap, code};
-    auto r = vm::Machine(lower(m, optimize)).execute();
+    auto r = vm::Machine(lower(m, mode)).execute();
     CHECK(r.fault == vm::Fault::trap && r.trapCode == ~Word(0));
 }
 
@@ -2115,13 +2120,13 @@ int main() {
     discardedResults();
     callScratch();
     randomLoops();
-    for (bool optimize : {false, true}) {
-        carried(optimize);
-        permutations(optimize);
-        edgeChoice(optimize);
-        recursive(optimize);
-        memory(optimize);
-        extensions(optimize);
-        faults(optimize);
+    for (auto mode : {Lowering::reference, Lowering::compact, Lowering::optimized}) {
+        carried(mode);
+        permutations(mode);
+        edgeChoice(mode);
+        recursive(mode);
+        memory(mode);
+        extensions(mode);
+        faults(mode);
     }
 }

@@ -94,6 +94,13 @@ std::string dump(const Module& module);
 // Return cell (if any), then the arguments in declaration order, then locals.
 // Callers reserve a disjoint scratch window for each outgoing call, reusable
 // after its return. A callee may extend beyond the end of the caller's frame.
+enum class Lowering {
+    reference, // distinct SSA temporaries for independent differential tests
+    compact,   // basic instruction selection with temporary slot reuse (-O0)
+    optimized  // also coalesce edges and combine instructions
+};
+adventure::vm::Program lower(const Module& module, Lowering mode);
+// Preserve the reference path for existing low-level callers of lower(m, false).
 adventure::vm::Program lower(const Module& module, bool optimize = true);
 
 } // namespace advcc::ir

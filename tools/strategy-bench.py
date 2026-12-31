@@ -60,7 +60,8 @@ def compile_image(args, case, lang, level, gc, target):
     else:
         cmd.append(f"-lgc{gc}")
     if level == 0 and not args.default_stack:
-        # The mixed C++ fixture and several managed ones exceed 512 cells.
+        # Older compilers need this for several fixtures. Keep the same
+        # heap boundary on both sides of a historical comparison.
         cmd += ["--stack-words", "1536"]
     cmd += [*sources(case, lang), "-o", target, "-S"]
 
@@ -127,6 +128,17 @@ def runner(args):
         adb("shell", "rm", "-rf", directory)
 
 
+# None in the input column preserves the full variable-length argument list.
+SYS_WIDTHS = {
+    3: (1, 1), 0x101: (1, 1), 0x102: (1, 1), 0x103: (1, 1),
+    0x104: (1, 1), 0x107: (1, 1), 0x10a: (1, 6),
+    0x201: (2, 1), 0x203: (2, 3), 0x204: (None, 3),
+    0x302: (1, 1), 0x304: (2, 1), 0x305: (3, 1),
+    0x500: (None, 1), 0x504: (None, 0),
+    0x505: (1, 1), 0x507: (1, 0), 0x1103: (2, 1)
+}
+
+
 def logical_sys(line):
     # Only for comparing the paired three/five fixtures. C++ passes short
     # buffers; TS uses a shared three-cell scratch for scalar queries. Never
@@ -135,17 +147,9 @@ def logical_sys(line):
     _, op, *inputs = before.split()
     status, *outputs = after.split()
     n = int(op)
-    sizes = {
-        3: (1, 1), 0x101: (1, 1), 0x102: (1, 1), 0x103: (1, 1),
-        0x104: (1, 1), 0x107: (1, 1), 0x10a: (1, 6),
-        0x201: (2, 1), 0x203: (2, 3), 0x204: (len(inputs), 3),
-        0x302: (1, 1), 0x304: (2, 1), 0x305: (3, 1),
-        0x500: (len(inputs), 1), 0x504: (len(inputs), 0),
-        0x505: (1, 1), 0x507: (1, 0), 0x1103: (2, 1)
-    }
-    if n not in sizes:
+    if n not in SYS_WIDTHS:
         return line
-    count, width = sizes[n]
+    count, width = SYS_WIDTHS[n]
     return (op, inputs[:count], status, outputs[:width] if status == "0" else [])
 
 
@@ -162,6 +166,16 @@ def events(path, mode):
 
 
 def compare(reference, current, mode):
+    # Exact traces are normally byte-identical. Fall through to the
+    # line-by-line diagnostic on any difference, including line endings.
+    if mode == "exact":
+        with reference.open("rb") as left, current.open("rb") as right:
+            while True:
+                chunk = left.read(65536)
+                if chunk != right.read(65536):
+                    break
+                if not chunk:
+                    return
     pairs = itertools.zip_longest(events(reference, mode), events(current, mode))
     tick = "init"
     for i, (expected, actual) in enumerate(pairs, 1):

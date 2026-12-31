@@ -57,13 +57,13 @@ struct Frame {
     Index slots;
     bool hasCalls = false; // Skip argument lookahead in leaf functions.
 
-    Frame(const Function& fn, const CFG& cfg, bool optimize)
-        : value(fn.nodes.size()), uses(optimize ? fn.nodes.size() : 0),
+    Frame(const Function& fn, const CFG& cfg, Lowering mode)
+        : value(fn.nodes.size()), uses(mode == Lowering::optimized ? fn.nodes.size() : 0),
           offsets(fn.locals ? fn.nodes.size() : 0, none),
           objects(checked((fn.result != Type::unit) + fn.blocks[0].parameters.size())),
           scratch(checked(Word(objects) + fn.locals)), slots(0) {
-        allocate(fn, cfg, optimize);
-        if (optimize) coalesceEdges(fn, cfg);
+        allocate(fn, cfg, mode);
+        if (mode == Lowering::optimized) coalesceEdges(fn, cfg);
         slots = scratch;
     }
 
@@ -275,7 +275,8 @@ struct Frame {
         return vm::imm(n.op == Op::ADD ? a.value + b.value : a.value - b.value);
     }
 
-    void allocate(const Function& fn, const CFG& cfg, bool optimize) {
+    void allocate(const Function& fn, const CFG& cfg, Lowering mode) {
+        const bool optimize = mode == Lowering::optimized;
         std::vector<Position> last(fn.nodes.size()), end(fn.blocks.size());
         // A forward edge suggests using its argument's slot for the
         // parameter. On a backedge the parameter was allocated first, so
@@ -387,7 +388,9 @@ struct Frame {
                 } else
                     slot = reuse(id, next);
                 value[id] = vm::local(slot);
-                if (optimize) active.emplace(std::max(position, last[id]), slot);
+                // Only SSA values enter this pool. The ABI prefix and every
+                // addressable object retain fixed storage even at -O0.
+                if (mode != Lowering::reference) active.emplace(std::max(position, last[id]), slot);
             }
         };
 
@@ -1240,8 +1243,9 @@ class Emitter {
     }
 
   public:
-    Emitter(const Function& f, vm::Program& p, bool optimize)
-        : fn(f), p(p), optimize(optimize), cfg(f), frame(f, cfg, optimize), labels(fn.blocks.size(), none) {}
+    Emitter(const Function& f, vm::Program& p, Lowering mode)
+        : fn(f), p(p), optimize(mode == Lowering::optimized), cfg(f), frame(f, cfg, mode),
+          labels(fn.blocks.size(), none) {}
 
     void run() {
         const Index entry = pc();
@@ -1285,12 +1289,16 @@ class Emitter {
 } // namespace
 
 vm::Program lower(const Module& module, bool optimize) {
+    return lower(module, optimize ? Lowering::optimized : Lowering::reference);
+}
+
+vm::Program lower(const Module& module, Lowering mode) {
     verify(module);
     vm::Program program;
     program.globals = module.globals;
     program.entry = module.entry;
     for (const auto& fn : module.functions)
-        Emitter(fn, program, optimize).run();
+        Emitter(fn, program, mode).run();
     // A selected memory instruction can replace a previously emitted
     // IADD3. Declare only the extensions present in the final image.
     for (const auto& i : program.code) program.extensions |= vm::signature(i.op).feature;

@@ -193,7 +193,7 @@ void operand(std::ostream& out, const vm::Instruction& ins, unsigned i) {
 Image buildImage(const Compilation& compilation, bool optimized, ir::Index stackWords) {
     Image image;
     const auto& m = compilation.module;
-    image.program = ir::lower(m, optimized);
+    image.program = ir::lower(m, optimized ? ir::Lowering::optimized : ir::Lowering::compact);
     image.program.stackWords = stackWords;
     image.initializer = compilation.initializer;
     if (image.initializer != ir::none) {
