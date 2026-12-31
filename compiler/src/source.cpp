@@ -4,7 +4,6 @@
 #include <bit>
 #include <charconv>
 #include <cstdint>
-#include <deque>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -118,8 +117,8 @@ class Lexer {
 
     // An unspliced newline terminates a directive. A block comment counts
     // as a single space, including any newlines inside it.
-    bool line(Tokens& out) {
-        out.clear();
+    bool appendLine(Tokens& out) {
+        const auto start = out.size();
         cur.splice();
         if (cur.rest.empty()) return false;
         bool spaced = false;
@@ -148,8 +147,9 @@ class Lexer {
                 cur.take();
                 spaced = true;
             } else {
-                consume(remaining, 1, location(), "source token limit exceeded");
-                if (c == '<' && headerPosition(out))
+                if (!remaining) throw Error(location(), "source token limit exceeded");
+                --remaining;
+                if (c == '<' && headerPosition(Range(out).subspan(start)))
                     out.push_back({header(), spaced, true});
                 else
                     out.push_back({scan(), spaced});
@@ -583,7 +583,21 @@ class Preprocessor {
     std::unordered_map<std::string, Macro> macros;
     std::unordered_set<std::string> once;
     std::vector<Token> result;
-    using Queue = std::deque<Lexeme>;
+
+    // Read the original tokens in place. Replacements go in front in
+    // reverse order and are rescanned together with the unconsumed suffix.
+    struct Queue {
+        std::span<Lexeme> input;
+        Tokens replacements;
+
+        bool empty() const { return replacements.empty() && input.empty(); }
+        Lexeme& front() { return replacements.empty() ? input.front() : replacements.back(); }
+        void pop_front() {
+            if (replacements.empty()) input = input.subspan(1);
+            else replacements.pop_back();
+        }
+        void push_front(Lexeme&& token) { replacements.push_back(std::move(token)); }
+    };
 
     // Charge intermediate tokens too. Expanding a macro to empty output
     // can otherwise require unbounded work.
@@ -680,7 +694,7 @@ class Preprocessor {
                 Lexer lexer(spelling, remaining.maxTokens);
                 lexer.remap(t.location.line, std::nullopt);
                 Tokens pieces;
-                lexer.line(pieces);
+                lexer.appendLine(pieces);
                 pieces.front().spaced = t.spaced;
                 for (auto& piece : std::views::reverse(pieces)) {
                     if (piece.location.line == t.location.line) piece.location.column += t.location.column - 1;
@@ -738,7 +752,7 @@ class Preprocessor {
         std::size_t fuel = 2;
         Tokens scanned;
         try {
-            Lexer(combined, fuel).line(scanned);
+            Lexer(combined, fuel).appendLine(scanned);
         } catch (const Error&) {
             throw Error(loc, "invalid token paste");
         }
@@ -853,12 +867,12 @@ class Preprocessor {
             if (t.kind != TokenKind::end) queue.push_front(std::move(t));
     }
 
-    Tokens expand(Tokens tokens, Expansion context = {}) {
-        if (tokens.empty()) return {};
+    template<class Emit>
+    void rescan(std::span<Lexeme> tokens, Expansion context, Emit emit) {
+        if (tokens.empty()) return;
         if (context.depth > limits.maxExpansionDepth)
             throw Error(tokens.front().location, "macro expansion depth exceeded");
-        Queue queue(std::make_move_iterator(tokens.begin()), std::make_move_iterator(tokens.end()));
-        tokens.clear();
+        Queue queue{tokens, {}};
         while (!queue.empty()) {
             auto t = std::move(queue.front());
             queue.pop_front();
@@ -896,9 +910,15 @@ class Preprocessor {
                     }
                 }
             }
-            tokens.push_back(std::move(t));
+            emit(std::move(t));
         }
-        return tokens;
+    }
+
+    Tokens expand(Tokens tokens, Expansion context = {}) {
+        Tokens output;
+        output.reserve(tokens.size());
+        rescan(tokens, context, [&](Lexeme&& token) { output.push_back(std::move(token)); });
+        return output;
     }
 
     bool defined(const std::string& name) const { return macros.contains(name) || builtin(name); }
@@ -1063,35 +1083,38 @@ class Preprocessor {
         } else throw Error(where, "unsupported preprocessor directive #" + word);
     }
 
-    void append(Tokens pending) {
-        if (pending.empty()) return;
-        for (auto& token : expand(std::move(pending))) {
+    void append(std::span<Lexeme> pending) {
+        rescan(pending, {}, [&](Lexeme&& token) {
             if (token.kind == TokenKind::symbol) {
                 if (token.text.size() == 1 && preprocessingOnly(token.text[0]))
                     throw Error(token.location, "invalid source character");
                 if (auto symbol = token.symbol(); symbol != token.text) token.text = symbol;
             }
             result.push_back(std::move(token));
-        }
+        });
     }
 
     Location file(const Source& input, std::size_t depth) {
         consume(remaining.maxBytes, input.text.size(), {input.name}, "source byte limit exceeded");
         Lexer lexer(input, remaining.maxTokens);
         std::vector<Branch> branches;
-        Tokens pending, line;
-        while (lexer.line(line)) {
+        Tokens pending;
+        for (;;) {
+            const auto start = pending.size();
+            if (!lexer.appendLine(pending)) break;
+            auto line = std::span(pending).subspan(start);
             if (line.empty()) continue;
             if (line.front().symbol() == "#") {
-                append(std::move(pending));
-                pending.clear();
+                append(std::span(pending).first(start));
                 directive(line, depth, branches, lexer);
-            } else if (branches.empty() || branches.back().active) {
-                if (!pending.empty()) line.front().spaced = true;
-                pending.insert(pending.end(), std::make_move_iterator(line.begin()), std::make_move_iterator(line.end()));
+                pending.clear();
+            } else if (!branches.empty() && !branches.back().active) {
+                pending.resize(start);
+            } else if (start) {
+                line.front().spaced = true;
             }
         }
-        append(std::move(pending));
+        append(pending);
         if (!branches.empty()) throw Error(branches.back().opening, "missing #endif");
         return lexer.location();
     }

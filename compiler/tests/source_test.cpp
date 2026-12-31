@@ -317,6 +317,28 @@ SPELL(CAT(,X)) SPELL(CAT(X,)) SPELL(CAT(,))
 M(M)(4) M(M(4)) ID(PATH)(14) A(B(8))
 )cpp") == "M ( 4 ) 4 14 A ( B ( 8 ) )");
 
+    // An invocation can start in a nested replacement, take its second
+    // argument from a later input line and end just before a directive.
+    CHECK(run(R"cpp(
+#define PAIR(a,b) a + b
+#define OPEN(x) PAIR(x,
+#define BEGIN OPEN
+#define PREFIX BEGIN(7)
+left PREFIX
+    5)
+#if 0
+    PREFIX discarded
+#endif
+BEGIN(2) 6) right
+)cpp") == "left 7 + 5 2 + 6 right");
+
+    // Recognition of a literal header starts at the current line even
+    // when there are ordinary tokens waiting to be rescanned.
+    CHECK(run("before\n#include <x(y>\nafter", [](auto name, auto, bool angled) -> std::optional<Source> {
+        if (angled && name == "x(y") return Source{"included", "middle"};
+        return std::nullopt;
+    }) == "before middle after");
+
     CHECK(run("#define F(x) x + x\n#define F(x)x/**/+   x\nF(7)") == "7 + 7");
     fails("#define F(x) x+x\n#define F(x) x +x", "redefinition", 2);
     // Even empty parameters consume work while creating placemarkers.
