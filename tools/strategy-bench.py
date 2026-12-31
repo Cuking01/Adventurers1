@@ -23,6 +23,15 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = ("ice", "copper", "sunshine", "three", "five", "mixed", "multi", "arbitration", "basic")
 
 
+def parse_seed(value):
+    # Match Seed::parse. The spelling is also used in artifact filenames.
+    if re.fullmatch(r"0[xX][a-fA-F0-9]{1,64}", value):
+        return hex(int(value, 16))
+    if re.fullmatch(r"[0-9]{1,20}", value) and int(value) < 1 << 64:
+        return str(int(value))
+    raise argparse.ArgumentTypeError("expected uint64 decimal or 0x-prefixed 256-bit hex seed")
+
+
 def sources(case, lang):
     if case in ("three", "five"):
         names = [case]
@@ -49,10 +58,11 @@ def compile_image(args, case, lang, level, gc, target):
         cmd += ["-Isdk", "-nostdinc++", "-I", args.headers]
     else:
         cmd.append(f"-lgc{gc}")
-        if level == 0 and not args.default_stack:
-            # Unoptimized managed code can exceed the default 512-cell stack.
-            cmd += ["--stack-words", "1024"]
+    if level == 0 and not args.default_stack:
+        # The mixed C++ fixture and several managed ones exceed 512 cells.
+        cmd += ["--stack-words", "1536"]
     cmd += [*sources(case, lang), "-o", target, "-S"]
+
     def cpu():
         job = resource.getrusage(resource.RUSAGE_CHILDREN)
         return job.ru_utime + job.ru_stime
@@ -108,7 +118,8 @@ def logical_sys(line):
     status, *outputs = after.split()
     n = int(op)
     sizes = {
-        3: (1, 1), 0x101: (1, 1), 0x102: (1, 1), 0x103: (1, 1), 0x104: (1, 1), 0x107: (1, 1), 0x10a: (1, 6),
+        3: (1, 1), 0x101: (1, 1), 0x102: (1, 1), 0x103: (1, 1),
+        0x104: (1, 1), 0x107: (1, 1), 0x10a: (1, 6),
         0x201: (2, 1), 0x203: (2, 3), 0x204: (len(inputs), 3),
         0x302: (1, 1), 0x304: (2, 1), 0x305: (3, 1),
         0x500: (len(inputs), 1), 0x504: (len(inputs), 0),
@@ -139,8 +150,11 @@ def compare(reference, current, mode):
         if expected != actual:
             raise RuntimeError(f"{reference.name} vs {current.name} ({mode}), event {i}, {tick}: "
                                f"{expected!r} != {actual!r}")
-        if isinstance(actual, str) and actual.startswith("tick "):
-            tick = actual
+        if isinstance(actual, str):
+            if actual.startswith(("init ", "tick ")):
+                tick = actual
+            elif actual.startswith("action "):
+                tick = "action list"
 
 
 def measure(args, play, case, image, seed, first, prior):
@@ -189,12 +203,12 @@ def main():
     parser.add_argument("--lang", choices=["cpp", "ts"], nargs="+", default=["cpp", "ts"])
     parser.add_argument("--level", choices=[0, 1, 2], type=int, nargs="+", default=[2])
     parser.add_argument("--gc", choices=[16, 32], type=int, nargs="+", default=[16])
-    parser.add_argument("--seed", nargs="+", type=int, default=[1])
+    parser.add_argument("--seed", nargs="+", type=parse_seed, default=["1"])
     parser.add_argument("--first", choices=["red", "blue"], nargs="+", default=["red"])
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--budget", type=int, help="VM budget per invocation")
     parser.add_argument("--words", type=int, help="VM memory size in cells")
-    parser.add_argument("--default-stack", action="store_true", help="also use default stack at TS -O0")
+    parser.add_argument("--default-stack", action="store_true", help="use the default stack even at -O0")
     parser.add_argument("--pc", action="store_true")
     parser.add_argument("--endurance", action="store_true", help="high HP for long-running duels")
     parser.add_argument("--android", help="run on the selected ADB device")
@@ -206,6 +220,8 @@ def main():
         parser.error("repeat, words and budget must be positive")
     if args.reference and args.reference.resolve() == args.out:
         parser.error("keep the reference directory separate")
+    if not any(sources(c, l) for c in args.case for l in args.lang):
+        parser.error("no fixtures for the requested cases and languages")
     args.out.mkdir(parents=True, exist_ok=True)
     print("case static decisions total median p95 peak dynamic")
     prior = {}

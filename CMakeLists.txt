@@ -41,6 +41,15 @@ if(ADVENTURERS_COMPILER)
     if(ADVENTURERS_VM_TRACE)
         target_compile_definitions(strategy_vm PRIVATE ADV_VM_TRACE)
         target_compile_definitions(strategy_bench PRIVATE ADV_VM_TRACE)
+        if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
+            find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
+            if(Python3_Interpreter_FOUND)
+                set_property(TARGET strategy_bench PROPERTY EXCLUDE_FROM_ALL FALSE)
+                add_test(NAME strategy_costs COMMAND "${Python3_EXECUTABLE}" -B
+                    "${PROJECT_SOURCE_DIR}/tests/strategy_costs.py"
+                    "$<TARGET_FILE_DIR:advcc>" "$<TARGET_FILE:strategy_bench>")
+            endif()
+        endif()
     endif()
 endif()
 

@@ -24,7 +24,8 @@ python3 tools/strategy-bench.py --images build/study-next --runner build/study-t
 ```
 
 - --headers 指向与被测编译器匹配的脚本标准库。复测旧版要保留两种编译器、归档库和头文件快照。SDK、样本和技能配置应在两次运行间固定。--images 复用既有映像，将编译耗时移出执行比较。编译记录包含生成反汇编和映像文件的时间，受限速影响的墙钟不用于结论。
-- --case ice copper sunshine mixed three five basic multi arbitration 覆盖全部样本。basic 仅有 C++，arbitration 仅有 TS。multi 和 arbitration 固定红方先行动一次，分别检测可变长参数和仲裁。其余可叠加 --seed 1 7 --first red blue。--endurance 提高双方生命上限，保留原有行动规则。--level 0 1 2 --gc 16 32 可比较编译档位与两套回收器。基线的三人 TS 策略在 -O0 下首次决策即触发 512 格栈故障，语义对照对 TS 的 -O0 显式声明 1024 格，--default-stack 可复测原边界。
+- --case ice copper sunshine mixed three five basic multi arbitration 覆盖全部样本。basic 仅有 C++，arbitration 仅有 TS。multi 和 arbitration 固定红方先行动一次，分别检测可变长参数和仲裁。其余可叠加 --seed 1 7 --first red blue。种子允许十进制 64 位和带 0x 的十六进制 256 位。--endurance 提高双方生命上限，保留原有行动规则。
+- --level 0 1 2 --gc 16 32 --budget 1000000 可比较编译档位与两套回收器的语义。仅基准脚本对 -O0 显式声明 1536 格栈，--default-stack 可复测原边界。未指定 --budget 时仍按 VM 默认值执行。常规 -O2 测量一律使用原资源限制。
 - .events 保留每次 SYS 编号、全部输入输出单元及状态，含失败与缓冲区尾部。同行为对比包括双方行动、额外参数、空行动、最终各单位 HP/MP/AP 的位模式和胜负。同语言跨优化级别、GC 或修订版逐行检查。跨语言的三人及五人样本以协议有效字段比较 SYS，其他跨语言样本只比对行为。不同诊断模式的 .events 不能直接互比。脚本遇到首处差异即停止，打印两侧内容与所在位置。
 - .stats 每个分布依次列出样本量、累计、中位、P95、峰值。SYS 实收费替代普通单指令的 1 点，所以总费用等于实际指令数加每次 SYS 的费用减 1。每次成功调用都核对该等式。诊断构建中 function 列为编号、栈槽、调用次数、累计自身指令数、名字。--pc 给出逐条命中量。内置回收器若保留 sweep 函数，另分组给出经过和未经过该函数的整次调用费用，不能把整次调用的费用当作纯回收时间。普通构建的 _ns 优先取线程 CPU 时钟，无此时钟才取单调墙钟。
 
@@ -63,3 +64,11 @@ afbeda2 把 read 中先判等、再判不等的可选参数检查按进入分支
 在整数 IMAD 中消去 0 或 1 的乘数，在 IADD3 中消去加零。对 SEL 可以直接判断一整格是否为零，必要时交换候选项。没有短路任一分支，也没有为浮点运算运用整数恒等式。compiler/tests/simplify_test.cpp 对照 0、最高位、全 1 及乘零前仍须执行的除零故障。
 
 使用同一套旧头文件，TS 三组降至 62,893、1,163,173、2,098,310 条，C++ 三组持平。范围分析消去单次循环后，部分按地址传递的临时对象重新具备提升条件。最初版本在 SDK 的 UnitId::raw() 多留了两条搬运。现在范围分析或选择简化成功后共用一次局部提升机会。真实 UnitId 先清零、再写两项、最后返回 raw() 从 15 条降到两条 BFI 和一条 RET。compiler/tests/codegen.py 约束同类布局及拷贝的指令上限。位域、容器和查询结果的独立对照见 docs/advcc-bit-fields.md、docs/advcc-round3-vector.md 和 docs/advcc-round3-results.md。TS 谓词与 SDK 筛选见 docs/advtsc-round3-features.md。
+
+## 资源边界与完整回归
+
+02:10　平板从源文件重编两套前端的样本及库。6b73471 的 libnew.a、libgc16.a 和 libgc32.a 与 Linux 产物逐字节相同。9 类样本共 24 种语言及 GC 组合，三档共 72 组，语义对照全部一致。默认 512 格栈和 100,000 预算下另测 -O0，24 组中 7 组栈溢出，分别是 C++ mixed、TS 的 three、five、multi 各两种 GC。另 2 组为 TS copper 在第 1064 帧（gc16）和第 828 帧（gc32）超预算。这些是改动前已经存在的限制，调整测试资源仅用于区分行为差异和资源故障。
+
+额外 30 组 -O2 基线包括蓝方先手、不同种子、2048 和 3072 格内存以及高生命上限对局。三人和五人组的长局均达 4000 帧，红方各决策 2000 次。每种 GC 有 250 次决策包含回收。
+
+诊断构建启用 BUILD_TESTING 并有 Python 时，ctest -R '^strategy_costs$' 运行默认三组对局的两种语言，比较实际行动及状态、决策次数、消耗上界和栈。将每个映像的初始化与决策峰值中较大者作为预算重跑，核对完整事件；再减 1 点应触发预算故障。样本不读取剩余预算。技能数值、默认模板、种子或对手策略变化时，需要重新核实决策次数和上界。
