@@ -197,7 +197,7 @@ Value Emitter::evaluate(const Expression& e) {
         if (e.builtin == Builtin::discriminant) return discriminate(expr(args[0]), e.token.text);
         if (e.builtin == Builtin::arrayLength) {
             auto receiver = expr(args[0]);
-            return {type, compute(Op::U2F, Cell::f64, {read(receiver.id, Cell::u64)})};
+            return {type, compute(Op::U2F, Cell::f64, {arrayLength(receiver.id)})};
         }
         [[fallthrough]];
     case Form::name:
@@ -348,6 +348,14 @@ void Emitter::closeIterators(std::size_t keep) {
         completed(iterators[n - 1]);
 }
 
+static bool scalarArrayLiteral(const Variable& v) {
+    auto b = v.binding;
+    return b && !b->inactive && b->immutable && !b->written && b->type->tag == Tag::array &&
+           !b->type->element->managed() && !b->type->element->pair() && v.value &&
+           v.value->form == Form::array && b->type == v.value->type &&
+           std::ranges::none_of(v.value->args, [](const E& item) { return item->spread; });
+}
+
 void Emitter::emitStatement(const S& s) {
     switch (s->form) {
     case Stmt::empty:
@@ -363,8 +371,14 @@ void Emitter::emitStatement(const S& s) {
         for (auto& item : s->list)
             statement(item);
         break;
-    case Stmt::declaration:
-        bind(*s->var.binding, completed(s->var.value));
+    case Stmt::declaration: {
+        auto value = completed(s->var.value);
+        auto b = s->var.binding;
+        bind(*b, value);
+        // A fresh literal has no aliases yet. Keep its initial length
+        // only until the next possible mutation, even for const bindings.
+        if (!b->global && scalarArrayLiteral(s->var))
+            arrayAccess = {block, f.nodes.size(), b, value.id, constant(s->var.value->args.size())};
         for (auto& item : s->list)
             statement(item);
         if (s->temporary == Statement::pattern) {
@@ -373,6 +387,7 @@ void Emitter::emitStatement(const S& s) {
             dropTemporary(*s->var.binding);
         }
         break;
+    }
     case Stmt::expression:
         completed(s->expr);
         break;
@@ -520,9 +535,10 @@ class Reachability {
         if (fn->owner && !fn->module->runtime) return;
         if (fn->body && !fn->pattern && live.insert(fn).second) pending.push_back(fn);
     }
-    void scan(const E& e, bool immediate = false) {
+    void scan(const E& e, bool immediate = false, bool elementUse = false) {
         if (!e) return;
         ++nodes;
+        if (e->binding && !elementUse) facts.fixedLengths.erase(e->binding);
         // This is a cost hint only. sealFrames derives the actual collection
         // graph after all specialized and fallback calls have been emitted.
         if (e->form == Form::array || e->form == Form::object || e->form == Form::construct ||
@@ -563,8 +579,15 @@ class Reachability {
             if (e->form == Form::closure && !e->callee->lambda && !immediate) namedValues.insert(e->callee);
         }
         auto direct = immediateCallback(e->builtin);
-        for (std::size_t i = 0; i < e->args.size(); ++i)
-            scan(e->args[i], i == direct);
+        for (std::size_t i = 0; i < e->args.size(); ++i) {
+            // SYS receives the payload cells, never the array handle.
+            // Every other whole-array use, including a method receiver,
+            // could create an alias or resize the array.
+            const bool elements =
+                (i == 0 && (e->form == Form::index || e->builtin == Builtin::arrayLength)) ||
+                (i == 2 && e->builtin == Builtin::system);
+            scan(e->args[i], i == direct, elements);
+        }
     }
     void scan(const S& stmt) {
         if (!stmt) return;
@@ -599,6 +622,15 @@ class Reachability {
     std::map<const Binding*, Layouts::LoopUses> loopUses;
     std::vector<Record*> classTests;
     explicit Reachability(Program& program) {
+        // Record candidates before scanning any initializer. A use in
+        // another module, or in an earlier initializer, also counts.
+        for (auto* module : program.initialization) {
+            for (const auto& stmt : module->statements) {
+                const auto& v = stmt->var;
+                if (stmt->form == Stmt::declaration && scalarArrayLiteral(v) && v.binding->global)
+                    facts.fixedLengths.emplace(v.binding, v.value->args.size());
+            }
+        }
         for (auto& [name, binding] : program.modules.front().published)
             if (auto fn = binding.function; fn && entry(*fn)) include(fn);
         for (auto module : program.initialization)

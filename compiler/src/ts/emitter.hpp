@@ -79,6 +79,7 @@ struct LayoutFacts {
     };
     std::map<Ty, Summary> summaries;
     std::set<Ty> origins;
+    std::map<const Binding*, Word> fixedLengths;
     const Summary& summary(Ty view);
     Function* method(Ty view, Id slot, Ty source = nullptr);
 };
@@ -258,6 +259,8 @@ class Emitter {
         Id handle = none, length = none, data = none;
     } arrayAccess;
     bool currentArray();
+    Id arrayLength(Id handle);
+    Id arrayData(Id handle);
 
   public:
     Emitter(Layouts& layouts, Id id, Ty result)

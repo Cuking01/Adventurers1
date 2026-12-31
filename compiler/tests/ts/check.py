@@ -1541,6 +1541,29 @@ def generics():
 
 
 def arrays():
+    # Even a non-escaping buffer can be accessed during module initialization.
+    for read in ('cells[0]', 'cells.length'):
+        (directory/'early.ts').write_text(f"""
+            const first = read();
+            const cells: number[] = [42];
+            function read(): number {{ return {read}; }}
+            function main() {{ return first; }}
+        """)
+        for level in LEVELS:
+            invoke(level, '--run', 'early.ts', error='(trap) code 18')
+    # A use outside the declaring and reading modules may resize the buffer.
+    (directory/'buffer.ts').write_text("export const cells: number[] = [1, 2];")
+    (directory/'resize.ts').write_text("""
+        import {cells} from './buffer';
+        export function shorten() { cells.pop(); }
+    """)
+    (directory/'observe.ts').write_text("""
+        import {cells} from './buffer';
+        import {shorten} from './resize';
+        function main() { shorten(); return cells[1]; }
+    """)
+    for level in LEVELS:
+        invoke(level, '--run', 'observe.ts', error='(trap) code 17')
     example = ROOT / 'examples/ts/from.ts'
     for level in LEVELS:
         stack = ["--stack-words", "1536"] if level == "-O0" else []

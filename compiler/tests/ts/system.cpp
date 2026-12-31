@@ -89,6 +89,71 @@ void exercise(const Archive& gc, unsigned level) {
     check(instance.run(std::array<Word, 1>{2}).fault == adventure::vm::Fault::system);
 }
 
+void fixedBuffer(const Archive& gc, unsigned level) {
+    CompileOptions options;
+    options.optimization = level;
+    std::array modules{ts::compileObject({"fixed.ts", R"(
+        const cells: u64[] = [0, 0, 0];
+        const direct: u64[] = [11, 12, 13];
+        const escaped: u64[] = [1, 2];
+        const alias = escaped;
+        const other: u64[] = [6, 7];
+        const spread: u64[] = [5, ...other];
+        const changing: u64[] = [8];
+        export function decide(mode: u64): u64 {
+            if (mode === 4) { alias.pop(); return escaped[1]; }
+            if (mode === 5) return spread[2];
+            if (mode === 6) { changing.push(9); return changing[1]; }
+            if (mode === 7) {
+                if (__builtin_sys(0, direct) !== 7 || direct.length !== 3) return 0;
+                return direct[0];
+            }
+            if (mode === 8) {
+                const local: u64[] = [mode + 3, 12, 13];
+                if (__builtin_sys(0, local) !== 7) return 0;
+                return local[0];
+            }
+            cells[0] = 11;
+            cells[1] = 12;
+            cells[2] = 13;
+            if (__builtin_sys(0, cells) !== 7) return 0;
+            return cells[mode];
+        }
+    )"}, options)};
+    const auto& functions = modules[0].module.functions;
+    auto entry = std::ranges::find(functions, "decide", &ir::Function::name);
+    check(entry != functions.end());
+    unsigned calls = 0;
+    for (const auto& sys : entry->nodes) {
+        if (sys.kind != ir::Kind::system) continue;
+        const auto& length = entry->nodes[sys.inputs.at(2)];
+        check(length.kind == ir::Kind::constant && length.data == 3);
+        ++calls;
+    }
+    check(calls == 3);
+    auto program = link(modules, {"decide", level}, std::span(&gc, 1));
+    Instance instance(buildImage(program, level != 0), {},
+                      {{[](auto) { return 9; },
+                        [](auto data) -> Word {
+                            check(data.size() == 3 && data[0] == 11 && data[1] == 12 && data[2] == 13);
+                            data[0] = 42;
+                            return 7;
+                        }}});
+    check(bool(instance.initialize()));
+    check(bool(instance.run(std::array<Word, 1>{0})) && instance.result() == 42);
+    check(bool(instance.run(std::array<Word, 1>{2})) && instance.result() == 13);
+    check(bool(instance.run(std::array<Word, 1>{5})) && instance.result() == 7);
+    check(bool(instance.run(std::array<Word, 1>{6})) && instance.result() == 9);
+    check(bool(instance.run(std::array<Word, 1>{7})) && instance.result() == 42);
+    check(bool(instance.run(std::array<Word, 1>{8})) && instance.result() == 42);
+    auto badIndex = instance.run(std::array<Word, 1>{3});
+    check(badIndex.fault == adventure::vm::Fault::trap && badIndex.trapCode == 17);
+    Instance alias(buildImage(program, level != 0));
+    check(bool(alias.initialize()));
+    auto shortened = alias.run(std::array<Word, 1>{4});
+    check(shortened.fault == adventure::vm::Fault::trap && shortened.trapCode == 17);
+}
+
 void arrayAccess(const Archive& gc, unsigned level) {
     CompileOptions options;
     options.optimization = level;
@@ -174,6 +239,7 @@ int main(int argc, char** argv) {
         auto gc = advcc::readArchive(input);
         for (unsigned level : {0, 1, 2}) {
             exercise(gc, level);
+            fixedBuffer(gc, level);
             arrayAccess(gc, level);
         }
     }

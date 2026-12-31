@@ -231,17 +231,29 @@ bool Emitter::currentArray() {
     return true;
 }
 
+Id Emitter::arrayLength(Id handle) {
+    if (!currentArray() || arrayAccess.handle != handle) return read(handle, Cell::u64);
+    if (arrayAccess.length == none) {
+        // The handle is already loaded, including the check for a read
+        // before module initialization. Only its length can be constant.
+        auto it = layouts.fixedLengths.find(arrayAccess.binding);
+        arrayAccess.length =
+            it == layouts.fixedLengths.end() ? read(handle, Cell::u64) : constant(it->second);
+    }
+    return arrayAccess.length;
+}
+
+Id Emitter::arrayData(Id handle) {
+    if (!currentArray() || arrayAccess.handle != handle) return read(offset(handle, 2), Cell::pointer);
+    if (arrayAccess.data == none) arrayAccess.data = read(offset(handle, 2), Cell::pointer);
+    return arrayAccess.data;
+}
+
 Place Emitter::resolve(Place p) {
     if (p.array == none) return p;
-    const bool same = currentArray() && arrayAccess.handle == p.array;
-    const bool reuse = same && arrayAccess.data != none;
-    auto length = reuse ? arrayAccess.length : read(p.array, Cell::u64);
+    auto length = arrayLength(p.array);
     guard(compute(Op::ULT, Cell::mask, {p.index, length}), 17);
-    auto data = reuse ? arrayAccess.data : read(offset(p.array, 2), Cell::pointer);
-    if (same) {
-        arrayAccess.length = length;
-        arrayAccess.data = data;
-    }
+    auto data = arrayData(p.array);
     auto address = compute(Op::IMAD, Cell::pointer, {p.index, constant(p.type->width()), data});
     return field(p.type, address);
 }
@@ -389,9 +401,8 @@ Value Emitter::call(const Expression& e) {
         // Only live scalar elements are exposed, never array or GC metadata.
         auto id = expr(e.args[1]).id;
         auto array = expr(e.args[2]).id;
-        bool reuse = currentArray() && arrayAccess.handle == array && arrayAccess.data != none;
-        auto count = reuse ? arrayAccess.length : read(array, Cell::u64);
-        auto data = reuse ? arrayAccess.data : read(offset(array, 2), Cell::pointer);
+        auto count = arrayLength(array);
+        auto data = arrayData(array);
         return {&u64, f.emit(block, {Kind::system, Cell::u64, 0, {id, data, count}})};
     }
     case Builtin::bitCast:

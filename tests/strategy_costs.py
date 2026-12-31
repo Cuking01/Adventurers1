@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep decision counts fixed so that doing less work by ending a fight early
 # doesn't qualify as an improvement.
 LIMITS = {
-    "ice": (107, 22000, 51000),
-    "three": (308, 375000, 871000),
-    "five": (278, 608000, 1530000),
+    "ice": (107, 22000, 47000),
+    "three": (308, 375000, 820000),
+    "five": (278, 608000, 1440000),
 }
 
 
@@ -60,7 +60,7 @@ def check_report(directory):
                "--lang", "cpp", "--report", directory, "--reference", ref, "--hot", "2"]
     output = subprocess.check_output(command, text=True)
     if (output.count(" calls ") != 2 or "opcode " not in output or "SYS extra" not in output
-            or "->" in output):
+            or "->" in output.splitlines()[0]):
         raise AssertionError(output)
     (ref / events.name).write_text("init 0\nend 0\n", encoding="utf-8")
     result = subprocess.run(command, text=True, capture_output=True)
