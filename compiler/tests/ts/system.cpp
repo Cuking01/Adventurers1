@@ -1,6 +1,7 @@
 #include "advcc/runtime.hpp"
 #include "advcc/ts.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <fstream>
@@ -87,6 +88,61 @@ void exercise(const Archive& gc, unsigned level) {
     }
     check(instance.run(std::array<Word, 1>{2}).fault == adventure::vm::Fault::system);
 }
+
+void arrayAccess(const Archive& gc, unsigned level) {
+    CompileOptions options;
+    options.optimization = level;
+    std::array modules{ts::compileObject({"buffer.ts", R"(
+        const cells: u64[] = [0, 0, 0];
+        function send(a: u64): u64 {
+            cells[0] = a;
+            cells[1] = a + 1;
+            cells[2] = a + 2;
+            return __builtin_sys(0, cells) + cells[0];
+        }
+        function grow(alias: u64[]): u64 {
+            alias.push(4, 5, 6, 7, 8, 9, 10);
+            gc.collect();
+            return 3;
+        }
+        export function decide(mode: u64): u64 {
+            if (mode === 0) return send(17);
+            if (mode === 1) {
+                cells[0] = 20;
+                cells[0] += grow(cells);
+                return cells[0] + cells[9];
+            }
+            const pair: u64[] = [3, 4];
+            const alias = pair;
+            pair[1] = 9;
+            alias.pop();
+            return pair[1];
+        }
+    )"}, options)};
+    const auto& functions = modules[0].module.functions;
+    auto send = std::find_if(functions.begin(), functions.end(), [](auto& f) { return f.name == "send"; });
+    check(send != functions.end());
+    // Ignore unpromoted parameter slots. At most one handle, length,
+    // backing pointer and the actual SYS output remain.
+    check(std::count_if(send->nodes.begin(), send->nodes.end(), [&](const auto& n) {
+        return n.kind == ir::Kind::load && send->nodes[n.inputs[0]].kind != ir::Kind::local;
+    }) <= 4);
+    auto program = link(modules, {"decide", level}, std::span(&gc, 1));
+    unsigned count = 0;
+    Instance instance(buildImage(program, level != 0), {},
+                      {{[](auto) { return 9; },
+                        [&](auto data) -> Word {
+                            check(data.size() == 3 && data[0] == 17 && data[1] == 18 && data[2] == 19);
+                            data[0] = 100;
+                            ++count;
+                            return 7;
+                        }}});
+    check(bool(instance.initialize()));
+    check(bool(instance.run(std::array<Word, 1>{0})) && instance.result() == 107 && count == 1);
+    check(bool(instance.run(std::array<Word, 1>{1})) && instance.result() == 33);
+    auto result = instance.run(std::array<Word, 1>{2});
+    check(result.fault == adventure::vm::Fault::trap && result.trapCode == 17);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -94,6 +150,9 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::ifstream input(argv[i], std::ios::binary);
         auto gc = advcc::readArchive(input);
-        for (unsigned level : {0, 1, 2}) exercise(gc, level);
+        for (unsigned level : {0, 1, 2}) {
+            exercise(gc, level);
+            arrayAccess(gc, level);
+        }
     }
 }

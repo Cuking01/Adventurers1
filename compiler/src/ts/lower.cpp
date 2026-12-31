@@ -197,6 +197,13 @@ Value Emitter::evaluate(const Expression& e) {
         [[fallthrough]];
     case Form::name:
     case Form::index:
+        if (e.form == Form::name && e.binding && !e.binding->written && e.binding->type == type &&
+            type->tag == Tag::array && !type->missing && !type->pair()) {
+            if (currentArray() && arrayAccess.binding == e.binding) return {type, arrayAccess.handle};
+            auto value = load(place(e));
+            arrayAccess = {block, f.nodes.size(), e.binding, value.id};
+            return value;
+        }
         if (e.form == Form::index && args[0]->type->tag == Tag::array && args[0]->type->pair()) {
             auto array = expr(args[0]);
             auto at = index(expr(args[1]));

@@ -77,6 +77,9 @@ void Emitter::frame(Id slots, Id globals, bool canCollect) {
 void Emitter::guard(Id valid, Word code) {
     Id good = f.addBlock(), bad = f.addBlock();
     f.branch(block, valid, {good}, {bad});
+    // Only the successful arm can continue. Other branches and joins
+    // automatically start a fresh chain because their block ID differs.
+    if (arrayAccess.block == block) arrayAccess.block = good;
     block = bad;
     f.blocks[block].end = {ir::End::trap, constant(code)};
     block = good;
@@ -213,11 +216,32 @@ Place Emitter::place(const Expression& e) {
     return field(member->type, fieldAddress(object, *member));
 }
 
+bool Emitter::currentArray() {
+    if (arrayAccess.block != block || !arrayAccess.binding) return false;
+    // Check all code emitted since the previous use, including evaluation
+    // of indices and assignment RHSs. Calls may grow an alias, and a pop
+    // can write the length directly. SYS can change only element contents.
+    while (arrayAccess.next < f.nodes.size()) {
+        auto kind = f.nodes[arrayAccess.next++].kind;
+        if (kind == Kind::call || kind == Kind::callIndirect || kind == Kind::store) {
+            arrayAccess = {};
+            return false;
+        }
+    }
+    return true;
+}
+
 Place Emitter::resolve(Place p) {
     if (p.array == none) return p;
-    auto length = read(p.array, Cell::u64);
+    const bool same = currentArray() && arrayAccess.handle == p.array;
+    const bool reuse = same && arrayAccess.data != none;
+    auto length = reuse ? arrayAccess.length : read(p.array, Cell::u64);
     guard(compute(Op::ULT, Cell::mask, {p.index, length}), 17);
-    auto data = read(offset(p.array, 2), Cell::pointer);
+    auto data = reuse ? arrayAccess.data : read(offset(p.array, 2), Cell::pointer);
+    if (same) {
+        arrayAccess.length = length;
+        arrayAccess.data = data;
+    }
     auto address = compute(Op::IMAD, Cell::pointer, {p.index, constant(p.type->width()), data});
     return field(p.type, address);
 }
@@ -237,9 +261,13 @@ Value Emitter::load(Place p) {
 void Emitter::store(Place p, Value value) {
     auto mark = roots;
     value = adapt(value, p.type);
+    const Id array = p.array;
     p = resolve(p);
     write(p.address, value.id);
     if (p.type->pair()) write(p.extra, value.extra);
+    // A checked store into this array cannot modify its own header.
+    if (array != none && arrayAccess.block == block && arrayAccess.handle == array)
+        arrayAccess.next = f.nodes.size();
     release(mark);
 }
 
@@ -361,8 +389,9 @@ Value Emitter::call(const Expression& e) {
         // Only live scalar elements are exposed, never array or GC metadata.
         auto id = expr(e.args[1]).id;
         auto array = expr(e.args[2]).id;
-        auto count = read(array, Cell::u64);
-        auto data = read(offset(array, 2), Cell::pointer);
+        bool reuse = currentArray() && arrayAccess.handle == array && arrayAccess.data != none;
+        auto count = reuse ? arrayAccess.length : read(array, Cell::u64);
+        auto data = reuse ? arrayAccess.data : read(offset(array, 2), Cell::pointer);
         return {&u64, f.emit(block, {Kind::system, Cell::u64, 0, {id, data, count}})};
     }
     case Builtin::bitCast:

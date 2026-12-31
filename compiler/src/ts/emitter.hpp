@@ -246,6 +246,16 @@ class Emitter {
     void switchStatement(const S& s);
     void scoped(const S& s);
 
+    // Reuse one array handle along a straight-line sequence of accesses.
+    // The backing store may be replaced even if the binding is const.
+    struct ArrayAccess {
+        Id block = none;
+        std::size_t next = 0;
+        const Binding* binding = nullptr;
+        Id handle = none, length = none, data = none;
+    } arrayAccess;
+    bool currentArray();
+
   public:
     Emitter(Layouts& layouts, Id id, Ty result)
         : layouts(layouts), f(layouts.object.module.functions[id]), result(result) {}
