@@ -598,8 +598,17 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
             // in place with its original buffer and effects. A direct or
             // indirect callee disqualifies the body even after expansion.
             const auto overhead = f.blocks[0].parameters.size() + 2 + (f.result != Type::unit);
+            // A single straight-line leaf often exposes an address, a
+            // load and an initialization store that disappear together
+            // in its caller. Charge the entire clone to both budgets.
+            const bool access = info.eligible && info.order.size() == 1 &&
+                                std::ranges::any_of(f.blocks.front().code, [&](Id id) {
+                                    const auto kind = f.nodes[id].kind;
+                                    return kind == Kind::load || kind == Kind::store;
+                                });
+            const auto allowance = access ? 3u : 0u;
             info.eligible &= info.leaf && !f.locals && info.order.size() <= 4 &&
-                             info.instructions <= overhead + info.immediates;
+                             info.instructions <= overhead + info.immediates + allowance;
         }
     }
 }

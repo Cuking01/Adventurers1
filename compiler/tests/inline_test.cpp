@@ -175,6 +175,59 @@ void voidAndTrap() {
     check(clean(m));
 }
 
+void constructAfterFolding() {
+    // A one-word copy inside an initializer becomes a straight line only
+    // after folding its loop. A possibly aliasing source still observes the
+    // initial zeros. A bad source faults before the final tag is stored.
+    Module m;
+    m.globals = {7, 9, 27};
+    auto& f = m.functions.emplace_back("twice", u64);
+    auto dest = f.parameter(0, pointer), source = f.parameter(0, pointer);
+    for (int i = 0; i < 2; ++i)
+        f.emit(0, {Kind::call, unit, 1, {dest, source}});
+    auto cell = f.compute(0, Op::ADD, pointer, {dest, f.constant(0, 1, u64)});
+    f.ret(0, f.emit(0, {Kind::load, u64, 0, {cell}}));
+
+    auto& g = m.functions.emplace_back("construct", unit);
+    auto out = g.parameter(0, pointer), input = g.parameter(0, pointer);
+    auto head = g.addBlock(), body = g.addBlock(), done = g.addBlock();
+    auto zero = g.constant(0, 0, u64), one = g.constant(0, 1, u64);
+    g.emit(0, {Kind::store, unit, 0, {out, zero}});
+    auto payload = g.compute(0, Op::ADD, pointer, {out, one});
+    g.emit(0, {Kind::store, unit, 0, {payload, zero}});
+    g.jump(0, head, {zero});
+    auto i = g.parameter(head, u64);
+    g.branch(head, g.compute(head, Op::ULT, mask, {i, one}), {body}, {done});
+    auto from = g.compute(body, Op::ADD, pointer, {input, i});
+    auto to = g.compute(body, Op::ADD, pointer, {payload, i});
+    auto value = g.emit(body, {Kind::load, u64, 0, {from}});
+    g.emit(body, {Kind::store, unit, 0, {to, value}});
+    g.jump(body, head, {g.compute(body, Op::ADD, u64, {i, one})});
+    g.emit(done, {Kind::store, unit, 0, {out, one}});
+    g.ret(done);
+
+    auto before = lower(m, false);
+    auto reports = optimize(m, 2);
+    CHECK(ran(reports, "leaf-inline") && !count(m.functions[0]));
+    auto after = lower(m);
+    for (auto program : {&before, &after}) {
+        for (Word address : {0u, vm::globalBase, vm::globalBase + 1, vm::globalBase + 2}) {
+            vm::Machine machine(*program);
+            auto frame = machine.entryFrame();
+            frame[1] = vm::globalBase;
+            frame[2] = address;
+            auto result = machine.execute();
+            if (!address) {
+                CHECK(result.fault == vm::Fault::address);
+                CHECK(!machine.memory()[vm::globalBase] && !machine.memory()[vm::globalBase + 1]);
+            } else {
+                CHECK(result && frame[0] == (address == vm::globalBase + 2 ? 27u : 0u));
+                CHECK(machine.memory()[vm::globalBase] == 1);
+            }
+        }
+    }
+}
+
 void smallAfterFolding() {
     // Two uses keep the original counted copy above the normal inline
     // limit. Once the loop goes away the helper is no larger than a call.
@@ -787,6 +840,7 @@ int main() {
     adjacentCalls();
     nestedCalls();
     voidAndTrap();
+    constructAfterFolding();
     smallAfterFolding();
     indirect();
     targetMerge();

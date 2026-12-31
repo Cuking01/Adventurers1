@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep decision counts fixed so that doing less work by ending a fight early
 # doesn't qualify as an improvement.
 LIMITS = {
-    "ice": (107, 31000, 67000),
-    "three": (308, 480000, 1200000),
-    "five": (278, 750000, 2180000),
+    "ice": (107, 23000, 62000),
+    "three": (308, 375000, 1010000),
+    "five": (278, 608000, 1790000),
 }
 
 
