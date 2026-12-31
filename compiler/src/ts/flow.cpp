@@ -62,19 +62,44 @@ void Checker::match(const E& value, const E& literal, bool yes) {
     });
 }
 
+Function* Checker::guardCall(const E& e) {
+    if (e->form != Form::call || e->args.size() < 2) return nullptr;
+    auto& args = e->args;
+    auto guard = e->builtin == Builtin::indirect ? guardFunction(args[0]) : e->callee;
+    if (!guard || !(guard->accepted || guard->rejected) || guard->guardIndex >= args.size() - 1)
+        return nullptr;
+    // Later arguments are evaluated after the observed value was copied.
+    // Do not narrow a possibly overwritten binding (or field) from a stale
+    // observation. Forwarding an index and an array by name is safe.
+    for (std::size_t i = guard->guardIndex + 2; i < args.size(); ++i) {
+        auto form = args[i]->form;
+        if (form != Form::name && form != Form::number && form != Form::boolean &&
+            form != Form::string && form != Form::missing)
+            return nullptr;
+    }
+    return guard;
+}
+
 // Facts belong to bindings, not source spellings. A shadowing declaration
 // cannot accidentally inherit a fact about its outer namesake.
 void Checker::assume(const E& e, bool yes) {
     auto& op = e->token.text;
     auto& args = e->args;
-    if (e->form == Form::call && args.size() == 2) {
-        auto guard = e->builtin == Builtin::indirect ? guardFunction(args[0]) : e->callee;
-        if (guard && (guard->accepted || guard->rejected)) {
-            auto key = access(*args[1]);
-            auto part = yes ? guard->accepted : guard->rejected;
-            if (key && part && current(key) == guard->params[0].declared) flow[key] = part;
-            return;
-        }
+    if (auto guard = guardCall(e)) {
+        auto i = guard->guardIndex;
+        auto key = access(*args[i + 1]);
+        auto part = yes ? guard->accepted : guard->rejected;
+        if (!key || !part) return;
+        auto source = current(key);
+        if (!guardAccepts(*guard, source)) return;
+        // A common guard for T | null | undefined may be called on a
+        // T | undefined query. Its false branch cannot introduce null.
+        auto missing = source->missing & part->missing;
+        if (part->tag != Tag::missing)
+            flow[key] = program.optional(definite(part), missing);
+        else if (missing)
+            flow[key] = missingOnly(missing);
+        return;
     }
     if (e->builtin == Builtin::instance) {
         auto key = yes ? completed(*args[0]).key() : access(*args[0]);
@@ -414,11 +439,9 @@ bool Checker::checkStatement(const S& s) {
 
 void Checker::inferGuard() {
     const auto& statements = fn->body->list;
-    if (fn->owner || fn->result != &boolean || fn->annotation || fn->params.size() != 1 ||
+    if ((fn->owner && !fn->predicateType) || fn->result != &boolean || fn->annotation || fn->params.empty() ||
         statements.empty() || statements.size() > 2 || statements.back()->form != Stmt::return_)
         return;
-    auto& parameter = fn->params.front();
-    if (parameter.setup || parameter.binding->written || parameter.rest || parameter.optional) return;
     auto test = statements.back()->expr;
     if (statements.size() == 2) {
         auto& binding = statements.front()->var;
@@ -429,15 +452,23 @@ void Checker::inferGuard() {
     }
     // Only transfer facts from an exact test of the same binding. Extra
     // conditions such as score > 0 do not define a type's complement.
-    auto input = [&](const E& arg) { return arg->form == Form::name && arg->binding == parameter.binding; };
+    Id index = fn->guardIndex;
+    auto input = [&](const E& arg) {
+        if (arg->form != Form::name || !arg->binding) return false;
+        if (index == none) {
+            auto found = std::ranges::find(fn->params, arg->binding, &Variable::binding);
+            if (found == fn->params.end()) return false;
+            index = Id(found - fn->params.begin());
+        }
+        auto& parameter = fn->params[index];
+        return arg->binding == parameter.binding && !parameter.setup && !parameter.binding->written &&
+               !parameter.rest && !parameter.optional;
+    };
     auto exact = [&](auto&& self, const E& term) -> bool {
         auto& args = term->args;
         auto& op = term->token.text;
-        if (input(term)) return objectCondition(parameter.declared);
-        if (term->form == Form::call && args.size() == 2 && input(args[1])) {
-            auto guard = term->builtin == Builtin::indirect ? guardFunction(args[0]) : term->callee;
-            if (guard && (guard->accepted || guard->rejected)) return true;
-        }
+        if (input(term)) return objectCondition(fn->params[index].declared);
+        if (auto guard = guardCall(term)) return input(args[guard->guardIndex + 1]);
         if (term->builtin == Builtin::instance) return input(args[0]);
         if (term->builtin == Builtin::isArray) return input(args[1]);
         if (term->form == Form::unary && op == "!") return self(self, args[0]);
@@ -452,10 +483,18 @@ void Checker::inferGuard() {
                 (value->form == Form::typeOf || value->builtin == Builtin::discriminant) &&
                 input(value->args[0]))
                 return true;
+            // Closed literal unions partition exactly. Testing an open
+            // string against one spelling cannot prove its complement.
+            if (literal->form == Form::string && op.size() == 3 && input(value)) {
+                auto type = definite(fn->params[index].declared);
+                return type->tag == Tag::sum && std::ranges::find(type->arms, &stringType) == type->arms.end();
+            }
         }
         return false;
     };
     if (!test || !exact(exact, test)) return;
+    fn->guardIndex = index;
+    auto& parameter = fn->params[index];
     // Exact tests contain no assignments or observable short-circuit
     // effects. Follow both outcomes in one traversal, including the two
     // alternatives that reach a true || or a false &&.
@@ -537,10 +576,13 @@ void Checker::function() {
         fail(fn->name, "function may fall through without returning a value");
     if (!fn->result) fn->result = &unit;
     if (fn->getter && fn->result == &unit) fail(fn->name, "getter must return a value");
+    // Never use a declared predicate as evidence for its own body.
+    auto declaredRejection = std::exchange(fn->rejected, nullptr);
+    fn->accepted = nullptr;
     inferGuard();
     if (fn->predicateType) {
         auto expected = program.resolve(module, fn->predicateType);
-        if (fn->accepted != expected)
+        if (fn->accepted != expected || (fn->owner && fn->rejected != declaredRejection))
             fail(fn->predicateType.name, "type predicate does not match a proven test of its parameter");
     }
     fn->state = Function::done;

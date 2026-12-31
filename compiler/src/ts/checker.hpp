@@ -238,6 +238,11 @@ class Checker {
         if (value->form == Form::closure) return value->callee;
         return value->binding ? value->binding->guard : nullptr;
     }
+    static Function* guardCall(const E& e);
+    static bool guardAccepts(const Function& guard, Ty source) {
+        auto domain = guard.params[guard.guardIndex].declared;
+        return definite(source) == definite(domain) && !(source->missing & ~domain->missing);
+    }
     Ty superReceiver(const E& receiver);
     static void pack(Expression& e, const Function& fn, std::size_t first);
     static void pack(Expression& e, std::size_t first, std::size_t count, Id minimum);

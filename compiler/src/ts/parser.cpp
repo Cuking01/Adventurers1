@@ -227,8 +227,10 @@ class Parser {
         if (peek().kind == TokenKind::identifier && tokens[pos + 1].text == "is") {
             auto subject = name();
             take();
-            if (fn.owner || fn.params.size() != 1 || fn.params[0].name.text != subject.text)
-                fail(subject, "type predicate requires the sole parameter of an ordinary function or arrow");
+            auto it = std::ranges::find_if(fn.params, [&](const auto& p) { return p.name.text == subject.text; });
+            if (it == fn.params.end() || it->rest || it->optional || it->setup)
+                fail(subject, "type predicate requires a named, required parameter");
+            fn.guardIndex = Id(it - fn.params.begin());
             fn.predicateType = type();
         } else
             fn.annotation = type();
@@ -375,7 +377,7 @@ void Parser::record(bool exported, bool shape, Token id) {
             if (getter && !fn.params.empty()) fail(id, "getter takes no parameters");
             if (!fn.constructor) returnType(fn);
             if (shape) {
-                if (!fn.annotation) fail(id, "interface method requires a return type");
+                if (!fn.annotation && !fn.predicateType) fail(id, "interface method requires a return type");
                 if (!accept(",")) endStatement();
             } else
                 fn.body = block();
@@ -535,7 +537,18 @@ bool Parser::startsArrow() const {
     if (peek().kind == TokenKind::identifier) return tokens[pos + 1].text == "=>";
     if (!at("(")) return false;
     unsigned level = 1;
-    bool typed = tokens[pos + 1].text == ")";
+    bool parameters = tokens[pos + 1].text == ")";
+    if (tokens[pos + 1].kind == TokenKind::identifier) {
+        // Contextual callbacks can annotate only their result. A comma
+        // separates parameters here (the language has no comma operator).
+        // Avoid consuming the colon of a conditional like c ? (f) : g.
+        auto& next = tokens[pos + 2].text;
+        if (next == ",") parameters = true;
+        if (next == ")" && pos) {
+            auto& before = tokens[pos - 1].text;
+            parameters = before == "(" || before == "," || before == "[" || before == "=" || before == "return";
+        }
+    }
     for (auto i = pos + 1; i + 1 < tokens.size(); ++i) {
         auto& token = tokens[i].text;
         if (token == "(")
@@ -543,12 +556,12 @@ bool Parser::startsArrow() const {
         else if (token == ")" && --level == 0)
             return tokens[i + 1].text == "=>" ||
                    (tokens[i + 1].text == ":" &&
-                    (typed || (i + 3 < tokens.size() && tokens[i + 2].kind == TokenKind::identifier &&
-                               tokens[i + 3].text == "is")));
+                    (parameters || (i + 3 < tokens.size() && tokens[i + 2].kind == TokenKind::identifier &&
+                                    tokens[i + 3].text == "is")));
         else if (level == 1 && token == ":" && i >= 2 &&
                  (tokens[i - 2].text == "(" || tokens[i - 2].text == "," || tokens[i - 1].text == "}" ||
                   tokens[i - 1].text == "]" || tokens[i - 2].text == "..."))
-            typed = true;
+            parameters = true;
     }
     return false;
 }

@@ -105,6 +105,7 @@ class Substitution {
             f.params.push_back(variable(p));
         f.annotation = type(source.annotation);
         f.predicateType = type(source.predicateType);
+        f.guardIndex = source.guardIndex;
         f.body = statement(source.body);
         program.signature(f);
         return f;
@@ -158,6 +159,29 @@ void Program::signature(Function& fn) {
             fail(param.name, "rest parameter requires an array type");
         if (param.declared == &unit) fail(param.name, "parameter cannot have type void");
         if (param.optional) param.declared = optional(param.declared, hasUndefined);
+    }
+    if (fn.predicateType && fn.owner) {
+        // Structural assignment can precede checking the method body, for
+        // example when a global holds a class instance through an interface.
+        // Publish the declaration now and verify both outcomes in function().
+        fn.result = &boolean;
+        fn.accepted = resolve(*fn.module, fn.predicateType);
+        if (fn.accepted == &unit) fail(fn.predicateType.name, "type predicate cannot select void");
+        auto input = fn.params[fn.guardIndex].declared;
+        auto source = definite(input), yes = definite(fn.accepted);
+        auto preserve = [&](Ty part) {
+            if (part == yes || (yes->tag == Tag::sum && std::ranges::find(yes->arms, part) != yes->arms.end()))
+                return;
+            fn.rejected = fn.rejected ? combine(fn.rejected, part, fn.name) : part;
+        };
+        if (source->tag == Tag::sum)
+            for (Ty part : source->arms)
+                preserve(part);
+        else if (source->tag != Tag::missing)
+            preserve(source);
+        if (auto absent = input->missing & ~fn.accepted->missing)
+            fn.rejected = fn.rejected ? optional(fn.rejected, absent) : missingOnly(absent);
+        if (fn.rejected == input) fn.rejected = nullptr;
     }
 }
 

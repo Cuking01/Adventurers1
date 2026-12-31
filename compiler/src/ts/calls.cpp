@@ -312,10 +312,11 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
     else
         fail(at, "unknown array method '" + name + "'");
     bool reduce = e.builtin == Builtin::reduce || e.builtin == Builtin::reduceRight;
+    bool select = e.builtin == Builtin::filter || e.builtin == Builtin::find || e.builtin == Builtin::findLast;
     if (e.args.size() != 2 && (!reduce || e.args.size() != 3)) fail(at, "wrong number of arguments");
     Ty requested = nullptr;
     if (!e.typeArguments.empty()) {
-        if (e.typeArguments.size() != 1 || ((!reduce || e.args.size() != 3) && e.builtin != Builtin::map))
+        if (e.typeArguments.size() != 1 || (!select && (!reduce || e.args.size() != 3) && e.builtin != Builtin::map))
             fail(at, "unexpected type arguments");
         requested = program.resolve(module, e.typeArguments[0]);
         if (requested == &unit) fail(at, "expected a result type");
@@ -331,7 +332,7 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         available.push_back(initial);
     }
     available.insert(available.end(), {array->element, &number, array});
-    auto type = callbackType(e.args[1], available, requested, at);
+    auto type = callbackType(e.args[1], available, select ? nullptr : requested, at);
     if (e.builtin == Builtin::forEach) return &unit;
     if (type->element == &unit) fail(at, "array callback must return a value");
     if (reduce) {
@@ -347,11 +348,15 @@ Ty Checker::arrayMethod(Expression& e, Ty array) {
         return program.arrayOf(type->element->element);
     }
     if (e.builtin == Builtin::findIndex || e.builtin == Builtin::findLastIndex) return &number;
-    if (e.builtin == Builtin::filter || e.builtin == Builtin::find || e.builtin == Builtin::findLast) {
+    if (select) {
         e.selected = array->element;
         if (auto guard = guardFunction(e.args[1]);
-            guard && guard->accepted && guard->params[0].declared == array->element)
+            guard && guard->guardIndex == 0 && guard->accepted && guardAccepts(*guard, array->element) &&
+            !(guard->accepted->missing & ~array->element->missing)) {
             e.selected = guard->accepted;
+            if (requested && requested != e.selected) fail(at, "type argument does not match the predicate");
+        } else if (requested)
+            fail(at, "expected a type predicate on the array element");
         if (e.builtin == Builtin::filter) return program.arrayOf(e.selected);
         return program.optional(e.selected, hasUndefined);
     }
@@ -497,7 +502,7 @@ Ty Checker::arguments(Expression& e, Function& target, std::size_t first) {
         assignable(transfer(arg, type), type, arg->token);
     }
     e.callee = &target;
-    if (!target.annotation && !target.constructor && target.state != Function::done)
+    if (target.body && !target.annotation && !target.constructor && target.state != Function::done)
         Checker(program, *target.module, &target, depth + 1).function();
     return target.result;
 }

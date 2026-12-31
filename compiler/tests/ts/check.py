@@ -1,5 +1,6 @@
 """Executable tests for advtsc. All artifacts live in the test's private directory."""
 
+from collections import Counter
 from pathlib import Path
 import argparse
 import subprocess
@@ -423,7 +424,8 @@ def scalar_cases():
         if case.path.name not in ('sequence.ts', 'numbers.ts', 'remainder.ts', 'paths.ts',
                                   'maybeview.ts', 'recheck.ts', 'copy-views.ts', 'optional-index.ts',
                                   'change.ts', 'copy-sequence.ts', 'iteration.ts', 'iterator-exit.ts',
-                                  'iterator-map.ts', 'iterator-sequence.ts', 'declarations.ts'):
+                                  'iterator-map.ts', 'iterator-sequence.ts', 'declarations.ts',
+                                  'target-guards.ts', 'guard-parameters.ts'):
             continue
         for level, stack in zip(LEVELS, case.stack):
             flags = ('--stack-words', str(stack)) if stack else ()
@@ -696,7 +698,76 @@ def text_math():
         invoke('--run', 'trap.ts', error='trap')
 
 
+def parameter_predicates():
+    # The toolchain also builds separately from the game and its SDK.
+    if (ROOT.parent / 'sdk/ts/team.ts').is_file():
+        for level in LEVELS:
+            assert invoke(level, '--run', ROOT / 'tests/ts/guard-sdk.ts', '--stack-words', '1536',
+                          '--repeat', '3') == ['42'] * 3
+    # An untyped parameter list can have an explicit return type. Keep
+    # the colon after a grouped conditional arm for the conditional.
+    expect("""
+        function read(flag: boolean) {
+            const f = (value: number) => value + 1;
+            const selected: (n:number)=>number = flag ? (f) : n => n - 1;
+            const items = [21, 0].filter((x, i): boolean => i === 0);
+            return items.map((x): number => selected(x))[0];
+        }
+        function main(){return read(true) + read(false);}
+    """, "42")
+    (directory / 'query.ts').write_text("""
+        export class Unit { hp = 42; }
+        type Slot = Unit | undefined;
+        export interface Query { occupied(i: number, unit: Slot): unit is Unit; }
+        export class Rule implements Query {
+            occupied(index: number, target: Slot): target is Unit {return target !== undefined;}
+        }
+    """, encoding='utf-8')
+    expect("""
+        import {Query, Unit, Rule} from './query';
+        const rule: Query = new Rule();
+        export function decide(){
+            const units: (Unit|undefined)[] = [undefined, new Unit()];
+            return units.find((x,i) => rule.occupied(i,x))?.hp ?? 0;
+        }
+    """, "42")
+    # A declared type guard must always test the claimed parameter. The
+    # index argument and the source array cannot prove an element's type.
+    reject('function f(x?:number):x is number{return x!==undefined;}', 'type predicate requires')
+    reject('function f(x:number|undefined=1):x is number{return x!==undefined;}', 'type predicate requires')
+    reject('function f(x:number|null,y:number|null):x is number{return y!==null;}',
+           'type predicate does not match')
+    reject('class Rule{has(x:number|undefined):x is number{return true;}}',
+           'type predicate does not match')
+    reject('function f(xs:(number|undefined)[]){return xs.find<number>('
+           '(x,i):x is number=>x!==undefined&&i>0);}', 'type predicate does not match')
+    reject('function f(xs:(string|number)[]){return xs.filter<string>('
+           '(x,i):x is string=>x==="one");}', 'type predicate does not match')
+    reject('function f(x:number|undefined, flag:boolean): x is number{return x!==undefined;}'
+           'function test(x:number|undefined,y:number|undefined){if(f(x,(x=y)===undefined))return x+1;}',
+           'possibly null or undefined')
+    # A predicate annotation and an exact inferred guard have the same
+    # representation. Neither should insert an adapter or an extra check.
+    source = """
+        function select(xs: readonly (number|undefined)[]){
+            return xs.filter<NUMBER>((x, i)GUARD => x !== undefined);
+        }
+        function main(){return select([42,undefined])[0];}
+    """
+    for level in LEVELS:
+        versions = []
+        for program in (source.replace('NUMBER', 'number').replace('GUARD', ': x is number'),
+                        source.replace('<NUMBER>', '').replace('GUARD', '')):
+            (directory / 'filter.ts').write_text(program, encoding='utf-8')
+            lines = invoke(level, '-S', 'filter.ts')
+            versions.append(Counter(words[1] for words in map(str.split, lines)
+                                    if len(words) > 1 and words[0].isdigit()))
+            assert invoke(level, '--run', 'filter.ts') == ['42']
+        assert versions[0] and versions[0] == versions[1], 'predicate syntax affected opcode counts'
+
+
 def callbacks():
+    parameter_predicates()
     expect("""
         function present<T>(x:T|undefined):x is T{return x!==undefined;}
         function score(x:number|undefined){return present<number>(x)?x:0;}

@@ -64,6 +64,13 @@ bool matching(const Function& implementation, const Function& expected) {
         implementation.variadic() != expected.variadic() || implementation.minimum() > expected.minimum() ||
         !directlyAssignable(implementation.result, expected.result))
         return false;
+    // A bool-returning override is insufficient for a predicate. Both
+    // branches are used by flow analysis, including after an early return.
+    if (expected.predicateType &&
+        (!implementation.predicateType || implementation.guardIndex != expected.guardIndex ||
+         implementation.params[implementation.guardIndex].declared != expected.params[expected.guardIndex].declared ||
+         implementation.accepted != expected.accepted || implementation.rejected != expected.rejected))
+        return false;
     return std::ranges::equal(expected.params, implementation.params, [](const auto& x, const auto& y) {
         return directlyAssignable(x.declared, y.declared);
     });
@@ -400,6 +407,10 @@ void Program::declare(Record& record, unsigned depth) {
 
 void Program::checkContracts(Record& record) {
     auto& type = *record.type;
+    if (record.isInterface)
+        for (auto fn : record.methods)
+            if (fn->predicateType)
+                assignable(fn->accepted, fn->params[fn->guardIndex].declared, fn->predicateType.name);
     for (const auto& base : record.bases) {
         auto parent = resolve(*record.module, base);
         for (auto method : parent->methods) {

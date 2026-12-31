@@ -279,7 +279,8 @@ struct Function {
     bool exported{};
     Module* module{};
     Ty result{};
-    Ty accepted{}, rejected{}; // inferred guard on a single parameter
+    Ty accepted{}, rejected{};
+    Id guardIndex = none; // argument refined by a predicate, excluding the receiver
     TypeName predicateType;
     Record* owner{};
     Variable receiver;

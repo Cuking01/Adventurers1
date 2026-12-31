@@ -78,6 +78,34 @@ TYPES = {
                           'type predicate requires'),
     'predicate_target': ('function f(x:string|number): x is boolean{return typeof x==="number";}',
                          'type predicate does not match'),
+    'predicate_rest': ('function f(...values:number[]):values is number[]{return true;}',
+                       'type predicate requires'),
+    'predicate_missing': ('interface Query{usable(x:number|undefined): missing is number;}',
+                          'type predicate requires'),
+    'predicate_interface': ('interface Query{test(v:number|string):v is boolean;}',
+                            'cannot assign'),
+    'predicate_override': ('class A{test(x:string|number):x is number{return typeof x==="number";}}'
+                           'class B extends A{override test(x:string|number):boolean{return true;}}',
+                           'override signature mismatch'),
+    'predicate_position': ('interface Q{test(x:number|null,y:number|null):x is number;}'
+                           'class C implements Q{test(x:number|null,y:number|null):y is number{'
+                           'return y!==null;}}', 'cannot assign'),
+    'predicate_opposite': ('interface Q{test(x:number|string):x is number;}'
+                           'class C implements Q{test(x:number|string):x is string{'
+                           'return typeof x==="string";}}', 'cannot assign'),
+    'filter_type': ('function f(xs:(string|number)[]){'
+                    'return xs.filter<number>((x,i):x is string=>typeof x==="string");}',
+                    'type argument does not match the predicate'),
+    'filter_index': ('function f(xs:(number|undefined)[]){return xs.filter<number>('
+                     '(x,i:number|undefined):i is number=>i!==undefined);}', 'expected a type predicate'),
+    'filter_source': ('function f(xs:(number|undefined)[]){const values:number[]=xs.filter('
+                      '(x,i,all:(number|undefined)[]|undefined):all is (number|undefined)[]=>'
+                      'all!==undefined);}', 'cannot assign'),
+    'filter_readonly': ('function f(xs:readonly (number|undefined)[]){return xs.filter('
+                        '(x,i,all)=>{all[i]=undefined;return x!==undefined;});}', 'readonly'),
+    'find_type': ('function f(xs:(string|number)[]){'
+                  'return xs.findLast<string>((x,i):boolean=>typeof x==="string");}',
+                  'expected a type predicate'),
     'upstream_truthy': ('function f(xs:(number|null)[]){const clean:number[]=xs.filter(x=>!!x);}',
                         'cannot assign'),
     'test_explicit': ('function isValue(x:number|null):boolean{return x!==null;}'
