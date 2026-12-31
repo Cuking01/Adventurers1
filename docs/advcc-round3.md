@@ -315,3 +315,26 @@ C++ 的 query 在成功时读取缓冲区，合流后才创建对应分支的 ex
 | mixed | 135.4 → 116.7 | 13.78% | 30,858 → 28,238 |
 
 转换期间会短暂同时保存两份词法单元数组。三人、五人两项峰值常驻内存各增加约 1.2 MiB。72 份策略映像、反汇编、计数器、轨迹以及 3 个库归档与 3402392 逐字节一致，24 个默认资源 -O0 对局均无故障。ARM64 平板的源文件、C++ 语法和诊断单元测试通过。
+
+## 跨平台复核
+
+05:34　代码为 c0d01ca。Linux x86-64 用 GCC 13，Android ARM64 用 NDK 29，两个编译器都以 -O1 构建。平板独立构建脚本库，主机与平板分别从源码运行全套语料。
+
+| 核对内容 | Linux 和 Android |
+|---|---|
+| C++ 的 3,135 个 ADVO、9,405 个 ADVM | 文件指纹、执行结果、各档费用和栈统计一致。两份 JSON 的唯一区别是平台名 |
+| TS 的 78 个程序，含 14 个上游用例 | gc16 和 gc32、三档共 468 个映像，报告逐字节一致 |
+| 9 类对局、24 种脚本与回收器组合、3 档编译 | 72 个 ADVM、72 份事件、72 份追踪统计逐字节一致 |
+| libnew.a、libgc16.a、libgc32.a | 三个归档逐字节一致 |
+| 宿主接口与互操作 | 两端 TS 的 SYS 测试均通过。ADVO、ADVA 和 CLI 示例映像均可互换 |
+
+另在平板上运行 24 项工具链测试、172 项 C++ 拒绝诊断、72 项生成代码检查、158 项 TS 拒绝诊断、回收压力和布局边界测试，均通过。Linux 使用严格 tsc 5.9.3 与 Node 复测种子 20270101 的 90 组类型谓词组合，结果一致。原生语义参照的范围和排除项按“外部参照”一节单列。
+
+以下命令可在已准备好的构建目录联合复查。构建方法和单独运行平板测试见 docs/advcc-targets.md。
+
+```sh
+python3 tools/test-advcc-targets.py --host-dir build/linux/compiler --android-dir build/android/compiler \
+    --skip-windows --tests ts_system --ts --compare-corpus all --generated 1024 --seed 0xAC000 \
+    --corpus-report build/target-cpp.json --ts-report build/target-ts.json --keep-going
+python3 compiler/tests/ts/predicate_matrix.py build/linux/compiler/advtsc --seed 20270101
+```
