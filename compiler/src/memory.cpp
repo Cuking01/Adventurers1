@@ -262,10 +262,22 @@ bool simplifyMemory(Function& f) {
 
             Id value = n.inputs[1];
             if (addr.space == Space::indirect) {
-                // Keep this store and its pointer check. Only after it
-                // succeeds can the exact same pointer be read safely.
+                // An identical SSA address is checked by either store.
+                // A repeated value needs only the first check. Otherwise
+                // the first write can disappear only before an observation:
+                // an indirect read or arithmetic fault advances the barrier,
+                // and a direct read adds a possibly aliasing cell to the map.
+                if (!cells.empty() && cells.rbegin()->first == addr) {
+                    const auto& old = cells.rbegin()->second;
+                    if (old.value == value) {
+                        erase[id] = true;
+                        continue;
+                    }
+                    if (old.store != none && old.barrier == barrier && cells.size() == 1)
+                        erase[old.store] = true;
+                }
                 cells.clear();
-                cells[addr] = {value};
+                cells[addr] = {value, id, barrier};
                 continue;
             }
             // At most one indirect fact exists, sorted last. Any direct

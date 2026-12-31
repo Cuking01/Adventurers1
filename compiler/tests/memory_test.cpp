@@ -255,6 +255,51 @@ void joins() {
     }
 }
 
+void overwritePointer() {
+    enum class Between { nothing, sameValue, forwarded, direct, indirect, divide };
+    for (auto kind : {Between::nothing, Between::sameValue, Between::forwarded, Between::direct,
+                      Between::indirect, Between::divide}) {
+        Module m;
+        m.globals = {3};
+        auto& f = m.functions.emplace_back("checked overwrite", Type::u64);
+        Id p = f.parameter(0, Type::pointer), q = f.parameter(0, Type::pointer);
+        Id first = f.constant(0, 11, Type::u64);
+        store(f, p, first);
+        Id result = first;
+        if (kind == Between::forwarded) result = load(f, p);
+        if (kind == Between::direct) result = load(f, global(f, 1));
+        if (kind == Between::indirect) result = load(f, q);
+        if (kind == Between::divide)
+            result = f.compute(0, Op::UDIV, Type::u64, {first, f.constant(0, 0, Type::u64)});
+        store(f, p, kind == Between::sameValue ? first : f.constant(0, 22, Type::u64));
+        f.ret(0, result);
+        const bool coalesce =
+            kind == Between::nothing || kind == Between::sameValue || kind == Between::forwarded;
+        auto program = optimized(m, coalesce);
+        CHECK(std::count_if(f.blocks[0].code.begin(), f.blocks[0].code.end(), [&](Id id) {
+            return f.nodes[id].kind == Kind::store;
+        }) == (coalesce ? 1 : 2));
+        for (Word target : {0u, vm::globalBase}) {
+            for (Word other : {0u, vm::globalBase}) {
+                vm::Machine machine(program);
+                auto frame = machine.entryFrame();
+                frame[1] = target;
+                frame[2] = other;
+                auto r = machine.execute();
+                Word stored = machine.memory()[vm::globalBase];
+                if (!target)
+                    CHECK(r.fault == vm::Fault::address && stored == 3);
+                else if (kind == Between::divide)
+                    CHECK(r.fault == vm::Fault::divideByZero && stored == 11);
+                else if (kind == Between::indirect && !other)
+                    CHECK(r.fault == vm::Fault::address && stored == 11);
+                else
+                    CHECK(r && frame[0] == 11 && stored == (kind == Between::sameValue ? 11u : 22u));
+            }
+        }
+    }
+}
+
 void indirect() {
     for (bool clobber : {false, true}) {
         Module m;
@@ -673,6 +718,7 @@ int main() {
     barriers();
     unknownAddresses();
     joins();
+    overwritePointer();
     indirect();
     loopHeader();
     overwritten();
