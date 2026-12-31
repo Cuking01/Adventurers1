@@ -338,3 +338,14 @@ python3 tools/test-advcc-targets.py --host-dir build/linux/compiler --android-di
     --corpus-report build/target-cpp.json --ts-report build/target-ts.json --keep-going
 python3 compiler/tests/ts/predicate_matrix.py build/linux/compiler/advtsc --seed 20270101
 ```
+
+06:09　Linux GCC 的根工程开启 BUILD_TESTING 和 ADVENTURERS_VM_TRACE，关闭图形客户端。除全量 advcc_differential 单独跑以外，80 个 CTest 用例全部通过，包含策略编排、战斗与 SDK、实战策略费用、独立前端、优化器和 TS 类型及运行结果对照。
+
+全量差分通过 compiler/tests/differential.py 的 --device-results 读取上述平板产物，使用 --suite all --generated 8 --seed 0xAC000 --check-headers --ubsan，同时指定 g++ 和 clang++-18。2,111 个固定用例和 8 个生成用例全部匹配，941 个还用脚本标准库头文件编译。共核对 6,077 个原生结果，其中 5,801 个复用按编译器、参数、源码和头文件内容校验的缓存。
+
+| 参照工具 | 系统标准库 | 脚本标准库 |
+|---|---:|---:|
+| GCC 13 | 2,114 | 939 |
+| Clang 18 | 2,090 | 934 |
+
+两套原生编译器的可用功能有差异。GCC 13 不支持这组显式对象形参用例，Clang 18 在当前系统头文件下缺少 expected 和部分别名模板推导能力。每个用例至少有一个原生参照。前期保存的报告早于两个 optional 用例，差分工具按缺项拒绝了它们。用包含全部新用例的平板报告重跑，结果 2,119 / 2,119。其余生成程序另外按前述四批做原生对照。
