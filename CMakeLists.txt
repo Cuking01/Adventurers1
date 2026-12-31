@@ -40,7 +40,19 @@ add_executable(battle_sys_bench EXCLUDE_FROM_ALL benchmarks/battle_sys_bench.cpp
 target_include_directories(battle_sys_bench PRIVATE sdk)
 target_link_libraries(battle_sys_bench PRIVATE script_match training)
 
+if(ADVENTURERS_CLIENT OR BUILD_TESTING)
+    add_library(strategy_model STATIC client/strategy/model.cpp client/strategy/check.cpp client/strategy/storage.cpp)
+    target_include_directories(strategy_model PUBLIC client/strategy PRIVATE third_party/picojson)
+    target_compile_features(strategy_model PUBLIC cxx_std_23)
+    if(MSVC)
+        target_compile_options(strategy_model PUBLIC /utf-8)
+    endif()
+endif()
+
 if(BUILD_TESTING)
+    add_executable(strategy_test tests/strategy_test.cpp)
+    target_link_libraries(strategy_test PRIVATE strategy_model)
+    add_test(NAME strategy_editor COMMAND strategy_test)
     add_executable(vm_replay_test tests/vm_replay_test.cpp)
     target_link_libraries(vm_replay_test PRIVATE script_match training)
     add_test(NAME vm_replay COMMAND vm_replay_test)
@@ -72,6 +84,17 @@ if(BUILD_TESTING)
             endfunction()
             add_battle_ts_case(parameters multi_action)
             add_battle_ts_case(arbitration arbitration)
+            foreach(hero IN ITEMS ice copper sunshine)
+                add_test(NAME ${hero}_template_cpp COMMAND advcc -O2 "-I${PROJECT_SOURCE_DIR}/sdk"
+                    "${PROJECT_SOURCE_DIR}/tests/ice_template.cpp" "${PROJECT_SOURCE_DIR}/sdk/templates/${hero}.cpp"
+                    "${PROJECT_SOURCE_DIR}/sdk/templates/arbiter.cpp" -o ${hero}-template-cpp.advm)
+                add_test(NAME ${hero}_template_ts COMMAND advtsc -O2
+                    "${PROJECT_SOURCE_DIR}/tests/${hero}_template.ts" -o ${hero}-template-ts.advm)
+            endforeach()
+            set_tests_properties(ice_template_cpp ice_template_ts PROPERTIES FIXTURES_SETUP ice_templates)
+            add_test(NAME ice_template_match COMMAND ${CMAKE_COMMAND}
+                "-DSIMULATOR=$<TARGET_FILE:simulator>" -P "${PROJECT_SOURCE_DIR}/tests/ice_template.cmake")
+            set_tests_properties(ice_template_match PROPERTIES FIXTURES_REQUIRED ice_templates)
         endif()
         add_executable(script_log_test tests/script_log_test.cpp)
         target_link_libraries(script_log_test PRIVATE script_match training advcc_cpp advcc_runtime)
@@ -116,6 +139,11 @@ if(ADVENTURERS_CLIENT)
 
     add_executable(adventurers
         client/main.cpp
+        client/strategy/editor.cpp
+        client/strategy/manager.cpp
+        client/strategy/scripts.cpp
+        client/strategy/rules.cpp
+        client/strategy/advanced.cpp
         client/preview.cpp
         client/match.cpp
         client/match_view.cpp
@@ -127,8 +155,14 @@ if(ADVENTURERS_CLIENT)
     add_custom_target(preview_assets ALL
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${PROJECT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:adventurers>/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${PROJECT_SOURCE_DIR}/sdk/adv" "$<TARGET_FILE_DIR:adventurers>/sdk/adv"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${PROJECT_SOURCE_DIR}/sdk/ts" "$<TARGET_FILE_DIR:adventurers>/sdk/ts"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${PROJECT_SOURCE_DIR}/sdk/templates" "$<TARGET_FILE_DIR:adventurers>/sdk/templates"
         VERBATIM
     )
     add_dependencies(adventurers preview_assets)
-    target_link_libraries(adventurers PRIVATE training raylib)
+    target_link_libraries(adventurers PRIVATE training raylib strategy_model)
 endif()

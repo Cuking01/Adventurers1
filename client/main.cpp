@@ -1,5 +1,7 @@
 #include "skill_points.hpp"
 #include "preview.hpp"
+#include "strategy/editor.hpp"
+#include <memory>
 #include <raylib.h>
 #include <algorithm>
 #include <array>
@@ -105,6 +107,9 @@ int run() {
         TraceLog(LOG_ERROR, "Missing preview assets beside the executable");
         return 1;
     }
+    std::unique_ptr<strategy::Editor> editor;
+    bool editing = false;
+    SetExitKey(KEY_NULL);
     SkillPoints points;
     bool panelOpen = false;
     bool sync = true;
@@ -133,6 +138,20 @@ int run() {
         } else {
             history.record(GetFrameTime());
         }
+        const Rectangle strategyButton{float(GetScreenWidth()/2-66), 9, 132, 32};
+        if (IsKeyPressed(KEY_F2) || (!editing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+                                      CheckCollisionPointRec(GetMousePosition(),strategyButton))) {
+            if (!editor) editor = std::make_unique<strategy::Editor>();
+            editing = !editing;
+        }
+        if (editing) {
+            BeginDrawing();
+            ClearBackground(ink);
+            editing = editor->draw();
+            EndDrawing();
+            continue;
+        }
+        if (IsKeyPressed(KEY_ESCAPE)) break;
         if (IsKeyPressed(KEY_TAB)) panelOpen = !panelOpen;
         if (!panelOpen) preview.update();
 
@@ -149,6 +168,8 @@ int run() {
         } else {
             preview.draw();
         }
+        DrawRectangleRounded(strategyButton, .4f, 8, Fade(ink,.85f));
+        DrawTextEx(preview.uiFont(), "F2  策略管理", {strategyButton.x+11,10}, 26, 1, paper);
         if (showHistory) history.draw(sync, hz);
         EndDrawing();
     }

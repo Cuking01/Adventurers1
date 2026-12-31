@@ -11,6 +11,7 @@ public:
     Preview& operator=(const Preview&) = delete;
     ~Preview();
 
+    Font uiFont() const { return matchFont_; }
     bool load();
     void update();
     void draw() const;

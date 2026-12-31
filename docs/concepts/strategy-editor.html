@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Inter.net · 策略编排</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111b30;color:#343652;overflow:hidden;font:16px "Microsoft YaHei", "Noto Sans CJK SC",sans-serif;user-select:none}
+main{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform:translate(-50%,-50%) scale(var(--scale));overflow:hidden;isolation:isolate}
+main:before,main:after{content:"";position:absolute;inset:-9px;z-index:-3;background:url(../../assets/maps/old-bridge.png) center/cover;filter:blur(4px)}
+main:after{background:linear-gradient(90deg,#24346133,#1b254ebd),linear-gradient(#14265044,transparent 37%,#10214aea 95%);filter:none;z-index:-2}
+h1,h2,h3,p{margin:0}button,select,input{font:inherit;color:inherit}button,select{cursor:pointer}button{border:0;background:none;padding:0;transition:.15s}button:hover,select:hover{filter:brightness(1.08);transform:translateY(-1px)}button:active{transform:translateY(1px)}
+header,footer,.row,.line,.tools,.entry,.bar{display:flex;align-items:center}
+header{height:77px;background:linear-gradient(90deg,#18284ff5,#263d69e8 55%,#1e2d52fa);color:#fff8dd;border-bottom:2px solid #d6ad70;padding:0 38px;box-shadow:0 4px 18px #0e1c443d;gap:18px}
+h1,h2,h3{font-family:"Noto Serif CJK SC",STZhongsong,serif;letter-spacing:2px}
+h1{font-size:27px}header span{font-size:15px;color:#d8dfef;border-left:1px solid #8a91a4;padding-left:20px}
+svg{width:22px;height:22px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.emblem{width:36px;height:36px;transform:rotate(45deg);background:#334d82;border:2px solid #f5da91;box-shadow:inset 0 0 0 3px #243664;color:#ffe293;display:grid;place-items:center;margin-right:4px}
+.emblem svg{transform:rotate(-45deg);width:25px;height:25px}
+.end{margin-left:auto}.tool{color:#e5edff;padding:7px 10px;border-radius:6px}
+.tool:hover{background:#ffffff1c}.tool:disabled{opacity:.4;cursor:default}
+.gold{border-radius:9px;background:linear-gradient(#ffe9a3,#f1b951);box-shadow:inset 0 0 0 2px #fff2b3,0 3px 0 #9f612d,0 4px 12px #16143033;color:#5d391e;font-weight:bold;padding:10px 28px}
+aside{position:absolute;left:0;width:350px;top:77px;height:643px;text-align:center;color:white}
+aside img{width:362px;position:absolute;left:-10px;top:11px;filter:drop-shadow(3px 10px 7px #101d484f)}
+aside section{position:absolute;bottom:0;width:100%;background:linear-gradient(transparent,#192a54f9 36%);padding:78px 29px 31px}
+h2{font-size:34px;text-shadow:0 2px 4px #091531;color:#fff7dc}
+aside p{font-size:15px;letter-spacing:4px;color:#c6edff;margin:3px 0 20px}
+aside label{display:flex;align-items:center;gap:10px;font-size:14px;letter-spacing:2px;color:#e8cea0}
+aside label:before,aside label:after{content:"";height:1px;background:linear-gradient(to right,transparent,#d4bb86);flex:1}
+aside label:after{transform:rotate(180deg)}
+#plan{width:100%;margin-top:11px;background:#314772;color:#fff6db;border:1px solid #dbbe85;height:46px;font-size:18px;font-weight:bold}
+article{position:absolute;left:350px;right:30px;top:100px;bottom:26px;background:linear-gradient(115deg,#fff8e8,#f5ead1);border:3px solid #e4bd78;box-shadow:0 0 0 3px #44354a,inset 0 0 0 3px #fffbeb,inset 0 0 0 4px #c9ac77,0 12px 28px #1620496b;border-radius:18px;padding:0 27px}
+.bar{height:75px;gap:14px;border-bottom:1px solid #d6c39e}
+h3{font-size:24px;color:#44394b}.bar small{font-size:14px;color:#8b755f}
+.bar button{background:#fffbee;color:#4a536b;border:1px solid #cbb58e;border-radius:7px;padding:8px 16px;font-weight:bold;box-shadow:0 2px #d8c39c}
+.bar button svg{width:18px;margin-right:6px}
+#rules{height:462px;overflow:auto;padding:13px 6px 0 3px;scrollbar-width:thin;scrollbar-color:#c8ad82 transparent}
+.card{border:1px solid #dac69f;background:#fffdf6;border-radius:10px;margin-bottom:9px;box-shadow:0 2px 2px #90714422;overflow:hidden}
+.card.open{border-color:#577eae;box-shadow:0 0 0 1px #577eae,0 4px 10px #304d791e}
+.row{height:59px;padding:0 15px;gap:12px;cursor:pointer}.row:hover{background:#f6ecd644}
+.open .row{background:linear-gradient(105deg,#334e84,#426ca3);color:#fffcf2}
+.drag{color:#b7a891;cursor:grab}.drag svg{width:15px}.open .drag{color:#c4d4ee}
+.num{font:italic bold 21px Georgia;color:#94754b}.open .num{color:#ffe4a4}
+.skill{display:grid;place-items:center;width:41px;height:41px;color:white;border-radius:10px;border:2px solid #ffdf94;box-shadow:0 0 0 1px #755f4c,inset 0 0 7px #23224eb3;background:radial-gradient(at 60% 20%,#90f6ff,#277dc7 62%,#354588)}
+.skill svg{width:31px;height:31px;filter:drop-shadow(1px 2px 2px #203264)}
+.i0{background:linear-gradient(145deg,#cbbaff,#7655c6,#344099)}.i2{background:linear-gradient(145deg,#798bef,#4e5aa0)}.i3,.i4{background:linear-gradient(145deg,#ffc56e,#be7440)}
+.row strong{font-size:18px}.summary{font-size:15px;color:#746d68;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}
+.open .summary{color:#d9edff}
+.tag{font-size:14px;padding:3px 11px;background:#e3ebf6;border-radius:5px;color:#445888}
+.t2{color:#a8562b;background:#fae5ca}.t0{color:#6b7169;background:#e6e8df}
+.switch{border-radius:16px;width:38px;height:21px;background:#b7b5b3;padding:3px}
+.switch:before{content:"";display:block;border-radius:50%;width:15px;height:15px;background:white;box-shadow:0 1px 3px #0003}
+.on{background:#30998b}.on:before{margin-left:auto}.open .on{background:#50c8b7}
+.off strong,.off .skill,.off .summary{text-decoration:line-through;opacity:.5}
+.details{padding:10px 20px 12px 52px;background:linear-gradient(105deg,#f1f6ff,#fffef7)}
+.line{gap:10px;min-height:48px}.line label{font-weight:bold;color:#52668b;width:78px}
+select,input{background:#fffef9;border:1px solid #b4bed0;border-radius:6px;padding:6px 10px;box-shadow:0 2px 1px #49629013}
+input{width:85px;text-align:center}.tools{margin-left:auto;gap:10px}.tools button,.link{color:#496696}.tools button{padding:4px}.tools button:hover,.link:hover{color:#ad6329}
+footer{height:49px;border-top:1px solid #d6c39e;color:#806e57;font-size:14px;gap:9px}
+footer svg{width:18px}#state{color:#397568}
+
+.details{padding:8px 18px 10px}
+.tree{overflow:auto;max-width:100%;padding-bottom:5px}
+.group{--ink:#37649b;--edge:#9bb9da;--bg:#e3edf9;min-width:490px;color:var(--ink);font-size:15px}
+.group.any{--ink:#875129;--edge:#daae77;--bg:#fff0d6}
+.branch{margin-left:12px;border-left:2px solid var(--edge);padding-left:19px}
+.branch>.node{position:relative}
+.branch>.node:before{position:absolute;content:"";width:16px;left:-21px;top:19px;border-top:2px solid var(--edge)}
+.head,.leaf{display:flex;align-items:center;gap:8px;height:37px}
+.head select{font-weight:bold;color:var(--ink);background:var(--bg);border-color:var(--edge)}
+.tree select,.tree input{padding:3px 8px}
+.head button{color:var(--ink);white-space:nowrap}
+.head .fold{width:24px}
+.head .fold svg{width:17px}
+.head .brief{color:#596379;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.leaf{color:#39435b}
+.remove{font-size:20px;color:#8b8792;padding:0 6px}
+.remove:hover{color:#b43d35}
+.head .remove{margin-left:auto}
+.details>.line{margin-left:32px}
+.tree+.line{border-top:1px solid #c6d3e1;padding-top:6px}
+.tools{gap:4px}
+.t2{color:#445888;background:#e3ebf6}.t3{color:#a8562b;background:#fae5ca}.t4{color:#a93745;background:#ffe2e0}
+.leaf select{max-width:220px}.leaf input{width:90px}.leaf{white-space:nowrap}
+#advanced.active{color:#fff;background:#455f91}
+#rules{scrollbar-gutter:stable}
+
+.extras{margin:5px 0 0 32px;display:flex;gap:6px;flex-wrap:wrap}
+.extras button,#panel button:not(.gold){color:#3e5b89;background:#eff4ff;border:1px solid #bccbe1;padding:6px 11px;border-radius:6px}
+.extras button{font-size:14px;max-width:98%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.extras .used{background:#ffe8b9;color:#613c22;border-color:#d6af77}
+#panel{position:absolute;left:260px;top:85px;width:760px;padding:26px;background:#fff8e9;border:3px solid #d5ad69;border-radius:16px;box-shadow:0 0 0 1500px #0d1e40aa,0 6px 32px #15214280;z-index:3}
+#panel p{color:#706957;margin:10px 0 12px}
+#panel .catalog{max-height:325px;min-height:100px;overflow:auto;margin:6px 0 16px;padding:12px;background:#fffdf7;border:1px solid #decdae;border-radius:9px}
+#panel .catalog:empty:after{content:"还没有定义。添加一个常量或函数，在多条规则间共用。";color:#967c5e}
+#panel button:disabled{opacity:.5;cursor:default}
+#panel button[data-edit]{max-width:560px;text-align:left;overflow-wrap:anywhere}
+#name{width:260px}#error{color:#aa3131}
+.operand{display:flex;align-items:flex-start;gap:9px;padding:4px 0}
+.operand details{border-left:2px solid #abc1dd;padding-left:14px;min-width:240px}
+.operand summary{cursor:pointer;color:#52719b;line-height:35px;overflow-wrap:anywhere}
+#panel{max-height:615px;overflow:auto}
+.params{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 14px}
+.params label,.argname{color:#48618c;font-size:14px}
+.params input{width:178px;text-align:left;margin-left:6px;padding:5px 8px}
+.argname{display:block;margin-top:6px;overflow-wrap:anywhere}
+.operand select{max-width:220px}
+</style>
+<main>
+<header><div class="emblem" id="badge"></div><h1>策略编排</h1><span>单英雄策略</span><div class="end"></div><button class="tool" id="undo">↶　撤销</button><button class="tool" id="reset">恢复预设</button><button id="save" class="gold">保存策略</button></header>
+<aside><img src="../../assets/heroes/ice-stick.png"><section><h2>冰棍</h2><p>控制型法师</p><label>当前方案</label><select id="plan"><option>纯冰棍 · 经典</option><option>霜寒集火</option><option>群体压制</option><option>节省法力</option></select></section></aside>
+<article><div class="bar"><h3>行动规则</h3><small id="count"></small><button id="defs" class="end" hidden></button><button id="advanced">高级编辑　关</button><button id="add">＋　添加规则</button></div>
+<div id="rules"></div><footer><span>◆</span>从上往下尝试，首条成功的规则生效。<span class="end" id="state"></span></footer></article>
+<div id="panel" hidden></div>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+function resize(){document.documentElement.style.setProperty('--scale',Math.min(innerWidth/1280,innerHeight/720))}
+onresize=resize;resize()
+const paths=[
+'M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M4 10l4-1-1-4M17 19l-1-4 4-1M4 14l4 1-1 4M17 5l-1 4 4 1',
+'M2 22 17 7M8 9l13-6-6 13-1-6zM4 13l4 3 3 4M4 4v5M1.5 6.5h5',
+'M6 4 3 14l4-4M14 2 8 21l6-7M21 5l-4 14 5-6',
+'M6 14 18 2h4v4L10 18zM4 12l8 8M3 21l5-5',
+'M8 5v14M16 5v14','M5 9l7 7 7-7','M5 15l7-7 7 7','M5 6h14M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7',
+'M5 5h1M5 12h1M5 19h1M15 5h1M15 12h1M15 19h1']
+const icon=i=>'<svg viewBox="0 0 24 24"><path d="'+paths[i]+'"/></svg>'
+$('badge').innerHTML=icon(0)
+const skills=['真是冰天下之大棍！','寒冰箭','冰雨术','普通攻击','等待'], levels=['最低','低','普通','高','紧急'],
+ops=['≥','≤','＝','>','<','≠'],
+targets=['生命值最低','冰寒层数最高','生命值最高','阵位最靠前']
+const queries=[
+ ['敌方存活人数','人'],['自身法力值','MP'],['自身行动力','AP'],['自身生命值','HP'],
+ ['自身法力上限','MP'],['自身行动力上限','AP'],['自身生命上限','HP'],
+ ['自身生命比例','%'],['自身法力比例','%'],['冰雨术最大覆盖人数','人'],
+ ...['大招','寒冰箭','冰雨术','普攻'].flatMap(skill=>[
+  [skill+'剩余冷却','秒'],[skill+'法力消耗','MP'],[skill+'行动力消耗','AP'],[skill+'冷却时长','秒']])
+]
+const conditions=queries.map(q=>q[0])
+const leaf=(cond=0,value=2,op=0,right=-1)=>({cond,value,op,right})
+const group=(mode=0,items=[])=>({mode,items})
+function rule(skill,level=2,...items){
+ return {skill,level,target:0,on:true,when:group(0,items)}
+}
+// Query IDs are append-only for saved presets. Bind the classic thresholds by name.
+const reserve=ap=>group(1,[leaf(conditions.indexOf('大招剩余冷却'),0,3),leaf(2,ap)])
+const presets=[
+ [rule(0,4,leaf(0,3)),rule(2,3,leaf(9,2),reserve(135)),
+  rule(1,2,reserve(130)),rule(3,1,leaf(2,140,3))],
+ [rule(0,4,leaf(0,3)),rule(1,2,leaf(1,300,0,conditions.indexOf('寒冰箭法力消耗')),group(1,[leaf(0,2,1),leaf(2,100)])),rule(2,2,leaf(0,2)),rule(3,1,leaf(2,120))],
+ [rule(2,4,leaf(9,2)),rule(0,2,leaf(0,2)),rule(1),rule(3,1)],
+ [rule(1,2,leaf(1,1100)),rule(3),rule(4)]
+]
+const key=i=>'inter.net.strategy.demo.2.'+i
+function load(i){
+ try{
+  const saved=JSON.parse(localStorage.getItem(key(i)))
+  if(saved)return saved
+  if(!i)return
+  const data=JSON.parse(localStorage.getItem('inter.net.strategy.demo.1.'+(i-1)))?.map(r=>{
+   const {cond,value,op,...rest}=r
+   return {...rest,level:[1,2,4][r.level],when:r.when??group(0,cond?[leaf(cond-1,value,op)]:[])}
+  })
+  if(data)return {data}
+ }catch{return null}
+}
+const plans=presets.map((p,i)=>({data:structuredClone(p),defs:[],open:i<2?1:0,history:[],state:'',scroll:0,...load(i)}))
+let cur=plans[0],drag
+function rightQuery(n){
+ const unit=queries[n.cond][1]
+ return '<select data-key="right"><option value="-1">固定值</option>'+queries.map(([name,u],i)=>
+  u===unit?`<option value="${i}" ${i===n.right?'selected':''}>${name}</option>`:'').join('')+'</select>'
+}
+const folded=new WeakSet()
+function describe(n){
+ if(!n.items)return conditions[n.cond]+' '+ops[n.op]+' '+(n.right>=0?conditions[n.right]:Number(n.value)+(queries[n.cond][1]==='秒'?' 秒':''))
+ return n.items.map(c=>c.items?.length>1?'（'+describe(c)+'）':describe(c)).join(n.mode?' 或 ':' 且 ')||'无条件'
+}
+function tree(n,path=''){
+ if(!n.items)return `<div class="node leaf" data-path="${path}">
+ ${select(conditions,n.cond,'cond')}${select(ops,n.op,'op')}
+ ${rightQuery(n)}${n.right>=0?'':`<input type="number" min="0" step="any" data-key="value" value="${Number(n.value)}">${queries[n.cond][1]}`}
+ <button class="remove" data-act="remove" title="移除条件">×</button></div>`
+ const closed=folded.has(n)
+ return `<div class="node group ${n.mode?'any':''}" data-path="${path}">
+ <div class="head"><button class="fold" data-act="fold" title="展开或收起条件组">${icon(closed?5:6)}</button>
+ ${select(['全部满足','任一满足'],n.mode,'mode')}
+ ${closed?`<span class="brief" title="${describe(n)}">${describe(n)}</span>`:
+ `<button data-act="leaf">＋ 条件</button><button data-act="group">＋ 条件组</button>${n.items.length?'':'<span class="brief">无条件</span>'}`}
+ ${path?'<button class="remove" data-act="remove" title="移除整组">×</button>':
+ `<div class="tools"><button data-act="up" title="上移规则">${icon(6)}</button><button data-act="down" title="下移规则">${icon(5)}</button><button data-act="delete" title="删除规则">${icon(7)}</button></div>`}
+ </div>${closed?'':`<div class="branch">${n.items.map((c,i)=>tree(c,path+'.'+i)).join('')}</div>`}</div>`
+}
+function lookup(root,path){
+ return path.split('.').slice(1).reduce((n,i)=>n.items[i],root)
+}
+function removeNode(root,path){
+ const dot=path.lastIndexOf('.'),parentPath=path.slice(0,dot)
+ const parent=lookup(root,parentPath)
+ parent.items.splice(+path.slice(dot+1),1)
+ if(parentPath&&!parent.items.length)removeNode(root,parentPath)
+}
+function select(list,value,field){return '<select data-key="'+field+'">'+list.map((name,i)=>'<option '+(value===i?'selected':'')+'>'+name+'</option>').join('')+'</select>'}
+function card(r,i){
+ const expanded=i===cur.open,unit=r.skill===1||r.skill===3,area=r.skill===2
+ const condition=describe(r.when)
+ const aim=unit?targets[r.target]:area?'覆盖人数最多':r.skill===0?'敌方全体':''
+ const summary=expanded?'':condition+(r.condition?' 且 '+display(r.condition):'')+(aim?'　·　'+aim:'')+(unit&&r.second!=null?' → '+targets[r.second]:'')
+ return `<div data-i="${i}" class="card ${expanded?'open':''} ${r.on?'':'off'}">
+ <div class="row" data-act="expand"><button class="drag" draggable="true" title="拖动排序">${icon(8)}</button><span class="num">${String(i+1).padStart(2,'0')}</span>
+ <span class="skill i${r.skill}">${icon(r.skill)}</span><strong>${skills[r.skill]}</strong>
+ <span class="summary" title="${text(summary)}">${text(summary)}</span>${r.skill===4?'':`<span class="tag t${r.level}">${levels[r.level]}</span>`}
+ <button class="switch ${r.on?'on':''}" data-act="toggle" title="启用或停用"></button>${icon(expanded?6:5)}</div>
+ ${expanded?`<div class="details">
+ <div class="tree">${tree(r.when)}</div>
+ ${extras(r)}
+ <div class="line"><label>执行</label>${select(skills,r.skill,'skill')}${r.skill===4?'':'<span>紧急程度</span>'+select(levels,r.level,'level')}</div>
+ ${unit||area?`<div class="line"><label>目标</label>${unit?select(targets,r.target,'target'):'连续三格 · 覆盖人数最多'}${unit?(r.second==null?'<button class="link" data-act="more">＋ 次要排序</button>':'平局时 '+select(targets,r.second,'second')+'<button class="link" data-act="less">移除</button>'):''}</div>`:''}</div>`:''}</div>`
+}
+const list=$('rules')
+function render(focus=false){
+ updateMode()
+ const offset=list.querySelector(".tree")?.scrollLeft||0
+ list.innerHTML=cur.data.map(card).join('')
+ if(offset&&list.querySelector('.tree'))list.querySelector('.tree').scrollLeft=offset
+ $('count').textContent=cur.data.filter(r=>r.on).length+' / '+cur.data.length+' 已启用'
+ $('state').textContent=cur.state
+ $('undo').disabled=!cur.history.length
+ if(focus)list.querySelector('.open')?.scrollIntoView({block:'nearest'})
+}
+function change(fn){
+ cur.history.push(structuredClone({data:cur.data,defs:cur.defs,open:cur.open}))
+ fn();cur.state='尚未保存';render(true)
+}
+function move(i,j){
+ if(i===j||j<0||j>=cur.data.length)return
+ change(()=>{const active=cur.data[cur.open];cur.data.splice(j,0,...cur.data.splice(i,1));cur.open=cur.data.indexOf(active)})
+}
+list.onclick=e=>{
+ const a=e.target.closest('[data-act]');if(!a)return
+ const i=+a.closest('.card').dataset.i,r=cur.data[i]
+ const path=a.closest('.node')?.dataset.path
+ const n=path==null?null:lookup(r.when,path)
+ switch(a.dataset.act){
+ case 'expr':editExpr(i,a.dataset.field);break
+ case 'fold':folded.has(n)?folded.delete(n):folded.add(n);render();break
+ case 'leaf':case 'group':{
+  const idx=n.items.length
+  change(()=>n.items.push(a.dataset.act==='leaf'?leaf():group(1-n.mode,[leaf()])))
+  list.querySelector('[data-path="'+path+'.'+idx+'"]').scrollIntoView({block:'nearest',inline:'nearest'})
+  break
+ }
+ case 'remove':change(()=>removeNode(r.when,path));break
+ case 'expand':cur.open=cur.open===i?-1:i;render(true);break
+ case 'toggle':change(()=>r.on=!r.on);break
+ case 'delete':change(()=>{cur.data.splice(i,1);cur.open=-1});break
+ case 'more':change(()=>r.second=r.target===1?0:1);break
+ case 'less':change(()=>delete r.second);break
+ case 'up':move(i,i-1);break
+ case 'down':move(i,i+1);break
+ }
+}
+list.onchange=e=>{
+ const el=e.target,i=+el.closest('.card').dataset.i
+ const path=el.closest('.node')?.dataset.path
+ const item=path==null?cur.data[i]:lookup(cur.data[i].when,path)
+ if(el.type==='number'){
+  cur.history.push(structuredClone({data:cur.data,defs:cur.defs,open:cur.open}))
+  item.value=Math.max(0,+el.value)
+  if(queries[item.cond][1]==='人')item.value=Math.round(item.value)
+  el.value=item.value
+  $('state').textContent=cur.state='尚未保存'
+  $('undo').disabled=false
+ }else{
+  const field=el.dataset.key
+  if(field==='skill'&&item.skill!==el.selectedIndex){
+   const sameTarget=[1,3].includes(item.skill)&&[1,3].includes(el.selectedIndex)
+   if((!sameTarget&&(item.filter||item.sort))||(el.selectedIndex===4&&item.score)){
+    el.selectedIndex=item.skill
+    $('state').textContent='请先恢复不兼容的筛选、排序或评分'
+    return
+   }
+  }
+  change(()=>{
+   item[field]=field==='right'?Number(el.value):el.selectedIndex
+   if(field==='cond'){
+    const unit=queries[item.cond][1]
+    if(queries[item.right]?.[1]!==unit)item.right=-1
+    if(unit==='人')item.value=Math.round(item.value)
+   }
+  })
+ }
+}
+list.ondragstart=e=>drag=+e.target.closest('.card').dataset.i
+let scrolling
+function stopScroll(){clearInterval(scrolling);scrolling=null}
+list.ondragover=e=>{
+ e.preventDefault()
+ const box=list.getBoundingClientRect(),y=(e.clientY-box.top)/box.height
+ const step=y<.1?-9:y>.9?9:0
+ stopScroll()
+ if(step)scrolling=setInterval(()=>list.scrollTop+=step,20)
+}
+list.ondragleave=e=>{if(!list.contains(e.relatedTarget))stopScroll()}
+list.ondrop=e=>{stopScroll();e.preventDefault();const to=e.target.closest('.card');if(to&&drag!=null)move(drag,+to.dataset.i)}
+document.ondragend=()=>{stopScroll();drag=null}
+$('add').onclick=()=>change(()=>cur.open=cur.data.push(rule(1))-1)
+$('undo').onclick=()=>{Object.assign(cur,cur.history.pop());cur.state='尚未保存';render(true)}
+$('plan').onchange=e=>{cur.scroll=list.scrollTop;cur=plans[e.target.selectedIndex];render();list.scrollTop=cur.scroll}
+$('reset').onclick=()=>change(()=>{cur.data=structuredClone(presets[plans.indexOf(cur)]);cur.defs=[];cur.open=0})
+$('save').onclick=()=>{try{localStorage.setItem(key(plans.indexOf(cur)),JSON.stringify({data:cur.data,defs:cur.defs}));cur.state='已保存到本机'}catch{cur.state='浏览器未允许本地保存'}render()}
+// Advanced fields are expression trees. Only the editor tracks the open dialog.
+const labels={condition:'附加条件',score:'附加评分',filter:'候选筛选',sort:'排序分值'}
+function lockReason(){
+ if(cur.defs.length)return '已定义常量或函数'
+ for(const [i,r] of cur.data.entries())
+  for(const k in labels)if(r[k])return '第 '+(i+1)+' 条规则使用了'+labels[k]
+ return ''
+}
+function text(s){
+ return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+}
+const operators={add:'＋',sub:'−',mul:'×',div:'÷',min:'最小值',max:'最大值',gt:'>',lt:'<',ge:'≥',le:'≤',eq:'＝',ne:'≠',and:'且',or:'或'}
+const logical=['gt','lt','ge','le','eq','ne','and','or']
+const num=(value=0)=>({kind:'num',value})
+// References keep their positional IDs even when a parameter is renamed.
+function paramName(def,i){
+ return def?.params?.[i]?.trim()||'参数'+(i+1)
+}
+function signature(d){
+ return d.name+(d.constant?'':'('+Array.from({length:d.count},(_,i)=>paramName(d,i)).join(', ')+')')
+}
+function display(x,scope=null){
+ const k=x.kind
+ if(k==='num')return String(x.value)
+ if(k.startsWith('q:'))return conditions[k.slice(2)]
+ if(k.startsWith('p:'))return paramName(scope,Number(k.slice(2))-1)
+ if(k.startsWith('t:'))return k.slice(2)
+ const args=(x.args||[]).map(arg=>display(arg,scope))
+ if(operators[k]&&k!=='min'&&k!=='max')return '('+args.join(' '+operators[k]+' ')+')'
+ const def=cur.defs.find(d=>d.id===k)
+ return (def?.name||operators[k])+(def?.constant?'':'('+args.join(', ')+')')
+}
+function extras(r){
+ if(!cur.advanced)return ''
+ const keys=['condition']
+ if(r.skill!==4)keys.push('score')
+ if([1,2,3].includes(r.skill))keys.push('filter','sort')
+ return '<div class="extras">'+keys.map(k=>`<button data-act="expr" data-field="${k}" class="${r[k]?'used':''}">${labels[k]}　${r[k]?text(display(r[k])):'＋'}</button>`).join('')+'</div>'
+}
+function updateMode(){
+ const reason=lockReason()
+ if(reason)cur.advanced=true
+ $('advanced').classList.toggle('active',!!cur.advanced)
+ $('advanced').textContent='高级编辑　'+(reason?'已锁定':cur.advanced?'开':'关')
+ $('advanced').title=reason
+ $('defs').hidden=!cur.advanced
+ $('defs').textContent='常量与函数 · '+cur.defs.length
+}
+$('advanced').onclick=()=>{
+ const reason=lockReason()
+ if(reason){$('state').textContent=reason;return}
+ cur.advanced=!cur.advanced
+ render()
+}
+const panel=$('panel')
+function modal(open){
+ panel.hidden=!open
+ for(const el of document.querySelectorAll('main > :not(#panel)'))el.inert=open
+}
+let draft,field,ruleIndex,definition
+function refs(root,id){
+ return root?.kind===id||root?.args?.some(n=>refs(n,id))
+}
+function used(id){
+ return cur.defs.some(d=>refs(d.body,id))||cur.data.some(r=>Object.keys(labels).some(k=>refs(r[k],id)))
+}
+function showDefs(){
+ modal(true)
+ panel.innerHTML=`<h3>常量与函数</h3><p>可在本方案的规则中重复使用。修改定义后，所有引用同步更新。</p>
+ <div class="catalog">${cur.defs.map((d,i)=>`<div class="line"><button data-edit="${i}">${text(signature(d))}　=　${text(display(d.body,d))}</button>
+ <button class="end" data-remove="${i}" ${used(d.id)?'disabled title="仍被引用"':''}>删除</button></div>`).join('')}</div>
+ <div class="line"><button data-new="constant">＋ 常量</button><button data-new="fn">＋ 函数</button><button class="end gold" data-close>完成</button></div>`
+}
+$('defs').onclick=showDefs
+function editExpr(i,k){
+ field=k;ruleIndex=i;definition=null
+ draft=structuredClone(cur.data[i][k]||fresh(k==='condition'||k==='filter'?'ge':'num'))
+ modal(true)
+ draw()
+}
+function fresh(kind){
+ const def=cur.defs.find(d=>d.id===kind)
+ if(kind==='num')return num()
+ const args=Array.from({length:def?.count??(operators[kind]?2:0)},()=>['and','or'].includes(kind)?fresh('ge'):num())
+ return {kind,args}
+}
+function buildNode(x,path='',bool=false){
+ const options=bool?logical.map(k=>[k,operators[k]]):[['num','固定值']]
+ if(!bool&&!definition?.constant){
+  if(definition?.count){
+   options.push([null,'函数参数'])
+   for(let i=0;i<definition.count;i++)options.push(['p:'+(i+1),paramName(definition,i)])
+   options.push([null,'运算与查询'])
+  }
+  if(field==='filter'||field==='sort'){
+   const names=cur.data[ruleIndex].skill===2?['覆盖人数','起始阵位']:['目标生命值','目标生命比例','目标冰寒层数','目标阵位']
+   for(const name of names)options.push(['t:'+name,name])
+  }
+  options.push(...Object.entries(operators).filter(([k])=>!logical.includes(k)))
+  for(const d of cur.defs){
+   if(definition&&d.id===definition.id)break
+   options.push([d.id,d.name])
+  }
+  conditions.forEach((name,i)=>options.push(['q:'+i,name]))
+ }
+ const control=options.length===1?'':`<select data-kind="${path}">${options.map(([v,name])=>v===null?`<optgroup label="${name}">`:`<option value="${text(v)}" ${x.kind===v?'selected':''}>${text(name)}</option>`).join('')}</select>`
+ const value=x.kind==='num'?`<input type="number" step="any" required value="${Number(x.value)}" data-num="${path}">`:''
+ if(!x.args?.length)return '<div class="operand">'+control+value+'</div>'
+ const fn=cur.defs.find(d=>d.id===x.kind)
+ const children=x.args.map((c,i)=>{
+  const label=fn?`<strong class="argname">${text(paramName(fn,i))}</strong>`:''
+  return label+buildNode(c,path+'.'+i,['and','or'].includes(x.kind))
+ })
+ return `<div class="operand">${control}<details open><summary>${text(display(x,definition))}</summary>${children.join('')}</details></div>`
+}
+function draw(){
+ const title=definition?(definition.constant?'常量':'函数'):labels[field]
+ const hint=definition?'函数可以引用排在它之前的定义。':{
+  score:'同紧急程度、同英雄优先级时，分值高者优先。',
+  condition:'与上方条件组同时成立时才尝试此规则。',
+  filter:'对每个合法候选分别判断，只保留满足条件的候选。',
+  sort:'分值最高者优先，平局时使用原目标排序。'
+ }[field]
+ panel.innerHTML=`<h3>${title}</h3><p>${hint}</p>
+ ${definition?`<div class="line"><label>名称</label><input id="name" maxlength="24" value="${text(definition.name)}">
+ ${definition.constant?'':`参数个数 <input id="arity" required type="number" min="0" step="1" max="12" value="${definition.count}" ${used(definition.id)?'disabled title="被引用时不能更改参数数量"':''}>`}</div>`:''}
+ ${definition?.count?`<div class="params">${definition.params.map((name,i)=>
+  `<label>${i+1}<input data-param="${i}" maxlength="24" placeholder="参数名称" value="${text(name)}"></label>`).join('')}</div>`:''}
+ <div class="catalog">${buildNode(draft,'',field==='condition'||field==='filter')}</div>
+ <div id="error"></div><div class="line">${definition?'':'<button data-clear>恢复默认</button>'}<button class="end" data-cancel>取消</button><button class="gold" data-apply>应用</button></div>`
+}
+function operand(path){
+ return path.split('.').slice(1).reduce((v,i)=>v.args[i],draft)
+}
+panel.oninput=e=>{
+ const el=e.target
+ if(el.id==='name')definition.name=el.value
+ if(el.hasAttribute('data-param')){
+  const i=+el.dataset.param
+  definition.params[i]=el.value
+  for(const option of panel.querySelectorAll(`option[value="p:${i+1}"]`))option.textContent=paramName(definition,i)
+  $('error').textContent=''
+ }else if(el.hasAttribute('data-num')&&el.validity.valid){
+  operand(el.dataset.num).value=+el.value
+ }else return
+
+ for(const node of panel.querySelectorAll('details')){
+  node.querySelector('summary').textContent=display(operand(node.parentElement.firstElementChild.dataset.kind),definition)
+ }
+}
+panel.onchange=e=>{
+ const el=e.target
+ if(el.id==='arity'&&el.validity.valid){
+  const count=+el.value
+  if(count<definition.count&&Array.from({length:definition.count-count},(_,i)=>refs(draft,'p:'+(i+count+1))).some(Boolean)){
+   el.value=definition.count;$('error').textContent='请先移除表达式中引用的参数';return
+  }
+  definition.params=Array.from({length:count},(_,i)=>definition.params[i]??paramName(definition,i))
+  definition.count=count;draw()
+ }
+ if(el.hasAttribute('data-kind')){
+  const path=el.dataset.kind,x=operand(path),next=fresh(el.value)
+  if(operators[x.kind]&&operators[next.kind]&&['and','or'].includes(x.kind)===['and','or'].includes(next.kind))next.args=x.args
+  if(path)operand(path.slice(0,path.lastIndexOf('.'))).args[path.split('.').at(-1)]=next
+  else draft=next
+  draw()
+ }
+}
+panel.onclick=e=>{
+ const btn=e.target.closest('button')
+ if(!btn)return
+ const a=btn.dataset
+ if('close'in a)modal(false)
+ if('remove'in a){change(()=>cur.defs.splice(+a.remove,1));showDefs()}
+ if('edit'in a||'new'in a){
+  field=null
+  definition='edit'in a?structuredClone(cur.defs[+a.edit]):{
+   id:'d:'+Math.max(0,...cur.defs.map(d=>+d.id.slice(2)+1)),constant:a.new==='constant',name:'',count:a.new==='constant'?0:1,body:num()}
+  definition.params??=Array.from({length:definition.count},(_,i)=>paramName(definition,i))
+  draft=definition.body;draw()
+ }
+ if('cancel'in a){if(definition)showDefs();else modal(false)}
+ if('clear'in a){change(()=>delete cur.data[ruleIndex][field]);modal(false)}
+ if('apply'in a){
+  const invalid=panel.querySelector('input:invalid')
+  if(invalid){invalid.reportValidity();return}
+  if(definition){
+   definition.name=definition.name.trim()
+   if(!definition.name||cur.defs.some(d=>d.id!==definition.id&&d.name===definition.name)){
+    $('error').textContent='请填写不重复的名称';return
+   }
+   const names=definition.params.map(s=>s.trim())
+   const bad=names.findIndex((name,i)=>!name||names.indexOf(name)!==i)
+   if(bad!==-1){
+    $('error').textContent='同一函数的参数名不能为空或重复'
+    panel.querySelector(`[data-param="${bad}"]`).focus()
+    return
+   }
+   definition.params=names
+   definition.body=draft
+   const i=cur.defs.findIndex(d=>d.id===definition.id)
+   change(()=>cur.defs[i<0?cur.defs.length:i]=definition)
+   showDefs()
+  }else{
+   change(()=>{
+    if(field==='score'&&draft.kind==='num'&&draft.value===0)delete cur.data[ruleIndex].score
+    else cur.data[ruleIndex][field]=draft
+   })
+   modal(false)
+  }
+ }
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')modal(false)})
+
+render()
+</script>
+</html>

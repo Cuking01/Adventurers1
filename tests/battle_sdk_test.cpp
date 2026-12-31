@@ -82,10 +82,10 @@ advcc::Image arbitrationImage(unsigned level) {
     return compile({"team.cpp", R"cpp(
         #include <adv/team.hpp>
         unsigned trace;
-        game::Proposal choose(game::Hero me) {
+        game::ProposalRank choose(game::Hero me) {
             trace = trace * 10 + me.id() + 1;
             if (me.skill(0x89).propose(game::enemy) != game::SysStatus::Success) __adv_trap(24);
-            return game::Proposal{me.id() == 0 ? 0u : 2u, me.id() < 2 ? 99. : me.id() == 2 ? -1. : 2.};
+            return game::ProposalRank{me.id() == 0 ? 0u : 2u, me.id() < 2 ? 99. : me.id() == 2 ? -1. : 2.};
         }
         void decide() {
             game::Team team{{{choose, 0}, {choose, 3}, {choose, 2}, {choose, 2}, {choose, 2}}};

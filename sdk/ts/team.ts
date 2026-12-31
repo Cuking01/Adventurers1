@@ -1,11 +1,13 @@
 import { Hero } from "./hero";
 import { count } from "./battle";
 
-export class Proposal {
+export class ProposalRank {
     constructor(public readonly priority: u64, public readonly score: number = 0) {}
 }
 
-export type Strategy = (hero: Hero) => Proposal | undefined;
+export { ProposalRank as Proposal }; // Compatibility with earlier scripts.
+
+export type Strategy = (hero: Hero) => ProposalRank | undefined;
 
 export class Policy {
     constructor(public readonly choose: Strategy, public readonly order: u64) {}

@@ -40,7 +40,7 @@ bool Preview::load() {
     }
     match_.emplace(*lineup_);
     int count = 0;
-    int* chars = LoadCodepoints("0123456789:. /×+-PGRFEnter王者铜冰棍阳光加普通攻击冲锋斩陷阵战气罡风寒箭雨术真是天下之大！刺杀隐匿最终追猎我方敌胜利平局暂停继续倍速重播预览跳过结算潜能破甲坚韧嘲讽暴混编对决第回合", &count);
+    int* chars = LoadCodepoints("0123456789:. /×+-PGRFEnter策略编排管理王者铜冰棍阳光加普通攻击冲锋斩陷阵战气罡风寒箭雨术真是天下之大！刺杀隐匿最终追猎我方敌胜利平局暂停继续倍速重播预览跳过结算潜能破甲坚韧嘲讽暴混编对决第回合", &count);
     matchFont_ = LoadFontEx((dir+"assets/fonts/BattleSC.otf").c_str(), 72, chars, count);
     UnloadCodepoints(chars);
     if (!IsFontValid(matchFont_) || matchFont_.texture.id == GetFontDefault().texture.id) return false;

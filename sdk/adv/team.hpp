@@ -5,12 +5,14 @@
 
 namespace game {
 // Only ranking metadata crosses the policy boundary. An empty host slot waits.
-struct Proposal {
+struct ProposalRank {
     unsigned priority;
     double score = 0;
 };
 
-using Strategy = Proposal (*)(Hero);
+using Proposal = ProposalRank; // Compatibility with earlier scripts.
+
+using Strategy = ProposalRank (*)(Hero);
 struct Policy {
     Strategy choose;
     unsigned order; // smaller wins
@@ -20,7 +22,7 @@ struct Team {
 
     unsigned select() const {
         unsigned winner = none;
-        Proposal best{};
+        ProposalRank best{};
         unsigned order = 0;
         unsigned n = count(0).value();
         for (unsigned slot = 0; slot < n; ++slot) {

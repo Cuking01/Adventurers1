@@ -4,13 +4,13 @@ import { Copper } from "../ts/heroes/copper";
 import { tick, random64 } from "../ts/battle";
 import { enemy } from "../ts/query";
 import { debug, text, signed, unsignedValue, floatValue } from "../ts/debug";
-import { Team, Proposal, Policy } from "../ts/team";
+import { Team, ProposalRank, Policy } from "../ts/team";
 
-function attack(hero: Hero): Proposal | undefined {
+function attack(hero: Hero): ProposalRank | undefined {
     const kind = hero.type()!;
     const skill = hero.skill((kind << 3) | 1);
     if (skill.propose(enemy) !== 0) return undefined;
-    return new Proposal(1);
+    return new ProposalRank(1);
 }
 
 const team = new Team([new Policy(attack, 2), new Policy(attack, 1), new Policy(attack, 0)]);

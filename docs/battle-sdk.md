@@ -23,7 +23,7 @@ build/script-release/simulator --mixed --first red --red-script build/inspect.ad
 
 ## 提议、仲裁和提交
 
-- 团队入口可以直接调用技能的 cast。单英雄策略调用 skill.propose 或 action.propose，成功后返回只含 priority 和 score 的 Proposal。等待时不写槽，C++ 返回空初始化的评分，TS-like 可返回 undefined。示例见 sdk/examples/team.cpp 和 sdk/examples/inspect.ts。
+- 团队入口可以直接调用技能的 cast。单英雄策略调用 skill.propose 或 action.propose，成功后返回只含 priority 和 score 的 ProposalRank。等待时不写槽，C++ 返回空初始化的评分，TS-like 可返回 undefined。示例见 sdk/examples/team.cpp 和 sdk/examples/inspect.ts。
 - 仅在 decide 期间可访问己方英雄的提议槽。propose（0x504）按 cast 的规则检查并立即复制，失败保留原值。hasProposal（0x505）检查槽位，clearProposal（0x506）可反复清空，commit（0x507）从已有提议复制最终行动，空槽返回 NoProposal。后三项只需传入英雄编号。成功提交后仍可编辑提议，最终行动独立锁定。每次决策结束清空全部提议，重演只保存最终决策。
 - 默认 Team.select 按槽位调用每个已配置的存活英雄一次，忽略空槽。依次比较紧急程度 priority 降序、玩家指定的 order 升序、附加评分 score 降序、阵型槽位升序。非有限评分按零处理。C++ 返回胜者编号或 game::none，TS-like 返回 Hero 或 undefined，调用方决定何时 commit。同队函数共享 VM，每个策略只写自身提议且不直接提交属于编写约定。
 - canTarget 检查目标规则，canCast 检查完整合法性。reason 给出拒绝分类，cost 返回这次行动的 AP、MP 和 CD。冷却时长以秒计，lastCast、expires 和 tick 以逻辑帧计。未施放或没有猎物使用全 1，合法的第 0 帧和第 0 槽仍为零。
