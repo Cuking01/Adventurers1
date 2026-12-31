@@ -146,6 +146,57 @@ void loop() {
         CHECK(execute(a, count) == count && execute(b, count) == count);
 }
 
+void fixedTrips() {
+    // The store and potentially trapping load must execute once per original
+    // iteration, including when the entire loop is skipped. Both the index
+    // and the guard escape to the final block.
+    using enum Op;
+    struct Case {
+        Word start, limit;
+        Op compare, step;
+        bool positive, single;
+    };
+    constexpr Case cases[]{
+        {0, 1, ULT, ADD, true, true}, {all, 0, NE, ADD, true, true},
+        {sign, sign + 1, EQ, ADD, false, true}, {1, 0, ULE, SUB, false, true},
+        {sign - 1, sign - 2, SLE, SUB, false, true}, {0, 2, ULT, ADD, true, false},
+        {2, 0, NE, SUB, true, false}, {1, 1, ULT, ADD, true, false}};
+    for (auto [start, limit, op, step, positive, single] : cases) {
+        Module m;
+        auto& f = m.functions.emplace_back("fixed copy", Type::u64);
+        auto h = f.addBlock(), b = f.addBlock(), done = f.addBlock(), skip = f.addBlock();
+        auto ptr = f.parameter(0, Type::pointer), initial = f.constant(0, start, Type::u64);
+        auto bound = f.constant(0, limit, Type::u64), one = f.constant(0, 1, Type::u64);
+        auto cell = f.emit(0, {Kind::local, Type::pointer, f.locals++});
+        f.emit(0, {Kind::store, Type::unit, 0, {cell, one}});
+        f.branch(0, ptr, {h, {initial}}, {skip});
+        f.ret(skip, one);
+        auto p = f.parameter(h, Type::u64);
+        auto test = f.compute(h, op, Type::mask, {p, bound});
+        auto guard = positive ? f.compute(h, NEG, Type::u64, {test}) : test;
+        f.branch(h, guard, {positive ? b : done}, {positive ? done : b});
+        auto input = f.emit(b, {Kind::load, Type::u64, 0, {ptr}});
+        auto old = f.emit(b, {Kind::load, Type::u64, 0, {cell}});
+        auto value = f.compute(b, IADD3, Type::u64, {old, p, input});
+        f.emit(b, {Kind::store, Type::unit, 0, {cell, value}});
+        f.jump(b, h, {f.compute(b, step, Type::u64, {p, one})});
+        auto result = f.emit(done, {Kind::load, Type::u64, 0, {cell}});
+        f.ret(done, f.compute(done, IADD3, Type::u64, {result, p, test}));
+        auto before = lower(m);
+        simplifyRanges(f);
+        CHECK((f.blocks[h].end.kind == End::jump) == single);
+        auto after = finish(m);
+        for (Word address : {Word{0}, Word{1}, all}) {
+            vm::Machine a(before), b(after);
+            a.entryFrame()[1] = b.entryFrame()[1] = address;
+            auto first = a.execute(), second = b.execute();
+            CHECK(first.fault == second.fault);
+            CHECK(bool(first) == (address != all || start == limit));
+            if (first) CHECK(a.entryFrame()[0] == b.entryFrame()[0]);
+        }
+    }
+}
+
 void rawValues() {
     Module m;
     auto& f = m.functions.emplace_back("raw_masks", Type::mask);
@@ -341,6 +392,7 @@ void differential() {
 } // namespace
 
 int main() {
+    fixedTrips();
     bounded();
     thresholds();
     scopes();

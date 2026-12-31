@@ -1,5 +1,6 @@
 #include "advcc/analysis.hpp"
 #include "advcc/optimize.hpp"
+#include "opcodes.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -172,9 +173,67 @@ bool foldInterval(Function& f, const CFG& cfg, Id b, bool take) {
     return true;
 }
 
+// A fixed-size copy often survives as a loop even for a one-cell result.
+// If the first test enters the body and the second leaves it, route the
+// incoming edge straight to the body. Keep the header *after* the body:
+// its parameter and comparison then have their final values at every exit
+// use. No memory access or potentially trapping instruction is duplicated,
+// moved across another such instruction, or made unconditional.
+bool singleTrip(Function& f, const CFG& cfg, Id header, bool positive) {
+    auto& h = f.blocks[header];
+    auto& end = h.end;
+    const auto& pred = cfg.predecessors[header];
+    if (end.kind != End::branch || pred.size() != 2 || h.parameters.size() != 1 ||
+        h.code.empty() || h.code.size() > 2 || h.code.back() != end.value ||
+        !comparison(f.nodes[h.code.front()]))
+        return false;
+    if (h.code.size() == 2) {
+        // A source-level bool is often normalized to 0/1 before branching.
+        const auto& guard = f.nodes[end.value];
+        if ((guard.op != Op::NEG && guard.op != Op::MOV) || guard.inputs[0] != h.code.front())
+            return false;
+    }
+    const Id body = (positive ? end.yes : end.no).block;
+    auto& b = f.blocks[body];
+    if (body == header || cfg.predecessors[body].size() != 1 || !b.parameters.empty() ||
+        b.end.kind != End::jump || b.end.yes.block != header)
+        return false;
+    auto& from = f.blocks[pred[0] == body ? pred[1] : pred[0]].end;
+    Edge& entry = from.yes.block == header ? from.yes : from.no;
+    if (entry.block != header || &from == &end) return false;
+    const Id counter = h.parameters[0], start = entry.arguments[0];
+    const Node& initial = f.nodes[start];
+    const Node& step = f.nodes[b.end.yes.arguments[0]];
+    const Node& test = f.nodes[h.code.front()];
+    if (initial.kind != Kind::constant || step.kind != Kind::compute ||
+        (step.op != Op::ADD && step.op != Op::SUB))
+        return false;
+    auto fixed = [&](const Node& n) {
+        return (n.inputs[0] == counter && f.nodes[n.inputs[1]].kind == Kind::constant) ||
+               (n.inputs[1] == counter && f.nodes[n.inputs[0]].kind == Kind::constant);
+    };
+    if (!fixed(step) || !fixed(test)) return false;
+    auto eval = [&](const Node& n, Word counterValue) {
+        auto value = [&](Id id) { return id == counter ? counterValue : f.nodes[id].data; };
+        return *adventure::vm::evaluate(n.op, value(n.inputs[0]), value(n.inputs[1]));
+    };
+    if (bool(eval(test, initial.data)) != positive ||
+        bool(eval(test, eval(step, initial.data))) == positive)
+        return false;
+    for (Id id : b.code)
+        for (Id input : f.nodes[id].inputs)
+            if (input == h.code.front() || input == end.value) return false;
+    for (Id id : b.code)
+        std::replace(f.nodes[id].inputs.begin(), f.nodes[id].inputs.end(), counter, start);
+    entry = {body};
+    Edge exit = positive ? std::move(end.no) : std::move(end.yes);
+    end = {End::jump, none, std::move(exit)};
+    return true;
+}
+
 struct Analysis {
     Function& f;
-    const CFG cfg;
+    CFG cfg;
     std::vector<Fact> facts;
     std::vector<std::pair<Id, Fact>> undo;
 
@@ -344,11 +403,15 @@ struct Analysis {
     }
 
     bool run() {
+        bool changed = false;
+        for (Id b : cfg.order)
+            if (cfg.predecessors[b].size() == 2)
+                changed |= singleTrip(f, cfg, b, true) || singleTrip(f, cfg, b, false);
+        if (changed) cfg = CFG(f);
         // Scope edge facts to the dominated subtree. At every join (even
         // duplicate edges) and loop header, block parameters start unknown.
         constexpr auto enter = std::size_t(-1);
         std::vector<std::pair<Id, std::size_t>> stack{{0, enter}};
-        bool changed = false;
         while (!stack.empty()) {
             auto [b, restore] = stack.back();
             stack.pop_back();
