@@ -193,6 +193,13 @@ struct Assignment {
 bool query(Unit& unit, const Token& op, Ty type, Ty derived) {
     const auto& name = op.text;
     if (name == "__is_destructible") return destructible(unit, type);
+    if (name == "__is_trivially_destructible") {
+        // Accessibility is part of this trait, not of the underlying
+        // destructor's triviality. A reference never destroys its referent.
+        if (!destructible(unit, type)) return false;
+        while (type->tag == Tag::Array) type = type->sub;
+        return type->tag != Tag::Record || trivialUnionDestructor(unit, unit.record(type));
+    }
     if (name == "__is_assignable") return Assignment{unit, op}.check(asArgument(type), asArgument(derived));
     if (name == "__is_class") return type->tag == Tag::Record && !unit.declaration(type).union_;
     if (name == "__is_enum") return type->tag == Tag::Enum;
@@ -264,7 +271,7 @@ E Parser::typeTrait() {
                                                   "__is_empty",         "__is_abstract",
                                                   "__is_polymorphic",   "__has_virtual_destructor",
                                                   "__is_constructible", "__is_destructible",
-                                                  "__is_assignable"};
+                                                  "__is_assignable",    "__is_trivially_destructible"};
     if (std::ranges::find(traits, peek().text) == std::end(traits)) return nullptr;
     auto op = take();
     expect("(");

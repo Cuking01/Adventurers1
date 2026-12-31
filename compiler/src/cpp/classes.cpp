@@ -1,4 +1,5 @@
 #include "numeric.hpp"
+#include "overload.hpp"
 #include "parser.hpp"
 
 #include <algorithm>
@@ -992,6 +993,14 @@ bool Parser::function(Decl d, Flags spec, Record* owner, Special special) {
                  !fn.name.text.ends_with("::operator<=>") && !fn.name.text.ends_with("::operator=")))
                 fail(d.name, "unsupported defaulted function");
             fn.flags.defaulted = true;
+            if (special == Special::destructor && owner->size) {
+                // Defaulted after the first declaration: the definition
+                // must be valid here and acts like a user-provided empty
+                // body. It is neither trivial nor implicitly inline.
+                if (!destructible(unit, owner->type, nullptr, owner->type))
+                    fail(d.name, "out-of-class defaulted destructor would be deleted");
+                fn.flags.defaulted = false;
+            }
             fn.body = unit.make(Stmt::block, d.name);
         } else if (eat("0")) {
             if (!fn.method() || special == Special::constructor) fail(d.name, "invalid pure specifier");

@@ -126,13 +126,7 @@ auto __adv_expected_map_error(Self&& self, F&& fn) {
     template<class F> auto Name(F&& fn) const&& { return std::Helper(std::move(*this), std::forward<F>(fn)); }
 
 template<class T, class E>
-class expected {
-    static_assert(!is_reference_v<T> && !is_array_v<T>);
-    static_assert(!is_reference_v<E> && !is_void_v<E> && !is_array_v<E> && !is_const_v<E>);
-    static_assert(!__adv_is_unexpected<E>::value);
-    static_assert(!is_same_v<remove_cv_t<T>, in_place_t> && !is_same_v<remove_cv_t<T>, unexpect_t>);
-    static_assert(!__adv_is_unexpected<remove_cv_t<T>>::value);
-
+struct __adv_expected_storage {
     bool success_;
 #ifdef __ADVCC__
     unsigned storage_[sizeof(T) > sizeof(E) ? sizeof(T) : sizeof(E)];
@@ -151,6 +145,31 @@ class expected {
     const E* error_ptr() const { return __builtin_launder(reinterpret_cast<const E*>(storage_)); }
 #endif
 
+    void destroy() {
+        if (success_) value_ptr()->~T();
+        else error_ptr()->~E();
+    }
+};
+
+template<class T, class E>
+using __adv_expected_base = conditional_t<is_trivially_destructible_v<T> && is_trivially_destructible_v<E>,
+    __adv_expected_storage<T, E>, __adv_result_owner<__adv_expected_storage<T, E>>>;
+
+template<class T, class E>
+class expected : private __adv_expected_base<T, E> {
+    static_assert(!is_reference_v<T> && !is_array_v<T>);
+    static_assert(!is_reference_v<E> && !is_void_v<E> && !is_array_v<E> && !is_const_v<E>);
+    static_assert(!__adv_is_unexpected<E>::value);
+    static_assert(!is_same_v<remove_cv_t<T>, in_place_t> && !is_same_v<remove_cv_t<T>, unexpect_t>);
+    static_assert(!__adv_is_unexpected<remove_cv_t<T>>::value);
+
+    using Base = __adv_expected_base<T, E>;
+    using Base::success_;
+    using Base::slot;
+    using Base::value_ptr;
+    using Base::error_ptr;
+    using Base::destroy;
+
     // Exactly one object is alive while the result is visible to callers.
     template<class... Args>
     void create_value(Args&&... args) {
@@ -161,10 +180,6 @@ class expected {
     void create_error(Args&&... args) {
         new (slot()) E(std::forward<Args>(args)...);
         success_ = false;
-    }
-    void destroy() {
-        if (success_) value_ptr()->~T();
-        else error_ptr()->~E();
     }
 
     template<class U>
@@ -236,7 +251,6 @@ public:
         if (other.success_) create_value(std::move(*other.value_ptr()));
         else create_error(std::move(*other.error_ptr()));
     }
-    ~expected() { destroy(); }
 
     expected& operator=(const T& value) {
         assign_value(value);
@@ -393,6 +407,36 @@ public:
 
 template<class T, class E> struct __adv_expected_error<expected<T, E>, E> : true_type {};
 template<class T, class E> struct __adv_expected_value<expected<T, E>, T> : true_type {};
+
+// Only inspect the active alternative. The comparison machinery rewrites
+// != and the reverse forms without evaluating the operands twice.
+template<class T> struct __adv_is_expected : false_type {};
+template<class T, class E> struct __adv_is_expected<expected<T, E>> : true_type {};
+
+template<class E, class G>
+bool operator==(const unexpected<E>& x, const unexpected<G>& y) {
+    return bool(x.error() == y.error());
+}
+
+template<class T, class E, class G>
+bool operator==(const expected<T, E>& x, const unexpected<G>& y) {
+    return !x.has_value() && bool(x.error() == y.error());
+}
+
+template<class T, class E, class U, class G>
+enable_if_t<is_void_v<T> == is_void_v<U>, bool>
+operator==(const expected<T, E>& x, const expected<U, G>& y) {
+    if (x.has_value() != y.has_value()) return false;
+    if (!x.has_value()) return bool(x.error() == y.error());
+    if constexpr (is_void_v<T>) return true;
+    else return bool(*x == *y);
+}
+
+template<class T, class E, class U>
+enable_if_t<!is_void_v<T> && !__adv_is_expected<U>::value && !__adv_is_unexpected<U>::value, bool>
+operator==(const expected<T, E>& x, const U& value) {
+    return x.has_value() && bool(*x == value);
+}
 }
 
 namespace std {

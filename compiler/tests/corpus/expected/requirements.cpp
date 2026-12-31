@@ -22,6 +22,17 @@ int main() {
     auto value = std::expected<int, bool>(5).and_then([](int n) { return std::expected<int, int>(n); });
 #elif REJECT_CASE == 4
     auto value = std::expected<void, int>().or_else([](int) { return std::expected<int, int>(1); });
+#elif REJECT_CASE == 5
+    return std::expected<void, int>{} == 0;
+#elif REJECT_CASE == 6
+    return std::expected<void, int>{} == std::expected<int, int>{0};
+#elif REJECT_CASE == 7
+    struct Element { int n; };
+    return std::expected<Element, int>{Element{2}} == 3;
+#elif REJECT_CASE == 8
+    return std::unexpected(3) == 3;
+#elif REJECT_CASE == 9
+    return std::expected<int, int>{3} == std::unexpected("3");
 #endif
     return checked_value(0);
 }

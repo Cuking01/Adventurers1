@@ -109,5 +109,7 @@ def rejection_cases() -> Iterator[tuple[Path, int, str]]:
     for case, message in enumerate((
         "and_then must return an optional", "or_else must return the same optional type",
         "same error type", "same value type",
+        "no matching call", "no matching call", "no matching call",
+        "no matching call", "invalid pointer operands",
     ), 1):
         yield results, case, message

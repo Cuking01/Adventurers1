@@ -34,11 +34,16 @@ T* __adv_place_list(Slot storage, initializer_list<U> items, Args&&... args) {
 template<class T> struct __adv_is_optional : false_type {};
 struct __adv_transform_t {};
 
-template<class T>
-class optional {
-    static_assert(!is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
-    static_assert(!is_same_v<remove_cv_t<T>, nullopt_t> && !is_same_v<remove_cv_t<T>, in_place_t>);
+// Only payloads with non-trivial destruction need a cleanup. Keeping
+// the other specialization free of destructors also avoids temporary
+// guards in short-circuit expressions.
+template<class Storage>
+struct __adv_result_owner : Storage {
+    ~__adv_result_owner() { this->destroy(); }
+};
 
+template<class T>
+struct __adv_optional_storage {
     bool engaged_ = false;
 #ifdef __ADVCC__
     // Each VM cell is naturally aligned for every script type. No T exists
@@ -53,6 +58,29 @@ class optional {
     T* ptr() { return __builtin_launder(reinterpret_cast<T*>(storage_)); }
     const T* ptr() const { return __builtin_launder(reinterpret_cast<const T*>(storage_)); }
 #endif
+
+    void destroy() {
+        if (engaged_) {
+            engaged_ = false;
+            ptr()->~T();
+        }
+    }
+};
+
+template<class T>
+using __adv_optional_base = conditional_t<is_trivially_destructible_v<T>,
+    __adv_optional_storage<T>, __adv_result_owner<__adv_optional_storage<T>>>;
+
+template<class T>
+class optional : private __adv_optional_base<T> {
+    static_assert(!is_reference_v<T> && !is_array_v<T> && !is_void_v<T>);
+    static_assert(!is_same_v<remove_cv_t<T>, nullopt_t> && !is_same_v<remove_cv_t<T>, in_place_t>);
+
+    using Base = __adv_optional_base<T>;
+    using Base::engaged_;
+    using Base::slot;
+    using Base::ptr;
+    using Base::destroy;
 
     void require_value() const {
         if (engaged_) return;
@@ -104,7 +132,6 @@ public:
     optional(optional&& other) {
         if (other.engaged_) emplace(std::move(*other.ptr()));
     }
-    ~optional() { reset(); }
 
     optional& operator=(nullopt_t) {
         reset();
@@ -201,12 +228,7 @@ public:
         return std::invoke(std::forward<F>(f));
     }
 
-    void reset() {
-        if (engaged_) {
-            engaged_ = false;
-            ptr()->~T();
-        }
-    }
+    void reset() { destroy(); }
     template<class... Args>
     T& emplace(Args&&... args) {
         reset();

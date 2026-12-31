@@ -211,6 +211,8 @@ constexpr Invalid cases[] = {
     {"struct R{int& ref;};union U{R records[2];};int main(){U u;}", "deleted default union constructor"},
     {"struct R{~R(){}};union U{R r;};int main(){U u;}", "union destructor"},
     {"struct R{~R(){}};union U{int i;R r;~U()=default;};int main(){U u{3};}", "union destructor"},
+    {"struct Dead{~Dead()=delete;};struct Owner{Dead d;~Owner();};Owner::~Owner()=default;",
+     "out-of-class defaulted destructor would be deleted"},
     {"struct R{int x=9;};union U{R r;};int main(){U u;}", "deleted default union constructor"},
     {"struct R{R(){}};union U{int i;R values[2];U()=default;};int main(){U u;}",
      "deleted default union constructor"},
