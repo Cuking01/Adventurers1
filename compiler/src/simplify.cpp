@@ -304,6 +304,32 @@ Id algebra(const Module& m, Function& f, Id id) {
             return id;
         }
     }
+    // Array lowering uses an integer multiply-add for arbitrary element widths.
+    // A unit stride or zero subscript exposes a plain address to the backend.
+    if (n.op == IMAD) {
+        for (unsigned i : {0u, 1u}) {
+            if (!constant(args[i])) continue;
+            if (!f.nodes[args[i]].data) {
+                const Id base = args[2];
+                n.op = MOV;
+                args = {base};
+                return use(base);
+            }
+            if (f.nodes[args[i]].data == 1) {
+                n.op = ADD;
+                args.erase(args.begin() + i);
+                return id;
+            }
+        }
+    }
+    if (n.op == IADD3) {
+        for (auto it = args.begin(); it != args.end(); ++it) {
+            if (!constant(*it) || f.nodes[*it].data) continue;
+            n.op = ADD;
+            args.erase(it);
+            return id;
+        }
+    }
     if (n.op == SEL) {
         if (constant(x)) return use(args[f.nodes[x].data ? 1 : 2]);
         if (codeAddress(f, x).symbol != none) return use(args[1]);
@@ -333,6 +359,13 @@ Id algebra(const Module& m, Function& f, Id id) {
                 args.resize(2);
             }
             return id;
+        }
+        // SEL directly tests a word for nonzero. Keep both eager arms,
+        // including their address checks and any prior effects.
+        if (condition.kind == Kind::compute && (condition.op == EQ || condition.op == NE) &&
+            constant(condition.inputs[1]) && !f.nodes[condition.inputs[1]].data) {
+            args[0] = condition.inputs[0];
+            if (condition.op == EQ) std::swap(args[1], args[2]);
         }
     }
     if (args.size() != 2) return id;

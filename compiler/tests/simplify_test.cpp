@@ -55,6 +55,48 @@ void comparisonComplements() {
     }
 }
 
+void simpleTernaries() {
+    using enum Op;
+    for (auto op : {IMAD, IADD3, SEL}) {
+        for (unsigned variant = 0; variant < 3; ++variant) {
+            Module m;
+            auto& f = m.functions.emplace_back("simpler operands", Type::u64);
+            auto a = f.parameter(0, Type::u64), b = f.parameter(0, Type::u64);
+            auto zero = f.constant(0, 0, Type::u64);
+            auto one = f.constant(0, 1, Type::u64);
+            Id value;
+            if (op == SEL) {
+                auto pred = f.compute(0, variant ? EQ : NE, Type::mask, {a, zero});
+                value = f.compute(0, op, Type::u64, {pred, b, variant == 2 ? a : one});
+            } else {
+                std::array args{a, b, op == IMAD && variant ? one : zero};
+                std::swap(args[2], args[variant]);
+                value = f.compute(0, op, Type::u64, {args[0], args[1], args[2]});
+            }
+            f.ret(0, value);
+            auto before = lower(m, false);
+            simplifyChecked(m);
+            for (auto id : f.blocks[0].code) {
+                auto code = f.nodes[id].op;
+                if (op == SEL) CHECK(code != EQ && code != NE);
+                else if (op != IMAD || variant != 2) CHECK(code != op);
+            }
+            auto after = lower(m);
+            for (Word x : {Word{0}, Word{1}, ~Word{}, Word{1} << 63})
+                CHECK(run(after, {x, 37}) == run(before, {x, 37}));
+        }
+    }
+    Module m;
+    auto& f = m.functions.emplace_back("zero factor still evaluates", Type::u64);
+    auto zero = f.constant(0, 0, Type::u64), x = f.parameter(0, Type::u64);
+    auto divide = f.compute(0, UDIV, Type::u64, {zero, x});
+    f.ret(0, f.compute(0, IMAD, Type::u64, {divide, zero, x}));
+    simplifyChecked(m);
+    auto p = lower(m);
+    run(p, {0}, vm::Fault::divideByZero);
+    CHECK(run(p, {39}) == 39);
+}
+
 void rawConversions() {
     using enum Type;
     constexpr Word values[]{0, 1, 2, ~Word{0}, Word{1} << 63, 0x7ff0000000000001ULL};
@@ -375,6 +417,7 @@ void differential() {
 } // namespace
 
 int main() {
+    simpleTernaries();
     comparisonComplements();
     rawConversions();
     constantEdges();

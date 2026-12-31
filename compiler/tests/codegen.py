@@ -92,6 +92,20 @@ def probes() -> list[Probe]:
             std::memcpy(&word, &p, 1);
             return word;
         }""", "", 4, [((), (5 << 33) | (1 << 32) | (4 << 4) | 3, 4)])
+    # Also exercise a one-trip copy after the field updates. Promoting the
+    # newly fixed local addresses should avoid a pair of reloads at return.
+    probe("#include <cstring>\n" + packet + """
+        unsigned raw(const Packet& p) {
+            unsigned word;
+            std::memcpy(&word, &p, 1);
+            return word;
+        }
+        unsigned decide(unsigned a, unsigned b) {
+            Packet p{};
+            p.slot = a;
+            p.team = b;
+            return raw(p);
+        }""", "BFI BFI", 4, [((31, 3), (1 << 32) | 15, 4), ((16, 2), 0, 4)])
     # Partial coverage keeps even the unnamed and high bits. Both sources
     # overflow their slices on the first run and clear them on the second.
     seed = 0x5555555555555555

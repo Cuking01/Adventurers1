@@ -50,13 +50,17 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
         }
         local("cfg", simplifyCFG);
         if (local("memory", simplifyMemory)) fold();
-        if (local("ranges", simplifyRanges)) {
+        const bool ranged = local("ranges", simplifyRanges);
+        if (ranged) {
             fold();
             local("cfg", simplifyCFG);
         }
-        // A conditional lvalue can now be a selection between two known
-        // local cells. Fold the resulting value selection to MIN/MAX.
-        if (local("select", selectValues) && !aggregates()) fold();
+        // A conditional lvalue or a one-iteration copy can now refer to
+        // fixed cells. Retry aggregate promotion once for both cases.
+        const bool selected = local("select", selectValues);
+        if (selected || ranged) {
+            if (!aggregates() && selected) fold();
+        }
         // Inlining helpers and threading return blocks can expose a
         // tail position. Do not run a new round of inlining.
         detail::retryTailCalls(m, reports);
