@@ -1,6 +1,7 @@
 #pragma once
 #include "battle.hpp"
 #include "vm.hpp"
+#include <array>
 #include <memory>
 
 namespace adventure {
@@ -15,7 +16,8 @@ struct ScriptContext {
     const Battle& battle;
     Side viewer;
     bool deciding = false;
-    std::optional<Action> proposal;
+    std::optional<Action> submitted;
+    std::array<std::optional<Action>, Formation::capacity> proposals{};
     RandomStream random;
     std::size_t logWords;
     std::vector<ScriptLog> log;

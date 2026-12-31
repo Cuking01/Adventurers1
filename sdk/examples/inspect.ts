@@ -9,7 +9,8 @@ import { Team, Proposal, Policy } from "../ts/team";
 function attack(hero: Hero): Proposal | undefined {
     const kind = hero.type()!;
     const skill = hero.skill((kind << 3) | 1);
-    return new Proposal(skill.action(enemy), 1);
+    if (skill.propose(enemy) !== 0) return undefined;
+    return new Proposal(1);
 }
 
 const team = new Team([new Policy(attack, 2), new Policy(attack, 1), new Policy(attack, 0)]);
@@ -28,5 +29,5 @@ export function decide(): void {
               text(" tick="), unsignedValue(tick()), text(" random="), unsignedValue(random64()),
               text(" signed="), signed(-1));
     }
-    team.select()?.action.cast();
+    team.select()?.commit();
 }

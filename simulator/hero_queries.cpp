@@ -73,9 +73,9 @@ S skillCall(ScriptContext& c, unsigned op, const Hero& h, Data data) {
     case sys::baseCost: return write(data, {bits(it->ap), bits(it->mp), bits(it->cooldown)});
     case sys::info: return write(data, {Word(it->target), it->basic, bits(it->initialCooldown)});
     }
-    if (op == sys::submit) {
+    if (op == sys::submit || op == sys::propose) {
         if (!c.deciding) return S::InvalidPhase;
-        if (c.proposal) return S::AlreadySubmitted;
+        if (op == sys::submit && c.submitted) return S::AlreadySubmitted;
         if (h.id.side != c.viewer) return S::IllegalAction;
     }
     Action a{h.id, native, std::monostate{}};
@@ -100,7 +100,8 @@ S skillCall(ScriptContext& c, unsigned op, const Hero& h, Data data) {
     const bool legal = failure == CastFailure::none;
     if (op == sys::check) return write(data, {legal});
     if (!legal) return S::IllegalAction;
-    c.proposal = std::move(a);
+    if (op == sys::propose) c.proposals[h.id.slot] = std::move(a);
+    else c.submitted = std::move(a);
     return S::Success;
 }
 
@@ -144,6 +145,21 @@ S dispatch(ScriptContext& c, unsigned op, Data d) {
     }
     const Hero* h = unit(c, d[0]);
     if (!h) return S::InvalidUnit;
+    if (op == sys::hasProposal || op == sys::clearProposal || op == sys::commit) {
+        if (!c.deciding) return S::InvalidPhase;
+        if (h->id.side != c.viewer) return S::IllegalAction;
+        auto& slot = c.proposals[h->id.slot];
+        if (op == sys::hasProposal) return write(d, {slot.has_value()});
+        if (op == sys::clearProposal) {
+            slot.reset();
+            return S::Success;
+        }
+        if (c.submitted) return S::AlreadySubmitted;
+        if (!slot) return S::NoProposal;
+        // Battle state is immutable during decide(). Keep the winning slot editable.
+        c.submitted = slot;
+        return S::Success;
+    }
     const auto& spec = h->spec;
     switch (op) {
     case sys::type: return write(d, {spec.type});
@@ -207,12 +223,20 @@ void bindCall(std::vector<vm::SharedCall>& table) {
         [](const void* context, std::span<const Word> d) -> Word {
             // Fixed schedule across platforms. See benchmarks/battle_sys_bench.cpp.
             constexpr Word base = 96;
+            if constexpr (Op == sys::commit) {
+                const auto& c = *static_cast<const ScriptContext*>(context);
+                const auto* h = d.empty() ? nullptr : unit(c, d[0]);
+                if (!h || h->id.side != c.viewer) return base;
+                const auto& slot = c.proposals[h->id.slot];
+                return base + (slot ? slot->extra.size() : 0);
+            }
             if constexpr (Op == sys::debug)
                 return base + d.size() + (d.empty() ? 0 : (std::min<Word>(d[0], d.size()) + 3) / 4);
             if constexpr (Op == sys::buffs || Op == sys::roster)
                 return base + (d.size() + 3) / 4;
             if constexpr (Op == sys::stat || Op == sys::stats || Op == sys::has || Op == sys::find ||
-                          Op == sys::check || Op == sys::reason || Op == sys::target || Op == sys::cost || Op == sys::submit) {
+                          Op == sys::check || Op == sys::reason || Op == sys::target || Op == sys::cost ||
+                          Op == sys::submit || Op == sys::propose) {
                 const auto& c = *static_cast<const ScriptContext*>(context);
                 const auto* h = d.empty() ? nullptr : unit(c, d[0]);
                 const Word n = h ? h->effects.all().size() : 0;
@@ -239,7 +263,7 @@ std::shared_ptr<const vm::CallTable> battleCalls() {
         bindRange<sys::type>(table, std::make_index_sequence<12>{});
         bindRange<sys::rank>(table, std::make_index_sequence<6>{});
         bindRange<sys::buffCount>(table, std::make_index_sequence<6>{});
-        bindRange<sys::target>(table, std::make_index_sequence<4>{});
+        bindRange<sys::target>(table, std::make_index_sequence<8>{});
         bindCall<sys::hero + heroes::sunshineId>(table);
         return std::make_shared<const vm::CallTable>(std::move(table));
     }();

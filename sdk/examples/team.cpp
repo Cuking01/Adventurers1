@@ -6,7 +6,7 @@ game::Proposal attack(game::Hero me) {
     auto n = game::count(1).value();
     for (unsigned i = 0; i < n; ++i) {
         auto action = basic.action(game::enemy + i);
-        if (action.canCast().value_or(0)) return game::propose(action, 1);
+        if (action.propose() == game::SysStatus::Success) return game::Proposal{1};
     }
     return {};
 }
@@ -20,5 +20,5 @@ game::Proposal urgent(game::Hero me) {
 void decide() {
     game::Team team{{{attack, 1}, {wait, 0}, {urgent, 4}, {attack, 2}, {attack, 3}}};
     auto winner = team.select();
-    if (winner.present) winner.action.cast();
+    if (winner != game::none) game::Hero(winner).commit();
 }

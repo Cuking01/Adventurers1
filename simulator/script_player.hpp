@@ -30,12 +30,13 @@ public:
             },
             [this](const Battle& b, Side side) {
                 verify(b, side);
-                context_.proposal.reset();
+                context_.submitted.reset();
                 context_.deciding = true;
                 auto result = instance_.run();
                 context_.deciding = false;
-                if (!result) context_.proposal.reset();
-                return ScriptDecision{std::move(result), std::exchange(context_.proposal, std::nullopt)};
+                for (auto& slot : context_.proposals) slot.reset();
+                if (!result) context_.submitted.reset();
+                return ScriptDecision{std::move(result), std::exchange(context_.submitted, std::nullopt)};
             }
         };
     }

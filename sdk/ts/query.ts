@@ -11,6 +11,7 @@ export const InvalidPhase: u64 = 6;
 export const IllegalAction: u64 = 7;
 export const AlreadySubmitted: u64 = 8;
 export const Unsupported: u64 = 9;
+export const NoProposal: u64 = 10;
 
 // The VM runs one script at a time. Reuse the argument cells for scalar
 // calls, returning the value before any subsequent call can overwrite it.
@@ -29,9 +30,9 @@ export function scalar(op: u64, a: u64, b: u64 = 0): number | undefined {
     return result === undefined ? undefined : __float(result);
 }
 
-export function submit(actor: u64, skill: u64, aim: u64): u64 {
+export function operation(op: u64, actor: u64, skill: u64 = 0, aim: u64 = 0): u64 {
     cells[0] = actor;
     cells[1] = skill;
     cells[2] = aim;
-    return __builtin_sys(0x502, cells);
+    return __builtin_sys(op, cells);
 }

@@ -41,7 +41,7 @@ double sample(Machine& machine, ScriptContext& ctx, Index count, Index reps, boo
     if (logging) ctx.log.reserve(count);
     const auto start = Clock::now();
     for (Index i = 0; i < reps; ++i) {
-        ctx.proposal.reset();
+        ctx.submitted.reset();
         ctx.logWords = logging ? budget : 0;
         if (!machine.execute() || machine.entryFrame()[0] != status)
             throw std::runtime_error("unexpected result in SYS benchmark");

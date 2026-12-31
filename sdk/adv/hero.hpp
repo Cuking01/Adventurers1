@@ -13,6 +13,15 @@ public:
     explicit Hero(UnitId id) : id_(id.raw()) {}
     explicit Hero(unsigned id) : id_(id) {}
     unsigned id() const { return id_; }
+    bool hasProposal() const { return detail::one<unsigned>(sys::hasProposal, id_).value_or(0) != 0; }
+    SysStatus clearProposal() const {
+        unsigned unit = id_;
+        return static_cast<SysStatus>(__builtin_sys(sys::clearProposal, &unit, 1));
+    }
+    SysStatus commit() const {
+        unsigned unit = id_;
+        return static_cast<SysStatus>(__builtin_sys(sys::commit, &unit, 1));
+    }
     Skill skill(unsigned skillId) const { return Skill{id_, skillId}; }
 
 #define ADV_HERO_QUERY(T, name) \

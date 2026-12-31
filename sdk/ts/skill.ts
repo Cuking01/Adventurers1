@@ -1,4 +1,4 @@
-import { none, read, scalar, submit } from "./query";
+import { none, read, scalar, operation } from "./query";
 
 export const CastOk: u64 = 0;
 export const InvalidActor: u64 = 1;
@@ -22,7 +22,7 @@ function queryCost(op: u64, actor: u64, id: u64, aim: u64): Cost | undefined {
     return new Cost(__float(data[0]), __float(data[1]), __float(data[2]));
 }
 
-// Proposals do not commit the decision until cast() succeeds.
+// Local action for queries, proposing or direct submission.
 export class Action {
     private readonly extra: u64[] | undefined;
     constructor(public readonly actor: u64, public readonly id: u64, public readonly aim: u64,
@@ -50,8 +50,12 @@ export class Action {
         if (__builtin_sys(0x204, data) !== 0) return undefined;
         return new Cost(__float(data[0]), __float(data[1]), __float(data[2]));
     }
+    propose(): u64 {
+        if (this.extra === undefined) return operation(0x504, this.actor, this.id, this.aim);
+        return __builtin_sys(0x504, this.wire());
+    }
     cast(): u64 {
-        if (this.extra === undefined) return submit(this.actor, this.id, this.aim);
+        if (this.extra === undefined) return operation(0x502, this.actor, this.id, this.aim);
         return __builtin_sys(0x502, this.wire());
     }
 }
@@ -69,7 +73,8 @@ export class Skill {
     canCast(aim: u64 = none): boolean { return read(0x501, this.actor, this.id, aim) === 1; }
     canTarget(aim: u64 = none): boolean { return read(0x500, this.actor, this.id, aim) === 1; }
     reason(aim: u64 = none): u64 | undefined { return read(0x503, this.actor, this.id, aim); }
-    cast(aim: u64 = none): u64 { return submit(this.actor, this.id, aim); }
+    propose(aim: u64 = none): u64 { return operation(0x504, this.actor, this.id, aim); }
+    cast(aim: u64 = none): u64 { return operation(0x502, this.actor, this.id, aim); }
     rank(): u64 | undefined { return read(0x200, this.actor, this.id); }
     remaining(): number | undefined { return scalar(0x201, this.actor, this.id); }
     lastCast(): u64 | undefined { return read(0x202, this.actor, this.id); }

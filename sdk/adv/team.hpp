@@ -1,17 +1,14 @@
 #pragma once
 #include <adv/battle.hpp>
 #include <adv/hero.hpp>
+#include <cmath>
 
 namespace game {
-// An empty proposal waits. Equal scores use the player's order, then formation order.
+// Only ranking metadata crosses the policy boundary. An empty host slot waits.
 struct Proposal {
-    Action action;
     unsigned priority;
-    bool present;
+    double score = 0;
 };
-inline Proposal propose(Action action, unsigned priority) {
-    return Proposal{action, priority, true};
-}
 
 using Strategy = Proposal (*)(Hero);
 struct Policy {
@@ -21,8 +18,9 @@ struct Policy {
 struct Team {
     Policy slots[5];
 
-    Proposal select() const {
-        Proposal winner{};
+    unsigned select() const {
+        unsigned winner = none;
+        Proposal best{};
         unsigned order = 0;
         unsigned n = count(0).value();
         for (unsigned slot = 0; slot < n; ++slot) {
@@ -30,10 +28,13 @@ struct Team {
             Hero me(slot);
             if (!policy.choose || !me.alive().value()) continue;
             auto p = policy.choose(me);
-            if (!p.present || p.action.actor != slot || !p.action.canCast().value_or(0)) continue;
-            if (!winner.present || p.priority > winner.priority ||
-                (p.priority == winner.priority && policy.order < order)) {
-                winner = p;
+            if (!me.hasProposal()) continue;
+            if (!std::isfinite(p.score)) p.score = 0;
+            if (winner == none || p.priority > best.priority ||
+                (p.priority == best.priority && (policy.order < order ||
+                 (policy.order == order && p.score > best.score)))) {
+                winner = slot;
+                best = p;
                 order = policy.order;
             }
         }

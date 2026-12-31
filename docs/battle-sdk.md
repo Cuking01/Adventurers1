@@ -7,12 +7,12 @@
 ```sh
 cmake -S . -B build/script-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DADVENTURERS_CLIENT=OFF
 cmake --build build/script-release --target simulator advcc advtsc
-build/script-release/compiler/advcc -O2 -Isdk sdk/examples/mixed.cpp -lnew -o build/red.advm
+build/script-release/compiler/advcc -O2 -Isdk sdk/examples/mixed.cpp -o build/red.advm
 build/script-release/compiler/advtsc -O2 sdk/examples/mixed.ts -o build/blue.advm
 build/script-release/simulator --mixed --red-script build/red.advm --blue-script build/blue.advm --seed 1
 ```
 
-省略一侧脚本则由原生策略控制。模拟器默认使用种子 1 做复验，新随机对局用 `--seed random`。脚本入口为无参 decide，返回值不传递决策。C++ 变长行动使用 vector，链接 -lnew 或提供自己的分配运算符。调试大型未优化脚本可加 `--stack-words 1024`。TS-like 的示例在固定帧主动回收，防止大量临时对象在一次决策中集中回收。
+省略一侧脚本则由原生策略控制。模拟器默认使用种子 1 做复验，新随机对局用 `--seed random`。脚本入口为无参 decide，返回值不传递决策。C++ 提议和仲裁无需链接 -lnew。调试大型未优化脚本可加 `--stack-words 1024`。TS-like 的示例在固定帧主动回收，防止大量临时对象在一次决策中集中回收。
 
 ```sh
 build/script-release/compiler/advtsc -O2 sdk/examples/inspect.ts -o build/inspect.advm
@@ -23,16 +23,17 @@ build/script-release/simulator --mixed --first red --red-script build/inspect.ad
 
 ## 提议、仲裁和提交
 
-- 直接编写团队策略可调用技能的 cast。拆分单英雄策略时，用 action 构造值，在 Proposal 中附上优先级。创建、复制和放弃行动都不会提交。C++ 示例见 sdk/examples/team.cpp，TS-like 示例见 sdk/examples/inspect.ts。
-- 默认 Team.select 按槽位调用每个已配置的存活英雄一次。等待、冒用其他行动者、当前不能释放的提议会被过滤。提议优先级高者胜，其次按玩家指定的 order 从小到大，平局保留靠前的槽位。调用方决定何时提交胜者。同队函数共享 VM，单英雄函数不直接 cast 属于约定。
+- 团队入口可以直接调用技能的 cast。单英雄策略调用 skill.propose 或 action.propose，成功后返回只含 priority 和 score 的 Proposal。等待时不写槽，C++ 返回空初始化的评分，TS-like 可返回 undefined。示例见 sdk/examples/team.cpp 和 sdk/examples/inspect.ts。
+- 仅在 decide 期间可访问己方英雄的提议槽。propose（0x504）按 cast 的规则检查并立即复制，失败保留原值。hasProposal（0x505）检查槽位，clearProposal（0x506）可反复清空，commit（0x507）从已有提议复制最终行动，空槽返回 NoProposal。后三项只需传入英雄编号。成功提交后仍可编辑提议，最终行动独立锁定。每次决策结束清空全部提议，重演只保存最终决策。
+- 默认 Team.select 按槽位调用每个已配置的存活英雄一次，忽略空槽。依次比较紧急程度 priority 降序、玩家指定的 order 升序、附加评分 score 降序、阵型槽位升序。非有限评分按零处理。C++ 返回胜者编号或 game::none，TS-like 返回 Hero 或 undefined，调用方决定何时 commit。同队函数共享 VM，每个策略只写自身提议且不直接提交属于编写约定。
 - canTarget 检查目标规则，canCast 检查完整合法性。reason 给出拒绝分类，cost 返回这次行动的 AP、MP 和 CD。冷却时长以秒计，lastCast、expires 和 tick 以逻辑帧计。未施放或没有猎物使用全 1，合法的第 0 帧和第 0 槽仍为零。
 - 每次决策首个合法提交立即复制到宿主。失败可重试，重复成功提交的尝试返回 AlreadySubmitted。脚本正常结束才结算，之后的脚本故障会丢弃提议并判负。初始化不允许提交。未提交等同等待。
 
 ### 变长参数
 
-检查、查询实际消耗和提交共用 `[actor, skill, aim, extra...]`。aim 为相对单位编号或位置，无目标时 SDK 使用全 1。SYS 的 count 包含头部，额外参数数目由实际长度确定。普通行动的 C++ 临时缓冲区只有三个栈单元，额外数组为空。多参数提议持有自己的数据，查询临时缓冲区可被宿主覆盖而不改变原提议。
+检查、查询实际消耗、提议和直接提交共用 `[actor, skill, aim, extra...]`。aim 为相对单位编号或位置，无目标时 SDK 使用全 1。SYS 的 count 包含头部，额外参数数目由实际长度确定。普通行动的 C++ 临时缓冲区只有三个栈单元。
 
-C++ 用 `skill.action(aim, words, count)`，TS-like 用 `skill.action(aim, words)`。额外字段按技能协议编码成 64 位值，不得在行动中保存脚本指针。核心 Skill::acceptExtra 负责检查长度和取值，默认只接受空数组。涉及目标、资源和战场状态的限制由技能规则处理。专属 Accessor 负责把具体参数打包。新技能若引入其他单位参数，须在宿主解码时按视角校验和转换。Action 拥有额外数组，重演按值保存，不依赖脚本堆。测试见 tests/multi_action.adv.cpp、tests/multi_action.ts 和 tests/battle_sdk_test.cpp。
+C++ 用 `skill.withParams(aim, wire, cells)` 借用调用者的缓冲区，cells 包括前三个头部单元，参数从 wire[3] 开始。每次调用恢复头部，查询结果可覆盖头部。缓冲区须在使用这个 Action 时有效，提议成功后即可复用。TS-like 用 `skill.action(aim, words)`，仅传额外参数。额外字段按技能协议编码成 64 位值，不得在行动中保存脚本指针。核心 Skill::acceptExtra 负责检查长度和取值，默认只接受空数组。涉及目标、资源和战场状态的限制由技能规则处理。专属 Accessor 负责把具体参数打包。新技能若引入其他单位参数，须在宿主解码时按视角校验和转换。宿主 Action 拥有额外数组，重演按值保存，不依赖脚本堆。测试见 tests/multi_action.adv.cpp、tests/multi_action.ts 和 tests/battle_sdk_test.cpp。
 
 ## 查询与计费
 

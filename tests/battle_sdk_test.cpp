@@ -27,9 +27,7 @@ advcc::Image compile(advcc::Source source, unsigned level) {
                     + std::string(name));
     };
     std::array objects{advcc::compileObject(std::move(source), options)};
-    std::ifstream library(NEW_ARCHIVE, std::ios::binary);
-    std::array archives{advcc::readArchive(library)};
-    auto compilation = advcc::link(objects, {"decide", level}, archives);
+    auto compilation = advcc::link(objects, {"decide", level});
     return advcc::buildImage(compilation, level != 0, level == 0 ? 1024 : 512);
 }
 
@@ -80,29 +78,66 @@ void compare(const advcc::Image& image, mixed::Lineup lineup, Options options) {
     std::cout << "seed " << options.seed.str() << ", " << step << " decisions\n";
 }
 
-void arbitration(unsigned level) {
-    const auto image = compile({"team.cpp", R"cpp(
+advcc::Image arbitrationImage(unsigned level) {
+    return compile({"team.cpp", R"cpp(
         #include <adv/team.hpp>
         unsigned trace;
         game::Proposal choose(game::Hero me) {
             trace = trace * 10 + me.id() + 1;
-            if (me.id() == 1) return {};
-            game::Action a{me.id(), 0x89, game::enemy};
-            return game::propose(a, me.id() == 0 ? 0 : 2);
+            if (me.skill(0x89).propose(game::enemy) != game::SysStatus::Success) __adv_trap(24);
+            return game::Proposal{me.id() == 0 ? 0u : 2u, me.id() < 2 ? 99. : me.id() == 2 ? -1. : 2.};
         }
         void decide() {
-            game::Team team{{{choose, 0}, {choose, 1}, {choose, 4}, {choose, 2}, {choose, 3}}};
+            game::Team team{{{choose, 0}, {choose, 3}, {choose, 2}, {choose, 2}, {choose, 2}}};
             auto p = team.select();
-            if (trace != 12345 || !p.present || p.action.actor != 3) __adv_trap(25);
-            if (p.action.cast() != game::SysStatus::Success) __adv_trap(26);
+            if (trace != 12345 || p != 3) __adv_trap(25);
+            if (game::Hero(p).commit() != game::SysStatus::Success) __adv_trap(26);
         }
     )cpp"}, level);
+}
+
+void arbitration(const advcc::Image& image) {
     const std::vector<HeroSpec> party(5, training::guard());
     Battle battle(party, party, {.first = Side::red, .limit = 1});
     ScriptPlayer red(battle, Side::red, image), blue(battle, Side::blue, image);
     auto record = runScripts(battle, red.callbacks(), blue.callbacks());
     check(!record.forfeit && record.decisions.size() == 1 &&
           same(record.decisions[0], Action{{Side::red, 3}, 0x1102, UnitId{Side::blue, 0}}), "arbitration");
+}
+
+void slots(unsigned level) {
+    const auto image = compile({"slots.cpp", R"cpp(
+        #include <adv/team.hpp>
+        using S = game::SysStatus;
+        void init() {
+            game::Hero h(0);
+            if (h.commit() != S::InvalidPhase || h.clearProposal() != S::InvalidPhase ||
+                h.skill(0x89).propose(game::enemy) != S::InvalidPhase) __adv_trap(1);
+        }
+        void decide() {
+            game::Hero h(0), other(1), enemy(game::enemy);
+            auto s = h.skill(0x89);
+            if (h.hasProposal() || other.hasProposal() || h.commit() != S::NoProposal) __adv_trap(2);
+            if (enemy.clearProposal() != S::IllegalAction || enemy.commit() != S::IllegalAction ||
+                enemy.skill(0x89).propose(0) != S::IllegalAction) __adv_trap(3);
+            if (h.clearProposal() != S::Success || s.propose(game::enemy) != S::Success ||
+                !h.hasProposal() || other.hasProposal() || enemy.hasProposal()) __adv_trap(4);
+            if (other.skill(0x89).propose(game::enemy) != S::Success) __adv_trap(5);
+            if (game::tick() < 2) return;
+            if (s.propose(game::enemy + 1) != S::Success || s.propose(0) != S::IllegalAction ||
+                h.commit() != S::Success) __adv_trap(6);
+            if (!h.hasProposal() || h.clearProposal() != S::Success || h.hasProposal() ||
+                !other.hasProposal() || s.propose(game::enemy) != S::Success ||
+                other.commit() != S::AlreadySubmitted || s.cast(game::enemy) != S::AlreadySubmitted)
+                __adv_trap(7);
+        }
+    )cpp"}, level);
+    const std::vector<HeroSpec> party(2, training::guard());
+    Battle battle(party, party, {.first = Side::red, .limit = 3});
+    ScriptPlayer red(battle, Side::red, image), blue(battle, Side::blue, image);
+    auto record = runScripts(battle, red.callbacks(), blue.callbacks());
+    check(!record.forfeit && record.decisions.size() == 3 && !record.decisions[0] && !record.decisions[1] &&
+          same(record.decisions[2], Action{{Side::red, 0}, 0x1102, UnitId{Side::blue, 1}}), "slot lifecycle");
 }
 
 struct ParameterHero final : Hero {
@@ -179,6 +214,7 @@ int main(int argc, char** argv) {
     if (argc > 1) {
         std::ifstream stream(argv[1], std::ios::binary);
         auto image = advcc::readImage(stream);
+        if (argc == 3 && std::string_view(argv[2]) == "arbitration") { arbitration(image); return 0; }
         if (argc == 3 && std::string_view(argv[2]) == "parameters") { parameters(image); return 0; }
         compare(image, lineup, {.seed = 1, .first = Side::red});
         compare(image, lineup, {.seed = 42, .first = Side::blue});
@@ -189,7 +225,8 @@ int main(int argc, char** argv) {
     submission(lineup, false);
     submission(lineup, true);
     for (unsigned level : {0, 1, 2}) {
-        arbitration(level);
+        arbitration(arbitrationImage(level));
+        slots(level);
         parameters(compile(load(PROJECT_ROOT "/tests/multi_action.adv.cpp"), level));
         auto image = compile(load(PROJECT_ROOT "/sdk/examples/mixed.cpp"), level);
         compare(image, lineup, {.seed = 1, .first = Side::red});

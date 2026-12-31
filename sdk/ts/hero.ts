@@ -1,4 +1,4 @@
-import { read, scalar } from "./query";
+import { read, scalar, operation } from "./query";
 import { Skill } from "./skill";
 import { Buff } from "./buff";
 
@@ -21,6 +21,9 @@ export class Stats {
 
 export class Hero {
     constructor(public readonly id: u64) {}
+    hasProposal(): boolean { return read(0x505, this.id) === 1; }
+    clearProposal(): u64 { return operation(0x506, this.id); }
+    commit(): u64 { return operation(0x507, this.id); }
     skill(id: u64): Skill { return new Skill(this.id, id); }
     type(): u64 | undefined { return read(0x100, this.id); }
     alive(): boolean { return read(0x101, this.id) === 1; }

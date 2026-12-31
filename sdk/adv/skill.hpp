@@ -1,6 +1,5 @@
 #pragma once
 #include <adv/query.hpp>
-#include <vector>
 
 namespace game {
 enum class CastFailure : unsigned {
@@ -9,20 +8,23 @@ enum class CastFailure : unsigned {
 struct Cost { double ap, mp, cooldown; };
 struct SkillInfo { unsigned target, basic; double initialCooldown; };
 
-// A proposal is a value. Only cast() submits it to the host.
+// A local action borrows optional scratch storage only until the SYS returns.
 struct Action {
     unsigned actor, skill, aim;
-    std::vector<unsigned> extra{};
+    unsigned* buffer = nullptr;
+    unsigned cells = 3;
 
 private:
     template<class T>
     SysStatus read(unsigned op, T& out) const {
+        if (cells < 3) return SysStatus::BufferTooSmall;
         unsigned data[3] = {actor, skill, aim};
-        if (extra.empty()) return detail::read(op, data, 3, out);
-        std::vector<unsigned> wire(3 + extra.size());
-        for (unsigned i = 0; i < 3; ++i) wire[i] = data[i];
-        for (unsigned i = 0; i < extra.size(); ++i) wire[3 + i] = extra[i];
-        return detail::read(op, wire.data(), wire.size(), out);
+        if (!buffer) {
+            if (cells != 3) return SysStatus::InvalidArgument;
+            return detail::read(op, data, 3, out);
+        }
+        for (unsigned i = 0; i < 3; ++i) buffer[i] = data[i];
+        return detail::read(op, buffer, cells, out);
     }
     template<class T>
     Result<T> query(unsigned op) const {
@@ -40,6 +42,10 @@ public:
     SysStatus getcanCast(unsigned& out) const { return read(sys::check, out); }
     SysStatus getreason(CastFailure& out) const { return read(sys::reason, out); }
     SysStatus getcost(Cost& out) const { return read(sys::cost, out); }
+    SysStatus propose() const {
+        unsigned ignored;
+        return read(sys::propose, ignored);
+    }
     SysStatus cast() const {
         unsigned ignored;
         return read(sys::submit, ignored);
@@ -48,12 +54,11 @@ public:
 struct Skill {
     unsigned actor, id;
     Action action(unsigned aim = none) const { return Action{actor, id, aim}; }
-    Action action(unsigned aim, const unsigned* params, unsigned count) const {
-        Action a{actor, id, aim};
-        a.extra.reserve(count);
-        for (unsigned i = 0; i < count; ++i) a.extra.push_back(params[i]);
-        return a;
+    // Reserve wire[0..2] for the header and query results, then append skill parameters.
+    Action withParams(unsigned aim, unsigned* wire, unsigned cells) const {
+        return Action{actor, id, aim, wire, cells};
     }
+    SysStatus propose(unsigned aim = none) const { return action(aim).propose(); }
     SysStatus cast(unsigned aim = none) const { return action(aim).cast(); }
     Result<unsigned> canTarget(unsigned aim = none) const { return action(aim).canTarget(); }
     Result<unsigned> canCast(unsigned aim = none) const { return action(aim).canCast(); }
