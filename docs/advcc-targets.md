@@ -30,10 +30,12 @@ done
 python3 tools/test-advcc-targets.py
 python3 tools/test-advcc-targets.py --skip-android
 python3 tools/test-advcc-targets.py --skip-windows --tests cpp runtime
+python3 tools/test-advcc-targets.py --tests ts_system --skip-cli
 python3 tools/test-advcc-targets.py --host-dir build/advcc --peer-dir build/adv-clang --skip-android --skip-windows --tests
 ```
 
 - 用 `--host-dir`、`--win-dir`、`--android-dir` 覆盖构建目录。支持从 compiler 单独构建，也会查找根工程的 compiler 子目录。
+- `--tests ts_system` 单独验证 TS 前端与宿主 SYS 的缓冲区、调用顺序和错误处理。先在参与对照的构建目录构建 advcc_ts_system_test，默认的 C++ 用例集无需此目标。各平台使用主机构建下相同的 libgc16.a 和 libgc32.a。使用 `--android-only` 时，从 Android 构建目录中 advtsc 旁的 lib 子目录取这两份归档。交叉配置时可用 ADVCC_HOST_TOOLS 指定原生工具供应它们。
 - 可选的 `--peer-dir` 指向第二套 Linux 构建。例如用 GCC 和 Clang 各构建一份 advcc，将其中一份设为主机，另一份设为对照。两者会运行相同的测试。如果只构建了 advcc 和 advar，可在命令末尾单写 `--tests`。
 - Windows 默认按环境变量 WINE、wine64、wine 的顺序查找。单独解包 Debian 或 Ubuntu 的 Wine 时可传 `--wine-tools DIR`，目录下需有 root/usr/lib/wine/wine64、root/usr/lib/wine/wineserver64、root/usr/lib/x86_64-linux-gnu/wine 和已初始化的 wine 前缀。
 - Android 可用 ADB 指定 adb 路径，多台设备时用 ANDROID_SERIAL 选定目标。脚本会固定设备序列号，在 /data/local/tmp 下新建随机目录，推送所选测试、程序和用例，结束时只清理本次创建的目录。请等脚本退出再断开设备。

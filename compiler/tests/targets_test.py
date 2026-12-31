@@ -1,5 +1,5 @@
 """Check the target runner without starting device or compiler processes."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
@@ -23,6 +23,31 @@ runner = runpy.run_path(str(Path(__file__).resolve().parents[2] / "tools/test-ad
 
 
 class CorpusTests(unittest.TestCase):
+    def test_ts_system_stages_both_archives_with_or_without_cli(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            (build / "lib").mkdir()
+            for tool in ("advcc", "advtsc"):
+                (build / tool).touch()
+            for archive in ("libgc16.a", "libgc32.a", "libnew.a"):
+                (build / "lib" / archive).write_text(archive)
+
+            def stage(_, names, tmp, fixtures):
+                binary, *libraries = runner["command"]("ts_system")
+                self.assertIn(binary, names)
+                self.assertEqual(libraries, ["libgc16.a", "libgc32.a"])
+                for library in libraries:
+                    self.assertIn(tmp / library, fixtures)
+                    self.assertEqual((tmp / library).read_text(), library)
+                return nullcontext((None, None))
+
+            for flags in ([], ["--skip-cli"]):
+                args = ["runner", "--android-only", "--android-dir", directory, "--tests", "ts_system", *flags]
+                with patch.object(sys, "argv", args), patch.dict(
+                    runner["main"].__globals__, android=stage, check=lambda *args: None
+                ):
+                    runner["main"]()
+
     def test_continue_after_failure_is_opt_in_for_batches(self):
         for artifacts in (False, True):
             for keep in (False, True):

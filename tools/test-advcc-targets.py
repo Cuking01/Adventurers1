@@ -179,6 +179,8 @@ def android(build: Path, names: list[str], tmp: Path, fixtures: list[Path]):
 
 
 def command(name: str) -> tuple[str, ...]:
+    if name == "ts_system":
+        return "advcc_ts_system_test", "libgc16.a", "libgc32.a"
     if name in ("host", "bench"):
         return f"advcc_{name}", "--check"
     return (f"advcc_{name}_test",)
@@ -899,8 +901,8 @@ def main() -> None:
     parser.add_argument("--skip-cli", action="store_true")
     parser.add_argument("--keep-going", action="store_true",
                         help="report independent failures within a unit/CLI run or advcc_corpus batch")
-    parser.add_argument("--tests", nargs="*", choices=TESTS, default=TESTS,
-                        help="unit tests to run (empty for CLI only)")
+    parser.add_argument("--tests", nargs="*", choices=(*TESTS, "ts_system"), default=TESTS,
+                        help="unit tests to run (empty for CLI only, ts_system is opt-in)")
     options = parser.parse_args()
     if options.android_only and (options.skip_android or options.peer_dir):
         parser.error("--android-only cannot be combined with --skip-android or --peer-dir")
@@ -953,11 +955,19 @@ def main() -> None:
             return
         host = None if options.android_only else linux(options.host_dir, names, tmp)
         fixtures = []
+        if "ts_system" in options.tests:
+            # Use identical archives on all targets. A C++-only build can
+            # still run the default suite without a TS driver or runtime.
+            build = options.android_dir if options.android_only else options.host_dir
+            folder = binaries(build, ["advtsc"])["advtsc"].parent / "lib"
+            for name in command("ts_system")[1:]:
+                shutil.copyfile(folder / name, tmp / name)
+                fixtures.append(tmp / name)
         if not options.skip_cli:
             (tmp / "check.cpp").write_text(SOURCE, encoding="ascii")
             (tmp / "weights.hpp").write_text("#pragma once\n#define COUNT 3\n", encoding="ascii")
             shutil.copytree(ROOT / "compiler/stdlib", tmp / "stdlib")
-            fixtures = [tmp / "check.cpp", tmp / "weights.hpp", tmp / "stdlib"]
+            fixtures.extend((tmp / "check.cpp", tmp / "weights.hpp", tmp / "stdlib"))
             lib_build = options.android_dir if options.android_only else options.host_dir
             shutil.copyfile(binaries(lib_build, ["advcc"])["advcc"].parent / "lib/libnew.a",
                             tmp / "libnew.a")
