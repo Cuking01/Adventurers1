@@ -678,8 +678,10 @@ void specialize(Reachability& reachable, ir::Module& module, std::vector<Body>& 
 
 // At this point every direct application call has its final module index.
 // Runtime imports are above that range, and indirect calls have no static
-// target. Propagate potential collection up the reverse call graph. Pure
-// recursive components need no registration even across forward calls.
+// target. A SYS can read and overwrite the scalar buffer, but cannot
+// re-enter this VM to run the guest collector. Its argument expressions
+// still contribute their own edges, including any allocation. This fact
+// only affects root registration, never ordering or elimination of SYS.
 void sealFrames(Layouts& layouts, const std::vector<Id>& slots) {
     auto& functions = layouts.object.module.functions;
     std::vector<std::vector<Id>> callers(functions.size());
@@ -694,7 +696,7 @@ void sealFrames(Layouts& layouts, const std::vector<Id>& slots) {
         for (auto& node : functions[i].nodes) {
             if (node.kind == Kind::call && node.data < functions.size())
                 callers[node.data].push_back(i);
-            else if (node.kind == Kind::call || node.kind == Kind::callIndirect || node.kind == Kind::system)
+            else if (node.kind == Kind::call || node.kind == Kind::callIndirect)
                 mark(i);
         }
     }

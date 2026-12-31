@@ -14,10 +14,37 @@ void check(bool condition) {
     if (!condition) throw std::runtime_error("TS host binding mismatch");
 }
 
+// Inspect the lowering before inlining changes the call graph. Both arms of
+// the recursive wrapper may run a SYS, but neither can invoke the collector itself.
+void checkFrames(const Object& module) {
+    unsigned seen = 0;
+    for (const auto& f : module.module.functions) {
+        bool pushed = false;
+        for (const auto& n : f.nodes)
+            if (n.kind == ir::Kind::call && module.module.functions.at(n.data).name == "__ts_push")
+                pushed = true;
+        if (f.name == "send" || f.name == "request") {
+            check(!pushed);
+            ++seen;
+        } else if (f.name == "grow" || f.name == "decide") {
+            check(pushed);
+            ++seen;
+        }
+    }
+    check(seen == 4);
+}
+
 void exercise(const Archive& gc, unsigned level) {
     CompileOptions options;
     options.optimization = level;
     std::array modules{ts::compileObject({"host.ts", R"(
+        function send(buf: u64[], id: u64, steps: u64): u64 {
+            if (steps !== 0) return send(buf, id, steps - 1);
+            return __builtin_sys(id, buf);
+        }
+        function request(buf: u64[], id: u64): u64 {
+            return send(buf, id, 2);
+        }
         function grow(buf: u64[], id: u64): u64 {
             buf.push(2, 3);
             buf.pop();
@@ -30,10 +57,11 @@ void exercise(const Archive& gc, unsigned level) {
             const status = __builtin_sys(grow(buf, id), buf);
             gc.collect();
             if (status !== 7 || alias.length !== 2 || __float(alias[0]) !== -0.25) return 0;
-            if (__builtin_sys(1, []) !== 8) return 0;
+            if (request([], 1) !== 8) return 0;
             return alias[1];
         }
     )"}, options)};
+    checkFrames(modules[0]);
     auto program = link(modules, {"decide", level}, std::span(&gc, 1));
     unsigned count = 0;
     constexpr Word sentinel = 0xfedcba9876543210ULL;
