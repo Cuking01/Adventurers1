@@ -4,6 +4,8 @@
 
 第二轮的 C++ 语言和库覆盖范围分别见 docs/advcc-language-audit.md 和 docs/advcc-stdlib-audit.md。TypeScript 风格前端及托管运行时见 docs/advtsc.md。跨平台差分、回归复现与性能数据见 docs/advcc-round2.md。
 
+第三轮的实战策略、热点分析、编译成本与回归记录见 docs/advcc-round3.md。C++ 查询结果、可选值和析构规则见 docs/advcc-round3-results.md，容器清理见 docs/advcc-round3-vector.md，位域见 docs/advcc-bit-fields.md。TS 的类型谓词与默认参数见 docs/advtsc-round3-features.md。
+
 ## 独立构建
 
 需要 CMake 3.24 及 C++23 工具链。独立构建不初始化游戏和 raylib，根工程可用 ADVENTURERS_COMPILER 关闭编译器。

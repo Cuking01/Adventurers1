@@ -191,6 +191,8 @@ TS 示例让英雄和城门共用一个受伤接口。在同一实例内执行�
 ./build/advcc/advtsc --run --repeat 3 build/advcc/combat.advm
 ```
 
+要看一场实战里策略实际执行了多少条指令，使用根工程的 strategy_bench 和 tools/strategy-bench.py。三人及五人样本在 benchmarks/strategies。复现步骤、逐帧对照和性能测量见 docs/advcc-round3.md。
+
 ## 项目地图
 
 | 目录 | 职责 |

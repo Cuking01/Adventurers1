@@ -2,6 +2,8 @@
 
 compiler/bench/advcc_bench.cpp 内置十四个独立的 C++17 脚本。每个脚本分别以 O0、O1 和 O2 编译，在同一批输入上验证结果，统计静态指令数、实际预算消耗、编译耗时和单次决策耗时。单个可执行文件即可自检，无需游戏、图形环境或外部脚本标准库。
 
+若需要完整的对局、SDK 调用和仲裁过程，请在根工程构建 strategy_bench。tools/strategy-bench.py 可以复用已有映像，比较两个版本的行为和计费，或从已有记录列出热点。命令与样本见 docs/advcc-round3.md 的“可复现对局”。在启用 ADVENTURERS_VM_TRACE、BUILD_TESTING 且有 Python 的原生构建中，CTest 的 strategy_costs 用例还会检查栈和单次预算边界。
+
 ## 运行
 
 在仓库根目录执行。单独构建编译器时，启用 BUILD_TESTING 即可生成基准程序。
