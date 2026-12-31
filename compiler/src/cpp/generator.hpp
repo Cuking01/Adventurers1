@@ -166,6 +166,7 @@ class Generator {
     Value self{};
     Ty staticContext{};
     bool inDefaultMember = false;
+    bool hasPackedStores = false;
     struct Jump {
         Id block;
         std::size_t depth;

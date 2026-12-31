@@ -1,5 +1,6 @@
 #include "array_init.hpp"
 #include "generator.hpp"
+#include "opcodes.hpp"
 #include "overload.hpp"
 #include "parser.hpp"
 
@@ -91,18 +92,17 @@ Id Generator::readScalar(Value src) {
 
 void Generator::writeScalar(Value dest, Id value) {
     if (!dest.bitField() || dest.bits.width == 64) return store(dest.id, value);
-    Id mask, shift;
-    if (dest.dynamicShift != none) {
-        shift = dest.dynamicShift;
-        mask = op(Op::SHR, t.natural, {constant(~Word{}, t.natural), dest.dynamicExcess});
-        mask = op(Op::SHL, t.natural, {mask, shift});
-    } else {
-        shift = constant(dest.bits.shift, t.natural);
-        mask = constant(dest.bits.mask(), t.natural);
-    }
     // Preserve adjacent members even when evaluating the right operand
     // changed this same word.
     auto old = load(dest.id, t.natural);
+    if (dest.dynamicShift == none) {
+        hasPackedStores = true;
+        auto control = adventure::vm::bitField(dest.bits.shift, dest.bits.width);
+        return store(dest.id, f.compute(block, Op::BFI, ir::Type::u64, {old, value}, control));
+    }
+    auto shift = dest.dynamicShift;
+    auto mask = op(Op::SHR, t.natural, {constant(~Word{}, t.natural), dest.dynamicExcess});
+    mask = op(Op::SHL, t.natural, {mask, shift});
     auto rest = op(Op::AND, t.natural, {old, op(Op::NOT, t.natural, {mask})});
     auto bits = op(Op::SHL, t.natural, {value, shift});
     bits = op(Op::AND, t.natural, {bits, mask});

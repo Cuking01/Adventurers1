@@ -21,6 +21,7 @@ class Probe(NamedTuple):
     limit: int
     runs: tuple
     global_limit: int | None = None
+    ordered: str = ""
 
     def commands(self):
         yield ["-S"]
@@ -35,6 +36,9 @@ class Probe(NamedTuple):
         missing = Counter(self.must.split()) - Counter(ops)
         if missing or len(ops) > self.limit or "RET" not in ops:
             raise RuntimeError(f"{self.program}\nmissing {dict(missing)}, limit {self.limit}\n{asm}")
+        remaining = iter(ops)
+        if not all(op in remaining for op in self.ordered.split()):
+            raise RuntimeError(f"{self.program}\nexpected in order: {self.ordered}\n{asm}")
         for (args, expected, budget), (value, stats) in zip(self.runs, responses[1:]):
             if self.global_limit is not None:
                 cells = re.search(r"globals (\d+)", stats)
@@ -49,12 +53,61 @@ class Probe(NamedTuple):
 def probes() -> list[Probe]:
     cases = []
 
-    def probe(program, must, limit, runs=(), *, global_limit=None):
-        cases.append(Probe(program, must, limit, tuple(runs), global_limit))
+    def probe(program, must, limit, runs=(), *, global_limit=None, ordered=""):
+        cases.append(Probe(program, must, limit, tuple(runs), global_limit, ordered))
 
     def integer(expression, required, limit, runs=(), signed=False):
         t = "int" if signed else "unsigned"
         probe(f"{t} decide({t} a, {t} b, {t} c) {{return {expression};}}", required, limit, runs)
+
+    # SYS observes the entire cell, including the two reserved fields. Its
+    # address escapes, so dead stores cannot explain a one-instruction init.
+    packet = """struct Packet {
+        unsigned slot : 4 = 0;
+        unsigned spare : 28 = 0;
+        unsigned team : 1 = 0;
+        unsigned tag : 31 = 0;
+    }; """
+    for init in ("{}", "{3, 4, 1, 5}"):
+        probe(packet + "unsigned decide() { Packet p" + init +
+              "; return __builtin_sys(1, &p, 1); }", "MOV SYS", 4)
+    for init in ("{a, 0, b, 0}", "{}; p.slot = a; p.team = b"):
+        probe(packet + "unsigned decide(unsigned a, unsigned b) { Packet p" + init +
+              "; return __builtin_sys(1, &p, 1); }", "SYS", 5)
+    # A fault observes the preceding write. Each SYS can read and replace
+    # the packet, so its successor must update the newly returned cell.
+    probe(packet + """
+        unsigned decide(unsigned x, unsigned y) {
+            Packet p{};
+            p.slot = x;
+            p.spare = 11 / y;
+            auto seen = __builtin_sys(1, &p, 1);
+            p.slot = 3;
+            return seen + __builtin_sys(2, &p, 1);
+        }""", "", 9, ordered="BFI UDIV BFI SYS BFI SYS")
+    probe("#include <cstring>\n" + packet + """
+        unsigned decide() {
+            Packet p{3, 4, 1, 5};
+            unsigned word;
+            std::memcpy(&word, &p, 1);
+            return word;
+        }""", "", 4, [((), (5 << 33) | (1 << 32) | (4 << 4) | 3, 4)])
+    # Partial coverage keeps even the unnamed and high bits. Both sources
+    # overflow their slices on the first run and clear them on the second.
+    seed = 0x5555555555555555
+    mask = (2047 << 14) | 31
+    probe("""#include <cstring>
+        struct Partial { unsigned lo : 5; unsigned : 9; unsigned hi : 11; };
+        unsigned decide(unsigned seed, unsigned x, unsigned y) {
+            Partial p;
+            std::memcpy(&p, &seed, 1);
+            p.lo = x;
+            p.hi = y;
+            unsigned word;
+            std::memcpy(&word, &p, 1);
+            return word;
+        }""", "", 20, [((seed, 61, 4095), (seed & ~mask) | (2047 << 14) | 29, 20),
+                       ((2**64 - 1, 0, 0), (2**64 - 1) ^ mask, 20)])
 
     # The two independently formed addresses may name the same cell.
     probe("int row[8]; int decide(int i,int j,int v){row[i]=v;return row[j];}",

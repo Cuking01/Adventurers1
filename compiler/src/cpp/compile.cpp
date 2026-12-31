@@ -1,3 +1,4 @@
+#include "bit_fields.hpp"
 #include "generator.hpp"
 #include <memory>
 
@@ -46,6 +47,7 @@ void Generator::finishInitializer() {
     if (!f.blocks[0].code.empty() || f.blocks.size() != 1) {
         prologue();
         f.ret(block);
+        if (hasPackedStores) PackedStores(f).run();
         tx.result.initializer = Id(module().functions.size());
         module().functions.push_back(std::move(f));
     }
@@ -118,6 +120,7 @@ void Translation::define(Callable target) {
     state = 1;
     Generator emitter(*this, syntax.name.text, syntax.type->sub);
     auto body = emitter.body(syntax);
+    if (emitter.hasPackedStores) PackedStores(body).run();
     result.module.functions[target.id] = std::move(body);
     state = 2;
     --generationDepth;
