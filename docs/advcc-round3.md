@@ -350,6 +350,19 @@ python3 compiler/tests/ts/predicate_matrix.py build/linux/compiler/advtsc --seed
 
 两套原生编译器的可用功能有差异。GCC 13 不支持这组显式对象形参用例，Clang 18 在当前系统头文件下缺少 expected 和部分别名模板推导能力。每个用例至少有一个原生参照。前期保存的报告早于两个 optional 用例，差分工具按缺项拒绝了它们。用包含全部新用例的平板报告重跑，结果 2,119 / 2,119。其余生成程序另外按前述四批做原生对照。
 
+06:32　Windows x86-64 工具链用 MinGW-w64 GCC 13 和 -O1 静态交叉构建，在 Linux 上通过 Wine 运行。默认 24 项独立检查和额外的 ts_system 全部通过。与 Linux 双向交换 ADVO、ADVA 并链接运行，15 组 CLI 样本的 45 份映像可相互加载。两端生成的 3,135 个 C++ 对象、9,405 个 C++ 映像及 468 份 TS 变体的文件指纹、运行结果和费用一致。两端使用同一组宿主构建的脚本库。此处没有验证原生 Windows 系统、MSVC 构建或图形客户端。
+
+在 docs/advcc-targets.md 的构建步骤之外，给主机和交叉构建都补上 advcc_corpus 和 advcc_ts_system_test。使用独立解包的 Wine 时按该文档传入 --wine-tools。
+
+```sh
+for dir in build/advcc build/win; do
+    cmake --build "$dir" --target advcc_corpus advcc_ts_system_test
+done
+python3 tools/test-advcc-targets.py --host-dir build/advcc --win-dir build/win --skip-android --keep-going
+python3 tools/test-advcc-targets.py --host-dir build/advcc --win-dir build/win --skip-android \
+    --tests ts_system --skip-cli --ts --compare-corpus all --generated 1024 --seed 0xAC000
+```
+
 ## 分开测量编译器和脚本库
 
 06:29　平板上复测 6b73471 和 c0d01ca。保持当前 SDK、基准、种子、运行器和英雄配置不动，先替换编译器，再替换 C++ 脚本头或 TS 回收器归档。冰棍、王者铜、阳光加冰、三人、五人和 mixed 各自用 C++、TS gc16 和 TS gc32 跑 -O2，共 18 组。三个阶段的行动及逐次 SYS 输入、输出均相同，SYS 附加费用合计也一致。Linux 用 --headers 和 --gc-dir 重做中间组，18 份映像、统计和轨迹均与平板逐字节一致。下表为其中六组的决策指令累计数。最后一列是按这个切换顺序计算的贡献，包含库写法与优化器之间的相互影响。
