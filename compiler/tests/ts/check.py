@@ -274,6 +274,19 @@ def defaults():
         function take(x=2, y:number) { return x + y; }
         function main() { return take(undefined,40); }
     """, "42")
+    # Keep the cost test independent of the optimizer. A direct helper
+    # takes one cell per scalar, even for the language-specific u64 type.
+    expect("""
+        function query(x: u64 = 40, y: u64 = 2): u64 { return x + y; }
+        function main() { return query(undefined, 2); }
+    """, "42")
+    ir = '\n'.join(invoke('-O0', '--emit-ir', 'test.ts'))
+    params = ir.split(' query -> ', 1)[1].split('b0(', 1)[1].split(')', 1)[0]
+    assert params.count(':') == 2 and params.count(':u64') == 2, params
+    # The callback escapes after the small-program specialization limit.
+    # Its indirect caller must still use the regular optional ABI.
+    expect('function take(x: number = 21) { return x; } function main(){let sum = take();' +
+           'sum += 0;' * 180 + 'const alias = take; return sum + alias();}', '42', debug_stack=1536)
     reject('function f(x=2,y:number){return x+y;}function main(){return f();}', 'wrong number')
 
 

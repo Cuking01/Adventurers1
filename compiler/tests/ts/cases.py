@@ -30,6 +30,7 @@ def cases():
         Case(examples / 'binding.ts', [], [42, 42, 42]),
         Case(examples / 'utility.ts', [], [42, 42, 42]),
         Case(examples / 'defaults.ts', [], [42, 42, 42]),
+        Case(tests / 'direct-defaults.ts', [], [42, 42, 42], stack=debug),
         Case(examples / 'inheritance.ts', [], [66, 66, 66]),
         Case(examples / 'dispatch.ts', [], [42, 42, 42], stack=debug),
         Case(examples / 'access.ts', [], [42, 42, 42], stack=debug),

@@ -16,6 +16,11 @@ Id Emitter::emit(Function& fn, const Binding* binding, Ty source) {
     for (auto& parameter : fn.params) {
         auto& b = *parameter.binding;
         auto value = params[i++];
+        if (layouts.literalDefaults.contains(&parameter)) {
+            auto& actual = *parameter.setup->var.binding;
+            bind(actual, {actual.type, value});
+            continue;
+        }
         bind(b, {b.type, value, b.type->pair() ? params[i++] : none});
         statement(parameter.setup);
         if (parameter.setup) dropTemporary(b);
@@ -534,7 +539,12 @@ class Reachability {
         if (e->field && e->form == Form::member && e->args[0]->type->tag == Tag::shape)
             if (auto b = stable(e->args[0])) loopUses[b].fields.insert(storageField(*e)->offset);
         if (e->callee) {
-            if (nodes <= maxProgramNodes && !e->callee->owner && !e->callee->lambda) {
+            // View specialization is capped by program size. For scalar
+            // defaults we need every use, including a late escape.
+            if (!e->callee->owner && !e->callee->lambda &&
+                (nodes <= maxProgramNodes || std::ranges::any_of(e->callee->params, [](const auto& p) {
+                     return p.optional && p.setup;
+                 }))) {
                 auto& use = users[e->callee];
                 if (e->form == Form::call && e->builtin == Builtin::none &&
                     e->args.size() == e->callee->params.size() + 1)
@@ -615,6 +625,40 @@ class Reachability {
         }
     }
 };
+
+// The parser models a default as a declaration initialized by
+// "argument === undefined ? fallback : argument". Specialize the private
+// calling convention only when no caller needs a dynamic presence test.
+// Keep the original checked binding, including capture and write semantics.
+std::map<const Variable*, Word> literalDefaults(const Reachability& reachable) {
+    std::map<const Variable*, Word> result;
+    for (const auto& [fn, uses] : reachable.users) {
+        if (fn->owner || fn->lambda || uses.escapes || uses.calls.empty() || !reachable.live.contains(fn))
+            continue;
+        for (std::size_t i = 0; i < fn->params.size(); ++i) {
+            const auto& p = fn->params[i];
+            if (!p.optional || !p.setup || p.setup->form != Stmt::declaration ||
+                p.declared->tag != Tag::optional || p.declared->missing != hasUndefined ||
+                p.declared->managed())
+                continue;
+            const auto& v = p.setup->var;
+            if (!v.binding || v.binding->type != p.declared->element || !v.value ||
+                v.value->form != Form::conditional)
+                continue;
+            const auto& fallback = v.value->args[1];
+            if ((fallback->form != Form::number && fallback->form != Form::boolean) ||
+                fallback->type->abi != v.binding->type->abi)
+                continue;
+            if (std::ranges::all_of(uses.calls, [&](const Expression* call) {
+                    const auto& arg = call->args[i + 1];
+                    return arg->type && (!arg->type->missing ||
+                                         (arg->form == Form::missing && arg->token.text == "undefined"));
+                }))
+                result.emplace(&p, fallback->bits);
+        }
+    }
+    return result;
+}
 
 struct Body {
     Function* fn;
@@ -739,6 +783,7 @@ void sealFrames(Layouts& layouts, const std::vector<Id>& slots) {
 
 Object lower(Program& program) {
     Reachability reachable(program);
+    auto defaults = literalDefaults(reachable);
     Object out;
     auto& m = out.module;
     out.name = program.modules.front().name;
@@ -770,7 +815,7 @@ Object lower(Program& program) {
             for (auto& param : fn.params) {
                 auto type = param.binding->type;
                 f.parameter(0, type->abi);
-                if (type->pair()) f.parameter(0, Cell::pointer);
+                if (type->pair() && !defaults.contains(&param)) f.parameter(0, Cell::pointer);
             }
             // Managed values never enter through the host's untyped argument list.
             if (entry(fn) && module == &program.modules.front() && !fn.name.text.contains('#'))
@@ -808,6 +853,7 @@ Object lower(Program& program) {
         m.functions.emplace_back("$ts.init");
     }
     Layouts layouts(out, std::move(reachable.facts));
+    layouts.literalDefaults = std::move(defaults);
     layouts.redirects = std::move(redirects);
     layouts.loopUses = std::move(reachable.loopUses);
     layouts.classTests = std::move(reachable.classTests);

@@ -85,6 +85,9 @@ struct LayoutFacts {
 
 struct Layouts : LayoutFacts {
     std::map<const Expression*, Id> redirects;
+    // Direct-only scalar defaults. Missing arguments pass the literal
+    // itself, so these formals don't need an extra presence cell.
+    std::map<const Variable*, Word> literalDefaults;
     Object& object;
     Runtime runtime;
     Id globalRoots = 0;

@@ -476,7 +476,15 @@ Value Emitter::call(const Expression& e) {
         inputs.push_back(receiver.id);
     }
     for (std::size_t i = 0; i < e.callee->params.size(); ++i) {
-        auto input = adapt(expr(e.args[i + 1]), e.callee->params[i].declared);
+        const auto& param = e.callee->params[i];
+        const auto& arg = e.args[i + 1];
+        if (auto it = layouts.literalDefaults.find(&param); it != layouts.literalDefaults.end()) {
+            auto type = param.declared->element;
+            inputs.push_back(arg->form == Form::missing ? constant(it->second, type->abi)
+                                                        : adapt(expr(arg), type).id);
+            continue;
+        }
+        auto input = adapt(expr(arg), param.declared);
         inputs.push_back(input.id);
         if (input.type->pair()) inputs.push_back(input.extra);
     }

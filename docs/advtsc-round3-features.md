@@ -56,3 +56,11 @@ compiler/tests/ts/guard-sdk.ts 使用真实的 Team、Policy、Hero 和 Proposal
 ```sh
 build/advcc/advtsc -O2 --stack-words 1536 --run --stats --repeat 3 compiler/tests/ts/guard-sdk.ts
 ```
+
+## 普通函数的字面量默认参数
+
+若普通函数的所有调用都能静态对应到形参，且未被用作函数值，可在调用点填入数字或布尔字面量。只优化明确非空或直接传入 undefined 的实参。每个形参单独判断，保留声明的绑定、可变性以及后续参数对它的引用。若默认表达式会读取状态、需要执行数值转换，实参本身可能为空，或有间接调用，继续由函数体判定。方法和闭包保留原有约定。源语言层面的可选性、主入口要求和运行库 ABI 不变。
+
+- compiler/tests/ts/direct-defaults.ts 对比传入 0、false、显式 undefined、缺参、带副作用的调用、被捕获的默认值与函数别名。严格 tsc、Node 和平板两种 GC 布局三档优化下均连续返回 42。
+- compiler/tests/ts/check.py 另外检查 -O0 下两个默认 u64 只占两个入口槽。超出小程序特化范围之后才将函数作为值传递的情况也覆盖到，不能因为只看见前半段的直接调用而更改签名。
+- 三人 SDK 的 read 仍执行 7,153 次，静态入口槽与临时量合计由 13 格减到 9 格。两个默认值选择和调用方传递存在标志的操作消失，保留三个参数写入、SYS 及随后读取返回缓冲区的过程。
