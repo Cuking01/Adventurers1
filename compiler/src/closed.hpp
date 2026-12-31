@@ -16,6 +16,8 @@ void optimizeCalls(Module& m, std::vector<PassReport>& reports, std::span<const 
 // Return the callers that need another local cleanup, in processing order.
 std::vector<Id> inlineSmallLeaves(Module& m, std::vector<PassReport>& reports, std::span<const Index> cells);
 void simplifyFunction(const Module& m, Function& f, std::vector<PassReport>& reports);
+// Remove only cells whose reads are defined within their own block.
+Index promoteBlockLocals(Function& f);
 
 // Clean up specialized arguments and inline newly resolved leaf callbacks.
 void optimizeSpecializedCalls(Compilation& result, bool callbacks);

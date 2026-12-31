@@ -1,6 +1,8 @@
 #include "advcc/analysis.hpp"
+#include "advcc/optimize.hpp"
 #include "sys_probe.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -167,6 +169,32 @@ void escapesAndPacking() {
     CHECK(f.nodes[v].inputs.at(0) == pointee);
 }
 
+void exposedCell() {
+    // The first promotion removes a pointer variable and exposes the
+    // pointee's uses. A real escape still has to keep its stack slot.
+    for (bool escapes : {false, true}) {
+        Module m;
+        auto& f = m.functions.emplace_back("exposed", Type::i64);
+        f.locals = 2;
+        f.scalars = {0, 1};
+        Id arg = f.parameter(0, Type::i64);
+        Id x = local(f, 0), p = local(f, 1);
+        store(f, 0, p, x);
+        Id target = load(f, 0, p, Type::pointer);
+        store(f, 0, target, arg);
+        if (escapes) {
+            auto one = f.constant(0, 1, Type::u64);
+            f.emit(0, {Kind::system, Type::u64, 0, {one, target, one}});
+        }
+        f.ret(0, load(f, 0, target));
+        auto reports = optimize(m, 2);
+        CHECK(f.locals == Index(escapes));
+        CHECK(std::ranges::any_of(reports, [](const auto& r) { return r.pass == "promote-local"; }) ==
+              !escapes);
+        if (!escapes) CHECK(f.blocks.front().end.value == arg);
+    }
+}
+
 void deepGraph() {
     Module m;
     auto& f = m.functions.emplace_back("chain", Type::pointer);
@@ -200,6 +228,7 @@ int main() {
     nestedLoops();
     irreducible();
     escapesAndPacking();
+    exposedCell();
     deepGraph();
     std::cout << "SSA promotion checks passed\n";
 }

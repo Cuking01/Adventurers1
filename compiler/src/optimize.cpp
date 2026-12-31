@@ -82,6 +82,17 @@ static void optimizePipeline(Module& m, unsigned level, std::span<const Index> c
             localCleanup();
             subset = {};
         }
+        // Cleanup can remove the final escaping use of a local. Don't add
+        // new block arguments this late, especially on loop backedges.
+        const auto before = reports.size();
+        for (auto& f : m.functions) {
+            if (f.scalars.empty()) continue;
+            const auto n = size(f);
+            if (!detail::promoteBlockLocals(f)) continue;
+            reports.push_back({f.name, "promote-local", n, size(f)});
+            detail::simplifyFunction(m, f, reports);
+        }
+        if (reports.size() != before) verify(m);
         // Inlining helpers and threading return blocks can expose a tail position.
         detail::retryTailCalls(m, reports);
         unrollLocalLoops(m, reports);

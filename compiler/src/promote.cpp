@@ -1,4 +1,5 @@
 #include "advcc/analysis.hpp"
+#include "closed.hpp"
 
 #include <algorithm>
 #include <numeric>
@@ -39,7 +40,7 @@ struct Promotion {
     explicit Promotion(Function& fn)
         : f(fn), cfg(fn), cells(fn.scalars.size()), cellOf(fn.nodes.size(), none), phis(fn.blocks.size()) {}
 
-    void analyze() {
+    void analyze(bool blockLocal) {
         std::sort(f.scalars.begin(), f.scalars.end());
         auto address = [&](Id id) { return f.nodes[id].kind == Kind::local ? cellOf[id] : none; };
         auto escapes = [&](Id value) {
@@ -69,8 +70,10 @@ struct Promotion {
             for (Id value : block.end.no.arguments)
                 escapes(value);
         }
-        for (Id c = 0; c < cells.size(); ++c)
+        for (Id c = 0; c < cells.size(); ++c) {
+            if (blockLocal && !cells[c].upwardUses.empty()) cells[c].promotable = false;
             if (cells[c].promotable) removed.push_back(f.scalars[c]);
+        }
     }
 
     void insertParameters() {
@@ -217,16 +220,24 @@ struct Promotion {
         f.locals -= Index(removed.size());
     }
 };
+
+Index promoteSelected(Function& fn, bool blockLocal) {
+    if (fn.scalars.empty()) return 0;
+    Promotion pass(fn);
+    pass.analyze(blockLocal);
+    if (pass.removed.empty()) return 0;
+    if (!blockLocal) pass.insertParameters();
+    pass.rename();
+    return Index(pass.removed.size());
+}
 } // namespace
 
 Index promote(Function& fn) {
-    if (fn.scalars.empty()) return 0;
-    Promotion pass(fn);
-    pass.analyze();
-    if (pass.removed.empty()) return 0;
-    pass.insertParameters();
-    pass.rename();
-    return Index(pass.removed.size());
+    return promoteSelected(fn, false);
+}
+
+Index detail::promoteBlockLocals(Function& fn) {
+    return promoteSelected(fn, true);
 }
 
 } // namespace advcc::ir
