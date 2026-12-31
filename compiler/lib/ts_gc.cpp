@@ -18,6 +18,11 @@ unsigned* top = nullptr;       // first unallocated cell beyond the last live bl
 unsigned* highWater = nullptr; // largest top at the start of any sweep
 unsigned* freeList = nullptr;
 unsigned* pending = nullptr;
+// Nearest live headers on either side of a point inside the used heap.
+// These are VM addresses, with zero ordered before every valid header.
+unsigned* pivot = nullptr;
+unsigned* below = nullptr;
+unsigned* above = nullptr;
 
 unsigned word(unsigned* p) {
     return reinterpret_cast<unsigned>(p);
@@ -60,6 +65,11 @@ void visit(unsigned addr) {
     if (addr <= word(heap) + (header - 1) || addr >= word(top)) return;
     unsigned* p = pointer(addr - header);
     if (flags(p) & marked) return;
+    if (p < pivot) {
+        if (p > below) below = p;
+    } else if (p < above) {
+        above = p;
+    }
     // Strings and raw scalar buffers have no outgoing references. Keep
     // them alive without adding a no-op entry to the traversal stack.
     if (!layout(p)) {
@@ -73,6 +83,9 @@ void visit(unsigned addr) {
 }
 
 void trace() {
+    below = nullptr;
+    above = top;
+    pivot = pointer((word(heap) + word(top)) >> 1);
     for (unsigned* r = roots; r; r = pointer(r[0]))
         for (unsigned i = 0; i < r[1]; ++i)
             visit(r[2 + i]);
@@ -101,6 +114,17 @@ unsigned sweep() {
     // whole old region here, including holes before the last live block.
     // Later, shorter sweeps must not forget an older dirty suffix.
     if (top > highWater) highWater = top;
+    // Long-lived objects and recent temporaries often straddle a large
+    // run of garbage. Without old holes, every word between the end of
+    // the lower survivor and the upper header is newly reclaimable. Give
+    // this run a single dead header and let the usual sweep count it.
+    // A survivor crossing the pivot retains its full size and padding.
+    if (!freeList) {
+        auto first = heap;
+        if (below) first = below + size(below);
+        if (first < above)
+            create(first, word(above) - word(first), nullptr, nullptr, 0);
+    }
     freeList = nullptr;
     unsigned reclaimed = 0;
     unsigned* tail = nullptr;
@@ -172,38 +196,29 @@ unsigned* tryAllocate(unsigned payload, unsigned* descriptor) {
         top = p + need;
         create(p, need, descriptor, nullptr, extra * padded);
     }
-    unsigned* value = p + header;
-    // The VM clears new memory. Only cells below a previous sweep's
-    // frontier can contain an old payload or header.
-    if (value < highWater) {
-        // __ts_allocate normalizes an empty request to one cell. Small
-        // objects cost less to clear in full than to set up a bulk loop.
-        if (payload <= 4) {
-            value[0] = 0;
-            if (payload > 1) value[1] = 0;
-            if (payload > 2) value[2] = 0;
-            if (payload > 3) value[3] = 0;
-            return value;
-        }
-        unsigned used = word(highWater) - word(value);
-        if (used > payload) used = payload;
-        // Clear only complete groups, then the final 0..7 cells. A hole
-        // may end immediately before another live object's header.
-        unsigned bulk = used & ~7u;
-        auto cursor = value;
-        auto stop = value + bulk;
-        while (cursor != stop) {
-            // Store the endpoints first. A checked block write may
-            // then replace the remaining stores without hiding a fault.
-            cursor[0] = 0;
-            cursor[1] = cursor[2] = cursor[3] =
-                cursor[4] = cursor[5] = cursor[6] = cursor[7] = 0;
-            cursor += 8;
-        }
-        for (unsigned i = bulk; i < used; ++i)
-            value[i] = 0;
+    return p + header;
+}
+
+// Keep the bulk loop's temporaries out of the allocation search frame.
+// In unoptimized code the two frames together can exhaust a small VM stack.
+void clearLarge(unsigned* value, unsigned payload) {
+    unsigned used = word(highWater) - word(value);
+    if (used > payload) used = payload;
+    // Clear only complete groups, then the final 0..7 cells. A hole
+    // may end immediately before another live object's header.
+    unsigned bulk = used & ~7u;
+    auto cursor = value;
+    auto stop = value + bulk;
+    while (cursor != stop) {
+        // Store the endpoints first. A checked block write may
+        // then replace the remaining stores without hiding a fault.
+        cursor[0] = 0;
+        cursor[1] = cursor[2] = cursor[3] =
+            cursor[4] = cursor[5] = cursor[6] = cursor[7] = 0;
+        cursor += 8;
     }
-    return value;
+    for (unsigned i = bulk; i < used; ++i)
+        value[i] = 0;
 }
 
 unsigned setup() {
@@ -246,12 +261,27 @@ unsigned __ts_collect() {
 unsigned* __ts_allocate(unsigned n, unsigned* descriptor) {
     if (n == 0) n = 1;
     if (n > maxField - header) __adv_trap(2);
-    auto p = tryAllocate(n, descriptor);
-    if (p) return p;
-    __ts_collect();
-    p = tryAllocate(n, descriptor);
-    if (!p) __adv_trap(2);
-    return p;
+    auto value = tryAllocate(n, descriptor);
+    if (!value) {
+        __ts_collect();
+        value = tryAllocate(n, descriptor);
+        if (!value) __adv_trap(2);
+    }
+    // The VM clears new memory. Only cells below a previous sweep's
+    // frontier can contain an old payload or header.
+    if (value < highWater) {
+        // A zero request was normalized above. Small objects cost less
+        // to clear in full than to set up a bulk loop.
+        if (n <= 4) {
+            value[0] = 0;
+            if (n > 1) value[1] = 0;
+            if (n > 2) value[2] = 0;
+            if (n > 3) value[3] = 0;
+            return value;
+        }
+        clearLarge(value, n);
+    }
+    return value;
 }
 
 // The array handle is stable when growth allocates a new payload. Unused

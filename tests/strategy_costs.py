@@ -55,6 +55,11 @@ def main():
         for case, (count, cpp, ts) in LIMITS.items():
             check(runner, Path(tmp), case, f"{case}-cpp-O2", count, cpp)
             check(runner, Path(tmp), case, f"{case}-ts-O2-gc16", count, ts)
+        # The unoptimized allocator and example SDK together used to
+        # exhaust the default stack even on the very first decision.
+        subprocess.run([sys.executable, "-B", ROOT / "tools/strategy-bench.py",
+                        "--bin", bin_dir, "--runner", runner, "--out", tmp, "--case", "mixed", "copper",
+                        "--lang", "ts", "--gc", "16", "32", "--level", "0", "--default-stack"], check=True)
 
 
 if __name__ == "__main__":

@@ -143,6 +143,44 @@ int recycled() {
     return 42;
 }
 
+// Keep the last raw payload alive only through an earlier object. The
+// interior gap must coalesce, count once, and be clean on reuse.
+int span() {
+    __ts_allocate(1, nullptr);
+    unsigned header = __ts_collect() - 1;
+    auto head = __ts_allocate(2, node);
+    roots[2] = reinterpret_cast<unsigned>(head);
+    auto gap = __ts_allocate(4, nullptr);
+    unsigned words = header + 4;
+    for (unsigned i = 1; i <= 20; ++i) {
+        unsigned n = i % 5 + 1;
+        auto block = __ts_allocate(n, nullptr);
+        block[n - 1] = i;
+        words += header + n;
+    }
+    auto last = __ts_allocate(3, nullptr);
+    last[2] = 77;
+    head[1] = reinterpret_cast<unsigned>(last);
+    if (__ts_collect() != words || __ts_collect() != 0 || last[2] != 77) return -1;
+    // Split the gap and leave a pre-existing hole in the next dead run.
+    auto part = __ts_allocate(4, nullptr);
+    if (part != gap || __ts_collect() != header + 4 || __ts_collect() != 0) return -2;
+    auto wide = __ts_allocate(words - header, nullptr);
+    if (wide != gap || last[2] != 77) return -3;
+    for (unsigned i = 0; i < words - header; ++i) {
+        if (wide[i]) return -4;
+        wide[i] = 200 + i;
+    }
+    // One large survivor now crosses the midpoint. Both neighbours die.
+    roots[2] = reinterpret_cast<unsigned>(wide);
+    if (__ts_collect() != 2 * header + 5 || __ts_collect() != 0) return -5;
+    for (unsigned i = 0; i < words - header; ++i)
+        if (wide[i] != 200 + i) return -6;
+    roots[2] = 0;
+    if (__ts_collect() != words || __ts_collect() != 0) return -7;
+    return 42;
+}
+
 // A small sweep must not make the rest of a dirty suffix look unused again.
 // Include the empty-request ABI and root frames with no spare payload cell.
 int frontier() {
