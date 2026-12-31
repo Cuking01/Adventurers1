@@ -164,8 +164,8 @@ struct LocalAccesses {
     bool analyze() {
         // RPO visits definitions before their uses. Reject address arguments
         // on edges, so a loop-carried pointer never needs a fixed point.
-        const CFG cfg(f);
-        for (Id b : cfg.order) {
+        auto order = reachableOrder(f);
+        for (Id b : order) {
             const Block& block = f.blocks[b];
             const auto before = reads;
             for (Id id : block.code)
@@ -181,7 +181,7 @@ struct LocalAccesses {
             // At most one raw move per access. A conditional pointer
             // could combine two cells of different representations.
             if (reads || f.nodes.size() > none / 2) return false;
-            rewriteBlocks = cfg.order;
+            rewriteBlocks = std::move(order);
         }
         return reads <= (none - f.nodes.size()) / 3;
     }
@@ -267,7 +267,7 @@ void detail::AggregatePass::analyzeCalls() {
     };
     for (Id i = 0; i < m.functions.size(); ++i) {
         const Function& f = m.functions[i];
-        for (Id b : CFG(f).order) {
+        for (Id b : reachableOrder(f)) {
             if (mayAccessCaller[i]) break;
             for (Id id : f.blocks[b].code) {
                 const auto& n = f.nodes[id];

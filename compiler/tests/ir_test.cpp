@@ -85,6 +85,7 @@ void randomDominators() {
             }
         }
         const CFG cfg(f);
+        CHECK(reachableOrder(f) == cfg.order);
         const Word reachable = reachableWithout(f, none);
         std::vector<Word> dom(count);
         for (Id a = 0; a < count; ++a) {

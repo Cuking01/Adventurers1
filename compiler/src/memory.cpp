@@ -332,7 +332,7 @@ struct Dispatch {
         // invocation. Any unresolved destination invalidates the proof.
         for (const auto& f : m.functions) {
             Addresses addresses(f);
-            for (Id b : CFG(f).order) {
+            for (Id b : reachableOrder(f)) {
                 for (Id id : f.blocks[b].code) {
                     const auto& n = f.nodes[id];
                     if (n.kind == Kind::system) return false;

@@ -14,6 +14,9 @@ constexpr bool mayFault(Op op) {
     return integerDivision(op) || op == Op::F2I || op == Op::F2U;
 }
 
+// Same traversal as CFG::order, without constructing the dominator tree.
+std::vector<Id> reachableOrder(const Function& fn);
+
 // All edges from reachable blocks. A predecessor is recorded once per edge.
 // idom[0] == 0; idom and position for unreachable blocks are none.
 struct CFG {

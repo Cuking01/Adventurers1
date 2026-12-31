@@ -23,11 +23,11 @@ struct Target {
     bool ambiguous = false;
 };
 
-std::vector<Target> targets(const Function& f, const CFG& cfg) {
+std::vector<Target> targets(const Function& f, const std::vector<Id>& order) {
     std::vector<Target> facts(f.nodes.size());
     std::vector<std::vector<Id>> users(f.nodes.size());
     std::vector<Id> pending;
-    for (Id b : cfg.order) {
+    for (Id b : order) {
         const auto& block = f.blocks[b];
         for (Id id : block.code) {
             const auto& n = f.nodes[id];
@@ -96,10 +96,10 @@ bool resolve(Module& m, std::vector<PassReport>& reports, Sites* sites = nullptr
             const auto before = size(f);
             if (simplifyMemory(f)) reports.push_back({f.name, "memory", before, size(f)});
         }
-        CFG cfg(f);
-        const auto facts = targets(f, cfg);
+        const auto order = reachableOrder(f);
+        const auto facts = targets(f, order);
         bool changed = false;
-        for (Id b : cfg.order) {
+        for (Id b : order) {
             for (Id id : f.blocks[b].code) {
                 auto& n = f.nodes[id];
                 if (n.kind != Kind::callIndirect) continue;
@@ -258,7 +258,7 @@ std::vector<Id> bottomUp(const Module& m, std::vector<Body>& bodies) {
     for (Id i = 0; i < n; ++i) {
         auto& body = bodies[i];
         const auto& f = m.functions[i];
-        body.order = CFG(f).order;
+        body.order = reachableOrder(f);
         for (Id b : body.order) {
             body.instructions += f.blocks[b].code.size() + 1;
             for (Id id : f.blocks[b].code) {
@@ -661,8 +661,10 @@ void Inliner::run(Module& m, std::vector<PassReport>& reports, const Sites* site
         }
         if (changed) {
             auto before = info.instructions;
-            info.instructions = size(f);
-            info.order = CFG(f).order;
+            info.order = reachableOrder(f);
+            info.instructions = info.order.size();
+            for (Id block : info.order)
+                info.instructions += f.blocks[block].code.size();
             if (leafCallers) leafCallers->push_back(i);
             const char* pass = leafCallers ? "leaf-inline" : closed ? "callback-inline" : "inline";
             reports.push_back({f.name, pass, before, info.instructions});

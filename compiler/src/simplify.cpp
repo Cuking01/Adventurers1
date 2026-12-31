@@ -13,9 +13,9 @@
 namespace advcc::ir {
 namespace {
 
-std::size_t count(const Function& f, const CFG& cfg) {
-    std::size_t result = cfg.order.size();
-    for (Id b : cfg.order)
+std::size_t count(const Function& f, const std::vector<Id>& order) {
+    std::size_t result = order.size();
+    for (Id b : order)
         result += f.blocks[b].code.size();
     return result;
 }
@@ -152,7 +152,7 @@ struct Propagation {
         }
     }
 
-    bool run() {
+    bool run(bool& edgesChanged) {
         for (Id id : f.blocks[0].parameters)
             join(id, {Fact::varying});
         active[0] = true;
@@ -202,8 +202,8 @@ struct Propagation {
         }
         if (pruned) pruneParameters(f, cfg, known);
         for (Id b : cfg.order)
-            changed |= simplifyBranch(f.blocks[b].end, f.nodes);
-        return changed;
+            edgesChanged |= simplifyBranch(f.blocks[b].end, f.nodes);
+        return changed || edgesChanged;
     }
 };
 
@@ -467,7 +467,7 @@ Id algebra(const Module& m, Function& f, Id id) {
 // Only values on the current dominator path are available. Trapping
 // arithmetic can be reused after an identical operation succeeded. Loads
 // depend on mutable memory and must not participate in this table.
-bool numberValues(const Module& m, Function& f, const CFG& cfg) {
+bool numberValues(const Module& m, Function& f, const CFG& cfg, bool& edgesChanged) {
     std::vector<Id> replace(f.nodes.size());
     std::iota(replace.begin(), replace.end(), Id{0});
     std::vector<Id> incoming(f.nodes.size(), none);
@@ -556,9 +556,9 @@ bool numberValues(const Module& m, Function& f, const CFG& cfg) {
             v = replace[v];
         for (auto& v : t.no.arguments)
             v = replace[v];
-        changed |= simplifyBranch(t, f.nodes);
+        edgesChanged |= simplifyBranch(t, f.nodes);
     }
-    return changed;
+    return changed || edgesChanged;
 }
 
 bool necessary(const Module&, const Function& f, const Node& n) {
@@ -630,24 +630,27 @@ bool eliminateDead(const Module& m, Function& f, const CFG& cfg) {
 } // namespace
 
 std::size_t size(const Function& fn) {
-    return count(fn, CFG(fn));
+    return count(fn, reachableOrder(fn));
 }
 
 void detail::simplifyFunction(const Module& m, Function& f, std::vector<PassReport>& reports) {
     CFG cfg(f);
     auto run = [&](const char* name, auto pass) {
-        const auto before = count(f, cfg);
-        if (!pass()) return false;
-        cfg = CFG(f);
-        reports.push_back({f.name, name, before, count(f, cfg)});
+        const auto before = count(f, cfg.order);
+        bool edgesChanged = false;
+        if (!pass(edgesChanged)) return false;
+        // Replacing a value, pruning a parameter or deleting an instruction
+        // keeps all predecessor and dominance information intact.
+        if (edgesChanged) cfg = CFG(f);
+        reports.push_back({f.name, name, before, count(f, cfg.order)});
         return true;
     };
     // A constant branch can expose new identities, and vice versa. Bound
     // iteration rather than insisting on a fixed point for generated code.
     for (int round = 0; round < 4; ++round) {
-        bool changed = run("sccp", [&] { return Propagation(f, cfg).run(); });
-        changed |= run("gvn", [&] { return numberValues(m, f, cfg); });
-        changed |= run("dce", [&] { return eliminateDead(m, f, cfg); });
+        bool changed = run("sccp", [&](bool& edges) { return Propagation(f, cfg).run(edges); });
+        changed |= run("gvn", [&](bool& edges) { return numberValues(m, f, cfg, edges); });
+        changed |= run("dce", [&](bool&) { return eliminateDead(m, f, cfg); });
         if (!changed) break;
     }
 }

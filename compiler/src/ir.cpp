@@ -129,23 +129,24 @@ void buildDominators(CFG& cfg) {
         if (dom != dfs[v.semi].block) dom = cfg.idom[dom];
     }
 }
-} // namespace
 
-CFG::CFG(const Function& f)
-    : position(f.blocks.size(), none), predecessors(f.blocks.size()), idom(f.blocks.size(), none),
-      children(f.blocks.size()) {
+struct Visit {
+    Id block;
+    unsigned next;
+};
+
+// Return whether any block was encountered twice. The full CFG also
+// records the DFS parents and incoming edges for the dominator pass.
+bool discover(const Function& f, std::vector<Id>& order, std::vector<Id>& position,
+              std::vector<Visit>& stack, CFG* graph) {
     if (f.blocks.empty()) invalid(f, "no entry block");
     nextId(f.blocks.size());
     // Use an explicit DFS stack so a long chain of generated blocks does not
     // consume the host call stack. Record both arms even if they meet immediately.
-    struct Visit {
-        Id block;
-        unsigned next;
-    };
-    std::vector<Visit> stack{{0, 0}};
+    stack.push_back({0, 0});
     Id discovered = 1;
     bool hasJoin = false;
-    position[0] = idom[0] = 0;
+    position[0] = 0;
     while (!stack.empty()) {
         auto& [from, next] = stack.back();
         const auto& end = f.blocks[from].end;
@@ -158,15 +159,33 @@ CFG::CFG(const Function& f)
         const auto to = (next++ == 0 ? end.yes : end.no).block;
         if (to == 0 || to >= f.blocks.size())
             invalid(f, "invalid successor of block " + std::to_string(from));
-        predecessors[to].push_back(from);
+        if (graph) graph->predecessors[to].push_back(from);
         if (position[to] == none) {
             position[to] = discovered++;
-            idom[to] = from;
+            if (graph) graph->idom[to] = from;
             stack.push_back({to, 0});
         } else {
             hasJoin = true;
         }
     }
+    return hasJoin;
+}
+} // namespace
+
+std::vector<Id> reachableOrder(const Function& f) {
+    std::vector<Id> order, position(f.blocks.size(), none);
+    std::vector<Visit> stack;
+    discover(f, order, position, stack, nullptr);
+    std::reverse(order.begin(), order.end());
+    return order;
+}
+
+CFG::CFG(const Function& f)
+    : position(f.blocks.size(), none), predecessors(f.blocks.size()), idom(f.blocks.size(), none),
+      children(f.blocks.size()) {
+    std::vector<Visit> stack;
+    const bool hasJoin = discover(f, order, position, stack, this);
+    idom[0] = 0;
     if (hasJoin) buildDominators(*this);
     std::reverse(order.begin(), order.end());
     for (Id i = 0; i < order.size(); ++i)
