@@ -363,6 +363,23 @@ python3 tools/test-advcc-targets.py --host-dir build/advcc --win-dir build/win -
     --tests ts_system --skip-cli --ts --compare-corpus all --generated 1024 --seed 0xAC000
 ```
 
+08:23　Linux x86-64 换用 Clang 18，同时打开 ASan、泄漏检测和 UBSan，按与 GCC 相同的选择运行 80 项 CTest，全部通过。包含搬迁安装目录后独立构建宿主、C++ 的类型特征、别名、浮点、链接差分，以及 TS 与严格 tsc、Node 的三档对照。全量 advcc_differential 使用前述独立报告，不计入这 80 项。950c8fd 增补的 GC 目录切换用例在 GCC 下重新跑了整项 strategy_costs，在 Clang 检查构建下单独补跑该用例，均通过。
+
+本轮的多套编译器构建临时使用了预编译头。主机节流时也放宽了测试进程的墙钟超时，未改动 VM 预算和测试断言。以下是标准环境下的复查参数，省去这两项本地加速与超时设置。
+
+```sh
+cmake -S . -B build/check-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DADVENTURERS_CLIENT=OFF -DADVENTURERS_VM_TRACE=ON -DBUILD_TESTING=ON \
+    -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_CXX_FLAGS_RELEASE="-O0 -gline-tables-only -DNDEBUG" \
+    -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+cmake --build build/check-sanitizers
+ASAN_OPTIONS=detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+ctest --test-dir build/check-sanitizers --output-on-failure -E '^advcc_differential$'
+```
+
+08:47　最后在空目录使用 GCC 13 的默认 Release 参数（-O3），关闭客户端和 VM 追踪，不注入预编译头。工具链、模拟器、策略基准及所需测试程序共 119 步构建完成，未见编译警告。vm、advcc_codegen、advcc_stdlib_costs 和 advcc_ts_system 四项均通过。重做上述 3,135 例 C++ 语料与 468 份 TS 变体，文件指纹、执行结果及费用均与平板一致。72 个实战映像和 3 个库归档也与平板逐字节相同。无追踪模式不输出 SYS 记录，因此仅核对两端共有的行动、终局 HP/MP/AP 位模式、胜负、时长、栈容量、初始化和决策费用，各项均相符。
+
 ## 分开测量编译器和脚本库
 
 06:29　平板上复测 6b73471 和 c0d01ca。保持当前 SDK、基准、种子、运行器和英雄配置不动，先替换编译器，再替换 C++ 脚本头或 TS 回收器归档。冰棍、王者铜、阳光加冰、三人、五人和 mixed 各自用 C++、TS gc16 和 TS gc32 跑 -O2，共 18 组。三个阶段的行动及逐次 SYS 输入、输出均相同，SYS 附加费用合计也一致。Linux 用 --headers 和 --gc-dir 重做中间组，18 份映像、统计和轨迹均与平板逐字节一致。下表为其中六组的决策指令累计数。最后一列是按这个切换顺序计算的贡献，包含库写法与优化器之间的相互影响。
@@ -400,3 +417,9 @@ python3 tools/strategy-bench.py --runner "$runner" --bin "$bin" --gc 16 32 --ref
 | gc32 -O2 | 3,375,889 | 3,354,499 | 3,036,157 | 59,300 → 60,609 | 196 / 0 |
 
 只换编译器、保留旧库时，-O2 的 gc16 和 gc32 分别有 83、100 次调用费用增加。换上对应的新库后，两者都没有单次费用回退，总决策费分别下降 11.87%、10.06%。代价是小程序也可能带入更多分配和清扫代码，静态指令总数分别增加 0.82%、2.21%。-O1 的 escape 和 ts/dispatch 都会在首轮显式回收，两种布局的首轮费用均上升，整段合计均下降。发放工具链时宜把编译器和配套运行库一起更新。
+
+## 验收范围与下一步
+
+- 已完成实战基准、前后版本逐步对照、两套前端与共用优化器改进、脚本库调整和回归。未升级 VM 协议，未改变 SYS 副作用、收费或默认资源限制。运行时间数据只代表所测平板，费用与行为可用同一组输入在其他机器上复查。
+- 语言兼容性以覆盖到的子集为准。尚有原生编译器互相不一致的表达式和未支持的上游用例，详见“外部参照”。TS 的谓词收窄范围见 docs/advtsc-round3-features.md。长期存活对象密集、碎片很多的堆仍要关注回收开销。C++ 多文件编译可继续研究如何避免转换时同时保存两组词法单元。
+- 建议下一步沿用 docs/simple-strategy.md，从一份可保存的冰棍策略生成单英雄模块，接入现有仲裁器和无窗口对局。先将它与手写模板的目标、技能参数、等待和预算边界逐项核对，再扩展到混合手写模块的队伍。游戏内编译和完整团队脚本界面仍待实施，跨语言混编继续搁置。
